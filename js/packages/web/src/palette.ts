@@ -1,6 +1,7 @@
-// The editor's commands and keys. Mod+K opens the whole palette (patchbay's CommandPalette), adding a node first;
-// A, the Add node button, a double-click on empty canvas and a dropped wire open adding alone. Each node type is one
-// command, its other names (aliases) its keywords, so searching one finds the type and its row says "also: <alias>".
+// The editor's commands and keys. Mod+K, or the top bar's Commands button, opens the whole palette (patchbay's
+// CommandPalette), adding a node first; A, the Add node button, a double-click on empty canvas and a dropped wire open
+// adding alone. Each node type is one command, its other names (aliases) its keywords, so searching one finds the type
+// and its row says "also: <alias>". Mod+S runs Save, as the Save button does.
 import type { Command, ShortcutLine } from "@mcurcio/patchbay/composites";
 import type { ThemeChoice } from "@mcurcio/patchbay/hooks";
 
@@ -23,6 +24,7 @@ export const KEYS = {
   shortcuts: "?",
   remove: ["Delete", "Backspace"],
   undo: "Mod+Z",
+  save: "Mod+S",
 } as const;
 
 /**
@@ -119,6 +121,7 @@ export function editorCommands(state: EditorState, actions: EditorActions): Comm
           label: "Save the changes",
           group: CHANGES_GROUP,
           hint: "Write the queued changes to the config files",
+          keys: KEYS.save,
           run: actions.save,
           disabled: state.busy !== null || state.queued === 0 || state.refused,
         },
@@ -163,6 +166,7 @@ export function shortcutLines(editable: boolean): ShortcutLine[] {
           { keys: KEYS.add, label: "Add a node", group: "Editing" },
           { keys: KEYS.remove, label: "Remove the selection", group: "Editing" },
           { keys: KEYS.undo, label: "Drop the last change", group: "Editing" },
+          { keys: KEYS.save, label: "Save the changes", group: "Editing" },
         ]
       : []),
     { keys: KEYS.fit, label: "Fit the view", group: "View" },

@@ -104,7 +104,7 @@ group("editorCommands", () => {
       ["Remove the selection", ["Delete", "Backspace"]],
       ["Drop the last change", "Mod+Z"],
       ["Check the changes", undefined],
-      ["Save the changes", undefined],
+      ["Save the changes", "Mod+S"],
       ["Discard the changes", undefined],
       ["Fit the view", "F"],
       ["Hide the side panel", undefined],
@@ -149,7 +149,15 @@ group("editorCommands", () => {
 
 group("shortcutLines", () => {
   it("lists every key the editor binds, adding and the changes only while it can edit", () => {
-    expect(shortcutLines(true).map((l) => l.keys)).toEqual(["Mod+K", "?", "A", ["Delete", "Backspace"], "Mod+Z", "F"]);
+    expect(shortcutLines(true).map((l) => l.keys)).toEqual([
+      "Mod+K",
+      "?",
+      "A",
+      ["Delete", "Backspace"],
+      "Mod+Z",
+      "Mod+S",
+      "F",
+    ]);
     expect(shortcutLines(false).map((l) => l.keys)).toEqual(["Mod+K", "?", "F"]);
   });
 });

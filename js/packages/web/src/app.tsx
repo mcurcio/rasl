@@ -29,7 +29,7 @@ import {
   type WireEdge,
   type WireTone,
 } from "@mcurcio/patchbay/graph";
-import { Button, Pill, ThemeSwitch } from "@mcurcio/patchbay/primitives";
+import { Button, IconButton, Pill, ThemeSwitch } from "@mcurcio/patchbay/primitives";
 import { AppShell, clampInspectorWidth } from "@mcurcio/patchbay/shell";
 import {
   Background,
@@ -63,6 +63,7 @@ import { AddNodeDialog, type AddNodeRequest } from "./components/add-node-dialog
 import { Inspector, inspectorTitle } from "./components/inspector";
 import { NodeCard, type NodeCardData } from "./components/node-card";
 import { QueuedChanges } from "./components/queued-changes";
+import { SearchGlyph } from "./components/search-glyph";
 import { layout, type Positions } from "./layout";
 import { editorCommands, KEYS, shortcutLines, typeCommands } from "./palette";
 import { THEME_KEY } from "./theme";
@@ -103,7 +104,10 @@ type Selection = { readonly node?: string; readonly edge?: string };
  * a wire dropped, else centred), then the add-node dialog takes its id and settings.
  */
 type Adding = {
-  /** Opened by Mod+K: the whole palette, adding a node its first group. Otherwise the palette is adding alone. */
+  /**
+   * Opened by Mod+K or the top bar's Commands button: the whole palette, adding a node its first group. Otherwise the
+   * palette is adding alone.
+   */
   readonly all?: boolean;
   /** Set when a dropped wire opened it: the new node is connected to it. */
   readonly from: { readonly node: string; readonly port: string } | null;
@@ -399,20 +403,33 @@ function Editor(): ReactElement {
   const editable = graph?.editable === true;
   // A loaded graph the server cannot save; null while none has loaded, which is not read-only news
   const readOnly = graph !== null && !graph.editable ? graph : null;
+  // Save acts only on a graph the server can save, with changes queued that the last check did not refuse, while no
+  // request is on its way: the Save button, the palette's Save and Mod+S all run this one function
+  const savable = editable && busy === null && edits.length > 0 && outcome?.ok !== false;
+  const saveQueued = (): void => {
+    if (savable) void save();
+  };
+  const openCommands = (): void => setDialog({ all: true, from: null, type: null });
 
   // The editor's keys (palette.ts KEYS, patchbay U18), on patchbay's useShortcuts: idle while the palette, the
   // add-node dialog or the shortcut sheet is open. Single keys never act while a text field has the focus; Mod is
   // Cmd on Apple platforms and Ctrl elsewhere. A read-only graph queues nothing, so A, Delete and Mod+Z do nothing there.
+  // Mod+S is always bound, so it keeps the browser's "Save page" away even when there is nothing to save.
   const shortcuts: readonly Shortcut[] = [
     { keys: KEYS.remove, run: removeSelection, enabled: editable },
     { keys: KEYS.undo, run: undo, enabled: editable },
-    // The palette's chord: it acts in a text field too
-    { keys: KEYS.palette, run: () => setDialog({ all: true, from: null, type: null }), inTextFields: true },
+    // The chords act in a text field too
+    { keys: KEYS.palette, run: openCommands, inTextFields: true },
+    { keys: KEYS.save, run: saveQueued, inTextFields: true },
     { keys: KEYS.add, run: () => setDialog({ from: null, type: null }), enabled: editable },
     { keys: KEYS.fit, run: follow.fit },
     { keys: KEYS.shortcuts, run: () => setKeysShown(true) },
   ];
   useShortcuts(shortcuts, { enabled: dialog === null && !keysShown });
+  // While those are open Mod+S saves nothing, but still never opens the browser's "Save page"
+  useShortcuts([{ keys: KEYS.save, run: () => undefined, inTextFields: true }], {
+    enabled: dialog !== null || keysShown,
+  });
 
   useEffect(() => {
     if (dialog?.back) setDialog({ ...dialog, back: false });
@@ -443,7 +460,7 @@ function Editor(): ReactElement {
           remove: removeSelection,
           undo,
           check: () => void check(),
-          save: () => void save(),
+          save: saveQueued,
           discard,
           fit: follow.fit,
           toggleSide: () => setSideOpen(!sideOpen),
@@ -603,7 +620,7 @@ function Editor(): ReactElement {
           stale={stale}
           onDrop={(index) => setEdits((current) => current.filter((_, i) => i !== index))}
           onCheck={() => void check()}
-          onSave={() => void save()}
+          onSave={saveQueued}
           onDiscard={discard}
         />
       ) : null}
@@ -632,6 +649,15 @@ function Editor(): ReactElement {
                   Add node ({keyLabel(KEYS.add)})
                 </Button>
               ) : null}
+              {/* The whole palette for a screen with no keyboard to press Mod+K on (patchbay U18) */}
+              <IconButton
+                label="Commands"
+                title={`Commands (${keyLabel(KEYS.palette)})`}
+                aria-keyshortcuts={ariaKeyShortcuts(KEYS.palette)}
+                onClick={openCommands}
+              >
+                <SearchGlyph />
+              </IconButton>
               <Button aria-expanded={sideOpen} onClick={() => setSideOpen(!sideOpen)}>
                 Side panel
               </Button>

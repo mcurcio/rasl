@@ -68,6 +68,29 @@ async function save(page: Page): Promise<void> {
   await expect(page.getByRole("status").filter({ hasText: "Saved rasl.conf" })).toBeVisible();
 }
 
+/**
+ * Watch the page's Mod+S presses and its applyEdits requests: `prevented` holds, per press, whether the page kept the
+ * browser's own "Save page" away (read once the press has been handled), `applies` how many saves were sent.
+ */
+async function watchSaves(page: Page): Promise<{ prevented: () => Promise<boolean[]>; applies: () => number }> {
+  let applies = 0;
+  page.on("request", (request) => {
+    if (request.url().endsWith("/graphql") && (request.postData() ?? "").includes("applyEdits")) applies += 1;
+  });
+  await page.evaluate(() => {
+    const pressed: boolean[] = [];
+    (window as unknown as { savePresses: boolean[] }).savePresses = pressed;
+    window.addEventListener("keydown", (event) => {
+      if (event.key.toLowerCase() === "s" && (event.ctrlKey || event.metaKey))
+        window.setTimeout(() => pressed.push(event.defaultPrevented));
+    });
+  });
+  return {
+    prevented: () => page.evaluate(() => [...(window as unknown as { savePresses: boolean[] }).savePresses]),
+    applies: () => applies,
+  };
+}
+
 test.beforeEach(async ({ page }) => {
   if (readFileSync(CONFIG, "utf8") !== FIXTURE) {
     writeFileSync(CONFIG, FIXTURE);
@@ -274,6 +297,11 @@ test("a connection the graph refuses names its ports and cannot be saved", async
   await expect(node(page, "hue").getByText(problem)).toHaveCount(1);
   await expect(node(page, "console").getByText(problem)).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Save" })).toBeDisabled();
+  // Mod+S saves nothing either, as the disabled button does not
+  const saves = await watchSaves(page);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(saves.prevented).toEqual([true]);
+  expect(saves.applies()).toBe(0);
   expect(readFileSync(CONFIG, "utf8")).toBe(FIXTURE);
 });
 
@@ -624,6 +652,61 @@ test("Mod+K opens the whole palette, adding a node its first group, and its comm
   await expect(page.getByRole("dialog", { name: "Keyboard shortcuts" })).toBeVisible();
 });
 
+test("Mod+S saves the queued changes as Save does, in a text field too, and never opens the browser's Save page", async ({
+  page,
+}) => {
+  await open(page);
+  const saves = await watchSaves(page);
+  // With nothing queued it does nothing, but the browser's "Save page" stays away
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(saves.prevented).toEqual([true]);
+  // ...also while the palette is open, where it saves nothing
+  await page.keyboard.press("ControlOrMeta+k");
+  await expect(page.getByRole("dialog", { name: "Commands" })).toBeVisible();
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(saves.prevented).toEqual([true, true]);
+  await page.keyboard.press("Escape");
+  expect(saves.applies()).toBe(0);
+  expect(readFileSync(CONFIG, "utf8")).toBe(FIXTURE);
+
+  // A queued change is checked and saved, as the Save button does
+  await node(page, "console").click();
+  await page.keyboard.press("Delete");
+  await expect(card(page, "console")).toHaveAttribute("data-change", "removed");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByRole("status").filter({ hasText: "Saved rasl.conf" })).toBeVisible();
+  expect(readFileSync(CONFIG, "utf8")).not.toContain("node ConsoleSink console");
+  expect(saves.applies()).toBe(1);
+  await expect.poll(() => runningNodes(page)).not.toContain("console");
+
+  // It is a chord, so it acts while a text field has the focus too
+  await settle(page);
+  await node(page, "probe").click();
+  await page.getByRole("button", { name: "Detach" }).click();
+  await expect(queued(page)).toHaveCount(1);
+  await node(page, "hue").click();
+  await page.getByLabel("id", { exact: true }).focus();
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.getByRole("status").filter({ hasText: "Saved rasl.conf" })).toBeVisible();
+  await expect(queued(page)).toHaveCount(0);
+  expect(readFileSync(CONFIG, "utf8")).not.toContain("@use tap probe 1;");
+  expect(saves.applies()).toBe(2);
+  expect(await saves.prevented()).toEqual([true, true, true, true]);
+});
+
+test("the top bar's Commands button opens the whole palette", async ({ page }) => {
+  await open(page);
+  const button = page.getByRole("banner").getByRole("button", { name: "Commands", exact: true });
+  await expect(button).toHaveAttribute("aria-keyshortcuts", /^(Control|Meta)\+K$/);
+  await button.click();
+  const palette = page.getByRole("dialog", { name: "Commands" });
+  await expect(palette.getByRole("combobox", { name: "Commands" })).toBeFocused();
+  await expect(palette.getByRole("group")).toHaveText([/^Add a node/, /^Changes/, /^View/, /^Help/]);
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
+  await expect(button).toBeFocused();
+});
+
 test("A opens adding, F fits the view, and ? lists the keys", async ({ page }) => {
   await open(page);
   await page.keyboard.press("a");
@@ -655,6 +738,7 @@ test("A opens adding, F fits the view, and ? lists the keys", async ({ page }) =
     "Add a node",
     "Remove the selection",
     "Drop the last change",
+    "Save the changes",
     "Fit the view",
   ])
     await expect(sheet.getByRole("term").filter({ hasText: label })).toHaveCount(1);
@@ -662,7 +746,7 @@ test("A opens adding, F fits the view, and ? lists the keys", async ({ page }) =
   await expect(sheet).toHaveCount(0);
 });
 
-test("a read-only graph says so in a banner, its inspector offers no edit, A, Delete and Mod+Z change nothing, and the palette and the sheet offer no adding or changes", async ({
+test("a read-only graph says so in a banner, its inspector offers no edit, A, Delete, Mod+Z and Mod+S change nothing, and the palette and the sheet offer no adding or changes", async ({
   page,
 }) => {
   await page.route("**/graphql", async (route) => {
@@ -729,6 +813,14 @@ test("a read-only graph says so in a banner, its inspector offers no edit, A, De
   await page.keyboard.press("ControlOrMeta+k");
   await expect(palette).toBeVisible();
   await expect(card(page, "console")).not.toHaveAttribute("data-change");
+  await page.keyboard.press("Escape");
+  // Mod+S sends no save, and still keeps the browser's "Save page" away; the Commands button opens what Mod+K does
+  const saves = await watchSaves(page);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(saves.prevented).toEqual([true]);
+  expect(saves.applies()).toBe(0);
+  await page.getByRole("button", { name: "Commands", exact: true }).click();
+  await expect(palette.getByRole("group")).toHaveText([/^View/, /^Help/]);
 });
 
 test("the theme switch cycles system, light and dark, and the choice is kept across a reload", async ({ page }) => {
