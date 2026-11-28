@@ -620,7 +620,7 @@ test("A opens adding, F fits the view, and ? lists the keys", async ({ page }) =
   await expect(sheet).toHaveCount(0);
 });
 
-test("a read-only graph: A, Delete and Mod+Z change nothing, and the palette and the sheet offer no adding or changes", async ({
+test("a read-only graph says so in a banner, its inspector offers no edit, A, Delete and Mod+Z change nothing, and the palette and the sheet offer no adding or changes", async ({
   page,
 }) => {
   await page.route("**/graphql", async (route) => {
@@ -632,6 +632,32 @@ test("a read-only graph: A, Delete and Mod+Z change nothing, and the palette and
     return route.fulfill({ response, json });
   });
   await open(page);
+  // A quiet banner over the canvas says why the graph is read-only and where it is written (patchbay U60)
+  // (its words as read: the status region the banner gives a quiet tone)
+  const banner = page
+    .locator(".banners")
+    .getByRole("status")
+    .filter({ hasText: /^Read-only/ });
+  await expect(banner).toHaveText(
+    /^Read-only: rasl cannot save changes made here\. The graph is written in .+\.conf; change it there\.$/,
+  );
+  // With nothing selected the inspector offers no adding
+  const inspector = page.getByRole("complementary", { name: "Side panel" }).locator(".inspector");
+  await expect(inspector).toHaveText("Select a node or a connection to see it.");
+  // A selected node's facts, settings and ports are shown, and nothing that would queue a change
+  const controls = inspector.locator("button, input, select, textarea");
+  for (const [id, facts] of [
+    ["console", ["console", "fps", "$rate", "max_channels", "6"]],
+    ["probe", ["@use tap", "fps"]],
+  ] as const) {
+    await node(page, id).click();
+    for (const fact of facts) await expect(inspector).toContainText(fact);
+    await expect(controls).toHaveCount(0);
+    for (const word of ["Rename", "Set", "Remove node and its connections", "Connect to", "Detach", "Double-click"])
+      await expect(inspector.getByText(word, { exact: true })).toHaveCount(0);
+  }
+  await page.locator(".react-flow__pane").click({ position: { x: 10, y: 10 } });
+  await expect(inspector).toHaveText("Select a node or a connection to see it.");
   await page.keyboard.press("a");
   await page.keyboard.press("ControlOrMeta+k");
   const palette = page.getByRole("dialog", { name: "Commands" });

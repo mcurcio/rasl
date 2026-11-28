@@ -397,6 +397,8 @@ function Editor(): ReactElement {
     setStale(false);
   }, []);
   const editable = graph?.editable === true;
+  // A loaded graph the server cannot save; null while none has loaded, which is not read-only news
+  const readOnly = graph !== null && !graph.editable ? graph : null;
 
   // The editor's keys (palette.ts KEYS, patchbay U18), on patchbay's useShortcuts: idle while the palette, the
   // add-node dialog or the shortcut sheet is open. Single keys never act while a text field has the focus; Mod is
@@ -649,8 +651,16 @@ function Editor(): ReactElement {
         labels={SIDE_LABELS}
       >
         <div className="workspace">
-          {loadError || reloadError || (graph?.error && edits.length === 0) ? (
+          {loadError || reloadError || readOnly || (graph?.error && edits.length === 0) ? (
             <div className="banners">
+              {readOnly ? (
+                // The API says only that the server cannot save edits (configGraph.editable), not why, so the
+                // banner says that and where the graph is written (patchbay's U60)
+                <Banner tone="quiet">
+                  Read-only: rasl cannot save changes made here. The graph is written in{" "}
+                  <span className="mono">{readOnly.path}</span>; change it there.
+                </Banner>
+              ) : null}
               {loadError ? <Banner tone="err">{loadError}</Banner> : null}
               {reloadError ? <Banner tone="err">The running graph did not reload: {reloadError}</Banner> : null}
               {graph?.error && edits.length === 0 ? (
