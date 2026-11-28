@@ -29,6 +29,7 @@ import {
   type WireEdge,
   type WireTone,
 } from "@mcurcio/patchbay/graph";
+import { SearchGlyph } from "@mcurcio/patchbay/icons";
 import { Button, IconButton, Pill, ThemeSwitch } from "@mcurcio/patchbay/primitives";
 import { AppShell, clampInspectorWidth } from "@mcurcio/patchbay/shell";
 import {
@@ -63,7 +64,6 @@ import { AddNodeDialog, type AddNodeRequest } from "./components/add-node-dialog
 import { Inspector, inspectorTitle } from "./components/inspector";
 import { NodeCard, type NodeCardData } from "./components/node-card";
 import { QueuedChanges } from "./components/queued-changes";
-import { SearchGlyph } from "./components/search-glyph";
 import { layout, type Positions } from "./layout";
 import { editorCommands, KEYS, shortcutLines, typeCommands } from "./palette";
 import { THEME_KEY } from "./theme";

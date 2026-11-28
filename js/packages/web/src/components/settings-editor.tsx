@@ -1,7 +1,8 @@
 // A node's settings, editable (rasl-w18). A line that reads one $variable or snippet
 // parameter offers where to write a new value (rasl-6sr.7, owner 2026-11-16): at its
 // definition (every use changes, or the @use argument) or only on this line. Each row is a
-// group named by its key, drawn with patchbay's TextInput, Button, IconButton and RadioGroup.
+// group named by its key, drawn with patchbay's TextInput, Button, IconButton (its RemoveGlyph) and RadioGroup.
+import { RemoveGlyph } from "@mcurcio/patchbay/icons";
 import { Button, IconButton, RadioGroup, TextInput } from "@mcurcio/patchbay/primitives";
 import { type ReactElement, useEffect, useState } from "react";
 
@@ -72,7 +73,7 @@ function SettingRow({ setting, editable, definitionsEditable, onSet, onRemove }:
         Set
       </Button>
       <IconButton label="Remove this line" size="sm" disabled={!lineEditable} onClick={onRemove}>
-        ×
+        <RemoveGlyph />
       </IconButton>
       {setting.written !== setting.values || setting.definition ? (
         <div className="setting-source small muted">
