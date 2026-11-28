@@ -150,8 +150,8 @@ importers:
   packages/web:
     dependencies:
       '@mcurcio/patchbay':
-        specifier: 0.12.1
-        version: 0.12.1(@xyflow/react@12.12.1)(react-dom@19.3.1)(react@19.3.1)
+        specifier: 0.13.0
+        version: 0.13.0(@types/react@19.3.3)(@xyflow/react@12.12.1)(react-dom@19.3.1)(react@19.3.1)
       '@xyflow/react':
         specifier: 12.12.1
         version: 12.12.1(@types/react-dom@19.3.0)(@types/react@19.3.3)(react-dom@19.3.1)(react@19.3.1)
@@ -915,8 +915,8 @@ packages:
       '@jridgewell/sourcemap-codec': 1.5.5
     dev: true
 
-  /@mcurcio/patchbay@0.12.1(@xyflow/react@12.12.1)(react-dom@19.3.1)(react@19.3.1):
-    resolution: {integrity: sha512-NWY55lsj/L6bIaPEY1F76a79hFcHxbDfpWa7dDa6Dgx7/yyua5isWEOyjTB/NvVaXrKKNJDPwocrlpFZfMf4fw==}
+  /@mcurcio/patchbay@0.13.0(@types/react@19.3.3)(@xyflow/react@12.12.1)(react-dom@19.3.1)(react@19.3.1):
+    resolution: {integrity: sha512-J2Ca11IGULHymNnW8qwgblD9lyA7MNhFjKRCVJXd5GnbNGxcUKgbEro57fFX+Zy6RG2xsUFlIDTXsF7MaojYHA==}
     peerDependencies:
       '@xyflow/react': ^12.1.0
       knobly: ^1.0.0
@@ -929,8 +929,11 @@ packages:
         optional: true
     dependencies:
       '@xyflow/react': 12.12.1(@types/react-dom@19.3.0)(@types/react@19.3.3)(react-dom@19.3.1)(react@19.3.1)
+      lucide-react: 1.83.0(@types/react@19.3.3)(react@19.3.1)
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
+    transitivePeerDependencies:
+      - '@types/react'
     dev: false
 
   /@nodelib/fs.scandir@2.1.5:
@@ -2319,6 +2322,19 @@ packages:
     dependencies:
       yallist: 3.1.1
     dev: true
+
+  /lucide-react@1.83.0(@types/react@19.3.3)(react@19.3.1):
+    resolution: {integrity: sha512-bYosQeQphbbNtdWT4DvY1/wlen2CcsZEQI/pMykcQ8twiu+T7m7cY7s8hOTJiMEAs3nUxCkeCxTe4ohczS5jhA==}
+    peerDependencies:
+      '@types/react': '*'
+      react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
+    peerDependenciesMeta:
+      '@types/react':
+        optional: true
+    dependencies:
+      '@types/react': 19.3.3
+      react: 19.3.1
+    dev: false
 
   /magic-string@0.30.21:
     resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
