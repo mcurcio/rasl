@@ -57,7 +57,7 @@ function queued(page: Page) {
   return page.getByRole("region", { name: "Queued changes" }).getByRole("listitem");
 }
 
-/** The add-node palette's option for a node type or another name of one, by its label. */
+/** The add-node palette's option for a node type, by its label (its name). */
 function typeOption(page: Page, label: string) {
   return page.getByRole("option").filter({ has: page.getByText(label, { exact: true }) });
 }
@@ -117,6 +117,48 @@ test("a node added and wired in the page is saved to the file and runs", async (
   const text = readFileSync(CONFIG, "utf8");
   expect(text).toContain("    node ConsoleSink console_sink_1 {\n        fps 1;\n        connect rgb;\n    }");
   expect(text).toContain("# a slow rainbow");
+  await expect.poll(() => runningNodes(page)).toContain("console_sink_1");
+});
+
+test("a type found by another name is one row that says so, and picking it adds the type by its name", async ({
+  page,
+}) => {
+  await open(page);
+  await page.keyboard.press("a");
+  const palette = page.getByRole("dialog", { name: "Add a node" });
+  const search = palette.getByRole("combobox", { name: "Add a node" });
+  // With no query each type is listed once, its other names not as rows of their own
+  await expect(palette.getByRole("group")).toHaveCount(1);
+  await expect(typeOption(page, "ConsoleSink")).toHaveCount(1);
+  await expect(palette.getByText("ConsoleSinkNode")).toHaveCount(0);
+  await expect(palette.getByText(/^also:/)).toHaveCount(0);
+
+  // Searched by its alias, the type's own row is found, its alias on a quieter line
+  await search.fill("ConsoleSinkNode");
+  const option = typeOption(page, "ConsoleSink");
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await expect(option).toHaveAccessibleName(/^ConsoleSink\s*also: ConsoleSinkNode/);
+  await expect(option.getByText("also: ConsoleSinkNode")).toBeVisible();
+  await expect(option.locator("mark").first()).toBeVisible();
+  // A row found by its name says no "also:"
+  await search.fill("console");
+  await expect(option).toBeVisible();
+  await expect(option).not.toContainText("also:");
+
+  await search.fill("ConsoleSinkNode");
+  await option.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toHaveAccessibleName("New ConsoleSink");
+  await dialog.getByLabel("fps", { exact: true }).fill("1");
+  await dialog.getByRole("button", { name: "Queue" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "What Save writes" })).toContainText(
+    "+    node ConsoleSink console_sink_1 {",
+  );
+  await save(page);
+  const text = readFileSync(CONFIG, "utf8");
+  expect(text).toContain("    node ConsoleSink console_sink_1 {\n        fps 1;\n    }");
+  expect(text).not.toContain("ConsoleSinkNode");
   await expect.poll(() => runningNodes(page)).toContain("console_sink_1");
 });
 
@@ -484,7 +526,7 @@ test("adding a node: the palette and the dialog close on Escape and give focus b
   await opener.click();
   await search.fill("consolesinknode");
   await expect(page.getByRole("option")).toHaveCount(1);
-  await expect(typeOption(page, "ConsoleSinkNode")).toContainText("Another name for ConsoleSink");
+  await expect(typeOption(page, "ConsoleSink")).toContainText("also: ConsoleSinkNode");
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog");
   await expect(dialog).toHaveAccessibleName("New ConsoleSink");

@@ -1,16 +1,15 @@
 // The editor's commands and keys. Mod+K opens the whole palette (patchbay's CommandPalette), adding a node first;
-// A, the Add node button, a double-click on empty canvas and a dropped wire open adding alone. Each node type is a
-// command, and so is each other name a type is registered under, since the palette matches the label only.
+// A, the Add node button, a double-click on empty canvas and a dropped wire open adding alone. Each node type is one
+// command, its other names (aliases) its keywords, so searching one finds the type and its row says "also: <alias>".
 import type { Command, ShortcutLine } from "@mcurcio/patchbay/composites";
 import type { ThemeChoice } from "@mcurcio/patchbay/hooks";
 
 import type { NodeType } from "./api";
 
-/** The adding palette's groups: the types by their names first, then the names they are also known by. */
+/** The adding palette's one group: the node types. */
 export const TYPE_GROUP = "Node types";
-export const ALIAS_GROUP = "Other names";
 
-/** The whole palette's groups, in the order it lists them: adding a node first (types, then other names). */
+/** The whole palette's groups, in the order it lists them: adding a node first. */
 export const ADD_GROUP = "Add a node";
 export const CHANGES_GROUP = "Changes";
 export const VIEW_GROUP = "View";
@@ -27,34 +26,23 @@ export const KEYS = {
 } as const;
 
 /**
- * The commands for the node types: each type under its name with its summary as the hint, then each alias that is not
- * the name in another case (the palette's matching ignores case already) with the type it names as the hint. The whole
- * palette lists both under one group, `ADD_GROUP`.
+ * The commands for the node types: one per type, under its name with its summary as the hint and its aliases as its
+ * keywords (those that are not the name in another case, since the palette's matching ignores case already). Picking
+ * one, whether found by its name or an alias, chooses the type itself.
  */
 export function typeCommands(
   types: readonly NodeType[],
   choose: (type: NodeType) => void,
-  groups: { readonly types: string; readonly aliases: string } = { types: TYPE_GROUP, aliases: ALIAS_GROUP },
+  group: string = TYPE_GROUP,
 ): Command[] {
-  const named: Command[] = types.map((type) => ({
+  return types.map((type) => ({
     id: `type:${type.name}`,
     label: type.name,
-    group: groups.types,
+    keywords: type.aliases.filter((alias) => alias.toLowerCase() !== type.name.toLowerCase()),
+    group,
     hint: type.summary,
     run: () => choose(type),
   }));
-  const aliases: Command[] = types.flatMap((type) =>
-    type.aliases
-      .filter((alias) => alias.toLowerCase() !== type.name.toLowerCase())
-      .map((alias) => ({
-        id: `alias:${alias}`,
-        label: alias,
-        group: groups.aliases,
-        hint: `Another name for ${type.name}`,
-        run: () => choose(type),
-      })),
-  );
-  return [...named, ...aliases];
 }
 
 /** What the whole palette needs of the editor: its state now, and the actions its commands run. */
@@ -93,7 +81,7 @@ const THEMES: readonly { readonly choice: ThemeChoice; readonly label: string }[
 ];
 
 /**
- * The whole palette's commands, the editor's existing actions only: adding a node (each type and other name), then
+ * The whole palette's commands, the editor's existing actions only: adding a node (each type), then
  * the changes (remove the selection, drop the last change, check, save, discard), the view (fit, the side panel, the
  * theme) and the shortcut sheet. A command that cannot act now is listed disabled, as the button it stands for is; a
  * read-only graph lists no adding and no changes.
@@ -101,7 +89,7 @@ const THEMES: readonly { readonly choice: ThemeChoice; readonly label: string }[
 export function editorCommands(state: EditorState, actions: EditorActions): Command[] {
   const edit: Command[] = state.editable
     ? [
-        ...typeCommands(state.types, actions.add, { types: ADD_GROUP, aliases: ADD_GROUP }),
+        ...typeCommands(state.types, actions.add, ADD_GROUP),
         {
           id: "remove",
           label: "Remove the selection",

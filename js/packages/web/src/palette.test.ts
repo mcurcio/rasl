@@ -4,7 +4,6 @@ import { describe as group, expect, it } from "vitest";
 import type { NodeType } from "./api";
 import {
   ADD_GROUP,
-  ALIAS_GROUP,
   CHANGES_GROUP,
   type EditorActions,
   editorCommands,
@@ -25,31 +24,38 @@ const TYPES = [
 ];
 
 group("typeCommands", () => {
-  it("lists each type under its name with its summary, then its other names", () => {
+  it("lists each type once, under its name with its summary, its other names as keywords", () => {
     const commands = typeCommands(TYPES, () => undefined);
-    expect(commands.map((c) => [c.group, c.label, c.hint])).toEqual([
-      [TYPE_GROUP, "ConsoleSink", "Logs frames to the console."],
-      [TYPE_GROUP, "Crossfade", "Fades between two inputs."],
-      [TYPE_GROUP, "cron", "Minute-granularity cron matcher."],
-      [ALIAS_GROUP, "ConsoleSinkNode", "Another name for ConsoleSink"],
-      [ALIAS_GROUP, "CrossfadeNode", "Another name for Crossfade"],
+    expect(commands.map((c) => [c.group, c.label, c.hint, c.keywords])).toEqual([
+      [TYPE_GROUP, "ConsoleSink", "Logs frames to the console.", ["ConsoleSinkNode"]],
+      // "crossfade" is the name in another case, which the label matches already
+      [TYPE_GROUP, "Crossfade", "Fades between two inputs.", ["CrossfadeNode"]],
+      [TYPE_GROUP, "cron", "Minute-granularity cron matcher.", []],
     ]);
     expect(new Set(commands.map((c) => c.id)).size).toBe(commands.length);
   });
 
-  it("chooses the type itself from one of its other names", () => {
+  it("finds a type through an alias its name does not match, and picking it chooses the type itself", () => {
     const chosen: string[] = [];
-    const commands = typeCommands(TYPES, (t) => chosen.push(t.name));
-    commands.find((c) => c.label === "CrossfadeNode")?.run();
-    expect(chosen).toEqual(["Crossfade"]);
-  });
-
-  it("finds a type by an alias the name alone does not match", () => {
     const ranked = rankCommands(
-      typeCommands(TYPES, () => undefined),
+      typeCommands(TYPES, (t) => chosen.push(t.name)),
       "consolesinknode",
     );
-    expect(ranked.flatMap((g) => g.items.map((i) => i.command.label))).toEqual(["ConsoleSinkNode"]);
+    const items = ranked.flatMap((g) => g.items);
+    expect(items.map((i) => [i.command.label, i.keyword?.text])).toEqual([["ConsoleSink", "ConsoleSinkNode"]]);
+    items[0]?.command.run();
+    expect(chosen).toEqual(["ConsoleSink"]);
+  });
+
+  it("ranks a type found by its name above one found only through an alias", () => {
+    const ranked = rankCommands(
+      typeCommands([type("Fader", [], "Fades."), type("Mixer", ["Fader2"], "Mixes.")], () => undefined),
+      "fader",
+    );
+    expect(ranked.flatMap((g) => g.items.map((i) => [i.command.label, i.keyword?.text]))).toEqual([
+      ["Fader", undefined],
+      ["Mixer", "Fader2"],
+    ]);
   });
 });
 
@@ -86,15 +92,13 @@ function recording(): { ran: string[]; actions: EditorActions } {
 }
 
 group("editorCommands", () => {
-  it("lists adding a node first, its types and other names in one group, then the changes, the view and help", () => {
+  it("lists adding a node first, one command per type, then the changes, the view and help", () => {
     const commands = editorCommands(STATE, recording().actions);
     expect([...new Set(commands.map((c) => c.group))]).toEqual([ADD_GROUP, CHANGES_GROUP, VIEW_GROUP, HELP_GROUP]);
     expect(commands.filter((c) => c.group === ADD_GROUP).map((c) => c.label)).toEqual([
       "ConsoleSink",
       "Crossfade",
       "cron",
-      "ConsoleSinkNode",
-      "CrossfadeNode",
     ]);
     expect(commands.filter((c) => c.group !== ADD_GROUP).map((c) => [c.label, c.keys])).toEqual([
       ["Remove the selection", ["Delete", "Backspace"]],
@@ -137,7 +141,7 @@ group("editorCommands", () => {
   it("runs the editor's actions", () => {
     const { ran, actions } = recording();
     const commands = editorCommands({ ...STATE, sideOpen: false }, actions);
-    for (const label of ["CrossfadeNode", "Fit the view", "Show the side panel", "Dark theme", "Keyboard shortcuts"])
+    for (const label of ["Crossfade", "Fit the view", "Show the side panel", "Dark theme", "Keyboard shortcuts"])
       commands.find((c) => c.label === label)?.run();
     expect(ran).toEqual(["add Crossfade", "fit", "toggleSide", "theme dark", "shortcuts"]);
   });
