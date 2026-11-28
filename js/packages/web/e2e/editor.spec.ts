@@ -197,7 +197,8 @@ test("while a wire is dragged, ports that cannot take it are marked", async ({ p
   // place to drop it
   await expect(node(page, "console").locator('.react-flow__handle[data-hint="ok"]')).toHaveCount(1);
   await expect(node(page, "rgb").locator('.react-flow__handle[data-hint="no"]')).toHaveCount(1);
-  // Over the refusing port, the canvas's status line says why; dropped there, that it was not connected
+  // Over the refusing port, the canvas's status line says why; dropped there, it keeps saying why once the drag has
+  // ended, and nothing is queued
   const own = await node(page, "rgb").locator(".react-flow__handle.target").boundingBox();
   if (!own) throw new Error("no handle");
   await page.mouse.move(own.x + own.width / 2, own.y + own.height / 2, { steps: 5 });
@@ -205,7 +206,7 @@ test("while a wire is dragged, ports that cannot take it are marked", async ({ p
   await expect(status).toHaveText("A node is not wired to itself");
   await page.mouse.up();
   await expect(page.locator(".react-flow__handle[data-hint]")).toHaveCount(0);
-  await expect(status).toHaveText("Not connected: A node is not wired to itself");
+  await expect(status).toHaveText("A node is not wired to itself");
   await expect(queued(page)).toHaveCount(0);
 });
 
