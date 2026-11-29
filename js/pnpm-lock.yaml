@@ -150,8 +150,8 @@ importers:
   packages/web:
     dependencies:
       '@mcurcio/patchbay':
-        specifier: 0.13.0
-        version: 0.13.0(@types/react@19.3.3)(@xyflow/react@12.12.1)(react-dom@19.3.1)(react@19.3.1)
+        specifier: 0.14.0
+        version: 0.14.0(@types/react@19.3.3)(@xyflow/react@12.12.1)(react-dom@19.3.1)(react@19.3.1)
       '@xyflow/react':
         specifier: 12.12.1
         version: 12.12.1(@types/react-dom@19.3.0)(@types/react@19.3.3)(react-dom@19.3.1)(react@19.3.1)
@@ -915,8 +915,8 @@ packages:
       '@jridgewell/sourcemap-codec': 1.5.5
     dev: true
 
-  /@mcurcio/patchbay@0.13.0(@types/react@19.3.3)(@xyflow/react@12.12.1)(react-dom@19.3.1)(react@19.3.1):
-    resolution: {integrity: sha512-J2Ca11IGULHymNnW8qwgblD9lyA7MNhFjKRCVJXd5GnbNGxcUKgbEro57fFX+Zy6RG2xsUFlIDTXsF7MaojYHA==}
+  /@mcurcio/patchbay@0.14.0(@types/react@19.3.3)(@xyflow/react@12.12.1)(react-dom@19.3.1)(react@19.3.1):
+    resolution: {integrity: sha512-N7BZMpd6K73mXDFBOgOSH9hEiVmayneyNb6EX3AAn2gCFDj7fp1jdjGWuAtIznIP8g0TPfX0mN0UHidtPuBGCQ==}
     peerDependencies:
       '@xyflow/react': ^12.1.0
       knobly: ^1.0.0
