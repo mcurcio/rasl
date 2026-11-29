@@ -257,6 +257,7 @@ defaults, and has a working example for each sink.
 | `Reshape` | Regroups values into rows of N components, e.g. DMX channels into RGB pixels | `input` | `output` |
 | `RandomMap` | Maps input channels to output channels at random, optionally seeded | `input` | `out` |
 | `Smooth` | Smoothing and slew limiting over time | `input`, `reset` | `output` |
+| `Threshold` | True once the input (its largest or mean value) has stayed below a level for a set time; no new frames count as below | `input` | `below` |
 | `TwinkleEffect` | Per-pixel twinkle over a color input | `input` | `out` |
 | `Crossfade` | Fades between two colors when a selector changes | `input0`, `input1`, `selector` | `out` |
 | **Sinks** | | | |

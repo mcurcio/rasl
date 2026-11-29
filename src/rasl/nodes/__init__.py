@@ -8,7 +8,8 @@ nodes/
 │   ├── seeded_random.py - SeededRandomNode (deterministic per-channel random)
 │   ├── twinkle.py      - TwinkleEffectNode (TwinkleFOX-style modulation)
 │   ├── math.py         - MathNode (element-wise operations)
-│   └── reshape.py      - ReshapeNode (regroup values into rows of N)
+│   ├── reshape.py      - ReshapeNode (regroup values into rows of N)
+│   └── threshold.py    - ThresholdNode (true once below a level for a time)
 ├── color/              - Color processing nodes
 │   ├── convert.py      - Color conversion utilities
 │   ├── color_node.py   - ColorNode (universal color converter)
@@ -56,6 +57,7 @@ from rasl.nodes.effects.range_map import RangeMapNode
 from rasl.nodes.effects.reshape import ReshapeNode
 from rasl.nodes.effects.seeded_random import SeededRandomNode
 from rasl.nodes.effects.smooth import SmoothNode
+from rasl.nodes.effects.threshold import ThresholdNode
 from rasl.nodes.effects.twinkle import TwinkleEffectNode
 from rasl.nodes.effects.waveform import WaveformNode
 from rasl.nodes.literal_node import LiteralNode
@@ -75,6 +77,7 @@ __all__ = [
     "SeededRandomNode",
     "SineSourceNode",
     "SmoothNode",
+    "ThresholdNode",
     "TwinkleEffectNode",
     "WaveformNode",
 ]

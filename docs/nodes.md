@@ -356,6 +356,35 @@ connect it.
 node Smooth s { smooth_period 200ms; connect dim input; }
 ```
 
+### Threshold
+
+One boolean, `below`: true once the input has stayed strictly below `level` for `below_for`, false once it has
+stayed at or above `level` for `above_for`. A change shorter than that time never flips it. No picture counts
+as dark: before the first frame, and once no new frame has arrived for `below_for`, the input counts as below.
+It writes false on its first pull and a value on every pull, so it can drive a `Crossfade` selector.
+
+- Between new frames the last frame's value holds. A new frame is one with a new timestamp.
+- The source must keep re-sending a static picture. A source that sends only when the picture changes goes
+  quiet on a paused picture, and after `below_for` that counts as no picture.
+- A `below_for` shorter than the source's frame period (`0s` included) makes each pull between two frames
+  count as no picture, so the output can flip when the node is pulled faster than its source sends.
+- Feed `input` from one connection. A frame built from several connections carries the first one's
+  timestamp, so new frames from the others are not seen as new.
+- `level` is compared with the stored values as they are: for a color payload, its encoded values (sRGB,
+  linear, ...), not a perceived brightness. NaN values are ignored; a matrix with no numbers counts as 0.
+- A span is counted from the first pull that sees the new condition.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `level` | float, 0 to 1 | required | Values strictly below this count as below. |
+| `measure` | `max`, `mean` | `max` | How the matrix becomes one number: its largest value, or the average of all its values. |
+| `below_for` | duration | `0s` | How long the input must stay below before `below` turns true. |
+| `above_for` | duration | `0s` | How long the input must stay at or above before `below` turns false. |
+
+```nginx
+node Threshold tv_off { level 0.05; below_for 30s; above_for 2s; connect picture; }
+```
+
 ### TwinkleEffect
 
 Per-pixel twinkle over a color input.

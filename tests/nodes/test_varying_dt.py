@@ -16,6 +16,7 @@ from rasl.color import ColorPayload, RgbColorPayload
 from rasl.graph.node import BaseNode, TickContext
 from rasl.nodes.effects.crossfade import CrossfadeNode
 from rasl.nodes.effects.smooth import SmoothNode
+from rasl.nodes.effects.threshold import ThresholdNode
 from rasl.nodes.effects.twinkle import TwinkleEffectNode
 from rasl.nodes.effects.waveform import WaveformNode
 from rasl.signal import BoolPayload, Frame, MatrixPayload
@@ -68,6 +69,21 @@ def _smooth(**settings: str) -> Callable[[], tuple[BaseNode, Callable[[BaseNode,
     return make
 
 
+def _threshold(below_for: str) -> Callable[[], tuple[BaseNode, Callable[[BaseNode, float], None], str]]:
+    """Dark from the first pull, a new frame each pull: true once ``below_for`` has passed."""
+
+    def make() -> tuple[BaseNode, Callable[[BaseNode, float], None], str]:
+        node = ThresholdNode(ThresholdNode.Config(id="th", level=0.1, below_for=below_for))
+
+        def feed(node: BaseNode, t: float) -> None:
+            data = MatrixPayload(np.zeros((2, 1), dtype=np.float32))
+            node.inputs.input._write(Frame(topic="test", timestamp=t, payload=data))
+
+        return node, feed, "below"
+
+    return make
+
+
 def _twinkle() -> tuple[BaseNode, Callable[[BaseNode, float], None], str]:
     node = TwinkleEffectNode(TwinkleEffectNode.Config(id="t", frequency_hz=1.0))
 
@@ -86,6 +102,8 @@ NODES = {
     "Crossfade": _crossfade,
     "Smooth (smooth_period)": _smooth(smooth_period="200ms"),
     "Smooth (slew_period)": _smooth(smooth_period="0ms", slew_period="2s"),
+    "Threshold (below_for 0.45s)": _threshold("450ms"),
+    "Threshold (below_for 0.55s)": _threshold("550ms"),
     "TwinkleEffect": _twinkle,
     "Waveform": _waveform,
 }
@@ -120,3 +138,5 @@ async def test_the_fade_and_the_filters_have_moved_but_not_arrived() -> None:
     np.testing.assert_allclose(smooth[0, 0], 1.0 - np.exp(-SPAN_S / 0.2), atol=1e-4)
     slew = await _final_output(NODES["Smooth (slew_period)"], SCHEDULES["20 and 30 Hz"])
     np.testing.assert_allclose(slew[:, 0], [0.25, 0.25], atol=1e-4)  # 0.5 s of a 2 s full-scale slew
+    assert (await _final_output(NODES["Threshold (below_for 0.45s)"], SCHEDULES["30 Hz"])).item() == 1.0
+    assert (await _final_output(NODES["Threshold (below_for 0.55s)"], SCHEDULES["20 and 30 Hz"])).item() == 0.0
