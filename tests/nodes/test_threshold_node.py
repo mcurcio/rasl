@@ -23,10 +23,16 @@ class _Driver:
 
     async def pull(self, *values: float | None) -> bool:
         """One pull: a new frame of ``values``, or none (the input keeps its last frame)."""
-        if self.pulls:
-            self.t += DT
+        data = None
         if values and values[0] is not None:
             data = np.asarray(values, dtype=np.float32).reshape(-1, 1)
+        return await self.pull_matrix(data)
+
+    async def pull_matrix(self, data: np.ndarray | None) -> bool:
+        """One pull: a new frame holding ``data``, or none when it is None."""
+        if self.pulls:
+            self.t += DT
+        if data is not None:
             self.node.inputs.input._write(Frame(topic="t", timestamp=self.t, payload=MatrixPayload(data)))
         await self.node.pull(TickContext(tick=self.pulls, t=self.t, dt=DT if self.pulls else 0.0, wall_time=self.t))
         self.pulls += 1
@@ -58,7 +64,7 @@ async def test_below_for_long_enough_turns_true_and_shorter_stays_false() -> Non
 @pytest.mark.asyncio
 async def test_true_turns_false_only_after_above_for_and_a_short_spike_keeps_it_true() -> None:
     d = _Driver(level=0.1, above_for="1s")
-    await d.pull(0.0)
+    assert await d.pull(0.0) is False  # the first state is false, even dark with below_for 0s
     assert await d.pull(0.0) is True  # below_for 0s
 
     await d.pull(0.9)  # a spike: above from here
@@ -97,6 +103,42 @@ async def test_no_new_frames_count_as_below_and_resumed_frames_turn_it_false() -
 
     await d.pull(0.9)  # frames resume, bright
     assert await d.run(0.5, 0.9) == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_between_frames_the_last_value_holds_when_pulled_faster_than_the_source() -> None:
+    d = _Driver(level=0.1, below_for="2s", above_for="1s")
+    dark = [await d.pull(0.0 if n % 2 == 0 else None) for n in range(12)]  # a new frame every other pull
+    assert dark.index(True) == 8  # 2 s after the first dark frame
+    bright = [await d.pull(0.9 if n % 2 == 0 else None) for n in range(8)]
+    assert bright == [True] * 4 + [False] * 4  # the pulls between bright frames count as bright
+
+
+@pytest.mark.asyncio
+async def test_an_empty_matrix_and_an_all_nan_matrix_count_as_dark() -> None:
+    for data in (np.zeros((0, 1), dtype=np.float32), np.full((3, 1), np.nan, dtype=np.float32)):
+        d = _Driver(level=0.1)
+        await d.pull(0.9)
+        assert await d.pull_matrix(data) is True
+
+
+@pytest.mark.asyncio
+async def test_nan_values_are_left_out_of_the_measure() -> None:
+    d = _Driver(level=0.1)
+    await d.pull(0.0)
+    assert await d.pull_matrix(np.array([[np.nan], [0.9]], dtype=np.float32)) is False
+    m = _Driver(level=0.5, measure="mean")
+    await m.pull(0.0)
+    assert await m.pull_matrix(np.array([[np.nan], [0.9], [0.8]], dtype=np.float32)) is False
+
+
+@pytest.mark.asyncio
+async def test_a_new_level_applies_to_the_held_frame_without_a_new_one() -> None:
+    d = _Driver(level=0.9)
+    await d.pull(0.5)
+    assert await d.pull(0.5) is True
+    d.node.update_config(ThresholdNode.Config(id="th", level=0.1, below_for="10s"))
+    assert await d.pull(None) is False  # the held 0.5 is now above level
 
 
 @pytest.mark.asyncio

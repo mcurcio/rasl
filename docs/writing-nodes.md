@@ -47,19 +47,19 @@ Good models among the built-in nodes:
 ## Registering a type name: `@node`
 
 ```python
-@node("ThresholdNode", "Threshold")
-class ThresholdNode(BaseNode):
+@node("StepNode", "Step")
+class StepNode(BaseNode):
     ...
 ```
 
 `@node(name, *aliases)` registers the class under each name it is given. A config can use any of them:
-`node Threshold gate { ... }` and `node ThresholdNode gate { ... }` are the same. The built-in nodes register
+`node Step gate { ... }` and `node StepNode gate { ... }` are the same. The built-in nodes register
 their class name and a short name.
 
 - The decorator raises `TypeError` if the class has no nested `Config`.
 - Names are global to the process. Registering a name that another class already has raises
   `NodeRegistryError`, naming both classes, and rasl does not start; pick names no built-in uses.
-- The web API and `rasl --describe` report a node's Python class name (`ThresholdNode`), not the name the config
+- The web API and `rasl --describe` report a node's Python class name (`StepNode`), not the name the config
   used.
 
 ## Settings: the `Config` class
@@ -83,7 +83,7 @@ anything more. A `ValueError` from a validator is reported at the directive that
 
 ```python
 class Config(TransformNodeConfig):
-    """Settings of a Threshold node."""
+    """Settings of a Step node."""
 
     level: float = Field(0.5, ge=0.0, le=1.0, description="Values at or above this become 1")
     invert: bool = Field(False, description="Write 0 where the value is at or above level")
@@ -387,7 +387,7 @@ Add an entry to your package's `pyproject.toml` and install the package in the s
 
 ```toml
 [project.entry-points."rasl.nodes"]
-threshold = "rasl_threshold"
+step = "rasl_step"
 ```
 
 Do not list `rasl` as a dependency: rasl is not on PyPI, and a different package named `rasl` is, so an
@@ -409,7 +409,7 @@ that package's `__init__.py` so it registers, list its settings in [nodes.md](no
   `rasl.signal` and `rasl.units`. It may not import `rasl.runtime`, `rasl.config` or `rasl.app`, and the two
   packages may not import each other. `uv run lint-imports` checks this, and so does the test suite.
 
-## Example: a Threshold node
+## Example: a Step node
 
 This node writes 1 for each input value at or above a level, and 0 for the rest. It keeps its settings across a
 reload with `update_config`.
@@ -417,32 +417,32 @@ reload with `update_config`.
 The package has two files:
 
 ```text
-rasl-threshold/
+rasl-step/
 ├── pyproject.toml
-└── src/rasl_threshold/__init__.py
+└── src/rasl_step/__init__.py
 ```
 
 `pyproject.toml`:
 
 ```toml
 [project]
-name = "rasl-threshold"
+name = "rasl-step"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = []
 
 [project.entry-points."rasl.nodes"]
-threshold = "rasl_threshold"
+step = "rasl_step"
 
 [build-system]
 requires = ["uv_build>=0.8.18,<0.9.0"]
 build-backend = "uv_build"
 ```
 
-`src/rasl_threshold/__init__.py`:
+`src/rasl_step/__init__.py`:
 
 ```python
-"""Threshold: a rasl node that turns each value into 1 or 0."""
+"""Step: a rasl node that turns each value into 1 or 0."""
 
 from pydantic import Field
 
@@ -452,15 +452,15 @@ from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import BoolPayload, MatrixPayload
 
 
-@node("ThresholdNode", "Threshold")
-class ThresholdNode(BaseNode):
+@node("StepNode", "Step")
+class StepNode(BaseNode):
     """Write 1 for each input value at or above ``level``, else 0.
 
     The output has the input's shape, (count, channels), as a ``BoolPayload``.
     """
 
     class Config(TransformNodeConfig):
-        """Settings of a Threshold node."""
+        """Settings of a Step node."""
 
         level: float = Field(0.5, ge=0.0, le=1.0, description="Values at or above this become 1")
         invert: bool = Field(False, description="Write 0 where the value is at or above level")
@@ -495,7 +495,7 @@ class ThresholdNode(BaseNode):
         self.outputs.out.write(frame.with_payload(BoolPayload(mask)))
 ```
 
-A config that uses it, `threshold.conf`. A sine wave at 0.5 Hz goes through the threshold, and a console sink
+A config that uses it, `step.conf`. A sine wave at 0.5 Hz goes through the step node, and a console sink
 prints the result twice a second:
 
 ```nginx
@@ -506,7 +506,7 @@ graph {
         output_channels 4;
     }
 
-    node Threshold gate {
+    node Step gate {
         level 0.5;
         connect wave;
     }
@@ -521,10 +521,10 @@ graph {
 Check it and run it from a rasl checkout:
 
 ```bash
-uv run --with ./rasl-threshold rasl --validate threshold.conf
+uv run --with ./rasl-step rasl --validate step.conf
 # Config valid: 3 nodes, order: ('wave', 'gate', 'console')
 
-uv run --with ./rasl-threshold rasl threshold.conf
+uv run --with ./rasl-step rasl step.conf
 ```
 
 The console sink logs one frame each half second, and the mask follows the wave (log lines shortened):
