@@ -18,6 +18,7 @@ from rasl.config.edit import (
     AddPort,
     ConfigEditor,
     Connect,
+    Detach,
     Disconnect,
     EditRefused,
     EditResult,
@@ -314,6 +315,22 @@ class TestScopeAndLocks:
         with pytest.raises(EditRefused, match="written in @snippet calm; it is locked"):
             _apply(path, SetSetting("soft", "smooth_period", "2s"), graph_type="G")
 
+    def test_detach_in_a_types_graph_writes_the_nodes_of_the_use_in_its_place(self, tmp_path: Path) -> None:
+        """The nodes the ``@use`` made are the type's, not the running graph's."""
+        path = tmp_path / "rasl.conf"
+        path.write_text(
+            "@snippet pair $id $sink { node Waveform $id; node ConsoleSink $sink { connect $id; } }\n"
+            "graph Glow {\n    @use pair inner inner_sink;\n    node Waveform w2;\n    output out w2;\n}\n"
+            "graph {\n    node Glow left;\n    node ConsoleSink sink { connect left; }\n}\n"
+        )
+        result = _apply(path, Detach("inner"))
+        assert result.ok, result.error
+        text = path.read_text()
+        assert "@use pair inner" not in text
+        assert "    node Waveform inner;\n" in text
+        assert "    node ConsoleSink inner_sink {\n        connect inner;\n    }\n" in text
+        assert {"left/inner", "left/inner_sink", "left/w2"} <= set(load_config(path).nodes)
+
     def test_a_ripple_onto_a_locked_line_is_refused(self, root: Path) -> None:
         (root.parent / "room.conf").write_text(
             "@snippet reader $name { node ConsoleSink $name { connect right.raw; } }\n"
@@ -333,3 +350,24 @@ class TestScopeAndLocks:
         assert [(p.name, p.default) for p in glow.outputs] == [("out", True), ("raw", False)]
         assert [(n.id, n.plan_nodes) for n in glow.nodes] == [("wave", ()), ("smooth", ()), ("halo", ()), ("tint", ())]
         assert ("level", "smooth", "reset") in [(e.source_node, e.target, e.target_port) for e in glow.edges]
+
+
+def test_the_view_of_a_type_follows_the_rules_its_nodes_run_by(tmp_path: Path) -> None:
+    """A type's view comes from its graph expanded on its own: an output read through a
+    node of another type has that node's port, and a setting that type lacks is the
+    type's error even while no node of it runs."""
+    path = tmp_path / "rasl.conf"
+    path.write_text(
+        "graph Blend {\n    input a;\n    param amount mix.mix;\n"
+        "    node Math mix { operation lerp; connect a a; }\n    output out mix;\n}\n"
+        "graph Room {\n    node Waveform w { output_channels 3; }\n"
+        "    node Blend left { amount 0.5; nope 1; connect w; }\n    output out left;\n}\n"
+        "graph {\n    node Waveform w;\n}\n"
+    )
+    view = describe_config(path)
+    blend, room = view.graph_types
+    assert room.error == "Invalid config for node 'left': Blend has no setting 'nope' (its settings: amount)"
+    assert [(p.name, p.types) for p in room.outputs] == [("out", blend.outputs[0].types)]
+    assert room.outputs[0].types
+    (left,) = [node for node in room.nodes if node.id == "left"]
+    assert [p.name for p in left.outputs] == ["out"] and left.plan_nodes == ()

@@ -25,7 +25,7 @@ is made against.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -43,7 +43,16 @@ from rasl.config.document import (
     render_written,
     use_origin,
 )
-from rasl.config.expand import GRAPH_INPUT_PORT, ExpandedNode, Expansion, NodeOfType, expand, path_id
+from rasl.config.expand import (
+    GRAPH_INPUT_PORT,
+    ExpandedNode,
+    Expansion,
+    NodeOfType,
+    OutputTarget,
+    expand,
+    expand_type,
+    path_id,
+)
 from rasl.config.frames import Frame, frame_id, frames_of
 from rasl.config.locks import lock_reason, statement_lock, version_of
 from rasl.config.structure import GraphLines, GraphType, NodeLine, parse_port_ref, read_graph_lines
@@ -286,13 +295,16 @@ class GraphTypeView:
             types and counts of the inner port each reads; none when that node does not
             build.
         nodes: Its graph's nodes by local id, with their settings as the type's graph
-            writes them, each built on its own for its ports (no ``plan_nodes``: they run
-            only as the inner nodes of each node of the type).
+            writes them, from its graph expanded on its own (``expand_type``) and each plan
+            node built on its own for its ports (no ``plan_nodes``: they run only as the
+            inner nodes of each node of the type).
         edges: Its graph's ``connect`` lines; one reading an input has ``source_node``
             the input's name.
         used_by: The running graph's ids of the nodes of this type, and of types whose
             graph holds one (``GraphLines.used_by``).
-        error: The first inner node's error, prefixed with its local id, or None.
+        error: The first problem expanding its graph (a setting a node of another graph
+            type in it does not have), else the first inner node's error prefixed with its
+            local id, or None.
     """
 
     name: str
@@ -455,16 +467,24 @@ def _node_view(
     )
 
 
-def _plain_view(line: NodeLine, node: ExpandedNode, tree: Rendered) -> NodeView:
-    """A plain node, built on its own for its ports."""
-    built, error = _built(node, tree)
+_Build = tuple[BaseNode | None, str | None]
+"""A plan node built on its own: the node, or why it does not build."""
+
+_Builds = dict[str, _Build]
+"""Plan nodes built on their own, by plan id."""
+
+
+def _built_view(line: NodeLine, build: _Build, plan_nodes: tuple[str, ...]) -> NodeView:
+    """A plain node's line as the editor shows it, with the ports of its plan node ``build``."""
+    built, error = build
     inputs = _ports(get_inputs(built)) if built is not None else ()
     outputs = _ports(get_outputs(built)) if built is not None else ()
-    return _node_view(line, inputs, outputs, error, (node.path_id,))
+    return _node_view(line, inputs, outputs, error, plan_nodes)
 
 
-_Builds = dict[str, tuple[BaseNode | None, str | None]]
-"""Plan nodes built on their own, by plan id: the node, or why it does not build."""
+def _plain_view(line: NodeLine, node: ExpandedNode, tree: Rendered) -> NodeView:
+    """A plain node, built on its own for its ports."""
+    return _built_view(line, _built(node, tree), (node.path_id,))
 
 
 def _build_inner(found: NodeOfType, expansion: Expansion, tree: Rendered) -> _Builds:
@@ -494,18 +514,29 @@ def _type_view(found: NodeOfType, builds: _Builds) -> NodeView:
         port = next(iter(_ports(get_inputs(node))), None) if node is not None else None
         if port is not None:
             inputs.append(replace(port, name=name, default=index == 0))
-    outputs: list[PortView] = []
-    for index, (name, target) in enumerate(found.outputs.items()):
+    outputs = _output_ports(found.outputs, built, keep_unknown=False)
+    return _node_view(found.line, tuple(inputs), outputs, error, found.inner)
+
+
+def _output_ports(
+    outputs: Mapping[str, OutputTarget], built: Mapping[str, BaseNode], *, keep_unknown: bool
+) -> tuple[PortView, ...]:
+    """The output ports of a node of a graph type, or of the type itself, by name in
+    written order (the first is the default): each with the types and counts of the plan
+    node's port it reads (``expand``'s ``OutputTarget``). One whose plan node does not
+    build is kept with no types (``_unknown_port``) when ``keep_unknown``, else left out."""
+    ports: list[PortView] = []
+    for index, (name, target) in enumerate(outputs.items()):
         node = built.get(target.path_id)
-        if node is None:
+        found = None
+        if node is not None:
+            read = _ports(get_outputs(node))
+            port_name = target.port if target.port is not None else _default_port(read)
+            found = next((p for p in read if p.name == port_name), None)
+        if found is None and not keep_unknown:
             continue
-        port_name = target.port
-        if port_name is None:
-            port_name = _default_port(_ports(get_outputs(node)))
-        port = next((p for p in _ports(get_outputs(node)) if p.name == port_name), None)
-        if port is not None:
-            outputs.append(replace(port, name=name, default=index == 0))
-    return _node_view(found.line, tuple(inputs), tuple(outputs), error, found.inner)
+        ports.append(replace(found or _unknown_port(name), name=name, default=index == 0))
+    return tuple(ports)
 
 
 def _inner_lock(within: str, type_name: str) -> str:
@@ -660,9 +691,7 @@ def describe_config(path: str | Path) -> ConfigView:
         nodes.append(replace(view, frame=frame_id(chain)))
     edges = _edges(nodes, lines.nodes)
 
-    graph_types: dict[str, GraphTypeView] = {}
-    for graph_type in lines.types.values():
-        _graph_type_view(graph_type, lines, tree, graph_types)
+    graph_types = tuple(_graph_type_view(graph_type, lines, tree) for graph_type in lines.types.values())
 
     try:
         build_plan(tree)
@@ -676,37 +705,32 @@ def describe_config(path: str | Path) -> ConfigView:
         nodes=tuple(nodes),
         edges=edges,
         error=whole_error,
-        graph_types=tuple(graph_types[name] for name in lines.types),
+        graph_types=graph_types,
         frames=frames_of(chains),
     )
 
 
-def _graph_type_view(
-    graph_type: GraphType, lines: GraphLines, tree: Rendered, done: dict[str, GraphTypeView]
-) -> GraphTypeView:
-    """One graph type as the editor edits it, memoised in ``done`` by name.
+def _graph_type_view(graph_type: GraphType, lines: GraphLines, tree: Rendered) -> GraphTypeView:
+    """One graph type as the editor edits it: its graph expanded on its own
+    (``expand_type``), each plan node built on its own for its ports and errors.
 
-    Its graph's plain nodes are built on their own, as written there (no node's settings
-    given); a node of another graph type in it takes that type's ports and error (that
-    type's view is made first: ``read_graph_lines`` refused types that use themselves).
+    Its graph's nodes keep their local ids and their settings as the type's graph writes
+    them (no node of the type gives any); a node of another graph type in it shows that
+    type's ports and the first error under it.
     """
-    if graph_type.name in done:
-        return done[graph_type.name]
+    expanded = expand_type(lines, graph_type)
+    expansion = expanded.expansion
+    builds: _Builds = {node.path_id: _built(node, tree) for node in expansion.nodes}
     nodes: list[NodeView] = []
-    error: str | None = None
     for line in graph_type.nodes:
-        used = lines.types.get(line.type)
-        if used is not None:
-            inner = _graph_type_view(used, lines, tree, done)
-            view = _node_view(line, inner.inputs, inner.outputs, inner.error, ())
+        nested = expansion.of_type.get(line.id)
+        if nested is not None:
+            nodes.append(replace(_type_view(nested, builds), plan_nodes=()))
         else:
-            node = ExpandedNode(
-                path_id=line.id, type=line.type, directive=line.directive, params=(), owner=line.id, place=line.directive
-            )
-            view = replace(_plain_view(line, node, tree), plan_nodes=())
-        if error is None and view.error is not None:
-            error = f"{line.id}: {view.error}"
-        nodes.append(view)
+            nodes.append(_built_view(line, builds[line.id], ()))
+    error = next((problem.message for problem in expanded.problems), None)
+    if error is None:
+        error = next((f"{node.id}: {node.error}" for node in nodes if node.error is not None), None)
     by_id = {node.id: node for node in nodes}
     edges = _edges(nodes, graph_type.nodes)
 
@@ -717,16 +741,9 @@ def _graph_type_view(
         if reader is not None and reader.target in by_id:
             found = next((p for p in by_id[reader.target].inputs if p.name == reader.target_port), None)
         inputs.append(replace(found or _unknown_port(port.name), name=port.name, default=index == 0))
-    outputs = []
-    for index, output in enumerate(graph_type.outputs):
-        found = None
-        if output.node in by_id:
-            ports = by_id[output.node].outputs
-            name = output.port if output.port is not None else _default_port(ports)
-            found = next((p for p in ports if p.name == name), None)
-        outputs.append(replace(found or _unknown_port(output.name), name=output.name, default=index == 0))
+    built = {plan_id: node for plan_id, (node, _) in builds.items() if node is not None}
 
-    view = GraphTypeView(
+    return GraphTypeView(
         name=graph_type.name,
         place=_place(graph_type.directive),
         locked=lock_reason(graph_type.directive),
@@ -741,14 +758,12 @@ def _graph_type_view(
             for param in graph_type.params
         ),
         inputs=tuple(inputs),
-        outputs=tuple(outputs),
+        outputs=_output_ports(expanded.outputs, built, keep_unknown=True),
         nodes=tuple(nodes),
         edges=edges,
         used_by=lines.used_by(graph_type.name),
         error=error,
     )
-    done[graph_type.name] = view
-    return view
 
 
 def _unknown_port(name: str) -> PortView:

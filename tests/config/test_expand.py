@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from rasl.config.document import ConfigError, parse_document
-from rasl.config.expand import OutputTarget, expand, path_id
+from rasl.config.expand import OutputTarget, expand, expand_type, path_id
 from rasl.config.structure import PortRef, read_graph_lines
 from rasl.graph import ConnectKeyError, ConnectValueError
 
@@ -169,3 +169,45 @@ class TestTypesInsideTypes:
         assert mix is not None
         [value] = mix.params
         assert value.directive.values[0].text == "0.5"
+
+
+ROOM = """\
+graph Blend {
+    input a;
+    param amount mix.mix;
+    node Math mix { operation lerp; connect a a; }
+    output out mix;
+}
+graph Room {
+    input level;
+    node Blend left { amount 0.5; connect level; }
+    node Blend right { nope 1; }
+    output out left;
+}
+graph {
+    node Waveform w;
+}
+"""
+
+
+def test_a_types_graph_expands_on_its_own_under_its_local_ids() -> None:
+    """The editor's view of a type comes from the rules a node of the type runs by."""
+    lines = read_graph_lines(parse_document(ROOM))
+    room = expand_type(lines, lines.types["Room"])
+
+    assert [(node.path_id, node.kind) for node in room.expansion.nodes] == [
+        ("level", "input"),
+        ("left/a", "input"),
+        ("left/mix", "node"),
+        ("right/a", "input"),
+        ("right/mix", "node"),
+    ]
+    assert dict(room.inputs) == {"level": "level"}
+    # The output reads a node of a graph type: followed to the plan node its default output reads
+    assert dict(room.outputs) == {"out": OutputTarget("left/mix", None)}
+    # A setting the nested type does not have is found, not raised
+    assert [problem.message for problem in room.problems] == [
+        "Invalid config for node 'right': Blend has no setting 'nope' (its settings: amount)"
+    ]
+    blend = expand_type(lines, lines.types["Blend"])
+    assert dict(blend.outputs) == {"out": OutputTarget("mix", None)}

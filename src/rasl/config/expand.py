@@ -330,37 +330,36 @@ def _type_settings(
     return settings
 
 
-def expand(lines: GraphLines) -> Expansion:
-    """The plan nodes the running graph runs, and the record of nodes of graph types.
+class _Expander:
+    """An expansion under way: the plan nodes, records and connect blocks made so far, and
+    the problems found, each on its line."""
 
-    Raises:
-        ConfigError: Every problem with a node of a graph type, each on its line:
-            ``rasl/node-syntax`` (values after its id), ``rasl/invalid-node`` (a setting
-            its type has no ``param`` line for).
-    """
-    tree = lines.tree
-    problems: list[ConfigError] = []
-    nodes: list[ExpandedNode] = []
-    of_type: dict[str, NodeOfType] = {}
-    blocks: list[ConnectBlock] = []
+    def __init__(self, lines: GraphLines) -> None:
+        self.lines = lines
+        self.problems: list[ConfigError] = []
+        self.nodes: list[ExpandedNode] = []
+        self.of_type: dict[str, NodeOfType] = {}
+        self.blocks: list[ConnectBlock] = []
 
-    def expand_graph(
+    def graph(
+        self,
         node_lines: Sequence[NodeLine],
         prefix: str | None,
         inputs: Mapping[str, str],
         top: NodeLine | None,
         given: Mapping[str, Sequence[ParamValue]],
     ) -> _Names:
-        """One graph's node lines as plan nodes: the running graph (``prefix`` None) or
-        the type's graph of the node of a graph type at path id ``prefix``."""
+        """One graph's node lines as plan nodes: a graph whose ids are plan ids (``prefix``
+        None: the running graph, or a type's graph on its own) or the type's graph of the
+        node of a graph type at path id ``prefix``."""
         names = _Names(inputs=inputs)
         for line in node_lines:
             node_id = line.id if prefix is None else path_id(prefix, line.id)
             owner = top or line
-            graph_type = lines.types.get(line.type)
+            graph_type = self.lines.types.get(line.type)
             if graph_type is None:
                 names.plain[line.id] = node_id
-                nodes.append(
+                self.nodes.append(
                     ExpandedNode(
                         path_id=node_id,
                         type=line.type,
@@ -371,43 +370,11 @@ def expand(lines: GraphLines) -> Expansion:
                     )
                 )
             else:
-                start = len(nodes)
-                settings = _type_settings(line, node_id, graph_type, given.get(line.id, ()), tree, problems)
-                own_inputs = {port.name: path_id(node_id, port.name) for port in graph_type.inputs}
-                for port in graph_type.inputs:
-                    nodes.append(
-                        ExpandedNode(
-                            path_id=own_inputs[port.name],
-                            type="",
-                            directive=port.directive,
-                            params=(),
-                            owner=owner.id,
-                            place=owner.directive,
-                            kind="input",
-                        )
-                    )
-                inner = expand_graph(graph_type.nodes, node_id, own_inputs, owner, settings)
-                outputs: dict[str, OutputTarget] = {}
-                for output in graph_type.outputs:
-                    nested = inner.of_type.get(output.node)
-                    if nested is None:
-                        outputs[output.name] = OutputTarget(path_id(node_id, output.node), output.port)
-                        continue
-                    port_name = output.port if output.port is not None else next(iter(nested.outputs), None)
-                    target = nested.outputs.get(port_name) if port_name is not None else None
-                    if target is not None:  # read_graph_lines checked the port
-                        outputs[output.name] = target
-                record = NodeOfType(
-                    id=node_id,
-                    type=graph_type,
-                    line=line,
-                    inner=tuple(node.path_id for node in nodes[start:]),
-                    outputs=outputs,
-                    inputs=own_inputs,
+                settings = _type_settings(
+                    line, node_id, graph_type, given.get(line.id, ()), self.lines.tree, self.problems
                 )
-                names.of_type[line.id] = record
-                of_type[node_id] = record
-            blocks.append(
+                names.of_type[line.id] = self.node_of_type(line, node_id, graph_type, owner, settings)
+            self.blocks.append(
                 ConnectBlock(
                     directive=line.directive,
                     scope=_Scope(names, line.id, node_id),
@@ -417,9 +384,126 @@ def expand(lines: GraphLines) -> Expansion:
             )
         return names
 
-    expand_graph(lines.nodes, None, {}, None, {})
+    def inputs(self, graph_type: GraphType, prefix: str | None, owner: NodeLine | None) -> dict[str, str]:
+        """A plan node for each input port of ``graph_type``, under ``prefix`` (None: at the
+        port's name); the plan ids by port name. Errors about one go on ``owner``'s line
+        (None: the ``input`` line)."""
+        own_inputs: dict[str, str] = {}
+        for port in graph_type.inputs:
+            plan_id = port.name if prefix is None else path_id(prefix, port.name)
+            own_inputs[port.name] = plan_id
+            self.nodes.append(
+                ExpandedNode(
+                    path_id=plan_id,
+                    type="",
+                    directive=port.directive,
+                    params=(),
+                    owner=plan_id if owner is None else owner.id,
+                    place=port.directive if owner is None else owner.directive,
+                    kind="input",
+                )
+            )
+        return own_inputs
 
-    if problems:
-        diagnostics = tuple(d for error in problems for d in error.diagnostics)
-        raise ConfigError.from_diagnostics(diagnostics, tree.graph)
-    return Expansion(lines=lines, nodes=tuple(nodes), of_type=of_type, connect_blocks=tuple(blocks))
+    def node_of_type(
+        self,
+        line: NodeLine,
+        node_id: str,
+        graph_type: GraphType,
+        owner: NodeLine,
+        settings: Mapping[str, Sequence[ParamValue]],
+    ) -> NodeOfType:
+        """The node of a graph type ``line`` at path id ``node_id``: its inputs' and inner
+        nodes' plan nodes, and its record."""
+        start = len(self.nodes)
+        own_inputs = self.inputs(graph_type, node_id, owner)
+        inner = self.graph(graph_type.nodes, node_id, own_inputs, owner, settings)
+        record = NodeOfType(
+            id=node_id,
+            type=graph_type,
+            line=line,
+            inner=tuple(node.path_id for node in self.nodes[start:]),
+            outputs=_outputs(graph_type, inner),
+            inputs=own_inputs,
+        )
+        self.of_type[node_id] = record
+        return record
+
+    def expansion(self) -> Expansion:
+        """What was expanded, as an ``Expansion``."""
+        return Expansion(
+            lines=self.lines, nodes=tuple(self.nodes), of_type=self.of_type, connect_blocks=tuple(self.blocks)
+        )
+
+    def raise_problems(self) -> None:
+        """Raise every problem found, as one ``ConfigError``; nothing when there is none."""
+        if self.problems:
+            diagnostics = tuple(d for error in self.problems for d in error.diagnostics)
+            raise ConfigError.from_diagnostics(diagnostics, self.lines.tree.graph)
+
+
+def _outputs(graph_type: GraphType, inner: _Names) -> dict[str, OutputTarget]:
+    """What each output port of a node of ``graph_type`` reads, by port name, from the plan
+    ids its type's graph was given (``inner``): an inner node of a graph type is followed to
+    the plan node its output reads (its first output when the line names no port)."""
+    outputs: dict[str, OutputTarget] = {}
+    for output in graph_type.outputs:
+        nested = inner.of_type.get(output.node)
+        if nested is None:
+            # read_graph_lines checked that the line names a node of the type's graph
+            outputs[output.name] = OutputTarget(inner.plain[output.node], output.port)
+            continue
+        port_name = output.port if output.port is not None else next(iter(nested.outputs), None)
+        target = nested.outputs.get(port_name) if port_name is not None else None
+        if target is not None:  # read_graph_lines checked the port
+            outputs[output.name] = target
+    return outputs
+
+
+def expand(lines: GraphLines) -> Expansion:
+    """The plan nodes the running graph runs, and the record of nodes of graph types.
+
+    Raises:
+        ConfigError: Every problem with a node of a graph type, each on its line:
+            ``rasl/node-syntax`` (values after its id), ``rasl/invalid-node`` (a setting
+            its type has no ``param`` line for).
+    """
+    expander = _Expander(lines)
+    expander.graph(lines.nodes, None, {}, None, {})
+    expander.raise_problems()
+    return expander.expansion()
+
+
+@dataclass(frozen=True)
+class TypeExpansion:
+    """A graph type's graph expanded on its own, as the editor describes the type: its
+    inner nodes and inputs as plan nodes under their own ids (``smooth``, ``level``), given
+    no settings by a node of the type and filled by nothing.
+
+    Attributes:
+        expansion: Its plan nodes (each input's first, then the inner nodes, in reading
+            order; a node of a graph type in it expanded under its path id) and records.
+        inputs: Its input ports by name, each the plan id of the input's plan node.
+        outputs: What its output ports read, by name, in written order.
+        problems: What expanding it found, each on its line (a node of another graph type
+            in it given a setting that type does not have).
+    """
+
+    expansion: Expansion
+    inputs: Mapping[str, str]
+    outputs: Mapping[str, OutputTarget]
+    problems: tuple[ConfigError, ...]
+
+
+def expand_type(lines: GraphLines, graph_type: GraphType) -> TypeExpansion:
+    """``graph_type``'s graph on its own: what the editor builds to show the type's ports,
+    its nodes' ports and its errors, by the same rules a node of the type runs by."""
+    expander = _Expander(lines)
+    inputs = expander.inputs(graph_type, None, None)
+    inner = expander.graph(graph_type.nodes, None, inputs, None, {})
+    return TypeExpansion(
+        expansion=expander.expansion(),
+        inputs=inputs,
+        outputs=_outputs(graph_type, inner),
+        problems=tuple(expander.problems),
+    )
