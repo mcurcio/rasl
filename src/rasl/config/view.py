@@ -6,12 +6,17 @@ node's ports. Ports exist only on a built node (some depend on its settings: an 
 source's universes, a Compose node's ports), so each node is built on its own; a node
 that does not build is listed with its error and no ports, and the rest still are.
 
+It also lists each node type written as a graph (``GraphTypeView``): its settings, ports,
+the nodes and ``connect`` lines of its graph by local id, and the running graph's nodes of
+that type; what an edit batch sent with the type's name edits (rasl-e1a.6).
+
 The view is what ``rasl.config.edit`` edits: its ``version`` is the one an edit batch
 is made against.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -30,7 +35,7 @@ from rasl.config.document import (
 )
 from rasl.config.expand import ExpandedNode, Expansion, NodeOfType, expand
 from rasl.config.locks import lock_reason, statement_lock, version_of
-from rasl.config.structure import NodeLine, parse_port_ref, read_graph_lines
+from rasl.config.structure import GraphLines, GraphType, NodeLine, parse_port_ref, read_graph_lines
 from rasl.graph.node import BaseNode, ensure_nodes_loaded, get_inputs, get_outputs
 
 
@@ -184,6 +189,62 @@ class EdgeView:
 
 
 @dataclass(frozen=True)
+class ParamView:
+    """One setting of a graph type: its ``param <name> <node>.<key>;`` line.
+
+    Attributes:
+        name: The setting's name, what a node of the type writes.
+        node: The inner node it gives its value to (a local id).
+        key: That inner node's setting key.
+        place: Where the line is.
+        locked: Why the editor may not change the line, or None when it may.
+    """
+
+    name: str
+    node: str
+    key: str
+    place: Place
+    locked: str | None
+
+
+@dataclass(frozen=True)
+class GraphTypeView:
+    """A node type written as a graph (``graph Name { ... }``), as the editor edits it.
+
+    Attributes:
+        name: The type's name.
+        place: Where its ``graph`` line is.
+        locked: Why the editor may not change its ``graph`` line, or None when it may.
+        params: Its settings (``param`` lines), in written order.
+        inputs: Its input ports, in written order (the first is the default). An input's
+            types are those of the first inner port that reads it; none when nothing
+            reads it or that node does not build.
+        outputs: Its output ports, in written order (the first is the default), with the
+            types and counts of the inner port each reads; none when that node does not
+            build.
+        nodes: Its graph's nodes by local id, with their settings as the type's graph
+            writes them, each built on its own for its ports (no ``plan_nodes``: they run
+            only as the inner nodes of each node of the type).
+        edges: Its graph's ``connect`` lines; one reading an input has ``source_node``
+            the input's name.
+        used_by: The running graph's ids of the nodes of this type, and of types whose
+            graph holds one (``GraphLines.used_by``).
+        error: The first inner node's error, prefixed with its local id, or None.
+    """
+
+    name: str
+    place: Place
+    locked: str | None
+    params: tuple[ParamView, ...]
+    inputs: tuple[PortView, ...]
+    outputs: tuple[PortView, ...]
+    nodes: tuple[NodeView, ...]
+    edges: tuple[EdgeView, ...]
+    used_by: tuple[str, ...]
+    error: str | None
+
+
+@dataclass(frozen=True)
 class ConfigView:
     """The graph as the files write it.
 
@@ -194,8 +255,9 @@ class ConfigView:
         edges: Every ``connect`` line, in the same order by node, then line.
         error: Why the whole config does not build, or None when it does (it is what
             would keep a reload from applying it). When the graph's lines themselves are
-            wrong (``rasl.config.structure.read_graph_lines``), ``nodes`` and ``edges``
-            are empty.
+            wrong (``rasl.config.structure.read_graph_lines``), ``nodes``, ``edges`` and
+            ``graph_types`` are empty.
+        graph_types: Every node type written as a graph, in reading order.
     """
 
     path: str
@@ -203,6 +265,7 @@ class ConfigView:
     nodes: tuple[NodeView, ...]
     edges: tuple[EdgeView, ...]
     error: ConfigError | None
+    graph_types: tuple[GraphTypeView, ...] = ()
 
 
 def _place(directive: Directive) -> Place:
@@ -396,13 +459,111 @@ def describe_config(path: str | Path) -> ConfigView:
             planned = expansion.node(line.id)
             assert planned is not None  # a plain node is its own plan node
             nodes.append(_plain_view(line, planned, tree))
-    built = {node.id: node for node in nodes}
+    edges = _edges(nodes, lines.nodes)
 
+    graph_types: dict[str, GraphTypeView] = {}
+    for graph_type in lines.types.values():
+        _graph_type_view(graph_type, lines, tree, graph_types)
+
+    try:
+        build_plan(tree)
+        whole_error = None
+    except ConfigError as caught:
+        whole_error = caught
+
+    return ConfigView(
+        path=str(Path(path)),
+        version=version,
+        nodes=tuple(nodes),
+        edges=edges,
+        error=whole_error,
+        graph_types=tuple(graph_types[name] for name in lines.types),
+    )
+
+
+def _graph_type_view(
+    graph_type: GraphType, lines: GraphLines, tree: Rendered, done: dict[str, GraphTypeView]
+) -> GraphTypeView:
+    """One graph type as the editor edits it, memoised in ``done`` by name.
+
+    Its graph's plain nodes are built on their own, as written there (no node's settings
+    given); a node of another graph type in it takes that type's ports and error (that
+    type's view is made first: ``read_graph_lines`` refused types that use themselves).
+    """
+    if graph_type.name in done:
+        return done[graph_type.name]
+    nodes: list[NodeView] = []
+    error: str | None = None
+    for line in graph_type.nodes:
+        used = lines.types.get(line.type)
+        if used is not None:
+            inner = _graph_type_view(used, lines, tree, done)
+            view = _node_view(line, inner.inputs, inner.outputs, inner.error, ())
+        else:
+            node = ExpandedNode(
+                path_id=line.id, type=line.type, directive=line.directive, params=(), owner=line.id, place=line.directive
+            )
+            view = replace(_plain_view(line, node, tree), plan_nodes=())
+        if error is None and view.error is not None:
+            error = f"{line.id}: {view.error}"
+        nodes.append(view)
+    by_id = {node.id: node for node in nodes}
+    edges = _edges(nodes, graph_type.nodes)
+
+    inputs = []
+    for index, port in enumerate(graph_type.inputs):
+        reader = next((edge for edge in edges if edge.source_node == port.name), None)
+        found = None
+        if reader is not None and reader.target in by_id:
+            found = next((p for p in by_id[reader.target].inputs if p.name == reader.target_port), None)
+        inputs.append(replace(found or _unknown_port(port.name), name=port.name, default=index == 0))
+    outputs = []
+    for index, output in enumerate(graph_type.outputs):
+        found = None
+        if output.node in by_id:
+            ports = by_id[output.node].outputs
+            name = output.port if output.port is not None else _default_port(ports)
+            found = next((p for p in ports if p.name == name), None)
+        outputs.append(replace(found or _unknown_port(output.name), name=output.name, default=index == 0))
+
+    view = GraphTypeView(
+        name=graph_type.name,
+        place=_place(graph_type.directive),
+        locked=lock_reason(graph_type.directive),
+        params=tuple(
+            ParamView(
+                name=param.name,
+                node=param.node,
+                key=param.key,
+                place=_place(param.directive),
+                locked=lock_reason(param.directive),
+            )
+            for param in graph_type.params
+        ),
+        inputs=tuple(inputs),
+        outputs=tuple(outputs),
+        nodes=tuple(nodes),
+        edges=edges,
+        used_by=lines.used_by(graph_type.name),
+        error=error,
+    )
+    done[graph_type.name] = view
+    return view
+
+
+def _unknown_port(name: str) -> PortView:
+    """A port whose types and counts are not known (nothing built reads or feeds it)."""
+    return PortView(name=name, types=(), min_count=None, max_count=None, components=None, default=False)
+
+
+def _edges(nodes: Sequence[NodeView], node_lines: Sequence[NodeLine]) -> tuple[EdgeView, ...]:
+    """The ``connect`` lines of one graph's nodes (the running graph's or a type's), in
+    node order, then line order; ``nodes`` are the views of ``node_lines``, by id."""
+    built = {node.id: node for node in nodes}
+    by_id = {line.id: line for line in node_lines}
     edges: list[EdgeView] = []
     for node in nodes:
-        node_line = lines.node(node.id)
-        assert node_line is not None  # every view was made from a line of ``lines``
-        for line in children(node_line.directive, "connect"):
+        for line in children(by_id[node.id].directive, "connect"):
             values = [value.text for value in line.values]
             source = values[0] if values else ""
             port = values[1] if len(values) > 1 else None
@@ -439,20 +600,7 @@ def describe_config(path: str | Path) -> ConfigView:
                     locked=lock_reason(line),
                 )
             )
-
-    try:
-        build_plan(tree)
-        whole_error = None
-    except ConfigError as caught:
-        whole_error = caught
-
-    return ConfigView(
-        path=str(Path(path)),
-        version=version,
-        nodes=tuple(nodes),
-        edges=tuple(edges),
-        error=whole_error,
-    )
+    return tuple(edges)
 
 
 @dataclass(frozen=True)

@@ -248,3 +248,93 @@ def test_an_inner_nodes_error_rolls_up_to_its_node(tmp_path: Path) -> None:
     left = graph["nodes"][0]
     assert left["error"].startswith("left/receive: Invalid config for node 'left/receive'")
     assert graph["error"] is not None
+
+
+GRAPH_TYPES = """
+{ configGraph { version graphTypes {
+    name place { line } locked usedBy error
+    params { name node key place { line } locked }
+    inputs { name default } outputs { name default types }
+    nodes { id type planNodes }
+    edges { target source sourceNode }
+} } }
+"""
+
+TYPE_EDITS = """
+mutation($v: String!, $edits: [EditInput!]!, $t: String) {
+  previewEdits(baseVersion: $v, edits: $edits, graphType: $t) {
+    ok nodesOfType refused { index message } changes { path diff }
+  }
+}
+"""
+
+
+def test_graph_types_are_listed_and_edited_through_their_graph(tmp_path: Path) -> None:
+    """rasl-e1a.6, acceptance 7: graphTypes; a batch sent with graphType edits that graph."""
+    path = tmp_path / "rasl.conf"
+    path.write_text(TYPED.replace("graph {\n", 'graph {\n    @include "room.conf";\n'))
+    (tmp_path / "room.conf").write_text("node VideoView right { universe 8; }\nnode ConsoleSink sink2 { connect right.raw; }\n")
+    client = Client(ConfigSession(path))
+
+    graph = _gql(client, GRAPH_TYPES)["configGraph"]
+    (video,) = graph["graphTypes"]
+    assert {k: video[k] for k in ("name", "place", "locked", "usedBy", "error")} == {
+        "name": "VideoView",
+        "place": {"line": 1},
+        "locked": None,
+        "usedBy": ["right", "left"],
+        "error": None,
+    }
+    assert video["params"] == [
+        {"name": "universe", "node": "receive", "key": "universe", "place": {"line": 2}, "locked": None},
+        {"name": "smoothing", "node": "smooth", "key": "smooth_period", "place": {"line": 3}, "locked": None},
+    ]
+    assert video["inputs"] == []
+    assert video["outputs"] == [
+        {"name": "out", "default": True, "types": ["matrix"]},
+        {"name": "raw", "default": False, "types": ["matrix"]},
+    ]
+    assert video["nodes"] == [
+        {"id": "receive", "type": "SacnUniverse", "planNodes": []},
+        {"id": "smooth", "type": "Smooth", "planNodes": []},
+    ]
+    assert video["edges"] == [{"target": "smooth", "source": "receive", "sourceNode": "receive"}]
+
+    outcome = _gql(
+        client, TYPE_EDITS, v=graph["version"], t="VideoView", edits=[{"renamePort": {"name": "raw", "newName": "direct"}}]
+    )["previewEdits"]
+    assert outcome["ok"] and outcome["refused"] is None
+    assert outcome["nodesOfType"] == ["right", "left"]
+    assert [Path(c["path"]).name for c in outcome["changes"]] == ["rasl.conf", "room.conf"]
+    assert "+    output direct receive;" in outcome["changes"][0]["diff"]
+    assert "+node ConsoleSink sink2 { connect right.direct; }" in outcome["changes"][1]["diff"]
+
+
+def test_a_type_edit_needs_graph_type_and_removing_a_used_type_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "rasl.conf"
+    path.write_text(TYPED)
+    client = Client(ConfigSession(path))
+    version = _gql(client, "{ configGraph { version } }")["configGraph"]["version"]
+
+    unscoped = _gql(client, TYPE_EDITS, v=version, t=None, edits=[{"removeParam": {"name": "smoothing"}}])
+    assert unscoped["previewEdits"]["refused"] == {
+        "index": 0,
+        "message": "RemoveParam works on a graph type: send it with graphType",
+    }
+    used = _gql(client, TYPE_EDITS, v=version, t="VideoView", edits=[{"removeGraphType": True}])
+    assert "graph VideoView is the type of 'left'" in used["previewEdits"]["refused"]["message"]
+    added = _gql(
+        client,
+        TYPE_EDITS,
+        v=version,
+        t="VideoView",
+        edits=[
+            {"addPort": {"kind": "OUTPUT", "name": "calm", "source": "smooth"}},
+            {"setParam": {"name": "channels", "node": "receive", "key": "channels"}},
+            {"renameGraphType": {"newName": "CameraView"}},
+        ],
+    )["previewEdits"]
+    assert added["ok"] and added["nodesOfType"] == ["left"]
+    assert "+    output calm smooth;" in added["changes"][0]["diff"]
+    assert "+    param channels receive.channels;" in added["changes"][0]["diff"]
+    assert "+    node CameraView left { universe 7; smoothing 250ms; }" in added["changes"][0]["diff"]

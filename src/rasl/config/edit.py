@@ -21,10 +21,27 @@ Edits name what to do, not text:
 - ``Detach``: a node made by ``@use``, written out in place of the ``@use`` line, so its
   lines can be edited one by one (rasl-6sr.7).
 
+A batch edits one graph (rasl-e1a.6): the running graph, or, sent with ``graph_type``, the
+graph of a node type written as a graph (``graph Name { ... }``). In a type's graph the
+edits above name its nodes by their local ids, and these edit the type itself
+(``TYPE_EDITS``, refused in a running-graph batch):
+
+- ``AddPort`` / ``RemovePort`` / ``RenamePort``: an ``input`` or ``output`` line, and the
+  ``connect`` lines through the port, outside (in the graphs that hold nodes of the
+  type) and inside;
+- ``SetParam`` / ``RemoveParam``: a ``param`` line (a setting of the type); removing one
+  also removes that setting from every node of the type;
+- ``RenameGraphType``: the ``graph`` line and every ``node`` line of the type;
+- ``RemoveGraphType``: the ``graph`` line, alone in its batch, once no node is of the type.
+
+Every node of the type follows such an edit: ``EditResult.nodes_of_type`` lists the
+running graph's nodes a type batch changes, and the preview shows the lines it rewrites
+in other files.
+
 Where a new node goes (owner, 2026-11-16, approved): in the block of the nodes the batch
 connects it to; after the last node it reads from, in the order the graph lists them;
 else before the first node that reads from it; else at the end of the first ``graph``
-block the config reads. A node added from an output thus lands right below that node, and the
+block the config reads (of the type's block, in a type's graph). A node added from an output thus lands right below that node, and the
 file reads in the order the signal flows.
 
 A line read more than once (a file included twice) or written in a ``@snippet`` is
@@ -51,6 +68,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Final, Literal
 
 from rasl.config.build import build_plan
 from rasl.config.document import (
@@ -72,7 +90,16 @@ from rasl.config.document import (
     use_origin,
 )
 from rasl.config.locks import lock_reason, statement_lock, version_of
-from rasl.config.structure import WRITTEN_ID, node_id_of, parse_port_ref, read_graph_lines
+from rasl.config.structure import (
+    WRITTEN_ID,
+    GraphType,
+    NodeLine,
+    PortRef,
+    node_id_of,
+    parse_port_ref,
+    read_graph_lines,
+)
+from rasl.graph.node import ensure_nodes_loaded, get_node_registry
 
 
 @dataclass(frozen=True)
@@ -226,10 +253,131 @@ class Detach:
     node: str
 
 
+@dataclass(frozen=True)
+class AddPort:
+    """Add a port to the graph type being edited: ``input <name>;`` or
+    ``output <name> <source>;``.
+
+    Attributes:
+        kind: ``"input"`` or ``"output"``.
+        name: The port's name; not one of the type's ports of that kind (nor, for an
+            input, one of its graph's node ids).
+        source: For an output, what it reads in the type's graph: ``node`` or
+            ``node.port``; None for an input.
+    """
+
+    kind: Literal["input", "output"]
+    name: str
+    source: str | None = None
+
+
+@dataclass(frozen=True)
+class RemovePort:
+    """Remove a port of the graph type being edited, and every ``connect`` line through it.
+
+    Those are: for an input, the outside lines into it (for the type's default input,
+    its first, also the lines that name no port) and the type's inner lines that read
+    it; for an output, the outside lines that read ``<node>.<port>`` from a node of the
+    type and, for its default output (its first), ``<node>``.
+
+    Attributes:
+        name: The port's name.
+    """
+
+    name: str
+
+
+@dataclass(frozen=True)
+class RenamePort:
+    """Rename a port of the graph type being edited, and every line naming it explicitly:
+    outside ``connect`` lines (``connect left.raw``, ``connect x frame``) and ``output``
+    lines of other types' graphs, and inside, the lines reading an input.
+
+    Attributes:
+        name: The port's name now.
+        new_name: Its new name; not one of the type's ports of that kind.
+    """
+
+    name: str
+    new_name: str
+
+
+@dataclass(frozen=True)
+class SetParam:
+    """Add or change a setting of the graph type being edited: ``param <name> <node>.<key>;``.
+
+    An existing ``param`` line of that name is retargeted; else a new one is written.
+
+    Attributes:
+        name: The setting's name, what a node of the type writes.
+        node: The inner node it gives its value to (a local id of the type's graph).
+        key: That inner node's setting key.
+    """
+
+    name: str
+    node: str
+    key: str
+
+
+@dataclass(frozen=True)
+class RemoveParam:
+    """Remove a setting of the graph type being edited: its ``param`` line, and the
+    ``<name> ...;`` line of every node of the type that sets it.
+
+    Attributes:
+        name: The setting's name.
+    """
+
+    name: str
+
+
+@dataclass(frozen=True)
+class RenameGraphType:
+    """Rename the graph type being edited: its ``graph`` line and every ``node <Name> ...``
+    line of the type (in the running graph and in other types' graphs).
+
+    Attributes:
+        new_name: The type's new name; not another type's, nor a built-in node type's.
+    """
+
+    new_name: str
+
+
+@dataclass(frozen=True)
+class RemoveGraphType:
+    """Remove the graph type being edited; refused while any node is of this type."""
+
+
 Edit = (
-    AddNode | RemoveNode | RenameNode | Connect | Disconnect | SetSetting | RemoveSetting | SetNodeValues | Detach
+    AddNode
+    | RemoveNode
+    | RenameNode
+    | Connect
+    | Disconnect
+    | SetSetting
+    | RemoveSetting
+    | SetNodeValues
+    | Detach
+    | AddPort
+    | RemovePort
+    | RenamePort
+    | SetParam
+    | RemoveParam
+    | RenameGraphType
+    | RemoveGraphType
 )
 """One edit of a batch."""
+
+TYPE_EDITS: Final[tuple[type, ...]] = (
+    AddPort,
+    RemovePort,
+    RenamePort,
+    SetParam,
+    RemoveParam,
+    RenameGraphType,
+    RemoveGraphType,
+)
+"""The edits of a graph type itself: only in a batch sent with the type's name (``graph_type``)."""
 
 
 class EditRefused(Exception):
@@ -288,6 +436,9 @@ class EditResult:
         version: The version of the files after the call: the saved files' when
             ``apply`` saved, else the version the batch was made against.
         saved: Paths written; empty for a preview or a refused batch.
+        nodes_of_type: For a batch on a graph type's graph, the running graph's ids of
+            the nodes of that type (and of types whose graph holds one) the batch
+            changes; () for a batch on the running graph, or one that changes nothing.
     """
 
     ok: bool
@@ -295,6 +446,7 @@ class EditResult:
     error: ConfigError | None
     version: str
     saved: tuple[str, ...] = ()
+    nodes_of_type: tuple[str, ...] = ()
 
     @property
     def diff(self) -> str:
@@ -318,22 +470,28 @@ class ConfigEditor:
         """The version of the files now on disk (a hash of their paths and texts)."""
         return version_of(load_written(self.path))
 
-    def preview(self, edits: Sequence[Edit], base_version: str) -> EditResult:
+    def preview(self, edits: Sequence[Edit], base_version: str, graph_type: str | None = None) -> EditResult:
         """Apply ``edits`` to a copy and check it; write nothing.
+
+        ``graph_type`` names the graph the batch edits: None for the running graph, else
+        that graph type's graph (``_Batch``).
 
         Raises:
             EditConflict: If the files are no longer at ``base_version``.
             EditRefused: If an edit cannot be made.
         """
         graph = self._load(base_version)
-        changes, error = self._apply(graph, edits)
-        return EditResult(ok=error is None, changes=changes, error=error, version=base_version)
+        changes, error, nodes_of_type = self._apply(graph, edits, graph_type)
+        return EditResult(
+            ok=error is None, changes=changes, error=error, version=base_version, nodes_of_type=nodes_of_type
+        )
 
-    def apply(self, edits: Sequence[Edit], base_version: str) -> EditResult:
+    def apply(self, edits: Sequence[Edit], base_version: str, graph_type: str | None = None) -> EditResult:
         """Apply ``edits``, check the result, and save the files when it builds.
 
-        Nothing is written when the edited config does not build: ``ok`` is False and
-        ``error`` says why.
+        ``graph_type`` names the graph the batch edits, as for ``preview``. Nothing is
+        written when the edited config does not build: ``ok`` is False and ``error`` says
+        why.
 
         Raises:
             EditConflict: If the files are no longer at ``base_version``, or changed on
@@ -341,15 +499,22 @@ class ConfigEditor:
             EditRefused: If an edit cannot be made.
         """
         graph = self._load(base_version)
-        changes, error = self._apply(graph, edits)
+        changes, error, nodes_of_type = self._apply(graph, edits, graph_type)
         if error is not None or not changes:
-            return EditResult(ok=error is None, changes=changes, error=error, version=base_version)
+            return EditResult(
+                ok=error is None, changes=changes, error=error, version=base_version, nodes_of_type=nodes_of_type
+            )
         try:
             saved = save_written(graph)
         except LostUpdate as lost:
             raise EditConflict(f"Changed on disk while saving: {', '.join(lost.paths)}") from lost
         return EditResult(
-            ok=True, changes=changes, error=None, version=version_of(graph), saved=tuple(saved)
+            ok=True,
+            changes=changes,
+            error=None,
+            version=version_of(graph),
+            saved=tuple(saved),
+            nodes_of_type=nodes_of_type,
         )
 
     def _load(self, base_version: str) -> WrittenGraph:
@@ -359,26 +524,44 @@ class ConfigEditor:
         return graph
 
     def _apply(
-        self, graph: WrittenGraph, edits: Sequence[Edit]
-    ) -> tuple[tuple[FileChange, ...], ConfigError | None]:
+        self, graph: WrittenGraph, edits: Sequence[Edit], graph_type: str | None
+    ) -> tuple[tuple[FileChange, ...], ConfigError | None, tuple[str, ...]]:
+        removal = next((i for i, edit in enumerate(edits) if isinstance(edit, RemoveGraphType)), None)
+        if removal is not None and len(edits) != 1:
+            raise EditRefused(removal, "RemoveGraphType is the only edit of its batch")
+        nodes_of_type: tuple[str, ...] = ()
+        scope = graph_type
         for index, edit in enumerate(edits):
-            _Batch(graph, edits, index).apply(edit)
+            batch = _Batch(graph, edits, index, scope)
+            if index == 0 and graph_type is not None:
+                nodes_of_type = batch.lines.used_by(graph_type)
+            batch.apply(edit)
+            if isinstance(edit, RenameGraphType):
+                scope = edit.new_name
         changes = tuple(
             FileChange(path, document.saved_text, document.text)
             for path, document in graph.documents.items()
             if document.text != document.saved_text
         )
+        if not changes:
+            nodes_of_type = ()
         try:
             build_plan(render_written(graph))
         except ConfigError as error:
-            return changes, error
-        return changes, None
+            return changes, error, nodes_of_type
+        return changes, None, nodes_of_type
 
 
 class _Batch:
-    """One edit applied to the written config, with the batch around it for placement."""
+    """One edit applied to the written config, with the batch around it for placement.
 
-    def __init__(self, graph: WrittenGraph, edits: Sequence[Edit], index: int) -> None:
+    A batch edits one graph: the running graph (``graph_type`` None) or one graph type's
+    graph. Node edits name that graph's ids (local ids in a type's graph), a new node is
+    placed in that graph's block, and the readers of a node are that graph's ``connect``
+    lines.
+    """
+
+    def __init__(self, graph: WrittenGraph, edits: Sequence[Edit], index: int, graph_type: str | None) -> None:
         self.graph = graph
         self.edits = edits
         self.index = index
@@ -386,7 +569,20 @@ class _Batch:
             self.lines = read_graph_lines(render_written(graph))
         except ConfigError as error:
             raise EditRefused(index, f"The config does not load: {error.message}") from error
-        self.nodes: dict[str, Directive] = {line.id: line.directive for line in self.lines.nodes}
+        self.graph_type: GraphType | None = None
+        node_lines = self.lines.nodes
+        if graph_type is not None:
+            found = self.lines.types.get(graph_type)
+            if found is None:
+                raise self.refuse(f"No graph type '{graph_type}' in the config")
+            self.graph_type = found
+            node_lines = found.nodes
+        self.nodes: dict[str, Directive] = {line.id: line.directive for line in node_lines}
+
+    @property
+    def where(self) -> str:
+        """The graph the batch edits, for a message."""
+        return "the graph" if self.graph_type is None else f"graph {self.graph_type.name}"
 
     def refuse(self, message: str) -> EditRefused:
         """An ``EditRefused`` for this edit."""
@@ -394,6 +590,8 @@ class _Batch:
 
     def apply(self, edit: Edit) -> None:
         """Apply one edit to the written config."""
+        if isinstance(edit, TYPE_EDITS) and self.graph_type is None:
+            raise self.refuse(f"{type(edit).__name__} works on a graph type: send it with graphType")
         match edit:
             case AddNode():
                 self.add_node(edit)
@@ -413,13 +611,27 @@ class _Batch:
                 self.set_node_values(node_id, values)
             case Detach(node_id):
                 self.detach(node_id)
+            case AddPort():
+                self.add_port(edit)
+            case RemovePort(name):
+                self.remove_port(name)
+            case RenamePort(name, new_name):
+                self.rename_port(name, new_name)
+            case SetParam():
+                self.set_param(edit)
+            case RemoveParam(name):
+                self.remove_param(name)
+            case RenameGraphType(new_name):
+                self.rename_graph_type(new_name)
+            case RemoveGraphType():
+                self.remove_graph_type()
 
     # -- lookups ---------------------------------------------------------------------
 
     def node(self, node_id: str) -> Directive:
-        """The rendered ``node`` directive of ``node_id``."""
+        """The rendered ``node`` directive of ``node_id`` in the graph the batch edits."""
         if node_id not in self.nodes:
-            raise self.refuse(f"No node '{node_id}' in the graph")
+            raise self.refuse(f"No node '{node_id}' in {self.where}")
         return self.nodes[node_id]
 
     def editable(self, directive: Directive, what: str) -> Statement:
@@ -444,6 +656,8 @@ class _Batch:
             raise self.refuse(f"'{node_id}' is not a node id: letters, digits and _, not first a digit")
         if node_id in self.nodes:
             raise self.refuse(f"A node '{node_id}' already exists")
+        if self.graph_type is not None and any(port.name == node_id for port in self.graph_type.inputs):
+            raise self.refuse(f"graph {self.graph_type.name} has an input '{node_id}'; give the node another id")
 
     # -- edits -----------------------------------------------------------------------
 
@@ -479,11 +693,28 @@ class _Batch:
         elif after:
             self.editable(self.nodes[after[0]], f"Node '{after[0]}'").insert_before(config_text(line))
         else:
+            self.add_to_block(line)
+
+    def add_to_block(self, line: str) -> None:
+        """Add ``line`` at the end of the block of the graph the batch edits (for the
+        running graph, its first block)."""
+        if self.graph_type is None:
             graph_line = self.editable(self.lines.blocks[0], "The graph block")
-            assert graph_line.block is not None  # a rendered graph block has one
-            graph_line.block.add_statements(config_text(line))
+        else:
+            graph_line = self.editable(self.graph_type.directive, f"The line 'graph {self.graph_type.name}'")
+        assert graph_line.block is not None  # a rendered graph block has one
+        graph_line.block.add_statements(config_text(line))
 
     def remove_node(self, node_id: str) -> None:
+        if self.graph_type is not None:
+            naming = [f"setting '{p.name}'" for p in self.graph_type.params if p.node == node_id] + [
+                f"output '{o.name}'" for o in self.graph_type.outputs if o.node == node_id
+            ]
+            if naming:
+                raise self.refuse(
+                    f"Node '{node_id}' is named by the {', '.join(naming)} of graph {self.graph_type.name}: "
+                    "remove the setting or port first"
+                )
         statement = self.editable(self.node(node_id), f"Node '{node_id}'")
         lines = [
             self.editable(line, f"The connect line in node '{node_id_of(line.parent)}'")
@@ -506,6 +737,11 @@ class _Batch:
             if value is None or value.kind == "reference":
                 raise self.refuse(f"A connect line reads '{node_id}' through a variable; it is locked")
             values.append(value)
+        if self.graph_type is not None:
+            # The type's param and output lines name its inner nodes too: <node>.<key>, <node>[.<port>]
+            for named in (*self.graph_type.params, *self.graph_type.outputs):
+                if named.node == node_id:
+                    values.append(self.written_value(named.directive, 1, f"The line '{named.directive.name}'"))
         if id_value.written is None or id_value.written.kind == "reference":
             raise self.refuse(f"Node '{node_id}' takes its id from a variable; it is locked")
         id_value.written.set(config_text(new_id))
@@ -674,13 +910,247 @@ class _Batch:
         above = use.text[: origin.offset - use.place.span.start.offset]
         use.replace_with_text(config_text(above + "\n".join(print_directive(d) for d in made)))
 
+    # -- graph types -----------------------------------------------------------------
+
+    @property
+    def edited(self) -> GraphType:
+        """The graph type the batch edits (``apply`` refused a type edit without one)."""
+        assert self.graph_type is not None
+        return self.graph_type
+
+    def written_value(self, line: Directive, position: int, what: str) -> Any:
+        """The written value at ``position`` of ``line``, when an edit there changes only it
+        (a knobly written value: ``.text``, ``.set``)."""
+        self.editable(line, what)
+        if position >= len(line.values):
+            raise self.refuse(f"{what} has no value {position + 1}")
+        value = line.values[position].written
+        if value is None or value.kind == "reference":
+            raise self.refuse(f"{what} writes it through a variable; it is locked")
+        return value
+
+    def nodes_of_edited_type(self) -> list[tuple[GraphType | None, tuple[NodeLine, ...], NodeLine]]:
+        """Every node line of the edited type, with the graph it is written in (None for
+        the running graph, else that type) and that graph's node lines."""
+        name = self.edited.name
+        graphs = [(None, self.lines.nodes), *((other, other.nodes) for other in self.lines.types.values())]
+        return [(owner, graph, line) for owner, graph in graphs for line in graph if line.type == name]
+
+    def outside_readers(self, port: str, default: bool) -> list[tuple[Directive, PortRef]]:
+        """Every ``connect`` line, in any graph, that reads the output ``port`` of a node of
+        the edited type: ``<node>.<port>``, and ``<node>`` too when ``port`` is the default."""
+        found = []
+        seen: set[int] = set()
+        for _, graph, line in self.nodes_of_edited_type():
+            for reader in graph:
+                for connect in children(reader.directive, "connect"):
+                    ref = _source_ref(_canonical(connect.values[0])) if connect.values else None
+                    if ref is None or ref.node != line.id or id(connect) in seen:
+                        continue
+                    if ref.port == port or (ref.port is None and default):
+                        seen.add(id(connect))
+                        found.append((connect, ref))
+        return found
+
+    def outside_lines_into(self, port: str, default: bool) -> list[Directive]:
+        """Every ``connect`` line in a node of the edited type into its input ``port``
+        (also those naming no port, when ``port`` is the default)."""
+        found = []
+        for _, _, line in self.nodes_of_edited_type():
+            for connect in children(line.directive, "connect"):
+                target = _target_port(connect)
+                if target == port or (target is None and default and len(connect.values) < 2):
+                    found.append(connect)
+        return found
+
+    def port(self, name: str) -> tuple[str, int]:
+        """The edited type's port ``name``: its kind (``input``, ``output``) and position."""
+        graph_type = self.edited
+        inputs = [port.name for port in graph_type.inputs]
+        outputs = [port.name for port in graph_type.outputs]
+        if name in inputs and name in outputs:
+            raise self.refuse(f"graph {graph_type.name} has an input and an output '{name}'; rename one first")
+        if name in inputs:
+            return "input", inputs.index(name)
+        if name in outputs:
+            return "output", outputs.index(name)
+        raise self.refuse(f"graph {graph_type.name} has no port '{name}'")
+
+    def check_new_port(self, kind: str, name: str) -> None:
+        """Refuse a port name that is malformed or already taken."""
+        graph_type = self.edited
+        if not WRITTEN_ID.match(name):
+            raise self.refuse(f"'{name}' is not a port name: letters, digits and _, not first a digit")
+        ports = graph_type.inputs if kind == "input" else graph_type.outputs
+        if any(port.name == name for port in ports):
+            raise self.refuse(f"graph {graph_type.name} already has an {kind} '{name}'")
+        if kind == "input" and name in self.nodes:
+            raise self.refuse(f"graph {graph_type.name} has a node '{name}'; give the input another name")
+
+    def add_type_line(self, kind: str, line: str) -> None:
+        """Add a ``param``, ``input`` or ``output`` line to the edited type's graph: after
+        its last line of that kind; else ``param`` and ``input`` lines at the top of the
+        block (inputs after the params), ``output`` lines at its end."""
+        lines = children(self.edited.directive)
+        same = [d for d in lines if d.name == kind]
+        if not same and kind == "input":
+            same = [d for d in lines if d.name == "param"]
+        if same:
+            self.editable(same[-1], f"The line '{same[-1].name}'").insert_after(config_text(line))
+        elif kind != "output" and lines:
+            self.editable(lines[0], f"The line '{lines[0].name}'").insert_before(config_text(line))
+        else:
+            self.add_to_block(line)
+
+    def add_port(self, edit: AddPort) -> None:
+        self.check_new_port(edit.kind, edit.name)
+        if edit.kind == "input":
+            if edit.source is not None:
+                raise self.refuse("An input reads nothing in the type's graph: give it no source")
+            line = f"input {edit.name};"
+        elif edit.kind == "output":
+            ref = _source_ref(edit.source or "")
+            if ref is None or ref.node is None or ref.slice_ is not None:
+                raise self.refuse(f"An output reads 'node' or 'node.port' of {self.where}, not '{edit.source}'")
+            if ref.node not in self.nodes:
+                raise self.refuse(f"No node '{ref.node}' in {self.where}")
+            line = f"output {edit.name} {edit.source};"
+        else:
+            raise self.refuse(f"Unknown port kind '{edit.kind}': 'input' or 'output'")
+        try:
+            self.add_type_line(edit.kind, line)
+        except BadText as error:
+            raise self.refuse(edit_error(error, line).message) from error
+
+    def remove_port(self, name: str) -> None:
+        kind, position = self.port(name)
+        graph_type = self.edited
+        ports = graph_type.inputs if kind == "input" else graph_type.outputs
+        doomed: list[Directive] = [ports[position].directive]
+        if kind == "input":
+            doomed += self.readers(name)
+            doomed += self.outside_lines_into(name, default=position == 0)
+        else:
+            doomed += [line for line, _ in self.outside_readers(name, default=position == 0)]
+        statements = [self.editable(line, _line_name(line)) for line in doomed]
+        for statement in statements:
+            statement.remove()
+
+    def rename_port(self, name: str, new_name: str) -> None:
+        kind, position = self.port(name)
+        self.check_new_port(kind, new_name)
+        graph_type = self.edited
+        ports = graph_type.inputs if kind == "input" else graph_type.outputs
+        changes = [(self.written_value(ports[position].directive, 0, f"The {kind} '{name}'"), rf"^{name}\b", new_name)]
+        if kind == "input":
+            for line in self.readers(name):
+                changes.append((self.written_value(line, 0, _line_name(line)), rf"^{name}\b", new_name))
+            for line in self.outside_lines_into(name, default=False):
+                changes.append((self.written_value(line, 1, _line_name(line)), rf"^{name}\b", new_name))
+        else:
+            for line, _ in self.outside_readers(name, default=False):
+                changes.append((self.written_value(line, 0, _line_name(line)), rf"\.{name}\b", f".{new_name}"))
+            # Another type's output line can read the port of a node of this type: `output x left.raw`
+            for other in self.lines.types.values():
+                ids = {line.id for line in other.nodes if line.type == graph_type.name}
+                for output in other.outputs:
+                    if output.node in ids and output.port == name:
+                        what = f"The output '{output.name}' of graph {other.name}"
+                        changes.append((self.written_value(output.directive, 1, what), rf"\.{name}\b", f".{new_name}"))
+        for value, pattern, replacement in changes:
+            value.set(config_text(re.sub(pattern, replacement, value.text, count=1)))
+
+    def set_param(self, edit: SetParam) -> None:
+        graph_type = self.edited
+        for what, name in (("setting", edit.name), ("setting key", edit.key)):
+            if not WRITTEN_ID.match(name):
+                raise self.refuse(f"'{name}' is not a {what} name: letters, digits and _, not first a digit")
+        self.node(edit.node)
+        text = f"{edit.name} {edit.node}.{edit.key}"
+        try:
+            existing = next((param for param in graph_type.params if param.name == edit.name), None)
+            if existing is not None:
+                self.editable(existing.directive, f"The setting '{edit.name}'").set(config_text(text))
+            else:
+                self.add_type_line("param", f"param {text};")
+        except BadText as error:
+            raise self.refuse(edit_error(error, text).message) from error
+
+    def remove_param(self, name: str) -> None:
+        graph_type = self.edited
+        param = next((param for param in graph_type.params if param.name == name), None)
+        if param is None:
+            raise self.refuse(f"graph {graph_type.name} has no setting '{name}'")
+        doomed = [param.directive]
+        for _, _, line in self.nodes_of_edited_type():
+            doomed += children(line.directive, name)
+        statements = [self.editable(line, _line_name(line)) for line in doomed]
+        for statement in statements:
+            statement.remove()
+
+    def rename_graph_type(self, new_name: str) -> None:
+        graph_type = self.edited
+        if not WRITTEN_ID.match(new_name):
+            raise self.refuse(f"'{new_name}' is not a type name: letters, digits and _, not first a digit")
+        if new_name in self.lines.types:
+            raise self.refuse(f"A graph type '{new_name}' already exists")
+        ensure_nodes_loaded()
+        if new_name in get_node_registry():
+            raise self.refuse(f"'{new_name}' is the name of a built-in node type")
+        values = [self.written_value(graph_type.directive, 0, f"The line 'graph {graph_type.name}'")]
+        for _, _, line in self.nodes_of_edited_type():
+            what = f"Node '{line.id}'"
+            if len(line.directive.values) >= 2:
+                values.append(self.written_value(line.directive, 0, what))
+            else:  # node <id> { type <Name>; }
+                values.append(self.written_value(children(line.directive, "type")[0], 0, what))
+        for value in values:
+            value.set(config_text(new_name))
+
+    def remove_graph_type(self) -> None:
+        graph_type = self.edited
+        users = [
+            f"'{line.id}'" + ("" if owner is None else f" in graph {owner.name}")
+            for owner, _, line in self.nodes_of_edited_type()
+        ]
+        if users:
+            raise self.refuse(
+                f"graph {graph_type.name} is the type of {', '.join(users)}: remove or change those nodes first"
+            )
+        self.editable(graph_type.directive, f"The line 'graph {graph_type.name}'").remove()
+
+
+def _source_ref(ref: str) -> PortRef | None:
+    """A port reference in config notation (``hue.out[0~3]``), parsed; None when it does not parse."""
+    try:
+        return parse_port_ref(ref.replace("~", ":"))
+    except ValueError:
+        return None
+
 
 def _source_node(ref: str) -> str | None:
     """The node a port reference in config notation (``hue.out[0~3]``) names."""
-    try:
-        return parse_port_ref(ref.replace("~", ":")).node
-    except ValueError:
+    parsed = _source_ref(ref)
+    return None if parsed is None else parsed.node
+
+
+def _target_port(connect: Directive) -> str | None:
+    """The input port a ``connect`` line names (``frame`` in ``connect x frame[0~3]``);
+    None when it names none, or the name does not parse."""
+    if len(connect.values) < 2:
         return None
+    return _source_node(_canonical(connect.values[1]))
+
+
+def _line_name(line: Directive) -> str:
+    """A line, for a message: ``The connect line in node 'sink'``, ``The line 'param'``."""
+    if line.name == "node":
+        return f"Node '{node_id_of(line)}'"
+    parent = line.parent
+    if parent is not None and parent.name == "node":
+        kind = "connect line" if line.name == "connect" else f"line '{line.name}'"
+        return f"The {kind} in node '{node_id_of(parent)}'"
+    return f"The line '{line.name}'"
 
 
 def _canonical(value: object) -> str:

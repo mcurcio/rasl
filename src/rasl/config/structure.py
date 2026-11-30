@@ -325,6 +325,24 @@ class GraphLines:
         """The node line with id ``node_id``, or None when the running graph has none."""
         return self._by_id.get(node_id)
 
+    def used_by(self, name: str) -> tuple[str, ...]:
+        """The running graph's ids of the nodes of graph type ``name``, in reading order:
+        nodes of that type, and nodes of a type whose graph holds one, at any depth."""
+        holds: dict[str, bool] = {}
+
+        def reaches(type_name: str) -> bool:
+            if type_name == name:
+                return True
+            graph_type = self.types.get(type_name)
+            if graph_type is None:
+                return False
+            if type_name not in holds:
+                holds[type_name] = False  # read_graph_lines refused cycles; this only guards
+                holds[type_name] = any(reaches(line.type) for line in graph_type.nodes)
+            return holds[type_name]
+
+        return tuple(line.id for line in self.nodes if reaches(line.type))
+
 
 def _is_running_block(directive: Directive) -> bool:
     """True for an unnamed ``graph`` block at the top level of the config."""

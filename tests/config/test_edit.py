@@ -18,6 +18,7 @@ from rasl.config.edit import (
     RemoveNode,
     RemoveSetting,
     RenameNode,
+    RenamePort,
     SetNodeValues,
     SetSetting,
 )
@@ -172,6 +173,19 @@ class TestLocked:
         )
         with pytest.raises(EditRefused, match="written in @snippet clock; it is locked"):
             _apply(path, RemoveNode("minute"))
+
+
+class TestGraphTypeEdits:
+    """rasl-e1a.6: a type's own edits name no node of the running graph."""
+
+    def test_a_type_edit_in_a_running_graph_batch_is_refused(self, config: Path) -> None:
+        with pytest.raises(EditRefused, match="RenamePort works on a graph type: send it with graphType") as caught:
+            _apply(config, RemoveNode("hue"), RenamePort("out", "main"))
+        assert caught.value.index == 1
+        assert config.read_text() == BASE
+
+    def test_a_running_graph_batch_lists_no_nodes_of_a_type(self, config: Path) -> None:
+        assert _apply(config, RemoveNode("hue")).nodes_of_type == ()
 
 
 class TestVersions:
