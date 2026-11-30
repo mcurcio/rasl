@@ -7,7 +7,7 @@ import time
 import numpy as np
 import pytest
 
-from rasl.color import OklabColorPayload, RgbColorPayload, convert
+from rasl.color import RgbColorPayload, convert
 from rasl.graph.node import TickContext
 from rasl.nodes.effects.bands import BandsNode
 from rasl.signal import Frame, MatrixPayload
