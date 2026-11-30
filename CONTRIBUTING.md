@@ -63,7 +63,21 @@ The config language also reaches nodes only through the node registry: `config` 
 (and by `tests/test_import_layers.py`). An import that breaks them fails the checks. Move the code instead of
 adding an exception.
 
-Only `src/rasl/config/document.py` imports knobly.
+Only `src/rasl/config/document.py` imports knobly (a contract allows direct imports only, so the rest of
+`config` reaches it through `document`).
+
+Inside `config`, each part of the graph language has one owner:
+
+- `structure.py` is the one reader of graph lines: which directives make the running graph and the node types
+  written as named graphs, their ids and their checks. Building, reloading and the editor take the lines from it.
+- `expand.py` makes path ids (`left/mix`) and the record of which plan nodes each node runs as. It is pure: it reads
+  graph lines and builds no node, plan or runtime.
+- `locks.py` holds the lock rule (why a line may not be edited) and `version_of` (the files' version an edit is
+  made against). The editor's view imports it, never the edits (`view.py` may not import `edit.py`).
+- `frames.py` is pure: include chains in, the frames the editor draws out. Building, expanding and reloading
+  never import it.
+- `structure`, `locks`, `expand` and `frames` may not import the graph builder, the plan or the runtime. All of
+  these are import-linter contracts in `pyproject.toml`, checked by direct imports only.
 
 ## Setting up
 
