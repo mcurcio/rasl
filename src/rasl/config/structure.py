@@ -68,16 +68,21 @@ ID_PATTERN: Final = r"[A-Za-z_][A-Za-z0-9_]*"
 digit. The web editor keeps its own copy (``js/packages/web/src/model.ts``), kept equal
 by ``tests/config/test_id_pattern.py``."""
 
-WRITTEN_ID: Final[re.Pattern[str]] = re.compile(rf"^{ID_PATTERN}$")
-"""What a node id a new edit writes may be: what a ``connect`` line can name."""
+WRITTEN_ID: Final[re.Pattern[str]] = re.compile(rf"^{ID_PATTERN}\Z")
+"""What a node id a new edit writes may be: what a ``connect`` line can name. Every
+pattern here ends with ``\\Z``, not ``$``, which also matches before a trailing newline."""
 
-_PATH_SEPARATOR: Final = "/"
-"""What rasl joins path ids with (``rasl.config.expand.PATH_SEPARATOR``): never in a written id."""
+PATH_SEPARATOR: Final = "/"
+"""What joins a node's id and an inner node's id in a path id (``left/smooth``,
+``rasl.config.expand.path_id``): never in a written id."""
 
-_PARAM_TARGET: Final[re.Pattern[str]] = re.compile(rf"^(?P<node>{ID_PATTERN})\.(?P<key>{ID_PATTERN})$")
+ROUTING_KEYWORDS: Final[frozenset[str]] = frozenset({"connect", "edge"})
+"""The lines in a node's block that describe routing, not the node's settings."""
+
+_PARAM_TARGET: Final[re.Pattern[str]] = re.compile(rf"^(?P<node>{ID_PATTERN})\.(?P<key>{ID_PATTERN})\Z")
 """What a ``param`` line points at: ``<inner node>.<setting key>``."""
 
-_OUTPUT_TARGET: Final[re.Pattern[str]] = re.compile(rf"^(?P<node>{ID_PATTERN})(?:\.(?P<port>{ID_PATTERN}))?$")
+_OUTPUT_TARGET: Final[re.Pattern[str]] = re.compile(rf"^(?P<node>{ID_PATTERN})(?:\.(?P<port>{ID_PATTERN}))?\Z")
 """What an ``output`` line points at: ``<inner node>`` or ``<inner node>.<output port>``."""
 
 
@@ -103,7 +108,7 @@ _PORT_REF_PATTERN = re.compile(
     r"(?:\[(?P<slice1_start>\d*):?(?P<slice1_end>\d*)\])?"  # Optional [start:end] after node
     rf"(?:\.(?P<port>{ID_PATTERN}))?"  # Optional .port
     r"(?:\[(?P<slice2_start>\d*):?(?P<slice2_end>\d*)\])?"  # Optional [start:end] after port
-    r"$"
+    r"\Z"
 )
 
 
@@ -220,7 +225,7 @@ class ParamLine:
     """One ``param <setting> <inner node>.<key>;`` line of a type's graph: a setting of the type.
 
     A node of the type that writes ``<setting> <values>;`` gives those values to the inner
-    node's ``<key>`` in place of the type's graph's own (``rasl.config.expand.ParamValue``).
+    node's ``<key>`` in place of the type's graph's own (``ParamValue``).
 
     Attributes:
         name: The setting name a node of the type writes.
@@ -231,6 +236,21 @@ class ParamLine:
 
     name: str
     node: str
+    key: str
+    directive: Directive
+
+
+@dataclass(frozen=True)
+class ParamValue:
+    """A value a node of a graph type gives one of its inner nodes' settings.
+
+    Attributes:
+        key: The inner node's setting key (the ``param`` line's ``<node>.<key>``); for an
+            inner node that is itself of a graph type, one of its type's settings.
+        directive: The setting line, on the node of the graph type, that gives the value;
+            a key given by several lines accumulates like a repeated setting.
+    """
+
     key: str
     directive: Directive
 
@@ -470,6 +490,13 @@ def read_graph_lines(tree: Rendered) -> GraphLines:
     return GraphLines(tree=tree, blocks=tuple(blocks), nodes=tuple(nodes), types=types)
 
 
+def built_in_type(name: str) -> type | None:
+    """The registered node class ``name`` names (an alias included), or None: a name a
+    graph type may not have. Loads the node types once (``ensure_nodes_loaded``)."""
+    ensure_nodes_loaded()
+    return get_node_registry().get(name)
+
+
 def ensure_type_names_free(types: Mapping[str, GraphType], tree: Rendered) -> None:
     """Check that no node type written as a graph has the name of a registered node type.
 
@@ -482,8 +509,6 @@ def ensure_type_names_free(types: Mapping[str, GraphType], tree: Rendered) -> No
         ConfigError: ``rasl/type-name-clash`` on each such graph line, its message naming
             the graph line's place and the registered class (``module.qualname``).
     """
-    ensure_nodes_loaded()
-    registry = get_node_registry()
     problems = [
         config_error(
             graph_type.directive,
@@ -493,7 +518,7 @@ def ensure_type_names_free(types: Mapping[str, GraphType], tree: Rendered) -> No
             tree=tree,
         )
         for name, graph_type in types.items()
-        if (cls := registry.get(name)) is not None
+        if (cls := built_in_type(name)) is not None
     ]
     if problems:
         diagnostics = tuple(d for error in problems for d in error.diagnostics)
@@ -549,11 +574,11 @@ def _read_nodes(
         except ConfigError as error:
             problems.append(error)
             continue
-        if _PATH_SEPARATOR in node_id:
+        if PATH_SEPARATOR in node_id:
             problem(
                 directive,
-                f"Node id '{node_id}' holds '{_PATH_SEPARATOR}': rasl names the nodes inside a node "
-                f"of a graph type '<node>{_PATH_SEPARATOR}<inner>', so a written id may not hold it",
+                f"Node id '{node_id}' holds '{PATH_SEPARATOR}': rasl names the nodes inside a node "
+                f"of a graph type '<node>{PATH_SEPARATOR}<inner>', so a written id may not hold it",
                 "rasl/node-id",
             )
             continue

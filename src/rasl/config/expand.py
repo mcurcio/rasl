@@ -30,42 +30,29 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Final, Literal, Protocol
+from typing import Final, Literal
 
+from rasl.config.connect import ConnectScope
 from rasl.config.document import ConfigError, Directive, Rendered, children, config_error
-from rasl.config.structure import GraphLines, GraphType, NodeLine, PortRef
+from rasl.config.structure import (
+    PATH_SEPARATOR,
+    ROUTING_KEYWORDS,
+    GraphLines,
+    GraphType,
+    NodeLine,
+    ParamValue,
+    PortRef,
+)
 from rasl.graph.errors import ConnectKeyError, ConnectProblem, ConnectValueError, Endpoint
-
-PATH_SEPARATOR: Final = "/"
-"""What joins a node's id and an inner node's id in a path id (``left/smooth``)."""
 
 GRAPH_INPUT_PORT: Final = "in"
 """The input port of an input's plan node (``GraphInputNode``): what an outside ``connect``
 into the input fills."""
 
-_CONNECTION_KEYWORDS: Final = ("connect", "edge")
-"""The lines in a node's block that describe routing, not the node's settings."""
-
-
 def path_id(owner: str, local_id: str) -> str:
     """The plan id of the inner node ``local_id`` of the node ``owner``: the one place
     path ids are made."""
     return f"{owner}{PATH_SEPARATOR}{local_id}"
-
-
-@dataclass(frozen=True)
-class ParamValue:
-    """A value a node of a graph type gives one of its inner nodes' settings.
-
-    Attributes:
-        key: The inner node's setting key (the ``param`` line's ``<node>.<key>``); for an
-            inner node that is itself of a graph type, one of its type's settings.
-        directive: The setting line, on the node of the graph type, that gives the value;
-            a key given by several lines accumulates like a repeated setting.
-    """
-
-    key: str
-    directive: Directive
 
 
 @dataclass(frozen=True)
@@ -132,33 +119,6 @@ class NodeOfType:
     inputs: Mapping[str, str]
 
 
-class ConnectScope(Protocol):
-    """The names one node line's ``connect`` lines may use, as plan ids."""
-
-    def source(self, ref: PortRef) -> PortRef:
-        """A written source (``ref.node`` set) as the plan node and port it reads; the
-        slice is kept.
-
-        Raises:
-            ConnectKeyError: ``UNKNOWN_NODE``, when the scope has no node ``ref.node``.
-            ConnectValueError: ``UNKNOWN_PORT``, when a node of a graph type has no
-                output ``ref.port``.
-        """
-        ...
-
-    def target(self, port: str | None) -> tuple[str, str | None]:
-        """The receiving plan node and the input port ``port`` names (None: its default).
-
-        For a node of a graph type: the input's plan node and its port ``in``; None names
-        the first input.
-
-        Raises:
-            ConnectValueError: ``UNKNOWN_PORT``, when a node of a graph type has no input
-                ``port`` (or no input at all).
-        """
-        ...
-
-
 @dataclass(frozen=True)
 class _Names:
     """One graph's names as plan ids: the running graph's, or those of the type's graph
@@ -189,7 +149,9 @@ class _Scope:
             if output is None:
                 raise ConnectValueError(
                     ConnectProblem.UNKNOWN_PORT,
-                    f"Node '{node}' has no output port '{port}'. Available: {list(found.outputs)}",
+                    f"Node '{node}' has no output port '{port}'. Available: {list(found.outputs)}"
+                    if port is not None
+                    else f"Node '{node}' has no output ports: {found.type.name} has no 'output' line",
                     source=Endpoint(node, port, ref.slice_),
                     target=Endpoint(self.node),
                 )
@@ -304,7 +266,7 @@ def _type_settings(
     overridden = {value.key for value in given}
     settings: dict[str, list[ParamValue]] = {}
     for child in children(directive):
-        if child.name in _CONNECTION_KEYWORDS:
+        if child.name in ROUTING_KEYWORDS:
             continue
         if child.name == "type" and len(directive.values) == 1:
             continue  # ``node <id> { type <Type>; }`` names the type there

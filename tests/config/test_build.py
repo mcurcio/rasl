@@ -593,6 +593,12 @@ class TestTheFullLanguage:
         assert error.message.startswith("Node 'tint/mix': ")
         assert error.message.endswith("(at config:5)")
 
+    def test_reading_a_node_of_a_type_with_no_outputs_says_so(self) -> None:
+        error = _error("graph Dark {\n    node Waveform w;\n}\ngraph {\n    node Dark d;\n    node ConsoleSink s { connect d; }\n}\n")
+        assert [d.code for d in error.diagnostics] == ["rasl/connect"]
+        assert error.line == 6
+        assert error.message == "Node 's': Node 'd' has no output ports: Dark has no 'output' line"
+
     def test_a_type_that_uses_itself_is_an_error_not_a_recursion(self) -> None:
         # Mutation probe (b): without the cycle check expansion would recurse forever
         error = _error("graph Loop {\n    node Loop inner;\n}\ngraph {\n    node Loop l;\n}\n")

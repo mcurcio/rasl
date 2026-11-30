@@ -50,17 +50,21 @@ from pathlib import Path
 from typing import Any
 
 from rasl.config.build import build_plan
-from rasl.config.connect import parse_connect_directive
+from rasl.config.connect import ConnectScope, parse_connect_directive
 from rasl.config.document import ConfigError, Directive, Rendered, children, load_document, print_directive
-from rasl.config.expand import ConnectBlock, ConnectScope, Expansion, expand
+from rasl.config.expand import ConnectBlock, Expansion, expand
 from rasl.config.settings import RuntimeSettings, UiSettings, runtime_settings, ui_settings
-from rasl.config.structure import GRAPH, in_running_graph, node_id_of, parse_port_ref, read_graph_lines
+from rasl.config.structure import (
+    GRAPH,
+    ROUTING_KEYWORDS,
+    in_running_graph,
+    node_id_of,
+    parse_port_ref,
+    read_graph_lines,
+)
 from rasl.graph import ExecutionPlan
 from rasl.graph.node import get_node_class
 from rasl.runtime.plan_update import PlanUpdate
-
-_CONNECTION_KEYWORDS = ("connect", "edge")
-"""The lines in a node's block that describe routing, not the node's settings."""
 
 
 @dataclass(frozen=True)
@@ -151,7 +155,7 @@ def node_prints(expansion: Expansion) -> dict[str, NodePrint]:
         settings = [
             print_directive(child)
             for child in children(directive)
-            if child.name not in _CONNECTION_KEYWORDS and child.name not in replaced
+            if child.name not in ROUTING_KEYWORDS and child.name not in replaced
         ]
         settings.extend(_renamed(param.directive, param.key) for param in node.params)
         prints[node.path_id] = NodePrint(

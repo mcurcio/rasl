@@ -55,7 +55,14 @@ from rasl.config.expand import (
 )
 from rasl.config.frames import Frame, frame_id, frames_of
 from rasl.config.locks import lock_reason, statement_lock, version_of
-from rasl.config.structure import GraphLines, GraphType, NodeLine, parse_port_ref, read_graph_lines
+from rasl.config.structure import (
+    ROUTING_KEYWORDS,
+    GraphLines,
+    GraphType,
+    NodeLine,
+    parse_port_ref,
+    read_graph_lines,
+)
 from rasl.graph.node import BaseNode, ensure_nodes_loaded, get_inputs, get_outputs
 
 
@@ -411,7 +418,7 @@ def _settings(directive: Directive) -> tuple[SettingView, ...]:
     seen: dict[str, int] = {}
     views = []
     for child in children(directive):
-        if child.name in ("connect", "edge"):
+        if child.name in ROUTING_KEYWORDS:
             continue
         index = seen.get(child.name, 0)
         seen[child.name] = index + 1

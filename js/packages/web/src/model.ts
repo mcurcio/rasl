@@ -112,7 +112,7 @@ function renameRef(text: string, from: string, to: string): string {
   return text.replace(new RegExp(`^${from}(?=$|[.[])`), to);
 }
 
-/** What joins a node's id and an inner node's id in a path id (`rasl.config.expand.PATH_SEPARATOR`). */
+/** What joins a node's id and an inner node's id in a path id (`rasl.config.structure.PATH_SEPARATOR`). */
 const PATH_SEPARATOR = "/";
 
 /**

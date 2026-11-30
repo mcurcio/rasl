@@ -263,7 +263,13 @@ class TestRenameAndRemoveTheType:
 
     @pytest.mark.parametrize(
         ("name", "message"),
-        [("Waveform", "'Waveform' is the name of a built-in node type"), ("2x", "'2x' is not a type name")],
+        [
+            ("Waveform", "'Waveform' is the name of a built-in node type"),
+            ("SineSourceNode", "'SineSourceNode' is the name of a built-in node type"),  # an alias counts
+            ("2x", "'2x' is not a type name"),
+            ("Shine\n", "'Shine\n' is not a type name"),  # $ would match before the newline
+            ("Glow", "A graph type 'Glow' already exists"),
+        ],
     )
     def test_a_built_in_or_malformed_name_is_refused(self, root: Path, name: str, message: str) -> None:
         with pytest.raises(EditRefused, match=message):

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import types
 import typing
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -21,7 +21,7 @@ from rasl.config.document import (
     config_error,
     scalar,
 )
-from rasl.config.expand import ParamValue
+from rasl.config.structure import ROUTING_KEYWORDS, ParamValue
 from rasl.graph.node import BaseNode, get_node_class
 
 
@@ -63,7 +63,7 @@ def _put_setting(result: dict[str, Any], child: Directive, key: str | None = Non
 
 def _extract_config_dict(
     directive: Directive,
-    exclude: set[str] | None = None,
+    exclude: Collection[str] = (),
     placed: dict[str, Directive] | None = None,
 ) -> dict[str, Any]:
     """Extract config dict from directive block.
@@ -80,7 +80,6 @@ def _extract_config_dict(
     Returns:
         Dict suitable for Pydantic model_validate().
     """
-    exclude = exclude or set()
     result: dict[str, Any] = {}
     for child in children(directive):
         if child.name in exclude:
@@ -229,7 +228,7 @@ def node_config(
     # Extract config, excluding connect directives
     # Track the directive that set each key for better error reporting
     placed: dict[str, Directive] = {}
-    raw_config = _extract_config_dict(directive, exclude={"connect", "edge"}, placed=placed)
+    raw_config = _extract_config_dict(directive, exclude=ROUTING_KEYWORDS, placed=placed)
     _apply_params(raw_config, placed, params)
     raw_config["id"] = node_id
 

@@ -91,15 +91,16 @@ from rasl.config.document import (
 )
 from rasl.config.locks import lock_reason, statement_lock, version_of
 from rasl.config.structure import (
+    ROUTING_KEYWORDS,
     WRITTEN_ID,
     GraphType,
     NodeLine,
     PortRef,
+    built_in_type,
     node_id_of,
     parse_port_ref,
     read_graph_lines,
 )
-from rasl.graph.node import ensure_nodes_loaded, get_node_registry
 
 
 @dataclass(frozen=True)
@@ -780,7 +781,7 @@ class _Batch:
 
     def setting_lines(self, node_id: str, key: str) -> list[Directive]:
         """The node's rendered lines named ``key``, in order (``connect`` is not a setting)."""
-        if key in ("connect", "edge"):
+        if key in ROUTING_KEYWORDS:
             raise self.refuse("A connection is not a setting: use connect and disconnect")
         return list(children(self.node(node_id), key))
 
@@ -811,7 +812,7 @@ class _Batch:
         if statement.block is None:
             _add_block(statement, line)
             return
-        connects = [s for s in statement.block if s.kind == "directive" and s.name in ("connect", "edge")]
+        connects = [s for s in statement.block if s.kind == "directive" and s.name in ROUTING_KEYWORDS]
         if connects:
             connects[0].insert_before(config_text(line))
         else:
@@ -1091,8 +1092,7 @@ class _Batch:
             raise self.refuse(f"'{new_name}' is not a type name: letters, digits and _, not first a digit")
         if new_name in self.lines.types:
             raise self.refuse(f"A graph type '{new_name}' already exists")
-        ensure_nodes_loaded()
-        if new_name in get_node_registry():
+        if built_in_type(new_name) is not None:
             raise self.refuse(f"'{new_name}' is the name of a built-in node type")
         values = [self.written_value(graph_type.directive, 0, f"The line 'graph {graph_type.name}'")]
         for _, _, line in self.nodes_of_edited_type():

@@ -7,17 +7,17 @@ This module provides:
 - ConnectionDescriptor: Raw connection info from config (unresolved)
 - parse_connect_directive: A ``connect`` directive as a ConnectionDescriptor
 - resolve_connections: A node line's descriptors as edges of a GraphBuilder, through
-  the names its scope gives (``rasl.config.expand.ConnectScope``)
+  the names its scope gives (``ConnectScope``; ``rasl.config.expand`` makes each)
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from rasl.config.document import Directive, arg_texts, children
-from rasl.config.expand import ConnectScope
-from rasl.config.structure import parse_port_ref
+from rasl.config.structure import PortRef, parse_port_ref
 from rasl.graph import (
     ConnectKeyError,
     ConnectProblem,
@@ -27,6 +27,33 @@ from rasl.graph import (
     Slice,
 )
 from rasl.graph.node import get_inputs, get_outputs
+
+
+class ConnectScope(Protocol):
+    """The names one node line's ``connect`` lines may use, as plan ids."""
+
+    def source(self, ref: PortRef) -> PortRef:
+        """A written source (``ref.node`` set) as the plan node and port it reads; the
+        slice is kept.
+
+        Raises:
+            ConnectKeyError: ``UNKNOWN_NODE``, when the scope has no node ``ref.node``.
+            ConnectValueError: ``UNKNOWN_PORT``, when a node of a graph type has no
+                output ``ref.port``.
+        """
+        ...
+
+    def target(self, port: str | None) -> tuple[str, str | None]:
+        """The receiving plan node and the input port ``port`` names (None: its default).
+
+        For a node of a graph type: the input's plan node and its port ``in``; None names
+        the first input.
+
+        Raises:
+            ConnectValueError: ``UNKNOWN_PORT``, when a node of a graph type has no input
+                ``port`` (or no input at all).
+        """
+        ...
 
 
 @dataclass(frozen=True)

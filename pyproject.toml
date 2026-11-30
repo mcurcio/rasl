@@ -119,6 +119,15 @@ forbidden_modules = ["rasl.graph.builder", "rasl.graph.plan", "rasl.runtime"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
+name = "Reading lines, connect lines and node settings come before expansion (rasl-e1a.4)"
+type = "forbidden"
+# Direct imports only: document <- structure <- connect <- expand <- build, and
+# structure <- node_directive <- build
+source_modules = ["rasl.config.structure", "rasl.config.connect", "rasl.config.node_directive"]
+forbidden_modules = ["rasl.config.expand"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
 name = "Building, expanding and reloading the graph do not import the editor's frames (rasl-e1a.3)"
 type = "forbidden"
 # Direct imports only: frames are drawn, never run
