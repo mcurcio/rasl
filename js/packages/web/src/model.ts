@@ -5,12 +5,15 @@ import type {
   ConfigGraph,
   ConfigNode,
   Edit,
+  GraphType,
+  InnerGraph,
   NodeMetrics,
   PayloadType,
   Port,
   Setting,
   SettingLine,
 } from "./api";
+import type { Group } from "./frames";
 
 /** How a node or connection differs from the saved files. */
 export const Statuses = {
@@ -39,6 +42,10 @@ export type ViewNode = {
   readonly planNodes: readonly string[];
   /** The frame (`Frame.id`) it is drawn in; null outside every frame, and for a node not saved yet. */
   readonly frame: string | null;
+  /** An inner node's: the path id of the node of a graph type it sits in directly (`ConfigNode.within`); else null. */
+  readonly within: string | null;
+  /** Whether it is a saved node of a graph type, whose inner nodes expanding it in place shows (`expandInPlace`). */
+  readonly expandable: boolean;
 };
 
 /** A node's setting line, with any queued change to it. */
@@ -131,13 +138,9 @@ export function rollUp(
   };
 }
 
-/** The saved graph with ``edits`` laid over it. ``previews`` gives added nodes their ports. */
-export function stage(
-  base: ConfigGraph,
-  edits: readonly Edit[],
-  previews: ReadonlyMap<string, ConfigNode>,
-): StagedGraph {
-  let nodes: ViewNode[] = base.nodes.map((n) => ({
+/** A saved node as the canvas shows it, with no queued change. */
+function savedNode(n: ConfigNode, expandable: boolean): ViewNode {
+  return {
     id: n.id,
     type: n.type,
     status: Statuses.Saved,
@@ -152,8 +155,14 @@ export function stage(
     place: n.place,
     planNodes: n.planNodes,
     frame: n.frame,
-  }));
-  let edges: ViewEdge[] = base.edges.map((e) => ({
+    within: n.within,
+    expandable,
+  };
+}
+
+/** A saved connection as the canvas shows it, with no queued change. */
+function savedEdge(e: ConfigEdge): ViewEdge {
+  return {
     key: edgeKey(e.target, e.source, e.port),
     target: e.target,
     source: e.source,
@@ -166,7 +175,17 @@ export function stage(
     status: Statuses.Saved,
     locked: e.locked,
     place: e.place,
-  }));
+  };
+}
+
+/** The saved graph with ``edits`` laid over it. ``previews`` gives added nodes their ports. */
+export function stage(
+  base: ConfigGraph,
+  edits: readonly Edit[],
+  previews: ReadonlyMap<string, ConfigNode>,
+): StagedGraph {
+  let nodes: ViewNode[] = base.nodes.map((n) => savedNode(n, n.inner !== null));
+  let edges: ViewEdge[] = base.edges.map(savedEdge);
 
   for (const edit of edits) {
     if ("addNode" in edit) {
@@ -197,6 +216,8 @@ export function stage(
         place: null,
         planNodes: [id],
         frame: null,
+        within: null,
+        expandable: false,
       });
     } else if ("removeNode" in edit) {
       const { id } = edit.removeNode;
@@ -286,12 +307,129 @@ export function stage(
     } else if ("setNodeValues" in edit) {
       const { node, values } = edit.setNodeValues;
       nodes = nodes.map((n) => (n.id === node ? { ...n, values, status: changed(n.status) } : n));
-    } else {
+    } else if ("detach" in edit) {
       const { id } = edit.detach;
       nodes = nodes.map((n) => (n.id === id ? { ...n, use: null, locked: null, status: changed(n.status) } : n));
     }
+    // A graph type's own edits (ports, settings, its name) show in the preview's diff, not on the cards
   }
   return { nodes, edges };
+}
+
+/**
+ * The graph the canvas shows with the nodes of graph types in `expanded` (by id: one node, never its whole type) each
+ * expanded in place: its card becomes a group (frames.ts Group, drawn as a box) holding its own inner cards, with their
+ * live values by path id, and its inner wires. A wire into or out of it re-ends on the inner node its port goes
+ * through (`InnerPort`), followed further in while that node is itself expanded. Its inner nodes of graph types expand
+ * by the same set. A group sits in the frame its node is drawn in, or in the group it is inside.
+ */
+export function expandInPlace(
+  graph: StagedGraph,
+  base: ConfigGraph,
+  expanded: ReadonlySet<string>,
+): { readonly graph: StagedGraph; readonly groups: readonly Group[] } {
+  const nodes: ViewNode[] = [];
+  const groups: Group[] = [];
+  const innerEdges: ViewEdge[] = [];
+  // Where an end on a group goes: `<group id>|<INPUT|OUTPUT>|<port>` to the inner node and its port
+  const through = new Map<string, { readonly node: string; readonly port: string | null }>();
+  const saved = new Map(base.nodes.map((n) => [n.id, n]));
+
+  const open = (id: string, pathId: string, inner: InnerGraph, parent: string | null): void => {
+    const members: string[] = [];
+    groups.push({ id, label: id, parent, folded: false, members });
+    for (const n of inner.nodes.filter((m) => m.within === pathId)) {
+      const holds = inner.nodes.some((m) => m.within === n.id);
+      if (holds && expanded.has(n.id)) open(n.id, n.id, inner, id);
+      else {
+        nodes.push(savedNode(n, holds));
+        members.push(n.id);
+      }
+    }
+    for (const p of inner.ports.filter((q) => q.within === pathId))
+      through.set(`${id}|${p.kind}|${p.name}`, { node: p.node, port: p.port });
+  };
+
+  for (const node of graph.nodes) {
+    const inner = saved.get(node.renamedFrom ?? node.id)?.inner ?? null;
+    if (inner === null || !expanded.has(node.id) || node.status === Statuses.Removed) {
+      nodes.push(node);
+      continue;
+    }
+    open(node.id, node.renamedFrom ?? node.id, inner, node.frame);
+    innerEdges.push(...inner.edges.map(savedEdge));
+  }
+
+  const follow = (
+    node: string,
+    port: string | null,
+    kind: "INPUT" | "OUTPUT",
+  ): { readonly node: string; readonly port: string | null } => {
+    let end = { node, port };
+    for (let next = through.get(`${end.node}|${kind}|${end.port ?? ""}`); next; ) {
+      end = next;
+      next = through.get(`${end.node}|${kind}|${end.port ?? ""}`);
+    }
+    return end;
+  };
+  const shown = new Set(nodes.map((n) => n.id));
+  const innerSet = new Set(innerEdges);
+  const edges: ViewEdge[] = [];
+  for (const edge of [...graph.edges, ...innerEdges]) {
+    const source = edge.sourceNode === null ? null : follow(edge.sourceNode, edge.sourcePort, "OUTPUT");
+    const target = follow(edge.target, edge.targetPort, "INPUT");
+    const inner = innerSet.has(edge);
+    // An inner wire inside a node that stays folded is not drawn
+    if (inner && (!shown.has(target.node) || (source !== null && !shown.has(source.node)))) continue;
+    edges.push({
+      ...edge,
+      sourceNode: source?.node ?? null,
+      sourcePort: source?.port ?? null,
+      target: target.node,
+      targetPort: target.port,
+    });
+  }
+  return { graph: { nodes, edges }, groups };
+}
+
+/**
+ * The graph of the graph type `type`, as the editor edits it (its nodes and connections by local id), shaped like the
+ * running graph's so the same canvas, queue and inspector work on it. Each of the type's inputs is drawn as a card of
+ * its own, named as the input, whose one output `out` is what the type's lines read; it is the type's port, not a node.
+ */
+export function typeGraph(base: ConfigGraph, type: GraphType): ConfigGraph {
+  const inputs = new Set(type.inputs.map((p) => p.name));
+  const locked = `is an input of graph type ${type.name}`;
+  return {
+    path: base.path,
+    version: base.version,
+    editable: base.editable,
+    error: null,
+    frames: [],
+    graphTypes: base.graphTypes,
+    nodes: [
+      ...type.inputs.map((p) => ({
+        id: p.name,
+        type: "input",
+        place: type.place,
+        locked,
+        values: "",
+        use: null,
+        settings: [],
+        inputs: [],
+        outputs: [{ ...p, name: "out", default: true }],
+        error: null,
+        planNodes: [],
+        frame: null,
+        within: null,
+        inner: null,
+      })),
+      ...type.nodes,
+    ],
+    edges: type.edges.map((e) =>
+      e.sourceNode !== null && inputs.has(e.sourceNode) ? { ...e, sourcePort: e.sourcePort ?? "out" } : e,
+    ),
+  };
 }
 
 function changed(status: Status): Status {
@@ -430,7 +568,8 @@ export function queue(edits: readonly Edit[], edit: Edit, base?: ConfigGraph): r
         if ("setNodeValues" in e) return e.setNodeValues.node !== id;
         if ("renameNode" in e) return e.renameNode.id !== id && e.renameNode.newId !== id;
         if ("detach" in e) return e.detach.id !== id;
-        return e.removeNode.id !== id;
+        if ("removeNode" in e) return e.removeNode.id !== id;
+        return true;
       });
     }
   }
@@ -572,5 +711,24 @@ export function changeOf(edit: Edit): ChangeWords {
       label: `${edit.setNodeValues.node} values`,
       detail: edit.setNodeValues.values || "(none)",
     };
-  return { change: "changed", label: edit.detach.id, detail: "detached from its @use" };
+  if ("detach" in edit) return { change: "changed", label: edit.detach.id, detail: "detached from its @use" };
+  if ("addPort" in edit)
+    return {
+      change: "added",
+      label: edit.addPort.name,
+      detail: `${edit.addPort.kind === "INPUT" ? "input" : "output"} port${edit.addPort.source ? ` reading ${edit.addPort.source}` : ""}`,
+    };
+  if ("removePort" in edit) return { change: "removed", label: edit.removePort.name, detail: "port" };
+  if ("renamePort" in edit)
+    return { change: "renamed", label: `${edit.renamePort.name} → ${edit.renamePort.newName}`, detail: "port" };
+  if ("setParam" in edit)
+    return {
+      change: "changed",
+      label: edit.setParam.name,
+      detail: `setting of the type, gives ${edit.setParam.node}.${edit.setParam.key}`,
+    };
+  if ("removeParam" in edit) return { change: "removed", label: edit.removeParam.name, detail: "setting of the type" };
+  if ("renameGraphType" in edit)
+    return { change: "renamed", label: `→ ${edit.renameGraphType.newName}`, detail: "graph type" };
+  return { change: "removed", label: "the graph type", detail: "graph type" };
 }

@@ -1,7 +1,7 @@
 import { rankCommands } from "@mcurcio/patchbay/composites";
 import { describe as group, expect, it } from "vitest";
 
-import type { NodeType } from "./api";
+import type { GraphType, NodeType, Port } from "./api";
 import {
   ADD_GROUP,
   CHANGES_GROUP,
@@ -9,6 +9,7 @@ import {
   editorCommands,
   type EditorState,
   HELP_GROUP,
+  paletteEntries,
   shortcutLines,
   TYPE_GROUP,
   typeCommands,
@@ -25,7 +26,7 @@ const TYPES = [
 
 group("typeCommands", () => {
   it("lists each type once, under its name with its summary, its other names as keywords", () => {
-    const commands = typeCommands(TYPES, () => undefined);
+    const commands = typeCommands(TYPES, [], () => undefined);
     expect(commands.map((c) => [c.group, c.label, c.hint, c.keywords])).toEqual([
       [TYPE_GROUP, "ConsoleSink", "Logs frames to the console.", ["ConsoleSinkNode"]],
       // "crossfade" is the name in another case, which the label matches already
@@ -38,7 +39,7 @@ group("typeCommands", () => {
   it("finds a type through an alias its name does not match, and picking it chooses the type itself", () => {
     const chosen: string[] = [];
     const ranked = rankCommands(
-      typeCommands(TYPES, (t) => chosen.push(t.name)),
+      typeCommands(TYPES, [], (t) => chosen.push(t.name)),
       "consolesinknode",
     );
     const items = ranked.flatMap((g) => g.items);
@@ -49,7 +50,7 @@ group("typeCommands", () => {
 
   it("ranks a type found by its name above one found only through an alias", () => {
     const ranked = rankCommands(
-      typeCommands([type("Fader", [], "Fades."), type("Mixer", ["Fader2"], "Mixes.")], () => undefined),
+      typeCommands([type("Fader", [], "Fades."), type("Mixer", ["Fader2"], "Mixes.")], [], () => undefined),
       "fader",
     );
     expect(ranked.flatMap((g) => g.items.map((i) => [i.command.label, i.keyword?.text]))).toEqual([
@@ -59,8 +60,50 @@ group("typeCommands", () => {
   });
 });
 
+const port = (name: string, isDefault: boolean): Port => ({
+  name,
+  types: ["matrix"],
+  minCount: null,
+  maxCount: null,
+  components: null,
+  default: isDefault,
+});
+
+const FADE: GraphType = {
+  name: "Fade",
+  place: { path: "rasl.conf", line: 1 },
+  locked: null,
+  params: [{ name: "period", node: "smooth", key: "smooth_period", place: { path: "rasl.conf", line: 2 }, locked: null }],
+  inputs: [port("level", true)],
+  outputs: [port("out", true), port("raw", false)],
+  nodes: [],
+  edges: [],
+  usedBy: ["near", "far"],
+  error: null,
+};
+
+group("paletteEntries", () => {
+  it("lists the config's graph types first, marked graph type with their ports, then the node types as given", () => {
+    expect(paletteEntries(TYPES, [FADE])).toEqual([
+      { name: "Fade", kind: "graph type", summary: "in: level · out: out, raw" },
+      { name: "ConsoleSink", kind: "node type", summary: "Logs frames to the console." },
+      { name: "Crossfade", kind: "node type", summary: "Fades between two inputs." },
+      { name: "cron", kind: "node type", summary: "Minute-granularity cron matcher." },
+    ]);
+  });
+
+  it("makes a graph type one command that chooses the graph type, its hint saying so", () => {
+    const chosen: string[] = [];
+    const [fade] = typeCommands(TYPES, [FADE], (c) => chosen.push(`${c.kind} ${c.name}`));
+    expect([fade?.label, fade?.hint, fade?.group]).toEqual(["Fade", "graph type · in: level · out: out, raw", TYPE_GROUP]);
+    fade?.run();
+    expect(chosen).toEqual(["graph type Fade"]);
+  });
+});
+
 const STATE: EditorState = {
   types: TYPES,
+  graphTypes: [],
   editable: true,
   removable: false,
   queued: 0,

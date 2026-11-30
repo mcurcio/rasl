@@ -57,6 +57,7 @@ from rasl.config.view import (
     ConfigView,
     EdgeView,
     GraphTypeView,
+    InnerView,
     NodeView,
     PortView,
     SettingView,
@@ -99,6 +100,9 @@ class ConfigNode:
     ``plan_nodes`` are the plan ids it runs as: its own id, or for a node of a graph type
     its inner nodes' path ids (``left/smooth``); its live values roll up from them.
     ``frame`` is the id of the frame (``ConfigGraph.frames``) its line is read in, or null.
+    ``within`` is, for an inner node (``InnerGraph.nodes``), the path id of the node of a
+    graph type it sits in directly. ``inner`` is, for a node of a graph type in the running
+    graph, its own inner graph: what the editor shows when it expands that node in place.
     """
 
     id: str
@@ -113,6 +117,33 @@ class ConfigNode:
     error: Optional[str]
     plan_nodes: list[str]
     frame: Optional[str] = None
+    within: Optional[str] = None
+    inner: Optional["InnerGraph"] = None
+
+
+@strawberry.type
+class InnerPort:
+    """A port of a node of a graph type and the inner node it goes through
+    (``rasl.config.view.InnerPortView``): ``within`` is that node's path id, ``node`` the
+    inner path id (an input's own plan node), ``port`` that inner node's port."""
+
+    within: str
+    kind: "PortKind"
+    name: str
+    node: str
+    port: Optional[str]
+
+
+@strawberry.type
+class InnerGraph:
+    """The inner graph of one node of a graph type (``rasl.config.view.InnerView``), as
+    that node runs it: every inner node at every depth by path id, with this node's settings
+    applied and locked (edit the type's graph to change them), the inner ``connect`` lines,
+    and the ports. Flat lists, so one query reaches every depth."""
+
+    nodes: list[ConfigNode]
+    edges: list["ConfigEdge"]
+    ports: list[InnerPort]
 
 
 @strawberry.type
@@ -625,6 +656,19 @@ def _node(node: NodeView) -> ConfigNode:
         error=node.error,
         plan_nodes=list(node.plan_nodes),
         frame=node.frame,
+        within=node.within,
+        inner=None if node.inner is None else _inner(node.inner),
+    )
+
+
+def _inner(view: InnerView) -> InnerGraph:
+    return InnerGraph(
+        nodes=[_node(n) for n in view.nodes],
+        edges=[_edge(e) for e in view.edges],
+        ports=[
+            InnerPort(within=p.within, kind=PortKind(p.kind), name=p.name, node=p.node, port=p.port)
+            for p in view.ports
+        ],
     )
 
 

@@ -1,6 +1,10 @@
 // The rasl web UI: the graph as the config files write it, live health, and the editor.
 // Edits queue (drawn dashed until saved), are checked against the server as they are made,
 // and are written to the files only on Save; the watcher then reloads the running graph.
+// A node of a graph type is an ordinary card; its Expand control shows that one node's inner nodes, live values and
+// wires in place (model.ts expandInPlace), not kept across a reload. Editing a graph type is a separate step: the
+// inspector's "Edit graph type" puts that type's graph on the canvas, whose edits are sent with the type's name and
+// change every node of the type, until "Back to the graph".
 import { Banner, CommandPalette, type PalettePoint, ShortcutSheet } from "@mcurcio/patchbay/composites";
 import {
   ariaKeyShortcuts,
@@ -67,9 +71,20 @@ import { NodeCard, type NodeCardData } from "./components/node-card";
 import { QueuedChanges } from "./components/queued-changes";
 import { type FoldState, frameGroups, loadFoldState, nodeCount, saveFoldState, shownGroups, visible } from "./frames";
 import { FOLDED_SIZE, layout, type Positions } from "./layout";
-import { editorCommands, KEYS, shortcutLines, typeCommands } from "./palette";
+import {
+  accepts,
+  connectEdit,
+  expandInPlace,
+  queue,
+  rollUp,
+  stage,
+  type StagedGraph,
+  typeGraph,
+  type ViewEdge,
+  type ViewNode,
+} from "./model";
+import { type Choice, editorCommands, KEYS, shortcutLines, typeCommands } from "./palette";
 import { THEME_KEY } from "./theme";
-import { accepts, connectEdit, queue, rollUp, stage, type StagedGraph, type ViewEdge, type ViewNode } from "./model";
 
 const NODE_TYPES = { card: NodeCard, frame: FrameBox };
 const EDGE_TYPES = { wire: Wire };
@@ -114,8 +129,8 @@ type Adding = {
   /** Set when a dropped wire opened it: the new node is connected to it. */
   readonly from: { readonly node: string; readonly port: string } | null;
   readonly at?: PalettePoint;
-  /** The type picked; null while the palette is open. */
-  readonly type: NodeType | null;
+  /** The type picked (a node type or a graph type); null while the palette is open. */
+  readonly type: Choice | null;
   /**
    * Back from the dialog: the palette opens once the dialog has given the focus back to what opened it (in its
    * effect's cleanup), so the palette returns it there too and keeps the focus it takes.
@@ -158,6 +173,10 @@ function Editor(): ReactElement {
   const [connected, setConnected] = useState(false);
   const [reloadError, setReloadError] = useState<string | null>(null);
   const [selection, setSelection] = useState<Selection>({});
+  // The nodes of graph types shown expanded in place, by id (one node, never its whole type); not kept
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  // The graph type whose graph the canvas shows and the edits change; null for the running graph
+  const [editingType, setEditingType] = useState<string | null>(null);
   const [dialog, setDialog] = useState<Adding | null>(null);
   const [keysShown, setKeysShown] = useState(false);
   const [positions, setPositions] = useState<Positions>(new Map());
@@ -238,10 +257,45 @@ function Editor(): ReactElement {
     });
   }, [load]);
 
-  const staged: StagedGraph | null = useMemo(
-    () => (graph ? stage(graph, edits, previews) : null),
-    [graph, edits, previews],
+  // The graph the canvas edits: the running graph, or the graph of the type being edited
+  const graphType = (editingType !== null && graph?.graphTypes.find((t) => t.name === editingType)) || null;
+  const base: ConfigGraph | null = useMemo(
+    () => (graph && graphType ? typeGraph(graph, graphType) : graph),
+    [graph, graphType],
   );
+  const scope = graphType?.name ?? null;
+  const staged: StagedGraph | null = useMemo(
+    () => (base ? stage(base, edits, previews) : null),
+    [base, edits, previews],
+  );
+  // The staged graph with the expanded nodes of graph types shown in place, each a group around its inner cards
+  const expansion = useMemo(
+    () => (staged && base ? expandInPlace(staged, base, expanded) : null),
+    [staged, base, expanded],
+  );
+  const toggleExpanded = useCallback((id: string): void => {
+    setExpanded((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }, []);
+  // The graph type each node is of, by id, the running graph's and every inner node's: what "Edit graph type" opens
+  const typeOfNode = useMemo(() => {
+    const types = new Map<string, string>();
+    for (const n of graph?.nodes ?? []) {
+      types.set(n.id, n.type);
+      for (const m of n.inner?.nodes ?? []) types.set(m.id, m.type);
+    }
+    return types;
+  }, [graph]);
+  const graphTypeNames = useMemo(() => new Set(graph?.graphTypes.map((t) => t.name) ?? []), [graph]);
+  const editTypeOf = (node: ViewNode | null): string | null => {
+    if (node === null || scope !== null) return null;
+    if (graphTypeNames.has(node.type)) return node.type;
+    const container = node.within === null ? undefined : typeOfNode.get(node.within);
+    return container !== undefined && graphTypeNames.has(container) ? container : null;
+  };
 
   // The frames open in this browser for this config file (frames.ts): every other frame is folded, so a config opens
   // with all of them folded. A toggle is kept at once.
@@ -265,12 +319,18 @@ function Editor(): ReactElement {
     },
     [configPath, openFrames],
   );
-  const groups = useMemo(
-    () => (staged && graph ? frameGroups(staged, graph.frames, openFrames) : []),
-    [staged, graph, openFrames],
+  const frames = useMemo(
+    () => (staged && base ? frameGroups(staged, base.frames, openFrames) : []),
+    [staged, base, openFrames],
   );
+  // Frames first, then the expanded nodes' groups: each after the group it sits in
+  const groups = useMemo(() => [...frames, ...(expansion?.groups ?? [])], [frames, expansion]);
+  const expandedIds = useMemo(() => new Set(expansion?.groups.map((g) => g.id) ?? []), [expansion]);
   // The graph as the canvas draws it: a folded frame's nodes hidden, their wires ending on its box
-  const shown: StagedGraph | null = useMemo(() => (staged ? visible(staged, groups) : null), [staged, groups]);
+  const shown: StagedGraph | null = useMemo(
+    () => (expansion ? visible(expansion.graph, groups) : null),
+    [expansion, groups],
+  );
 
   // Layout follows the structure only, so a metrics tick does not move anything
   const shape = shown
@@ -313,36 +373,36 @@ function Editor(): ReactElement {
     setOutcome(null);
     if (!graph || edits.length === 0) return;
     const timer = window.setTimeout(() => {
-      previewEdits(graph.version, edits).then(setOutcome, (e: unknown) => setLoadError(String(e)));
+      previewEdits(graph.version, edits, scope).then(setOutcome, (e: unknown) => setLoadError(String(e)));
     }, 300);
     return () => window.clearTimeout(timer);
-  }, [graph, edits]);
+  }, [graph, edits, scope]);
 
   // Each edit joins the queue as its net change (model.ts queue()), judged against the saved graph
   const push = useCallback(
     (edit: Edit) => {
       setSaved([]);
-      setEdits((current) => queue(current, edit, graph ?? undefined));
+      setEdits((current) => queue(current, edit, base ?? undefined));
     },
-    [graph],
+    [base],
   );
 
   const check = useCallback(async (): Promise<void> => {
     if (!graph) return;
     setBusy("check");
     try {
-      setOutcome(await previewEdits(graph.version, edits));
+      setOutcome(await previewEdits(graph.version, edits, scope));
       setStale(false);
     } finally {
       setBusy(null);
     }
-  }, [graph, edits]);
+  }, [graph, edits, scope]);
 
   const save = useCallback(async (): Promise<void> => {
     if (!graph) return;
     setBusy("save");
     try {
-      const result = await applyEdits(graph.version, edits);
+      const result = await applyEdits(graph.version, edits, scope);
       setOutcome(result);
       if (result.ok) {
         setEdits([]);
@@ -357,7 +417,7 @@ function Editor(): ReactElement {
     } finally {
       setBusy(null);
     }
-  }, [graph, edits, load]);
+  }, [graph, edits, load, scope]);
 
   const addNode = useCallback(
     (request: AddNodeRequest): void => {
@@ -427,6 +487,15 @@ function Editor(): ReactElement {
   }, [staged, selection, push]);
 
   const undo = useCallback((): void => setEdits((current) => current.slice(0, -1)), []);
+  // Switching the canvas between the running graph and a type's graph keeps no queued edit: it waits for none
+  const openType = useCallback((name: string): void => {
+    setEditingType(name);
+    setSelection({});
+  }, []);
+  const backToGraph = useCallback((): void => {
+    setEditingType(null);
+    setSelection({});
+  }, []);
   const discard = useCallback((): void => {
     setEdits([]);
     setPreviews(new Map());
@@ -467,18 +536,21 @@ function Editor(): ReactElement {
     if (dialog?.back) setDialog({ ...dialog, back: false });
   }, [dialog]);
 
-  const selectedNode = staged?.nodes.find((n) => n.id === selection.node) ?? null;
-  const selectedEdge = staged?.edges.find((e) => e.key === selection.edge) ?? null;
+  // An inner node of an expanded node, or an inner wire, can be selected too: looked up in the graph as expanded
+  const selectedNode = expansion?.graph.nodes.find((n) => n.id === selection.node) ?? null;
+  const selectedEdge = expansion?.graph.edges.find((e) => e.key === selection.edge) ?? null;
   const removable =
     (selectedEdge !== null && selectedEdge.status !== "removed" && !selectedEdge.locked) ||
     (selectedEdge === null && selectedNode !== null && selectedNode.status !== "removed" && !selectedNode.locked);
 
   // The palette asks to close before a command runs, so adding sets the step from the palette's own state
-  const chooseType = (type: NodeType): void => setDialog(dialog && { ...dialog, type });
+  const chooseType = (type: Choice): void => setDialog(dialog && { ...dialog, type });
+  const graphTypes = graph?.graphTypes ?? [];
   const commands = dialog?.all
     ? editorCommands(
         {
           types,
+          graphTypes,
           editable,
           removable,
           queued: edits.length,
@@ -500,7 +572,7 @@ function Editor(): ReactElement {
           shortcuts: () => setKeysShown(true),
         },
       )
-    : typeCommands(types, chooseType);
+    : typeCommands(types, graphTypes, chooseType);
 
   const problems = useMemo(() => problemPorts(outcome), [outcome]);
   // One rule for the hints a dragged wire shows, React Flow's check on the drop, the canvas's status line
@@ -548,9 +620,10 @@ function Editor(): ReactElement {
   // The frames first, each after the frame it sits in, so each is drawn behind what it holds
   const frameNodes: Node[] = useMemo(
     () =>
-      staged
-        ? shownGroups(staged, groups).map((group) => {
+      expansion
+        ? shownGroups(expansion.graph, groups).map((group) => {
             const at = positions.get(group.id);
+            const node = expandedIds.has(group.id);
             return {
               id: group.id,
               type: "frame",
@@ -562,17 +635,26 @@ function Editor(): ReactElement {
               connectable: false,
               // An open frame lets presses through to the nodes and wires it holds (its title row takes its own)
               style: group.folded ? undefined : { pointerEvents: "none" },
-              data: {
-                label: group.label,
-                path: graph?.frames.find((f) => f.id === group.id)?.path ?? group.label,
-                folded: group.folded,
-                count: nodeCount(groups, group.id),
-                onToggle: () => toggleFrame(group.id),
-              } satisfies FrameBoxData,
+              data: node
+                ? {
+                    label: group.label,
+                    path: `${group.id}, a node of graph type ${typeOfNode.get(group.id) ?? "?"}, expanded in place`,
+                    folded: false,
+                    count: group.members.length,
+                    onToggle: () => toggleExpanded(group.id),
+                    toggleWords: { open: "Collapse", folded: "Expand" },
+                  }
+                : ({
+                    label: group.label,
+                    path: base?.frames.find((f) => f.id === group.id)?.path ?? group.label,
+                    folded: group.folded,
+                    count: nodeCount(frames, group.id),
+                    onToggle: () => toggleFrame(group.id),
+                  } satisfies FrameBoxData),
             };
           })
         : [],
-    [staged, groups, positions, graph, toggleFrame],
+    [expansion, groups, frames, expandedIds, positions, base, toggleFrame, toggleExpanded, typeOfNode],
   );
 
   const flowNodes: Node[] = useMemo(
@@ -584,16 +666,18 @@ function Editor(): ReactElement {
         measured: measured.get(node.id),
         selected: selection.node === node.id,
         draggable: false,
-        // The one rule for where a wire may start or end (D23): never on a node queued for removal, nor while the graph
-        // is read-only. NodeCard passes it to each PortRow, as React Flow's handles would start a drag regardless.
-        connectable: graph?.editable === true && node.status !== "removed",
+        // The one rule for where a wire may start or end (D23): never on a node queued for removal, nor on an inner
+        // node (edited only through its type's graph), nor while the graph is read-only. NodeCard passes it to each
+        // PortRow, as React Flow's handles would start a drag regardless.
+        connectable: graph?.editable === true && node.status !== "removed" && node.within === null,
         data: {
           node,
           metrics: rollUp(metrics, node.planNodes),
           problemPorts: problems.get(node.id) ?? new Map(),
+          onExpand: node.expandable ? () => toggleExpanded(node.id) : undefined,
         } satisfies NodeCardData,
       })),
-    [shown, positions, measured, selection, metrics, problems, graph],
+    [shown, positions, measured, selection, metrics, problems, graph, toggleExpanded],
   );
 
   const flowEdges: WireEdge[] = useMemo(() => {
@@ -672,7 +756,14 @@ function Editor(): ReactElement {
         onDetach={() => {
           if (selectedNode) push({ detach: { id: selectedNode.id } });
         }}
+        editType={editTypeOf(selectedNode)}
+        onEditType={edits.length === 0 ? openType : null}
       />
+      {outcome && outcome.nodesOfType.length > 0 ? (
+        <p className="muted small" role="note" aria-label="Nodes of the type">
+          These changes reach every node of graph type {scope}: {outcome.nodesOfType.join(", ")}
+        </p>
+      ) : null}
       {editable ? (
         <QueuedChanges
           edits={edits}
@@ -739,8 +830,25 @@ function Editor(): ReactElement {
         labels={SIDE_LABELS}
       >
         <div className="workspace">
-          {loadError || reloadError || readOnly || (graph?.error && edits.length === 0) ? (
+          {loadError || reloadError || readOnly || graphType || (graph?.error && edits.length === 0) ? (
             <div className="banners">
+              {graphType ? (
+                <Banner
+                  tone="quiet"
+                  actions={
+                    <Button
+                      disabled={edits.length > 0}
+                      title={edits.length > 0 ? "Save or discard the queued changes first" : undefined}
+                      onClick={backToGraph}
+                    >
+                      Back to the graph
+                    </Button>
+                  }
+                >
+                  Editing graph type <span className="mono">{graphType.name}</span>: a change here reaches every node
+                  of the type ({graphType.usedBy.join(", ") || "none yet"}).
+                </Banner>
+              ) : null}
               {readOnly ? (
                 // The API says only that the server cannot save edits (configGraph.editable), not why, so the
                 // banner says that and where the graph is written (patchbay's U60)
@@ -751,7 +859,7 @@ function Editor(): ReactElement {
               ) : null}
               {loadError ? <Banner tone="err">{loadError}</Banner> : null}
               {reloadError ? <Banner tone="err">The running graph did not reload: {reloadError}</Banner> : null}
-              {graph?.error && edits.length === 0 ? (
+              {graph?.error && edits.length === 0 && !graphType ? (
                 <Banner tone="warn">The config does not build: {graph.error.message}</Banner>
               ) : null}
             </div>
@@ -820,7 +928,7 @@ function Editor(): ReactElement {
       </ShortcutSheet>
       {dialog?.type && staged ? (
         <AddNodeDialog
-          key={dialog.type.name}
+          key={`${dialog.type.kind}:${dialog.type.name}`}
           type={dialog.type}
           takenIds={new Set(staged.nodes.map((n) => n.id))}
           from={dialog.from}

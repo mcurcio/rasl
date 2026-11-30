@@ -366,3 +366,102 @@ def test_frames_are_the_included_files_that_hold_nodes(tmp_path: Path) -> None:
         {"id": "lamp", "frame": f"{hall}|{lamp}"},
         {"id": "hall", "frame": hall},
     ]
+
+
+NESTED = """\
+graph Fade {
+    param period smooth.smooth_period;
+    input level;
+    node Smooth smooth { smooth_period 1s; connect level input; }
+    output out smooth;
+}
+graph Pair {
+    input level;
+    node Fade first { connect level; }
+    output out first;
+}
+graph {
+    node Waveform wave { output_channels 3; fps 2; }
+    node Fade near { period 250ms; connect wave; }
+    node Fade far { connect wave; }
+    node Pair pair { connect wave; }
+    node ConsoleSink sink { connect near; }
+}
+"""
+
+INNER = """
+{ configGraph { nodes { id within inner {
+    nodes { id type within locked planNodes settings { key values locked } inputs { name } outputs { name } }
+    edges { target sourceNode sourcePort targetPort locked }
+    ports { within kind name node port }
+} } } }
+"""
+
+
+def test_each_node_of_a_graph_type_has_its_own_inner_graph(tmp_path: Path) -> None:
+    """rasl-e1a.7: what the editor expands in place, per node, every depth in flat lists."""
+    path = tmp_path / "rasl.conf"
+    path.write_text(NESTED)
+    nodes = {n["id"]: n for n in _gql(Client(ConfigSession(path)), INNER)["configGraph"]["nodes"]}
+
+    assert nodes["wave"]["inner"] is None and nodes["sink"]["inner"] is None
+    assert nodes["near"]["within"] is None
+    near = nodes["near"]["inner"]
+    lock = "is inside near (graph type Fade): edit the type's graph"
+    assert near["nodes"] == [
+        {
+            "id": "near/level",
+            "type": "input",
+            "within": "near",
+            "locked": lock,
+            "planNodes": ["near/level"],
+            "settings": [],
+            "inputs": [{"name": "in"}],
+            "outputs": [{"name": "out"}],
+        },
+        {
+            "id": "near/smooth",
+            "type": "Smooth",
+            "within": "near",
+            "locked": lock,
+            "planNodes": ["near/smooth"],
+            # this node's own setting, applied through the type's param line
+            "settings": [{"key": "smooth_period", "values": "250ms", "locked": lock}],
+            "inputs": [{"name": "input"}, {"name": "reset"}],
+            "outputs": [{"name": "output"}],
+        },
+    ]
+    assert near["edges"] == [
+        {
+            "target": "near/smooth",
+            "sourceNode": "near/level",
+            "sourcePort": "out",
+            "targetPort": "input",
+            "locked": lock,
+        }
+    ]
+    assert near["ports"] == [
+        {"within": "near", "kind": "INPUT", "name": "level", "node": "near/level", "port": "in"},
+        {"within": "near", "kind": "OUTPUT", "name": "out", "node": "near/smooth", "port": "output"},
+    ]
+    # Another node of the same type: its own ids and its own values
+    far = nodes["far"]["inner"]
+    assert [n["id"] for n in far["nodes"]] == ["far/level", "far/smooth"]
+    assert far["nodes"][1]["settings"] == [
+        {"key": "smooth_period", "values": "1s", "locked": "is inside far (graph type Fade): edit the type's graph"}
+    ]
+
+    pair = nodes["pair"]["inner"]
+    assert [(n["id"], n["within"]) for n in pair["nodes"]] == [
+        ("pair/level", "pair"),
+        ("pair/first", "pair"),
+        ("pair/first/level", "pair/first"),
+        ("pair/first/smooth", "pair/first"),
+    ]
+    assert pair["nodes"][1]["planNodes"] == ["pair/first/level", "pair/first/smooth"]
+    assert [(e["sourceNode"], e["target"], e["targetPort"]) for e in pair["edges"]] == [
+        ("pair/first/level", "pair/first/smooth", "input"),
+        ("pair/level", "pair/first", "level"),
+    ]
+    # An output reads an inner node of a graph type: its port leads one level further in
+    assert {"within": "pair", "kind": "OUTPUT", "name": "out", "node": "pair/first", "port": "out"} in pair["ports"]

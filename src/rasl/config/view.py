@@ -13,6 +13,12 @@ that type; what an edit batch sent with the type's name edits (rasl-e1a.6).
 Each node names its frame, the included file it is read in, and ``frames`` lists them
 (``rasl.config.frames``, rasl-e1a.3): what the editor draws as boxes around nodes.
 
+Each node of a graph type in the running graph carries its own inner graph (``InnerView``):
+its inner nodes at every depth by path id, with this node's settings applied, their
+``connect`` lines and the ports each node of a graph type reads through. What the editor
+shows when it expands that one node in place (rasl-e1a.7); inner nodes are edited only by
+editing the type's graph.
+
 The view is what ``rasl.config.edit`` edits: its ``version`` is the one an edit batch
 is made against.
 """
@@ -22,7 +28,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from rasl.config.build import build_plan, make_node
 from rasl.config.connect import parse_connect_directive
@@ -37,7 +43,7 @@ from rasl.config.document import (
     render_written,
     use_origin,
 )
-from rasl.config.expand import ExpandedNode, Expansion, NodeOfType, expand
+from rasl.config.expand import GRAPH_INPUT_PORT, ExpandedNode, Expansion, NodeOfType, expand, path_id
 from rasl.config.frames import Frame, frame_id, frames_of
 from rasl.config.locks import lock_reason, statement_lock, version_of
 from rasl.config.structure import GraphLines, GraphType, NodeLine, parse_port_ref, read_graph_lines
@@ -149,6 +155,9 @@ class NodeView:
             and inner nodes', at every depth). What its live values and errors roll up from.
         frame: The id of the frame its line is read in (``rasl.config.frames``), or None
             in the root file and in a type's graph (a type's inner nodes are never framed).
+        within: For an inner node (``InnerView.nodes``), the path id of the node of a
+            graph type it sits in directly; else None.
+        inner: For a node of a graph type in the running graph, its inner graph; else None.
     """
 
     id: str
@@ -163,6 +172,8 @@ class NodeView:
     error: str | None
     plan_nodes: tuple[str, ...]
     frame: str | None = None
+    within: str | None = None
+    inner: InnerView | None = None
 
 
 @dataclass(frozen=True)
@@ -194,6 +205,50 @@ class EdgeView:
     repeat_until: int | None
     place: Place
     locked: str | None
+
+
+@dataclass(frozen=True)
+class InnerPortView:
+    """A port of a node of a graph type, and the inner node it goes through.
+
+    Attributes:
+        within: The path id of the node of a graph type the port belongs to.
+        kind: ``"input"`` or ``"output"``.
+        name: The port's name.
+        node: The inner path id it goes through: an input's own plan node
+            (``<node>/<input>``), or the inner node an output reads (itself perhaps a node
+            of a graph type, whose own port ``port`` then leads further in).
+        port: That inner node's port: ``in`` for an input, the output read for an output
+            (its default when the ``output`` line names none); None when unknown.
+    """
+
+    within: str
+    kind: Literal["input", "output"]
+    name: str
+    node: str
+    port: str | None
+
+
+@dataclass(frozen=True)
+class InnerView:
+    """The inner graph of one node of a graph type, as that node runs it.
+
+    Lists are flat, not nested: one read reaches every depth.
+
+    Attributes:
+        nodes: Every inner node at every depth, by path id (``detail/smooth``): each
+            input's plan node (type ``input``), each plain inner node with this node's
+            settings applied, and each inner node of a graph type; ``within`` names the
+            node each sits in directly. All are locked: they change only by editing the
+            type's graph.
+        edges: The inner ``connect`` lines, their ends by path id.
+        ports: The ports of this node and of each inner node of a graph type, with the
+            inner node each goes through.
+    """
+
+    nodes: tuple[NodeView, ...]
+    edges: tuple[EdgeView, ...]
+    ports: tuple[InnerPortView, ...]
 
 
 @dataclass(frozen=True)
@@ -408,15 +463,27 @@ def _plain_view(line: NodeLine, node: ExpandedNode, tree: Rendered) -> NodeView:
     return _node_view(line, inputs, outputs, error, (node.path_id,))
 
 
-def _type_view(found: NodeOfType, expansion: Expansion, tree: Rendered) -> NodeView:
-    """A node of a graph type: an ordinary node with its type's inputs and outputs, each
-    plan node under it built on its own for the ports they read and for errors."""
-    built: dict[str, BaseNode] = {}
-    error: str | None = None
+_Builds = dict[str, tuple[BaseNode | None, str | None]]
+"""Plan nodes built on their own, by plan id: the node, or why it does not build."""
+
+
+def _build_inner(found: NodeOfType, expansion: Expansion, tree: Rendered) -> _Builds:
+    """Every plan node under a node of a graph type, built on its own (never started)."""
+    builds: _Builds = {}
     for inner_id in found.inner:
         inner = expansion.node(inner_id)
         assert inner is not None  # the record names plan nodes
-        node, inner_error = _built(inner, tree)
+        builds[inner_id] = _built(inner, tree)
+    return builds
+
+
+def _type_view(found: NodeOfType, builds: _Builds) -> NodeView:
+    """A node of a graph type: an ordinary node with its type's inputs and outputs, from
+    the plan nodes under it (``builds``) for the ports they read and for errors."""
+    built: dict[str, BaseNode] = {}
+    error: str | None = None
+    for inner_id in found.inner:
+        node, inner_error = builds[inner_id]
         if node is not None:
             built[inner_id] = node
         elif error is None:
@@ -439,6 +506,122 @@ def _type_view(found: NodeOfType, expansion: Expansion, tree: Rendered) -> NodeV
         if port is not None:
             outputs.append(replace(port, name=name, default=index == 0))
     return _node_view(found.line, tuple(inputs), tuple(outputs), error, found.inner)
+
+
+def _inner_lock(within: str, type_name: str) -> str:
+    """Why an inner node, or its line, cannot be edited where it is shown."""
+    return f"is inside {within} (graph type {type_name}): edit the type's graph"
+
+
+def _applied_settings(node: ExpandedNode, locked: str) -> tuple[SettingView, ...]:
+    """An inner node's settings as it runs: its lines in the type's graph, with the values
+    the node of a graph type gives (its ``param`` settings) in place of those keys."""
+    given = {value.key for value in node.params}
+    views = [replace(view, locked=locked) for view in _settings(node.directive) if view.key not in given]
+    seen: dict[str, int] = {}
+    for value in node.params:
+        index = seen.get(value.key, 0)
+        seen[value.key] = index + 1
+        views.append(
+            SettingView(
+                key=value.key,
+                index=index,
+                values=" ".join(v.text for v in value.directive.values),
+                written=" ".join(v.text for v in value.directive.written.values),
+                locked=locked,
+                definition=None,
+                has_block=False,
+            )
+        )
+    return tuple(views)
+
+
+def _inner_view(found: NodeOfType, expansion: Expansion, builds: _Builds) -> InnerView:
+    """The inner graph of the running graph's node of a graph type ``found``: every depth,
+    by path id, from the plan nodes under it (``builds``)."""
+    nodes: list[NodeView] = []
+    edges: list[EdgeView] = []
+    ports: list[InnerPortView] = []
+
+    def built_ports(plan_id: str) -> tuple[tuple[PortView, ...], tuple[PortView, ...], str | None]:
+        node, error = builds[plan_id]
+        if node is None:
+            return (), (), error
+        return _ports(get_inputs(node)), _ports(get_outputs(node)), None
+
+    def walk(record: NodeOfType) -> None:
+        locked = _inner_lock(record.id, record.type.name)
+        local: list[NodeView] = []
+        input_views: dict[str, NodeView] = {}
+        for name, input_id in record.inputs.items():
+            inputs, outputs, error = built_ports(input_id)
+            planned = expansion.node(input_id)
+            assert planned is not None  # the record names plan nodes
+            input_views[name] = NodeView(
+                id=input_id,
+                type="input",
+                place=_place(planned.directive),
+                locked=locked,
+                values="",
+                use=None,
+                settings=(),
+                inputs=inputs,
+                outputs=outputs,
+                error=error,
+                plan_nodes=(input_id,),
+                within=record.id,
+            )
+            nodes.append(input_views[name])
+            ports.append(InnerPortView(record.id, "input", name, input_id, GRAPH_INPUT_PORT))
+        for line in record.type.nodes:
+            inner_id = path_id(record.id, line.id)
+            nested = expansion.of_type.get(inner_id)
+            if nested is not None:
+                view = replace(
+                    _type_view(nested, builds),
+                    id=inner_id,
+                    locked=locked,
+                    settings=tuple(replace(s, locked=locked) for s in _settings(line.directive)),
+                    within=record.id,
+                )
+            else:
+                planned = expansion.node(inner_id)
+                assert planned is not None  # a plain inner node is a plan node
+                inputs, outputs, error = built_ports(inner_id)
+                view = replace(
+                    _node_view(line, inputs, outputs, error, (inner_id,)),
+                    id=inner_id,
+                    locked=locked,
+                    settings=_applied_settings(planned, locked),
+                    within=record.id,
+                )
+            local.append(replace(view, id=line.id))
+            nodes.append(view)
+            if nested is not None:
+                walk(nested)
+        by_local = {view.id: view for view in local}
+        for edge in _edges(local, record.type.nodes):
+            source_port = edge.source_port
+            if edge.source_node in input_views:
+                source_port = _default_port(input_views[edge.source_node].outputs)
+            edges.append(
+                replace(
+                    edge,
+                    target=path_id(record.id, edge.target),
+                    source_node=None if edge.source_node is None else path_id(record.id, edge.source_node),
+                    source_port=source_port,
+                    locked=locked,
+                )
+            )
+        for output in record.type.outputs:
+            port = output.port
+            reader = by_local.get(output.node)
+            if port is None and reader is not None:
+                port = _default_port(reader.outputs)
+            ports.append(InnerPortView(record.id, "output", output.name, path_id(record.id, output.node), port))
+
+    walk(found)
+    return InnerView(nodes=tuple(nodes), edges=tuple(edges), ports=tuple(ports))
 
 
 def describe_config(path: str | Path) -> ConfigView:
@@ -466,7 +649,8 @@ def describe_config(path: str | Path) -> ConfigView:
     for line in lines.nodes:
         found = expansion.of_type.get(line.id)
         if found is not None:
-            view = _type_view(found, expansion, tree)
+            builds = _build_inner(found, expansion, tree)
+            view = replace(_type_view(found, builds), inner=_inner_view(found, expansion, builds))
         else:
             planned = expansion.node(line.id)
             assert planned is not None  # a plain node is its own plan node

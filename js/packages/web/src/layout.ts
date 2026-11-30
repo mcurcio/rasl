@@ -1,7 +1,8 @@
 // Automatic layout (owner, 2026-11-16: positions are not stored): ELK's layered algorithm,
 // left to right, with each node's ports in a fixed order so wires do not cross needlessly.
 // Each node is sized by patchbay's NodeBox geometry, the same formula the card is drawn to. Groups (frames.ts) are laid
-// out hierarchically: an open group is a box around its nodes and groups, a folded one a single box of its own.
+// out hierarchically: an open group is a box around its nodes and groups, a folded one a single box of its own. A node of
+// a graph type expanded in place is such a group too (model.ts expandInPlace), around its inner cards.
 import { type NodeBoxShape, nodeBoxSize } from "@mcurcio/patchbay/graph";
 
 import type { Group } from "./frames";
@@ -14,14 +15,17 @@ import type { StagedGraph, ViewNode } from "./model";
  */
 export const NODE_PORTS = "stacked";
 
-/** What decides a node card's size: its ports, and whether it has an error line and a locked footer. */
+/**
+ * What decides a node card's size: its ports, and whether it has an error line and a footer (a locked node's badge, a
+ * node of a graph type's Expand control).
+ */
 export function nodeShape(node: ViewNode): NodeBoxShape {
   return {
     inputs: node.inputs.length,
     outputs: node.outputs.length,
     ports: NODE_PORTS,
     line: node.error !== null,
-    footer: node.locked !== null,
+    footer: node.locked !== null || node.expandable,
   };
 }
 

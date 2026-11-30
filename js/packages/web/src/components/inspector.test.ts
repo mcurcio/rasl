@@ -32,6 +32,8 @@ const NODE: ViewNode = {
   place: { path: "/config/rasl.conf", line: 3 },
   planNodes: ["hue"],
   frame: null,
+  within: null,
+  expandable: false,
 };
 
 const EDGE: ViewEdge = {
@@ -67,6 +69,8 @@ function render(props: Partial<InspectorProps>): string {
       onRemoveSetting: none,
       onSetValues: none,
       onDetach: none,
+      editType: null,
+      onEditType: none,
       ...props,
     }),
   );

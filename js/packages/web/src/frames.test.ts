@@ -29,6 +29,8 @@ const node = (id: string, frame: string | null): ViewNode => ({
   place: null,
   planNodes: [id],
   frame,
+  within: null,
+  expandable: false,
 });
 
 const edge = (source: string, target: string): ViewEdge => ({
