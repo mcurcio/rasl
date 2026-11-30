@@ -47,14 +47,12 @@ Example:
 from __future__ import annotations
 
 import difflib
-import hashlib
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from rasl.config.build import build_plan, graph_directive
-from rasl.config.connect import parse_port_ref
 from rasl.config.document import (
     BadText,
     ConfigError,
@@ -66,13 +64,12 @@ from rasl.config.document import (
     config_text,
     edit_error,
     load_written,
+    print_directive,
     render_written,
     save_written,
 )
-from rasl.config.node_directive import node_id_of
-
-_ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-"""What a node id may be: what a ``connect`` line can name (``rasl.config.connect``)."""
+from rasl.config.locks import lock_reason, statement_lock, version_of
+from rasl.config.structure import WRITTEN_ID, node_id_of, parse_port_ref
 
 
 @dataclass(frozen=True)
@@ -302,17 +299,6 @@ class EditResult:
         return "".join(change.diff() for change in self.changes)
 
 
-def version_of(graph: WrittenGraph) -> str:
-    """A hash of every file the config reads, by path and text as loaded or saved."""
-    digest = hashlib.sha256()
-    for path, document in graph.documents.items():
-        digest.update(path.encode())
-        digest.update(b"\0")
-        digest.update(document.saved_text.encode())
-        digest.update(b"\0")
-    return digest.hexdigest()
-
-
 class ConfigEditor:
     """Applies edit batches to the config files at one path.
 
@@ -386,15 +372,6 @@ class ConfigEditor:
         return changes, None
 
 
-def lock_reason(directive: Directive) -> str | None:
-    """Why an edit to ``directive``'s line would change more than it, or None.
-
-    A line written in a ``@snippet`` is every ``@use`` of it; a line in a file read more
-    than once is every read of it.
-    """
-    return statement_lock(directive.written)
-
-
 class _Batch:
     """One edit applied to the written config, with the batch around it for placement."""
 
@@ -465,7 +442,7 @@ class _Batch:
 
     def check_new_id(self, node_id: str) -> None:
         """Refuse an id that is malformed or already taken."""
-        if not _ID.match(node_id):
+        if not WRITTEN_ID.match(node_id):
             raise self.refuse(f"'{node_id}' is not a node id: letters, digits and _, not first a digit")
         if node_id in self.nodes:
             raise self.refuse(f"A node '{node_id}' already exists")
@@ -685,18 +662,7 @@ class _Batch:
             for d in children(self.graph_block)
             if d.origin.via and _same_place(d.origin.via[-1].place, use.place)
         ]
-        use.replace_with_text(config_text("\n".join(_print(d) for d in made)))
-
-
-def statement_lock(statement: Statement) -> str | None:
-    """``lock_reason`` for a written statement."""
-    parent = statement.parent
-    while parent is not None:
-        if parent.kind == "snippet":
-            return f"is written in @snippet {parent.name}"
-        parent = parent.parent
-    copies = len(statement.copies())
-    return None if copies == 1 else f"is in a file read {copies} times"
+        use.replace_with_text(config_text("\n".join(print_directive(d) for d in made)))
 
 
 def _same_place(a: object, b: object) -> bool:
@@ -704,17 +670,6 @@ def _same_place(a: object, b: object) -> bool:
     return str(getattr(a, "resolved_path")) == str(getattr(b, "resolved_path")) and (
         getattr(a, "span").start.offset == getattr(b, "span").start.offset
     )
-
-
-def _print(directive: Directive, indent: str = "") -> str:
-    """A rendered directive written out as config text (values in canonical form)."""
-    head = " ".join([directive.name, *(value.text for value in directive.values)])
-    if directive.block is None:
-        return f"{indent}{head};"
-    inner = [_print(child, indent + "    ") for child in directive.block]
-    if not inner:
-        return f"{indent}{head} {{}}"
-    return f"{indent}{head} {{\n" + "\n".join(inner) + f"\n{indent}}}"
 
 
 def _source_node(ref: str) -> str | None:

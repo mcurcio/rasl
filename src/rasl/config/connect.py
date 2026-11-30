@@ -1,19 +1,21 @@
 """Connection types, parsing and resolution for the config system.
 
+The grammar of a port reference (``PortRef``, ``parse_port_ref``) is
+``rasl.config.structure``'s.
+
 This module provides:
 - ConnectionDescriptor: Raw connection info from config (unresolved)
-- parse_port_ref: Parse "node[slice].port" syntax
 - parse_connect_directive: A ``connect`` directive as a ConnectionDescriptor
 - resolve_connections: A node's descriptors as edges of a GraphBuilder
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rasl.config.document import Directive, arg_texts, children
+from rasl.config.structure import parse_port_ref
 from rasl.graph import (
     ConnectKeyError,
     ConnectProblem,
@@ -23,21 +25,6 @@ from rasl.graph import (
     Slice,
 )
 from rasl.graph.node import get_inputs, get_outputs
-
-
-@dataclass(frozen=True)
-class PortRef:
-    """Parsed port reference from connect syntax.
-
-    Attributes:
-        node: Node name (required for source, None for target port-only).
-        port: Port name, or None for default.
-        slice_: Channel slice, or None for full port.
-    """
-
-    node: str | None
-    port: str | None
-    slice_: Slice | None
 
 
 @dataclass(frozen=True)
@@ -59,70 +46,6 @@ class ConnectionDescriptor:
     target: str | None
     repeat: int = 1
     repeat_until: int | None = None
-
-
-# Pattern for parsing port references: node[start:end].port or node.port[start:end]
-_PORT_REF_PATTERN = re.compile(
-    r"^"
-    r"(?P<node>[A-Za-z_][A-Za-z0-9_]*)?"  # Optional node name
-    r"(?:\[(?P<slice1_start>\d*):?(?P<slice1_end>\d*)\])?"  # Optional [start:end] after node
-    r"(?:\.(?P<port>[A-Za-z_][A-Za-z0-9_]*))?"  # Optional .port
-    r"(?:\[(?P<slice2_start>\d*):?(?P<slice2_end>\d*)\])?"  # Optional [start:end] after port
-    r"$"
-)
-
-
-def parse_port_ref(ref: str) -> PortRef:
-    """Parse a port reference string.
-
-    Syntax variations:
-        node           -> PortRef(node="node", port=None, slice_=None)
-        node.port      -> PortRef(node="node", port="port", slice_=None)
-        node[0:100]    -> PortRef(node="node", port=None, slice_=(0,100))
-        node[0:].port  -> PortRef(node="node", port="port", slice_=(0,None))
-        node.port[0:]  -> PortRef(node="node", port="port", slice_=(0,None))
-        port           -> PortRef(node=None, port="port", slice_=None)
-
-    Args:
-        ref: Port reference string.
-
-    Returns:
-        Parsed PortRef.
-
-    Raises:
-        ValueError: If ref doesn't match expected syntax.
-    """
-    if not ref:
-        return PortRef(node=None, port=None, slice_=None)
-
-    match = _PORT_REF_PATTERN.match(ref)
-    if not match:
-        raise ValueError(f"Invalid port reference: {ref!r}")
-
-    node = match.group("node")
-    port = match.group("port")
-
-    # Check both slice positions (after node or after port)
-    slice1_start = match.group("slice1_start")
-    slice1_end = match.group("slice1_end")
-    slice2_start = match.group("slice2_start")
-    slice2_end = match.group("slice2_end")
-
-    # Determine which slice is present (prefer slice after port if both somehow exist)
-    slice_val: Slice | None = None
-
-    if slice2_start is not None or slice2_end is not None:
-        # Slice after port: node.port[start:end]
-        start = int(slice2_start) if slice2_start else 0
-        end = int(slice2_end) if slice2_end else None
-        slice_val = Slice(start=start, end=end)
-    elif slice1_start is not None or slice1_end is not None:
-        # Slice after node: node[start:end] or node[start:end].port
-        start = int(slice1_start) if slice1_start else 0
-        end = int(slice1_end) if slice1_end else None
-        slice_val = Slice(start=start, end=end)
-
-    return PortRef(node=node, port=port, slice_=slice_val)
 
 
 def parse_connect_directive(directive: Directive) -> ConnectionDescriptor:

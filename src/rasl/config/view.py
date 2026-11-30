@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from rasl.config.build import build_plan, graph_directive
-from rasl.config.connect import parse_connect_directive, parse_port_ref
+from rasl.config.connect import parse_connect_directive
 from rasl.config.document import (
     ConfigError,
     Directive,
@@ -26,8 +26,9 @@ from rasl.config.document import (
     load_written,
     render_written,
 )
-from rasl.config.edit import lock_reason, statement_lock, version_of
-from rasl.config.node_directive import _node_config, node_spec
+from rasl.config.locks import lock_reason, statement_lock, version_of
+from rasl.config.node_directive import node_config
+from rasl.config.structure import node_spec, parse_port_ref
 from rasl.graph.node import ensure_nodes_loaded, get_inputs, get_outputs
 
 
@@ -301,7 +302,7 @@ def describe_config(path: str | Path) -> ConfigView:
         outputs: tuple[PortView, ...] = ()
         error: str | None = None
         try:
-            node_class, config = _node_config(node_type, node_id, directive, tree)
+            node_class, config = node_config(node_type, node_id, directive, tree)
             node = node_class(config)
             inputs, outputs = _ports(get_inputs(node)), _ports(get_outputs(node))
         except (ConfigError, ValueError, TypeError) as caught:
@@ -441,7 +442,7 @@ def preview_node(type_name: str, values: str = "", settings: tuple[tuple[str, st
     outputs: tuple[PortView, ...] = ()
     error: str | None = None
     try:
-        node_class, config = _node_config(type_name, "preview", directive, tree)
+        node_class, config = node_config(type_name, "preview", directive, tree)
         node = node_class(config)
         inputs, outputs = _ports(get_inputs(node)), _ports(get_outputs(node))
     except (ConfigError, ValueError, TypeError) as caught:

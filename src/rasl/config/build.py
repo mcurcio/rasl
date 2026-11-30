@@ -25,9 +25,10 @@ from rasl.config.document import (
     load_document,
     parse_document,
 )
-from rasl.config.node_directive import _node_config, node_spec
+from rasl.config.node_directive import node_config
+from rasl.config.structure import NodeLine, node_spec
 from rasl.graph import ConnectError, ExecutionPlan, GraphBuilder, PortTypeError
-from rasl.graph.node import ensure_nodes_loaded
+from rasl.graph.node import BaseNode, ensure_nodes_loaded
 from rasl.runtime import pull_rate_of
 
 logger = structlog.get_logger()
@@ -45,6 +46,21 @@ def graph_directive(tree: Rendered) -> Directive:
             tree, "No 'graph' block found in configuration", code="rasl/no-graph", tree=tree
         )
     return graph_directives[0]
+
+
+def make_node(line: NodeLine, tree: Rendered) -> BaseNode:
+    """A new node object for one node line, never started: the one place a node line
+    becomes a node object (the build's loop, the editor's view of each node on its own,
+    and its preview of a node not yet written all call it).
+
+    Raises:
+        ConfigError: Placed on the node's line or the setting at fault:
+            ``rasl/unknown-node``, ``rasl/node-syntax``, ``rasl/invalid-node`` or
+            ``rasl/metadata`` (``rasl.config.node_directive.node_config``).
+        ValueError, TypeError: What the node class's constructor raises for settings its
+            Config accepted.
+    """
+    raise NotImplementedError("rasl-e1a.1")
 
 
 def build_plan(
@@ -86,7 +102,7 @@ def build_plan(
         if node_id in keep:
             node = keep[node_id]
         else:
-            node_class, config = _node_config(node_type, node_id, directive, tree)
+            node_class, config = node_config(node_type, node_id, directive, tree)
             if node_id in update:
                 node = update[node_id]
                 configs[node_id] = config

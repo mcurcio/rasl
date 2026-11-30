@@ -5,7 +5,7 @@ directives, and one device config read end to end."""
 import pytest
 
 from rasl.config.build import parse_config
-from rasl.config.connect import parse_connect_directive, parse_port_ref
+from rasl.config.connect import parse_connect_directive
 from rasl.config.document import (
     ConfigError,
     Directive,
@@ -17,6 +17,7 @@ from rasl.config.document import (
     parse_document,
     scalar,
 )
+from rasl.config.structure import parse_port_ref
 from rasl.graph import Slice
 
 

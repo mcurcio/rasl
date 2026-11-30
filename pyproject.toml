@@ -71,6 +71,8 @@ select = ["F", "I", "D100", "D101", "D102", "D103", "D104", "D106"]
 root_package = "rasl"
 # An import under TYPE_CHECKING is still a dependency on that package's design
 exclude_type_checking_imports = false
+# External packages are in the graph too, so a contract can name knobly
+include_external_packages = true
 
 [[tool.importlinter.contracts]]
 name = "Packages import in one direction (rasl-39p)"
@@ -91,3 +93,27 @@ name = "The config language reaches nodes only through the registry (rasl-39p)"
 type = "forbidden"
 source_modules = ["rasl.config"]
 forbidden_modules = ["rasl.nodes", "rasl.devices"]
+
+[[tool.importlinter.contracts]]
+name = "Only rasl.config.document imports knobly (rasl-e1a.1)"
+type = "forbidden"
+# Direct imports only: the rest of the config language reaches knobly through document
+source_modules = ["rasl"]
+forbidden_modules = ["knobly"]
+ignore_imports = ["rasl.config.document -> knobly"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "The editor's view does not import its edits (rasl-e1a.1)"
+type = "forbidden"
+source_modules = ["rasl.config.view"]
+forbidden_modules = ["rasl.config.edit"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Reading graph lines needs no graph builder, plan or runtime (rasl-e1a.1)"
+type = "forbidden"
+# Direct imports only. rasl-e1a.2 adds rasl.config.expand, rasl-e1a.3 rasl.config.frames.
+source_modules = ["rasl.config.structure", "rasl.config.locks"]
+forbidden_modules = ["rasl.graph.builder", "rasl.graph.plan", "rasl.runtime"]
+allow_indirect_imports = true

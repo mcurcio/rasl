@@ -44,8 +44,8 @@ from typing import Any
 
 from rasl.config.build import build_plan, graph_directive
 from rasl.config.document import ConfigError, Directive, Rendered, children, load_document
-from rasl.config.node_directive import node_id_of, node_spec
 from rasl.config.settings import RuntimeSettings, UiSettings, runtime_settings, ui_settings
+from rasl.config.structure import node_id_of, node_spec
 from rasl.graph import ExecutionPlan
 from rasl.graph.node import get_node_class
 from rasl.runtime.plan_update import PlanUpdate

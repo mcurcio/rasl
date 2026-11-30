@@ -13,7 +13,6 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from rasl.config.document import (
-    ConfigError,
     Directive,
     Rendered,
     arg_texts,
@@ -190,7 +189,7 @@ def _wrap_single_blocks(config_class: Any, raw_config: dict[str, Any]) -> None:
                 raw_config[key] = [raw_config[key]]
 
 
-def _node_config(
+def node_config(
     node_type: str,
     node_id: str,
     directive: Directive,
@@ -276,42 +275,3 @@ def _node_config(
         ) from None
 
     return node_class, validated_config
-
-
-def node_id_of(directive: Directive) -> str | None:
-    """The id a ``node`` directive gives its node, or None when it has no values.
-
-    ``node <id> { type <Type>; }`` names it first; every other form
-    (``node <Type> <id> ...``) names it second.
-    """
-    args = arg_texts(directive)
-    if not args:
-        return None
-    return args[0] if len(args) == 1 else args[1]
-
-
-def node_spec(directive: Directive, tree: Rendered) -> tuple[str, str]:
-    """A ``node`` directive's type name and id.
-
-    Two forms: ``node <Type> <id> [values...] { ... }`` and
-    ``node <id> { type <Type>; ... }``. Values after the id belong to the node
-    type (``BaseNodeConfig.from_positional``).
-
-    Raises:
-        ConfigError: If the directive is neither form.
-    """
-
-    def node_error(at: Directive, message: str) -> ConfigError:
-        return config_error(at, message, code="rasl/node-syntax", tree=tree)
-
-    args = arg_texts(directive)
-    if not args:
-        raise node_error(directive, "Node directive requires a name")
-
-    if len(args) == 1:
-        node_id = args[0]
-        type_args = [arg_texts(d) for d in children(directive, "type")[:1]]
-        if not type_args or not type_args[0]:
-            raise node_error(directive, f"Node '{node_id}' requires 'type' directive")
-        return type_args[0][0], node_id
-    return args[0], args[1]
