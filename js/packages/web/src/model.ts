@@ -37,6 +37,8 @@ export type ViewNode = {
   readonly place: ConfigNode["place"] | null;
   /** The plan ids its live values roll up from (`rollUp`): the saved node's, or `[id]` for a node being added. */
   readonly planNodes: readonly string[];
+  /** The frame (`Frame.id`) it is drawn in; null outside every frame, and for a node not saved yet. */
+  readonly frame: string | null;
 };
 
 /** A node's setting line, with any queued change to it. */
@@ -149,6 +151,7 @@ export function stage(
     error: n.error,
     place: n.place,
     planNodes: n.planNodes,
+    frame: n.frame,
   }));
   let edges: ViewEdge[] = base.edges.map((e) => ({
     key: edgeKey(e.target, e.source, e.port),
@@ -193,6 +196,7 @@ export function stage(
         error: preview?.error ?? null,
         place: null,
         planNodes: [id],
+        frame: null,
       });
     } else if ("removeNode" in edit) {
       const { id } = edit.removeNode;

@@ -98,6 +98,7 @@ class ConfigNode:
     ``settings`` are its block's lines other than ``connect``, as key and values text.
     ``plan_nodes`` are the plan ids it runs as: its own id, or for a node of a graph type
     its inner nodes' path ids (``left/smooth``); its live values roll up from them.
+    ``frame`` is the id of the frame (``ConfigGraph.frames``) its line is read in, or null.
     """
 
     id: str
@@ -111,6 +112,7 @@ class ConfigNode:
     outputs: list[Port]
     error: Optional[str]
     plan_nodes: list[str]
+    frame: Optional[str] = None
 
 
 @strawberry.type
@@ -252,11 +254,24 @@ class GraphType:
 
 
 @strawberry.type
+class Frame:
+    """An included file that holds the running graph's nodes, drawn as a box around them
+    (``rasl.config.frames.Frame``): ``id`` is its chain of included files, ``label`` its
+    file name, ``parent`` the id of the frame it sits in, or null."""
+
+    id: str
+    label: str
+    path: str
+    parent: Optional[str]
+
+
+@strawberry.type
 class ConfigGraph:
     """The graph as the config files write it (``rasl.config.view.ConfigView``).
 
     ``editable`` is false when the server cannot save edits (the config is not watched).
-    ``graphTypes`` are the node types written as graphs.
+    ``graphTypes`` are the node types written as graphs. ``frames`` are the included
+    files that hold nodes, each after the frame it sits in.
     """
 
     path: str
@@ -266,6 +281,7 @@ class ConfigGraph:
     edges: list[ConfigEdge]
     error: Optional[ConfigProblem]
     graph_types: list[GraphType]
+    frames: list[Frame]
 
 
 @strawberry.type
@@ -608,6 +624,7 @@ def _node(node: NodeView) -> ConfigNode:
         outputs=[_port(p) for p in node.outputs],
         error=node.error,
         plan_nodes=list(node.plan_nodes),
+        frame=node.frame,
     )
 
 
@@ -659,6 +676,7 @@ def _graph(view: ConfigView, editable: bool) -> ConfigGraph:
         edges=[_edge(e) for e in view.edges],
         error=None if view.error is None else _problem(view.error),
         graph_types=[_graph_type(t) for t in view.graph_types],
+        frames=[Frame(id=f.id, label=f.label, path=f.path, parent=f.parent) for f in view.frames],
     )
 
 

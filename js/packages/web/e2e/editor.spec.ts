@@ -36,9 +36,12 @@ async function settle(page: Page): Promise<void> {
     .toBe(true);
 }
 
+/** The fixture's five cards in the root file, and the folded frame of the file it includes (fixture-room.conf). */
+const OPENED = 6;
+
 async function open(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".react-flow__node")).toHaveCount(5);
+  await expect(page.locator(".react-flow__node")).toHaveCount(OPENED);
   await expect(page.getByText("live", { exact: true })).toBeVisible();
   await settle(page);
 }
@@ -97,7 +100,7 @@ test.beforeEach(async ({ page }) => {
     // The watcher reloads the restored file before the next test looks at the graph
     await expect
       .poll(async () => (await runningNodes(page)).sort(), { timeout: 10_000 })
-      .toEqual(["console", "hsl", "hue", "probe", "rgb"]);
+      .toEqual(["console", "hsl", "hue", "probe", "rgb", "shelf"]);
   }
 });
 
@@ -280,9 +283,10 @@ test("ports on a node queued for removal, and every port of a read-only graph, s
   });
   await open(page);
   await expect(page.getByRole("button", { name: /^Add node/ })).toHaveCount(0);
+  // The cards' 11 ports, and the folded frame's two ends, which take its wires and start none
   const handles = page.locator(".react-flow__handle");
-  await expect(handles).toHaveCount(11);
-  for (let i = 0; i < 11; i++) expect(await dragsWire(page, handles.nth(i)), `port ${i}`).toBe(false);
+  await expect(handles).toHaveCount(13);
+  for (let i = 0; i < 13; i++) expect(await dragsWire(page, handles.nth(i)), `port ${i}`).toBe(false);
   await expect(palette).toHaveCount(0);
 });
 
@@ -414,7 +418,7 @@ test("the side panel is resized from its splitter, hidden from the top bar, and 
   await expect(side).toHaveCount(0);
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await page.reload();
-  await expect(page.locator(".react-flow__node")).toHaveCount(5);
+  await expect(page.locator(".react-flow__node")).toHaveCount(OPENED);
   await expect(side).toHaveCount(0);
   await node(page, "console").click();
   await expect(side.getByRole("heading", { name: "ConsoleSink" })).toBeVisible();
@@ -886,4 +890,55 @@ test("in a narrow window the side panel is a sheet that a selection opens, from 
   // A press on the canvas closes it
   await page.locator(".react-flow__pane").click({ position: { x: 10, y: 10 } });
   await expect(sheet).toHaveCount(0);
+});
+
+test("include files are frames, folded when the editor opens; an unfolded one stays open in this browser", async ({
+  page,
+  browser,
+}, testInfo) => {
+  const response = await page.request.post("/graphql", { data: { query: "{ configGraph { frames { id label } } }" } });
+  const body = (await response.json()) as { data: { configGraph: { frames: { id: string; label: string }[] } } };
+  const [room] = body.data.configGraph.frames;
+  expect(body.data.configGraph.frames).toEqual([{ id: room?.id, label: "fixture-room.conf" }]);
+  const roomId = room?.id ?? "";
+
+  await open(page);
+  const frame = node(page, roomId);
+  const unfold = frame.getByRole("button", { name: "Unfold fixture-room.conf" });
+  await expect(unfold).toHaveAttribute("aria-expanded", "false");
+  await expect(frame).toContainText("1 node");
+  await expect(node(page, "shelf")).toHaveCount(0);
+  // rgb's wire into the folded frame ends on its box
+  const wire = page.locator(`[data-testid^="rf__edge-frame:rgb."]`);
+  await expect(wire).toHaveCount(1);
+  const end = await frame.locator(".react-flow__handle.target").boundingBox();
+  const path = await wire.locator(".react-flow__edge-path").boundingBox();
+  if (!end || !path) throw new Error("no frame end or wire");
+  // The wire's right end (its top or bottom, rising or falling) is the box's target end
+  const middle = end.y + end.height / 2;
+  expect(Math.abs(path.x + path.width - (end.x + end.width / 2))).toBeLessThan(3);
+  expect(Math.min(Math.abs(path.y - middle), Math.abs(path.y + path.height - middle))).toBeLessThan(3);
+
+  await unfold.click();
+  await settle(page);
+  await expect(card(page, "shelf")).toBeVisible();
+  await expect(frame.getByRole("button", { name: "Fold fixture-room.conf" })).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(`[data-testid^="rf__edge-frame:"]`)).toHaveCount(0);
+
+  // Kept across a reload, in this browser only
+  await page.reload();
+  await settle(page);
+  await expect(card(page, "shelf")).toBeVisible();
+  const other = await browser.newContext({
+    baseURL: testInfo.project.use.baseURL,
+    viewport: { width: 1400, height: 860 },
+  });
+  try {
+    const elsewhere = await other.newPage();
+    await open(elsewhere);
+    await expect(node(elsewhere, roomId).getByRole("button", { name: "Unfold fixture-room.conf" })).toBeVisible();
+    await expect(node(elsewhere, "shelf")).toHaveCount(0);
+  } finally {
+    await other.close();
+  }
 });

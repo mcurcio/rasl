@@ -16,6 +16,7 @@ adds when it reads one:
   statements, render it to check, and save it back with comments and layout kept.
 - ``print_directive``: a rendered directive written out as canonical config text.
 - ``use_origin``: the written ``@use`` line that made a line, if one did.
+- ``include_chain``: the included files a line was read through (the editor's frames).
 
 Example:
     >>> tree = parse_document("node Waveform wave { fps 30; }")
@@ -388,3 +389,25 @@ def use_origin(via: Sequence[OriginStep]) -> UseOrigin | None:
         return None
     place = uses[-1].place
     return UseOrigin(uses[-1].name, str(place.resolved_path), place.span.start.offset)
+
+
+def _is_include(step: OriginStep) -> bool:
+    return step.kind is StepKind.EXTENSION and step.name == "include"
+
+
+def include_chain(directive: Directive) -> tuple[str, ...]:
+    """The resolved paths of the files the ``@include`` steps to ``directive`` entered,
+    outermost first; empty for a line the root file reads itself.
+
+    ``directive.origin.via`` lists steps innermost first, each placed where it is written:
+    the file an ``@include`` step entered is where the next inner step is written, or the
+    directive's own file for the innermost step. So a line a ``@use`` makes ends its chain
+    at the file the ``@use`` is read in, not at the snippet's file.
+    """
+    via = directive.origin.via
+    entered = [
+        str((via[index - 1].place if index else directive.origin.place).resolved_path)
+        for index, step in enumerate(via)
+        if _is_include(step)
+    ]
+    return tuple(reversed(entered))

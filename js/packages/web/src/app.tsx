@@ -61,15 +61,17 @@ import {
   subscribe,
 } from "./api";
 import { AddNodeDialog, type AddNodeRequest } from "./components/add-node-dialog";
+import { FrameBox, type FrameBoxData } from "./components/frame-box";
 import { Inspector, inspectorTitle } from "./components/inspector";
 import { NodeCard, type NodeCardData } from "./components/node-card";
 import { QueuedChanges } from "./components/queued-changes";
-import { layout, type Positions } from "./layout";
+import { type FoldState, frameGroups, loadFoldState, nodeCount, saveFoldState, shownGroups, visible } from "./frames";
+import { FOLDED_SIZE, layout, type Positions } from "./layout";
 import { editorCommands, KEYS, shortcutLines, typeCommands } from "./palette";
 import { THEME_KEY } from "./theme";
 import { accepts, connectEdit, queue, rollUp, stage, type StagedGraph, type ViewEdge, type ViewNode } from "./model";
 
-const NODE_TYPES = { card: NodeCard };
+const NODE_TYPES = { card: NodeCard, frame: FrameBox };
 const EDGE_TYPES = { wire: Wire };
 
 /** A connection's tone on its Wire: a queued change in the change's tone, one the graph refuses in the refused one. */
@@ -241,17 +243,47 @@ function Editor(): ReactElement {
     [graph, edits, previews],
   );
 
+  // The frames open in this browser for this config file (frames.ts): every other frame is folded, so a config opens
+  // with all of them folded. A toggle is kept at once.
+  const configPath = graph?.path ?? null;
+  const [folds, setFolds] = useState<{ readonly path: string | null; readonly open: FoldState }>({
+    path: null,
+    open: new Set(),
+  });
+  const openFrames = useMemo(
+    () =>
+      configPath === null || folds.path === configPath ? folds.open : loadFoldState(configPath, window.localStorage),
+    [folds, configPath],
+  );
+  const toggleFrame = useCallback(
+    (id: string): void => {
+      if (configPath === null) return;
+      const next = new Set(openFrames);
+      if (!next.delete(id)) next.add(id);
+      saveFoldState(configPath, next, window.localStorage);
+      setFolds({ path: configPath, open: next });
+    },
+    [configPath, openFrames],
+  );
+  const groups = useMemo(
+    () => (staged && graph ? frameGroups(staged, graph.frames, openFrames) : []),
+    [staged, graph, openFrames],
+  );
+  // The graph as the canvas draws it: a folded frame's nodes hidden, their wires ending on its box
+  const shown: StagedGraph | null = useMemo(() => (staged ? visible(staged, groups) : null), [staged, groups]);
+
   // Layout follows the structure only, so a metrics tick does not move anything
-  const shape = staged
+  const shape = shown
     ? JSON.stringify([
-        staged.nodes.map((n) => [n.id, n.inputs.length, n.outputs.length]),
-        staged.edges.map((e) => e.key),
+        shown.nodes.map((n) => [n.id, n.inputs.length, n.outputs.length]),
+        shown.edges.map((e) => e.key),
+        groups.map((g) => [g.id, g.folded, g.members]),
       ])
     : "";
   useEffect(() => {
-    if (!staged) return;
+    if (!shown) return;
     let current = true;
-    layout(staged).then(
+    layout(shown, groups).then(
       (p) => {
         if (!current) return;
         positionsShape.current = shape;
@@ -513,9 +545,39 @@ function Editor(): ReactElement {
     [staged],
   );
 
+  // The frames first, each after the frame it sits in, so each is drawn behind what it holds
+  const frameNodes: Node[] = useMemo(
+    () =>
+      staged
+        ? shownGroups(staged, groups).map((group) => {
+            const at = positions.get(group.id);
+            return {
+              id: group.id,
+              type: "frame",
+              position: { x: at?.x ?? 0, y: at?.y ?? 0 },
+              width: at?.width ?? FOLDED_SIZE.width,
+              height: at?.height ?? FOLDED_SIZE.height,
+              draggable: false,
+              selectable: false,
+              connectable: false,
+              // An open frame lets presses through to the nodes and wires it holds (its title row takes its own)
+              style: group.folded ? undefined : { pointerEvents: "none" },
+              data: {
+                label: group.label,
+                path: graph?.frames.find((f) => f.id === group.id)?.path ?? group.label,
+                folded: group.folded,
+                count: nodeCount(groups, group.id),
+                onToggle: () => toggleFrame(group.id),
+              } satisfies FrameBoxData,
+            };
+          })
+        : [],
+    [staged, groups, positions, graph, toggleFrame],
+  );
+
   const flowNodes: Node[] = useMemo(
     () =>
-      (staged?.nodes ?? []).map((node) => ({
+      (shown?.nodes ?? []).map((node) => ({
         id: node.id,
         type: "card",
         position: positions.get(node.id) ?? { x: 0, y: 0 },
@@ -531,12 +593,12 @@ function Editor(): ReactElement {
           problemPorts: problems.get(node.id) ?? new Map(),
         } satisfies NodeCardData,
       })),
-    [staged, positions, measured, selection, metrics, problems, graph],
+    [shown, positions, measured, selection, metrics, problems, graph],
   );
 
   const flowEdges: WireEdge[] = useMemo(() => {
     const connection = outcome?.error?.connection;
-    return (staged?.edges ?? [])
+    return (shown?.edges ?? [])
       .filter((e) => e.sourceNode !== null)
       .map((e: ViewEdge) => {
         const failing =
@@ -561,7 +623,7 @@ function Editor(): ReactElement {
           },
         } satisfies WireEdge;
       });
-  }, [staged, selection, outcome]);
+  }, [shown, selection, outcome]);
 
   // The side column's body under its one header row, which AppShell draws from the title (D19): a Panel's beside the
   // canvas, the sheet's own beside its close button on a narrow window
@@ -694,17 +756,19 @@ function Editor(): ReactElement {
               ) : null}
             </div>
           ) : null}
-          <section className="canvas" data-layout={staged && fittedShape === shape ? "ready" : "pending"}>
+          <section className="canvas" data-layout={shown && fittedShape === shape ? "ready" : "pending"}>
             <ConnectHints value={hints.value}>
               <ReactFlow
                 {...mergeFlowProps(hints.flowProps, addAt.flowProps, follow.flowProps)}
-                nodes={flowNodes}
+                nodes={[...frameNodes, ...flowNodes]}
                 edges={flowEdges}
                 nodeTypes={NODE_TYPES}
                 edgeTypes={EDGE_TYPES}
                 onConnect={onConnect}
                 onNodesChange={onNodesChange}
-                onNodeClick={(_, node) => setSelection({ node: node.id })}
+                onNodeClick={(_, node) => {
+                  if (node.type !== "frame") setSelection({ node: node.id });
+                }}
                 onEdgeClick={(_, edge) => setSelection({ edge: edge.id })}
                 onPaneClick={() => {
                   setSelection({});

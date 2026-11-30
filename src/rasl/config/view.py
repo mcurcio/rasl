@@ -10,6 +10,9 @@ It also lists each node type written as a graph (``GraphTypeView``): its setting
 the nodes and ``connect`` lines of its graph by local id, and the running graph's nodes of
 that type; what an edit batch sent with the type's name edits (rasl-e1a.6).
 
+Each node names its frame, the included file it is read in, and ``frames`` lists them
+(``rasl.config.frames``, rasl-e1a.3): what the editor draws as boxes around nodes.
+
 The view is what ``rasl.config.edit`` edits: its ``version`` is the one an edit batch
 is made against.
 """
@@ -28,12 +31,14 @@ from rasl.config.document import (
     Directive,
     Rendered,
     children,
+    include_chain,
     line_of,
     load_written,
     render_written,
     use_origin,
 )
 from rasl.config.expand import ExpandedNode, Expansion, NodeOfType, expand
+from rasl.config.frames import Frame, frame_id, frames_of
 from rasl.config.locks import lock_reason, statement_lock, version_of
 from rasl.config.structure import GraphLines, GraphType, NodeLine, parse_port_ref, read_graph_lines
 from rasl.graph.node import BaseNode, ensure_nodes_loaded, get_inputs, get_outputs
@@ -142,6 +147,8 @@ class NodeView:
         plan_nodes: The plan ids it runs as (``rasl.config.expand``): ``(id,)`` for a
             plain node, every plan id under it for a node of a graph type (its inputs'
             and inner nodes', at every depth). What its live values and errors roll up from.
+        frame: The id of the frame its line is read in (``rasl.config.frames``), or None
+            in the root file and in a type's graph (a type's inner nodes are never framed).
     """
 
     id: str
@@ -155,6 +162,7 @@ class NodeView:
     outputs: tuple[PortView, ...]
     error: str | None
     plan_nodes: tuple[str, ...]
+    frame: str | None = None
 
 
 @dataclass(frozen=True)
@@ -258,6 +266,8 @@ class ConfigView:
             wrong (``rasl.config.structure.read_graph_lines``), ``nodes``, ``edges`` and
             ``graph_types`` are empty.
         graph_types: Every node type written as a graph, in reading order.
+        frames: The included files that hold the running graph's nodes, each after the
+            frame it sits in (``rasl.config.frames``); the nodes name theirs.
     """
 
     path: str
@@ -266,6 +276,7 @@ class ConfigView:
     edges: tuple[EdgeView, ...]
     error: ConfigError | None
     graph_types: tuple[GraphTypeView, ...] = ()
+    frames: tuple[Frame, ...] = ()
 
 
 def _place(directive: Directive) -> Place:
@@ -451,14 +462,18 @@ def describe_config(path: str | Path) -> ConfigView:
         return ConfigView(path=str(Path(path)), version=version, nodes=(), edges=(), error=caught)
 
     nodes = []
+    chains = []
     for line in lines.nodes:
         found = expansion.of_type.get(line.id)
         if found is not None:
-            nodes.append(_type_view(found, expansion, tree))
+            view = _type_view(found, expansion, tree)
         else:
             planned = expansion.node(line.id)
             assert planned is not None  # a plain node is its own plan node
-            nodes.append(_plain_view(line, planned, tree))
+            view = _plain_view(line, planned, tree)
+        chain = include_chain(line.directive)
+        chains.append(chain)
+        nodes.append(replace(view, frame=frame_id(chain)))
     edges = _edges(nodes, lines.nodes)
 
     graph_types: dict[str, GraphTypeView] = {}
@@ -478,6 +493,7 @@ def describe_config(path: str | Path) -> ConfigView:
         edges=edges,
         error=whole_error,
         graph_types=tuple(graph_types[name] for name in lines.types),
+        frames=frames_of(chains),
     )
 
 

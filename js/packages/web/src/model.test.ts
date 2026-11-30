@@ -30,6 +30,7 @@ const BASE: ConfigGraph = {
       outputs: [port("out")],
       error: null,
       planNodes: ["wave"],
+      frame: null,
     },
     {
       id: "sink",
@@ -43,6 +44,7 @@ const BASE: ConfigGraph = {
       outputs: [],
       error: null,
       planNodes: ["sink"],
+      frame: null,
     },
   ],
   edges: [
@@ -59,6 +61,7 @@ const BASE: ConfigGraph = {
       locked: null,
     },
   ],
+  frames: [],
 };
 
 group("parseRef", () => {

@@ -31,6 +31,7 @@ const NODE: ViewNode = {
   error: null,
   place: { path: "/config/rasl.conf", line: 3 },
   planNodes: ["hue"],
+  frame: null,
 };
 
 const EDGE: ViewEdge = {

@@ -338,3 +338,31 @@ def test_a_type_edit_needs_graph_type_and_removing_a_used_type_is_refused(tmp_pa
     assert "+    output calm smooth;" in added["changes"][0]["diff"]
     assert "+    param channels receive.channels;" in added["changes"][0]["diff"]
     assert "+    node CameraView left { universe 7; smoothing 250ms; }" in added["changes"][0]["diff"]
+
+
+FRAMES = "{ configGraph { nodes { id frame } frames { id label path parent } } }"
+
+
+def test_frames_are_the_included_files_that_hold_nodes(tmp_path: Path) -> None:
+    """rasl-e1a.3: configGraph.frames, and each node's frame; a file of snippets only is none."""
+    path = tmp_path / "rasl.conf"
+    path.write_text('@include "lib.conf";\n' + CONFIG + '@include "floor/hall.conf";\n')
+    (tmp_path / "lib.conf").write_text("@snippet tap $name { node ConsoleSink $name { fps 1; connect minute; } }\n")
+    (tmp_path / "floor").mkdir()
+    (tmp_path / "floor/hall.conf").write_text('@include "lamp.conf";\ngraph { @use tap hall; }\n')
+    (tmp_path / "floor/lamp.conf").write_text("graph { node ConsoleSink lamp { fps 1; connect minute; } }\n")
+    hall = str((tmp_path / "floor/hall.conf").resolve())
+    lamp = str((tmp_path / "floor/lamp.conf").resolve())
+
+    graph = _gql(Client(ConfigSession(path)), FRAMES)["configGraph"]
+
+    assert graph["frames"] == [
+        {"id": hall, "label": "hall.conf", "path": hall, "parent": None},
+        {"id": f"{hall}|{lamp}", "label": "lamp.conf", "path": lamp, "parent": hall},
+    ]
+    assert graph["nodes"] == [
+        {"id": "minute", "frame": None},
+        {"id": "sink", "frame": None},
+        {"id": "lamp", "frame": f"{hall}|{lamp}"},
+        {"id": "hall", "frame": hall},
+    ]

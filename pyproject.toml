@@ -111,9 +111,17 @@ forbidden_modules = ["rasl.config.edit"]
 allow_indirect_imports = true
 
 [[tool.importlinter.contracts]]
-name = "Reading and expanding graph lines needs no graph builder, plan or runtime (rasl-e1a.1, rasl-e1a.2)"
+name = "Reading and expanding graph lines, and frames, need no graph builder, plan or runtime (rasl-e1a.1, rasl-e1a.2, rasl-e1a.3)"
 type = "forbidden"
-# Direct imports only. rasl-e1a.3 adds rasl.config.frames.
-source_modules = ["rasl.config.structure", "rasl.config.locks", "rasl.config.expand"]
+# Direct imports only
+source_modules = ["rasl.config.structure", "rasl.config.locks", "rasl.config.expand", "rasl.config.frames"]
 forbidden_modules = ["rasl.graph.builder", "rasl.graph.plan", "rasl.runtime"]
+allow_indirect_imports = true
+
+[[tool.importlinter.contracts]]
+name = "Building, expanding and reloading the graph do not import the editor's frames (rasl-e1a.3)"
+type = "forbidden"
+# Direct imports only: frames are drawn, never run
+source_modules = ["rasl.config.build", "rasl.config.expand", "rasl.config.reload"]
+forbidden_modules = ["rasl.config.frames"]
 allow_indirect_imports = true

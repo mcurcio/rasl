@@ -44,6 +44,18 @@ export type ConfigNode = {
   readonly error: string | null;
   /** The plan ids it runs as: its own id, or a node of a graph type's inner path ids (`left/smooth`). */
   readonly planNodes: readonly string[];
+  /** The id of the frame (an included file) its line is read in; null in the root file. */
+  readonly frame: string | null;
+};
+
+/** An included file that holds nodes, drawn as a box around them: `id` is its chain of included files. */
+export type Frame = {
+  readonly id: string;
+  /** The file's name (`kitchen.conf`). */
+  readonly label: string;
+  readonly path: string;
+  /** The id of the frame it sits in, or null. */
+  readonly parent: string | null;
 };
 
 export type ConfigEdge = {
@@ -89,6 +101,8 @@ export type ConfigGraph = {
   readonly nodes: readonly ConfigNode[];
   readonly edges: readonly ConfigEdge[];
   readonly error: ConfigProblem | null;
+  /** Each frame after the frame it sits in. */
+  readonly frames: readonly Frame[];
 };
 
 export type NodeType = {
@@ -195,12 +209,13 @@ const PROBLEM = `message formatted path line column connection {
   problem supplied takes
   source { node port sliceStart sliceEnd } target { node port sliceStart sliceEnd } other { node port sliceStart sliceEnd } }`;
 const SETTING = "key index values written locked hasBlock definition { kind name values uses locked }";
-const NODE = `id type place { path line } locked values use settings { ${SETTING} } inputs { ${PORT} } outputs { ${PORT} } error planNodes`;
+const NODE = `id type place { path line } locked values use settings { ${SETTING} } inputs { ${PORT} } outputs { ${PORT} } error planNodes frame`;
 
 export async function fetchConfigGraph(): Promise<ConfigGraph | null> {
   const data = await request<{ configGraph: ConfigGraph | null }>(`{ configGraph {
     path version editable error { ${PROBLEM} }
     nodes { ${NODE} }
+    frames { id label path parent }
     edges { target source port sourceNode sourcePort targetPort repeat repeatUntil place { path line } locked }
   } }`);
   return data.configGraph;

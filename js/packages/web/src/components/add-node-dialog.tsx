@@ -71,6 +71,7 @@ export function AddNodeDialog({ type, takenIds, from, onAdd, onBack, onClose }: 
           outputs: [],
           error: String(e),
           planNodes: [id],
+          frame: null,
         }),
       );
     }, 250);
