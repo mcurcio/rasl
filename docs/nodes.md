@@ -289,10 +289,12 @@ Outputs, written on every pull once the first frame has arrived (nothing before 
 
 The input is a color payload of any model, or a plain N x 3 matrix taken as sRGB. A new frame is one with a
 new timestamp; the clustering starts from the last frame's slots, so the palette follows a changing picture
-smoothly. Slot colors are clipped into sRGB, so a very vivid mix can shift a little in hue at the gamut edge.
-`count` sets the output sizes when the graph is built, so changing it on a config reload is refused (the node
-keeps its old count and logs the error); restart to change it. Reaching a result at 144 cells takes about
-0.2 ms with the defaults and about 1 ms at the largest settings.
+smoothly. A slot of cells whose hues disagree (red with cyan, say) fades toward grey rather than taking a
+vivid color neither has. Slot colors are clipped into sRGB, so a very vivid mix can shift a little in hue at
+the gamut edge. `count` sets the output sizes when the graph is built, so a config reload that changes it is
+refused whole (the node keeps all its old settings and logs the error); restart to change it. The clustering stops once no cell changes slot;
+a new frame of 144 cells takes about 0.2 ms with the defaults and under 0.8 ms at the largest settings
+(measured on an arm64 laptop).
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -438,7 +440,8 @@ extra rows of the longer one are ignored.
   lower), counted from the tick time so it does not depend on the pull rate. A config reload keeps the offset.
 - With no frame on an input, or shares that are all 0, it writes nothing. Otherwise it writes `count` rows of
   sRGB on every pull.
-- `count` is fixed when the graph is built: changing it on a reload needs a restart.
+- `count` is fixed when the graph is built: a reload that changes it is refused whole (the node keeps all its
+  old settings and logs the error); restart to change it. A color that is not a number reads as black.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -489,8 +492,9 @@ shows on row 0 at once and reaches the last row `spread` later. With `reverse` t
 
 - The input is a matrix with one row per pixel (any number of components) or a color payload; the output has the
   same type and shape. Rows are copied, never blended between two moments.
-- Time is the sum of the tick's `dt`, so the delays do not depend on the pull rate. Until the history reaches
-  back far enough, a row shows the oldest input held.
+- Time is the sum of the tick's `dt`, pulls without a frame included, so the delays do not depend on the pull
+  rate. Until the history reaches back far enough, a row shows the oldest input held. Each frame it writes is
+  stamped with the tick's time, since the rows change while the input holds.
 - The history holds about `spread x pull rate + 2` copies of the input (3 s at 40 Hz of 530 x 3 values is about
   0.8 MB). A shape change clears it. A pull with no frame writes nothing.
 
@@ -557,14 +561,16 @@ graph {
 
     # Energy scales the accent: a still picture dims the sparkle, motion brightens it.
     node Math sparkle_level { operation multiply; connect screen.accent a; connect motion.energy b; }
+    # Math writes a plain matrix: Color reads it back as an sRGB color.
+    node Color sparkle rgb { connect sparkle_level; }
 
     # Propagate carries a change in the bands outward over three seconds.
     node Propagate wave { spread 3s; connect stripes input; }
 }
 ```
 
-`wave` is the string's base color; `sparkle_level` is the accent scaled by `Energy`, ready to feed a
-`Twinkle`, a `Crossfade` or a second string. `motion.cut` is true for a moment at a scene cut, so it can drive a
+`wave` is the string's base color; `sparkle` is the accent scaled by `Energy`, as a color, ready to feed a
+`TwinkleEffect`, a `Crossfade` or a second string. `motion.cut` is true for a moment at a scene cut, so it can drive a
 `Crossfade` selector to flash to the new colors.
 
 ## Sinks

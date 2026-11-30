@@ -146,3 +146,53 @@ async def test_update_config_keeps_state() -> None:
     energy, cut = await d.pull(1.0)
     assert cut is True  # the hold survived the reload
     assert 0.0 < energy < energy_before  # decays from where it was, not from zero
+
+
+@pytest.mark.asyncio
+async def test_a_cut_during_the_hold_restarts_it_counted_by_dt() -> None:
+    d = _Driver(dt=0.125, cut_level=0.25, cut_hold="500ms")
+    await d.pull(0.0)
+    assert (await d.pull(1.0))[1] is True  # first cut, at 0.125 s
+    await d.pull(1.0)
+    assert (await d.pull(0.0))[1] is True  # second cut at 0.375 s, mid-hold: hold until 0.875 s
+    states = [(await d.pull(0.0))[1] for _ in range(4)]  # 0.5, 0.625, 0.75, 0.875 s
+    assert states == [True, True, True, False]
+
+
+@pytest.mark.asyncio
+async def test_a_source_that_refills_one_buffer_still_counts_its_changes() -> None:
+    node = EnergyNode(EnergyNode.Config(id="en", smoothing="0s", gain=1.0, cut_level=0.5, cut_hold="0s"))
+    buffer = np.zeros((4, 3), dtype=np.float32)
+    seen = []
+    for n in range(6):
+        buffer[:] = float(n % 2)  # the producer refills its port buffer in place
+        node.inputs.input._write(Frame(topic="t", timestamp=0.02 * n, payload=MatrixPayload(buffer)))
+        await node.pull(TickContext(tick=n, t=0.02 * n, dt=0.02 if n else 0.0, wall_time=0.02 * n))
+        energy, cut = node.outputs.energy._publish(), node.outputs.cut._publish()
+        assert energy is not None and cut is not None
+        seen.append((float(np.asarray(energy.payload).item()), bool(np.asarray(cut.payload).item())))
+    assert seen == [(0.0, False)] + [(1.0, True)] * 5
+
+
+@pytest.mark.asyncio
+async def test_the_first_frame_has_no_change_and_energy_is_clipped_to_one() -> None:
+    d = _Driver(smoothing="0s", gain=4.0, cut_level=1.0)
+    assert (await d.pull(1.0))[0] == 0.0
+    assert (await d.pull(0.0))[0] == 1.0  # raw 1 x gain 4, clipped
+
+
+@pytest.mark.asyncio
+async def test_a_change_exactly_at_cut_level_fires() -> None:
+    d = _Driver(cut_level=0.25)
+    await d.pull(0.0)
+    assert (await d.pull(0.25))[1] is True  # 0.25 is exact in binary
+
+
+@pytest.mark.asyncio
+async def test_nan_values_are_left_out_of_the_change() -> None:
+    d = _Driver(smoothing="0s", gain=1.0, cut_level=1.0)
+    await d.pull(0.0)
+    half = np.full((4, 3), 0.5, dtype=np.float32)
+    half[0, 0] = np.nan
+    energy, _ = await d.pull(half)
+    np.testing.assert_allclose(energy, 0.5, atol=1e-6)

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import time
+import warnings
 
 import numpy as np
 import pytest
 
-from rasl.color import ColorPayload
+from rasl.color import ColorPayload, OklabColorPayload, RgbColorPayload
 from rasl.graph.node import TickContext
 from rasl.nodes.effects.propagate import PropagateNode
 from rasl.signal import Frame, MatrixPayload
@@ -33,6 +34,7 @@ class _Driver:
         out = self.node.outputs.out._publish()
         assert out is not None
         assert type(out.payload) is MatrixPayload or isinstance(out.payload, ColorPayload)
+        self.last = out
         return np.asarray(out.payload)
 
     def held(self) -> int:
@@ -85,8 +87,10 @@ async def test_rows_keep_their_own_values_and_components() -> None:
 @pytest.mark.asyncio
 async def test_single_row_has_no_delay() -> None:
     d = _Driver(spread="2s")
-    await d.pull(_level(1, 0.0))
-    out = await d.pull(_level(1, 1.0))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no division by N - 1 = 0
+        await d.pull(_level(1, 0.0))
+        out = await d.pull(_level(1, 1.0))
     assert out.shape == (1, 1)
     assert out[0, 0] == 1.0
 
@@ -155,10 +159,49 @@ async def test_time_comes_from_dt_not_from_pull_count() -> None:
 
 
 @pytest.mark.asyncio
-async def test_colour_payload_type_is_kept() -> None:
+@pytest.mark.parametrize("payload_type", [RgbColorPayload, OklabColorPayload, MatrixPayload])
+async def test_the_payload_type_is_kept(payload_type: type) -> None:
     d = _Driver(spread="1s")
-    out = await d.pull(np.zeros((4, 3)), lambda a: ColorPayload(a, model="rgb", encoding="srgb"))  # type: ignore[arg-type]
-    assert out.shape == (4, 3)
+    await d.pull(np.zeros((4, 3)), payload_type)
+    assert type(d.last.payload) is payload_type
+    assert np.asarray(d.last.payload).shape == (4, 3)
+
+
+@pytest.mark.asyncio
+async def test_each_written_frame_carries_the_tick_time() -> None:
+    node = PropagateNode(PropagateNode.Config(id="pr", spread="1s"))
+    node.inputs.input._write(Frame(topic="t", timestamp=6.0, payload=MatrixPayload(_level(5, 1.0))))
+    stamps = []
+    for n in range(3):  # one input frame held while the wave moves
+        await node.pull(TickContext(tick=n, t=n * DT, dt=DT if n else 0.0, wall_time=10.0 + n))
+        out = node.outputs.out._publish()
+        assert out is not None
+        stamps.append(out.timestamp)
+    assert stamps == [10.0, 11.0, 12.0]
+
+
+@pytest.mark.asyncio
+async def test_time_passes_while_the_input_has_no_frame() -> None:
+    node = PropagateNode(PropagateNode.Config(id="pr", spread="1s"))  # 5 rows: 0.25 s apart
+    port = node.inputs.input
+
+    async def pull(n: int, value: float | None) -> list[float]:
+        if value is None:
+            port._clear()
+        else:
+            port._write(Frame(topic="t", timestamp=float(n), payload=MatrixPayload(_level(5, value))))
+        await node.pull(TickContext(tick=n, t=n * DT, dt=DT if n else 0.0, wall_time=0.0))
+        out = node.outputs.out._publish()
+        return [] if out is None else np.asarray(out.payload)[:, 0].tolist()
+
+    for n in range(4):
+        await pull(n, 0.0)
+    await pull(4, 0.5)  # at 1 s
+    for n in range(5, 8):  # the source stalls for 0.75 s
+        assert await pull(n, None) == []
+    # At 2 s every row but the first is 0.25 to 1 s back: all after the 0.5 arrived. With
+    # the stall uncounted, 0.5 would be only 0.25 s old and rows 2 to 4 would still be 0.
+    assert await pull(8, 1.0) == [1.0, 0.5, 0.5, 0.5, 0.5]
 
 
 @pytest.mark.asyncio

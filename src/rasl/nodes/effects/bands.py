@@ -22,8 +22,8 @@ class BandsNode(BaseNode):
     one of a quarter. The bands follow the order of the inputs, from the first light to
     the last. A share below ``min_share`` (of the total) is dropped and the others fill
     the string; if every share is that small, the largest one is kept. Shares that are
-    negative or not numbers count as 0. If the two inputs differ in length, the extra rows
-    of the longer one are ignored.
+    negative or not numbers count as 0, and a color that is not a number reads as black.
+    If the two inputs differ in length, the extra rows of the longer one are ignored.
 
     ``repeat`` lays the whole pattern ``repeat`` times along the string, each copy
     ``count / repeat`` lights long. Band edges are fractional positions, not whole lights:
@@ -39,6 +39,8 @@ class BandsNode(BaseNode):
     ``drift`` scrolls the pattern by that many lights per second toward higher light
     numbers (negative toward lower), wrapping around. The offset adds up ``tick.dt`` so the
     speed does not depend on how often the node is pulled; ``update_config`` keeps it.
+    ``count`` is fixed when the graph is built: a reload that changes it is refused whole
+    (the node keeps all its old settings and logs the error); restart the node to change it.
 
     With no frame on either input, or shares that are all 0 or unusable, the node writes
     nothing, so a ``Crossfade`` that reads it sees no frame and keeps its other input.
@@ -106,8 +108,16 @@ class BandsNode(BaseNode):
     def update_config(self, config: Config) -> None:
         """Take new settings while running, keeping the drift offset.
 
-        ``count`` is fixed when the node is built; a changed ``count`` needs a rebuild.
+        Raises:
+            ValueError: If ``count`` changed: the output size was fixed when the graph was
+                built, so the node takes none of the new settings and keeps its old ones
+                until it is restarted.
         """
+        if int(config.count) != self._count:
+            raise ValueError(
+                f"Bands {self.id}: count cannot change on a reload ({self._count} -> {config.count}); "
+                "no setting was applied; restart the node to change it"
+            )
         self._apply_base_config(config)
         self._apply_settings(config)
 
@@ -170,7 +180,7 @@ class BandsNode(BaseNode):
             lab = np.asarray(payload.to_model(OklabColorPayload).data, dtype=np.float32)
         else:
             lab = convert(np.asarray(payload, dtype=np.float32), "srgb", "oklab")
-        lab = lab.reshape(-1, 3)
+        lab = np.nan_to_num(lab.reshape(-1, 3), nan=0.0, posinf=0.0, neginf=0.0)  # OKLab 0: black
         weights = np.asarray(shares.payload, dtype=np.float64).reshape(-1)
         k = min(lab.shape[0], weights.size)
         picked = self._bands(weights, k) if k > 0 else None

@@ -10,7 +10,7 @@ from rasl.color import ColorPayload
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.nodes._payload_utils import clone_payload_like
-from rasl.signal import MatrixPayload
+from rasl.signal import Frame, MatrixPayload
 from rasl.units import Duration
 
 
@@ -31,11 +31,12 @@ class PropagateNode(BaseNode):
     before its own moment, so with a source slower than the pull rate a row can hold one
     value for several pulls.
 
-    Time is the sum of the tick's ``dt``, so the delays do not depend on how often the node
-    is pulled. Each pull records the input at that moment. Until the history reaches back
+    Time is the sum of the tick's ``dt``, pulls without a frame included, so the delays do
+    not depend on how often the node is pulled. Each pull records the input at that moment. Until the history reaches back
     far enough for a row, that row shows the oldest input held (the first frame at the
     start). A change in the input's shape clears the history, and the node starts again from
-    the new frame. A pull with no frame at all writes nothing.
+    the new frame. A pull with no frame at all writes nothing. Each written frame is stamped
+    with the tick's wall time, since the rows change from pull to pull while the input holds.
 
     Memory: the history holds the pulls of the last ``spread`` plus one, so it is at most
     ``spread x pull rate + 2`` copies of the input (3 s at 40 Hz is about 122 copies of a
@@ -72,6 +73,7 @@ class PropagateNode(BaseNode):
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         self._apply_settings(config)
+        self._topic = f"propagate.{self.id}"
 
         self._now = 0.0
         self._started = False
@@ -131,10 +133,15 @@ class PropagateNode(BaseNode):
     async def pull(self, tick: TickContext) -> None:
         """Record the input at the current time and write each row as it was ``delay`` ago.
 
-        Time advances by ``tick.dt`` (nothing on the first pull). The output keeps the
-        input's payload type and shape. Writes nothing when ``input`` has no frame.
+        Time advances by ``tick.dt`` on every pull but the first, with or without a frame.
+        The output keeps the input's payload type and shape, stamped ``tick.wall_time``.
+        Writes nothing when ``input`` has no frame.
         Raises ValueError when the input is not a 1D or 2D matrix.
         """
+        if self._started:
+            self._now += float(tick.dt)
+        self._started = True
+
         frame = self.inputs.input.read()
         if frame is None:
             return
@@ -145,10 +152,6 @@ class PropagateNode(BaseNode):
             matrix = matrix.reshape(-1, 1)
         elif matrix.ndim != 2:
             raise ValueError(f"PropagateNode expects 1D or 2D payloads, got shape {matrix.shape!r}")
-
-        if self._started:
-            self._now += float(tick.dt)
-        self._started = True
 
         if self._data is None or self._data.shape[1:] != matrix.shape:
             self._reset(matrix.shape)
@@ -165,4 +168,11 @@ class PropagateNode(BaseNode):
         picks += self._start
         out = self._data[picks, np.arange(matrix.shape[0])]
 
-        self.outputs.out.write(frame.with_payload(clone_payload_like(payload, out)))
+        self.outputs.out.write(
+            Frame(
+                topic=self._topic,
+                timestamp=tick.wall_time,
+                payload=clone_payload_like(payload, out),
+                metadata=self._metadata,
+            )
+        )

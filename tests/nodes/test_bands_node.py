@@ -186,3 +186,45 @@ async def test_pull_is_well_under_a_millisecond() -> None:
         await d.pull()
     per_pull = (time.perf_counter() - start) / 200
     assert per_pull < 0.001, f"{per_pull * 1000:.2f} ms per pull"
+
+
+@pytest.mark.asyncio
+async def test_min_share_drops_a_band_that_would_otherwise_show() -> None:
+    shares = [10, 0.4, 10]  # green is about 2% of the total: about two lights of 100
+    shown = _Driver(count=100, blend=0.0, min_share=0.0)
+    shown.feed([RED, GREEN, BLUE], shares)
+    out = await shown.pull()
+    assert out is not None and sum(_is(r, GREEN) for r in out) >= 1
+    dropped = _Driver(count=100, blend=0.0, min_share=0.05)
+    dropped.feed([RED, GREEN, BLUE], shares)
+    out = await dropped.pull()
+    assert out is not None and not any(_is(r, GREEN) for r in out)
+    assert sum(_is(r, RED) for r in out) == 50 and sum(_is(r, BLUE) for r in out) == 50
+
+
+@pytest.mark.asyncio
+async def test_when_every_share_is_below_min_share_the_largest_fills_the_string() -> None:
+    d = _Driver(count=20, blend=0.0, min_share=0.5)
+    d.feed([RED, GREEN, BLUE], [1, 1.5, 2])  # 22%, 33%, 44%
+    out = await d.pull()
+    assert out is not None and all(_is(r, BLUE) for r in out)
+
+
+@pytest.mark.asyncio
+async def test_a_nan_color_reads_as_black() -> None:
+    d = _Driver(count=20, blend=0.3)
+    d.feed([[float("nan"), 0.0, 0.0], [1.0, 1.0, 1.0]], [1, 1])
+    out = await d.pull()
+    assert out is not None and not np.isnan(out).any()
+    assert _is(out[2], [0.0, 0.0, 0.0])
+
+
+@pytest.mark.asyncio
+async def test_a_new_count_on_reload_is_refused_whole() -> None:
+    d = _Driver(count=10, blend=0.0)
+    with pytest.raises(ValueError, match="count"):
+        d.node.update_config(BandsNode.Config(id="b", count=20, blend=0.5))
+    assert d.node._blend == 0.0  # no other setting applied either
+    d.feed([RED, GREEN], [1, 1])
+    out = await d.pull()
+    assert out is not None and out.shape == (10, 3)

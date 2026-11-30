@@ -23,6 +23,15 @@ _ACCENT_MIN_LIGHTNESS = 0.15
 _MOVE_UP_MARGIN = 1.1
 """A slot moves above the one ranked before it only when its score beats that one by this factor."""
 
+_COHERENT = 0.5
+"""How much a slot's hues must agree to keep their full chroma.
+
+The agreement is the length of the cells' summed (a, b) over the sum of their chromas:
+1 when every cell has the same hue, 0 when the hues cancel out. Below this the slot's
+chroma fades in a straight line to grey at 0, so a slot of opposite hues is grey and
+does not take a vivid colour from a small leftover of the sum.
+"""
+
 _EPS = 1e-9
 
 
@@ -37,7 +46,10 @@ class PaletteNode(BaseNode):
     lightness and mean hue, with the chroma (colourfulness) of its cells on average,
     so a group of similar reds stays as red as its cells rather than turning duller
     as a plain average of them would. The hue is the direction of the cells' summed
-    (a, b): greys add nothing to it, and a slot whose hues cancel out is grey.
+    (a, b): greys add nothing to it. When the cells' hues disagree (red with cyan, say)
+    the chroma fades toward grey: a slot keeps its full chroma while the length of the
+    summed (a, b) is at least half the sum of the cells' chromas, and is grey when the
+    hues cancel out.
 
     Slots are ranked by ``share x (1 + vividness x chroma / 0.2)``: ``share`` is the
     fraction of the cells in the slot, and a colourful slot is raised above a duller
@@ -46,7 +58,9 @@ class PaletteNode(BaseNode):
     slots do not swap places from frame to frame.
 
     The grouping starts from the last frame's slots, so the palette follows a changing
-    picture smoothly and a slot keeps its colour while the picture holds still. The
+    picture smoothly and a slot keeps its colour while the picture holds still; with few
+    ``iterations`` it settles over several frames. The steps stop early once no cell
+    changes slot, since more would change nothing. The
     first frame seeds the slots without randomness: the most colourful cell first,
     then each next slot at the cell farthest from every slot so far. A slot left with
     no cells is seeded again on the next frame at the cell farthest from the others.
@@ -67,8 +81,8 @@ class PaletteNode(BaseNode):
 
     A config reload keeps the palette and its order and takes new ``vividness`` and
     ``iterations`` at once. ``count`` sets the output sizes, which are fixed when the
-    graph is built: changing it on a reload is refused (the node keeps its old count
-    and logs the error); restart the node to change it.
+    graph is built: a reload that changes it is refused whole (the node keeps all its
+    old settings and logs the error); restart the node to change it.
 
     Example config:
         graph {
@@ -131,16 +145,16 @@ class PaletteNode(BaseNode):
 
         Raises:
             ValueError: If ``count`` changed: the output sizes were fixed when the graph
-                was built, so the node keeps its old count (the other settings still
-                apply) until it is restarted.
+                was built, so the node takes none of the new settings and keeps its old
+                ones until it is restarted.
         """
-        self._apply_base_config(config)
-        self._apply_settings(config)
         if int(config.count) != self._count:
             raise ValueError(
                 f"Palette {self.id}: count cannot change on a reload ({self._count} -> {config.count}); "
-                "restart the node to change it"
+                "no setting was applied; restart the node to change it"
             )
+        self._apply_base_config(config)
+        self._apply_settings(config)
 
     @staticmethod
     def _to_srgb(frame: Frame) -> NDArray[np.float32]:
@@ -190,25 +204,34 @@ class PaletteNode(BaseNode):
         """Run the k-means steps from the current centres; returns each slot's cell count.
 
         Only live slots take part. A slot's new centre is its cells' mean L, with the
-        direction of their summed (a, b) and their mean chroma. A slot left without cells
-        keeps its centre and is marked dead.
+        direction of their summed (a, b) and their mean chroma, faded toward grey when
+        their hues disagree (``_COHERENT``). A slot left without cells keeps its centre
+        and is marked dead. Stops early once no cell changes slot.
         """
         assert self._centres is not None
         live = np.flatnonzero(self._live)
         counts = np.zeros(self._count, dtype=np.float64)
+        rows = np.arange(lab.shape[0])
+        assigned: NDArray[np.intp] | None = None
         for _ in range(self._iterations):
             centres = self._centres[live]
             d2 = ((lab[:, None, :] - centres[None, :, :]) ** 2).sum(axis=2)
+            nearest = d2.argmin(axis=1)
+            if assigned is not None and np.array_equal(nearest, assigned):
+                break  # the same cells again give the same centres
+            assigned = nearest
             members = np.zeros((lab.shape[0], live.size), dtype=np.float64)
-            members[np.arange(lab.shape[0]), d2.argmin(axis=1)] = 1.0
+            members[rows, nearest] = 1.0
             n = members.sum(axis=0)
             has = n > 0
             safe = np.where(has, n, 1.0)
             mean_l = (members.T @ lab[:, 0]) / safe
-            mean_c = (members.T @ chroma) / safe
+            sum_c = members.T @ chroma
             sum_ab = members.T @ lab[:, 1:]
             norm = np.hypot(sum_ab[:, 0], sum_ab[:, 1])
-            scale = np.where(norm > _EPS, mean_c / np.maximum(norm, _EPS), 0.0)
+            agreement = norm / np.maximum(sum_c, _EPS)  # 1: one hue; 0: hues cancel
+            fade = np.minimum(1.0, agreement / _COHERENT)
+            scale = np.where(norm > _EPS, fade * (sum_c / safe) / np.maximum(norm, _EPS), 0.0)
             updated = np.column_stack([mean_l, sum_ab * scale[:, None]])
             self._centres[live[has]] = updated[has]
             counts[:] = 0.0

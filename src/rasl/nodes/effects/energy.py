@@ -99,8 +99,12 @@ class EnergyNode(BaseNode):
         self._apply_settings(config)
 
     def _observe(self, values: np.ndarray) -> bool:
-        """Take a new frame's values; set the raw change and return whether it is a cut."""
-        previous, self._previous = self._previous, values
+        """Take a new frame's values; set the raw change and return whether it is a cut.
+
+        Keeps a copy of ``values``: the array behind a frame may be a port's buffer that its
+        producer fills again (rasl-pd0.12).
+        """
+        previous, self._previous = self._previous, values.copy()
         if previous is None:
             self._raw = 0.0
             return False

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -162,6 +163,70 @@ async def test_accent_is_the_most_saturated_cell_that_is_not_dark() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_dark_cell_loses_the_accent_to_a_duller_bright_one() -> None:
+    dark_blue = (0.0, 0.0, 0.1)  # OKLab L about 0.1, chroma about 0.07
+    pinkish_grey = (0.55, 0.5, 0.5)  # chroma about 0.02, but bright
+    picture = _cells(((0.5, 0.5, 0.5), 100), (pinkish_grey, 40), (dark_blue, 4))
+    assert _chroma(np.asarray([dark_blue]))[0] > 2 * _chroma(np.asarray([pinkish_grey]))[0]
+    _, _, accent = await _Driver().pull(picture)
+    assert np.allclose(accent[0], pinkish_grey)
+
+
+def _random_picture() -> np.ndarray:
+    return np.random.default_rng(7).random((144, 3), dtype=np.float32)
+
+
+@pytest.mark.asyncio
+async def test_more_iterations_settle_the_slots_and_warm_start_carries_them_over() -> None:
+    picture = _random_picture()
+    settled, settled_shares, _ = await _Driver(count=4, iterations=20).pull(picture)
+    one_step, _, _ = await _Driver(count=4, iterations=1).pull(picture)
+    assert float(np.abs(one_step - settled).max()) > 0.05  # one step is not there yet
+    d = _Driver(count=4, iterations=1)
+    for _ in range(30):  # the same picture as new frames: each starts from the last slots
+        colors, shares, _ = await d.pull(picture)
+    def rows(c: np.ndarray, s: np.ndarray) -> np.ndarray:
+        """Each slot's colour and share, in a fixed order (the rank order can differ)."""
+        both = np.hstack([c, s])
+        return both[np.lexsort(both.T[::-1])]
+
+    np.testing.assert_allclose(rows(colors, shares), rows(settled, settled_shares), atol=1e-4)
+
+
+@pytest.mark.asyncio
+async def test_a_re_read_does_not_run_more_steps() -> None:
+    d = _Driver(count=4, iterations=1)
+    first = await d.pull(_random_picture())
+    for _ in range(5):
+        again = await d.pull(None)  # the same frame: no new steps toward the settled slots
+        for a, b in zip(first, again):
+            assert np.array_equal(a, b)
+
+
+@pytest.mark.asyncio
+async def test_out_of_range_and_nan_values_are_clipped() -> None:
+    clean = _cells((GREEN, 100), (BLUE, 40), ((0.0, 0.0, 0.0), 4))
+    dirty = clean.copy()
+    dirty[:100, 1] = 1.7  # brighter than full green
+    dirty[100:140, 0] = -0.3
+    dirty[140:] = np.nan
+    want = await _Driver(count=3).pull(clean, colour=False)
+    got = await _Driver(count=3).pull(dirty, colour=False)
+    for a, b in zip(want, got):
+        np.testing.assert_allclose(a, b, atol=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_a_slot_of_opposite_hues_is_grey() -> None:
+    lab = np.asarray([[0.7, 0.08, 0.04]] * 40 + [[0.7, -0.08, -0.04]] * 40, dtype=np.float32)  # chroma 0.09
+    for seed in range(3):
+        noise = np.random.default_rng(seed).normal(0.0, 0.002, lab.shape).astype(np.float32)
+        picture = np.clip(convert(lab + noise, "oklab", "srgb"), 0.0, 1.0)
+        colors, _, _ = await _Driver(count=1).pull(picture)
+        assert _chroma(colors)[0] < 0.01  # grey, not a vivid colour from what is left of the sum
+
+
+@pytest.mark.asyncio
 async def test_re_reads_write_the_held_result_and_nothing_before_a_frame() -> None:
     d = _Driver()
     await d.node.pull(TickContext(tick=0, t=0.0, dt=0.0, wall_time=0.0))
@@ -173,7 +238,7 @@ async def test_re_reads_write_the_held_result_and_nothing_before_a_frame() -> No
 
 
 @pytest.mark.asyncio
-async def test_update_config_keeps_the_palette_and_refuses_a_new_count() -> None:
+async def test_update_config_keeps_the_palette_and_refuses_a_new_count_whole() -> None:
     d = _Driver(count=2, vividness=0.0)
     picture = _cells((BLUE, 74), (RED, 70))
     before, _, _ = await d.pull(picture)
@@ -184,7 +249,7 @@ async def test_update_config_keeps_the_palette_and_refuses_a_new_count() -> None
     assert np.allclose(after, before, atol=0.02)  # still warm-started, same order
     with pytest.raises(ValueError, match="count"):
         d.node.update_config(PaletteNode.Config(id="pal", count=3, vividness=2.0))
-    assert d.node._vividness == 2.0  # the other settings still applied
+    assert d.node._vividness == 0.0  # refused whole: no other setting applied either
     colors, shares, _ = await d.pull(picture)
     assert colors.shape == (2, 3) and shares.shape == (2, 1)
 
@@ -249,3 +314,12 @@ graph {
         ("accent", "sparkle"),
         ("colors", "main_colors"),
     ]
+
+
+def test_the_docs_example_builds_and_its_sparkle_feeds_a_twinkle() -> None:
+    docs = (Path(__file__).parents[2] / "docs" / "nodes.md").read_text()
+    section = docs.split("### Example: a screen-reactive string", 1)[1]
+    example = section.split("```nginx", 1)[1].split("```", 1)[0]
+    consumer = "    node TwinkleEffect tw { connect sparkle input; }\n}"
+    plan = parse_config(example.rstrip().removesuffix("}") + consumer)
+    assert ("color", "tw") in [(e.source_port, e.target) for e in plan.adjacency["sparkle"]]
