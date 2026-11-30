@@ -28,9 +28,10 @@ from rasl.config.document import (
     render_written,
     use_origin,
 )
+from rasl.config.expand import ExpandedNode, Expansion, NodeOfType, expand
 from rasl.config.locks import lock_reason, statement_lock, version_of
 from rasl.config.structure import NodeLine, parse_port_ref, read_graph_lines
-from rasl.graph.node import ensure_nodes_loaded, get_inputs, get_outputs
+from rasl.graph.node import BaseNode, ensure_nodes_loaded, get_inputs, get_outputs
 
 
 @dataclass(frozen=True)
@@ -126,9 +127,16 @@ class NodeView:
         use: The ``@snippet`` whose ``@use`` made it, or None; such a node can be
             detached (``rasl.config.edit.Detach``).
         settings: Its block's lines other than ``connect``.
-        inputs: Its input ports; empty when it does not build.
-        outputs: Its output ports; empty when it does not build.
-        error: Why it does not build on its own, or None.
+        inputs: Its input ports; empty when it does not build (and for a node of a
+            graph type, which has none in this version).
+        outputs: Its output ports; empty when it does not build. For a node of a graph
+            type, one per ``output`` line of its type (the first is the default), with
+            the types and counts of the inner port it reads.
+        error: Why it does not build on its own, or None. For a node of a graph type,
+            the first inner node's error, prefixed with that inner node's path id.
+        plan_nodes: The plan ids it runs as (``rasl.config.expand``): ``(id,)`` for a
+            plain node, its inner nodes' path ids for a node of a graph type. What its
+            live values and errors roll up from.
     """
 
     id: str
@@ -141,6 +149,7 @@ class NodeView:
     inputs: tuple[PortView, ...]
     outputs: tuple[PortView, ...]
     error: str | None
+    plan_nodes: tuple[str, ...]
 
 
 @dataclass(frozen=True)
@@ -284,17 +293,23 @@ def _default_port(ports: tuple[PortView, ...]) -> str | None:
     return next((port.name for port in ports if port.default), None)
 
 
-def _node_view(line: NodeLine, tree: Rendered) -> NodeView:
-    """One node line as the editor shows it, built on its own for its ports."""
-    directive = line.directive
-    inputs: tuple[PortView, ...] = ()
-    outputs: tuple[PortView, ...] = ()
-    error: str | None = None
+def _built(node: ExpandedNode, tree: Rendered) -> tuple[BaseNode | None, str | None]:
+    """A plan node built on its own (never started), or why it does not build."""
     try:
-        node = make_node(line, tree)
-        inputs, outputs = _ports(get_inputs(node)), _ports(get_outputs(node))
+        return make_node(node, tree), None
     except (ConfigError, ValueError, TypeError) as caught:
-        error = getattr(caught, "message", None) or str(caught)
+        return None, getattr(caught, "message", None) or str(caught)
+
+
+def _node_view(
+    line: NodeLine,
+    inputs: tuple[PortView, ...],
+    outputs: tuple[PortView, ...],
+    error: str | None,
+    plan_nodes: tuple[str, ...],
+) -> NodeView:
+    """One node line as the editor shows it, with its ports and error."""
+    directive = line.directive
     origin = use_origin(directive.origin.via)
     return NodeView(
         id=line.id,
@@ -307,7 +322,43 @@ def _node_view(line: NodeLine, tree: Rendered) -> NodeView:
         inputs=inputs,
         outputs=outputs,
         error=error,
+        plan_nodes=plan_nodes,
     )
+
+
+def _plain_view(line: NodeLine, node: ExpandedNode, tree: Rendered) -> NodeView:
+    """A plain node, built on its own for its ports."""
+    built, error = _built(node, tree)
+    inputs = _ports(get_inputs(built)) if built is not None else ()
+    outputs = _ports(get_outputs(built)) if built is not None else ()
+    return _node_view(line, inputs, outputs, error, (node.path_id,))
+
+
+def _type_view(found: NodeOfType, expansion: Expansion, tree: Rendered) -> NodeView:
+    """A node of a graph type: an ordinary node with its type's outputs, each inner node
+    built on its own for the ports they read and for errors."""
+    built: dict[str, BaseNode] = {}
+    error: str | None = None
+    for inner_id in found.inner:
+        inner = expansion.node(inner_id)
+        assert inner is not None  # the record names plan nodes
+        node, inner_error = _built(inner, tree)
+        if node is not None:
+            built[inner_id] = node
+        elif error is None:
+            error = f"{inner_id}: {inner_error}"
+    outputs: list[PortView] = []
+    for index, (name, target) in enumerate(found.outputs.items()):
+        node = built.get(target.path_id)
+        if node is None:
+            continue
+        port_name = target.port
+        if port_name is None:
+            port_name = _default_port(_ports(get_outputs(node)))
+        port = next((p for p in _ports(get_outputs(node)) if p.name == port_name), None)
+        if port is not None:
+            outputs.append(replace(port, name=name, default=index == 0))
+    return _node_view(found.line, (), tuple(outputs), error, found.inner)
 
 
 def describe_config(path: str | Path) -> ConfigView:
@@ -326,10 +377,19 @@ def describe_config(path: str | Path) -> ConfigView:
     version = version_of(graph)
     try:
         lines = read_graph_lines(tree)
+        expansion = expand(lines)
     except ConfigError as caught:
         return ConfigView(path=str(Path(path)), version=version, nodes=(), edges=(), error=caught)
 
-    nodes = [_node_view(line, tree) for line in lines.nodes]
+    nodes = []
+    for line in lines.nodes:
+        found = expansion.of_type.get(line.id)
+        if found is not None:
+            nodes.append(_type_view(found, expansion, tree))
+        else:
+            planned = expansion.node(line.id)
+            assert planned is not None  # a plain node is its own plan node
+            nodes.append(_plain_view(line, planned, tree))
     built = {node.id: node for node in nodes}
 
     edges: list[EdgeView] = []
@@ -447,7 +507,8 @@ def preview_node(type_name: str, values: str = "", settings: tuple[tuple[str, st
     body = "".join(f"{key} {text};" for key, text in settings)
     line = f"node {type_name} preview" + (f" {values}" if values else "") + f" {{ {body} }}"
     tree = parse_document(f"graph {{ {line} }}")
-    view = _node_view(read_graph_lines(tree).nodes[0], tree)
+    lines = read_graph_lines(tree)
+    view = _plain_view(lines.nodes[0], expand(lines).nodes[0], tree)
     return replace(view, place=Place("", 0), values=values)
 
 

@@ -1,10 +1,12 @@
 """Building an ExecutionPlan from a rendered config.
 
 - the running graph's ``node`` lines are read by ``rasl.config.structure`` (every unnamed
-  top-level ``graph`` block, run together)
-- each ``node`` line becomes a node (``make_node``, ``rasl.config.node_directive``)
-- each ``connect`` directive in a node's block becomes edges, resolved
-  against the ports the nodes declare (``rasl.config.connect``)
+  top-level ``graph`` block, run together), with the node types written as graphs
+- they are expanded into plan nodes (``rasl.config.expand``): a node of a graph type runs
+  as its type's nodes, under path ids (``left/smooth``)
+- each plan node becomes a node object (``make_node``, ``rasl.config.node_directive``)
+- each ``connect`` directive becomes edges, resolved through its block's scope against
+  the ports the nodes declare (``rasl.config.connect``)
 """
 
 from __future__ import annotations
@@ -23,11 +25,13 @@ from rasl.config.document import (
     children,
     config_error,
     config_warning,
+    line_of,
     load_document,
     parse_document,
 )
+from rasl.config.expand import ConnectBlock, ExpandedNode, expand
 from rasl.config.node_directive import node_config
-from rasl.config.structure import NodeLine, read_graph_lines
+from rasl.config.structure import read_graph_lines
 from rasl.graph import ConnectError, ExecutionPlan, GraphBuilder, PortTypeError
 from rasl.graph.node import BaseNode, ensure_nodes_loaded
 from rasl.runtime import pull_rate_of
@@ -35,8 +39,8 @@ from rasl.runtime import pull_rate_of
 logger = structlog.get_logger()
 
 
-def make_node(line: NodeLine, tree: Rendered) -> BaseNode:
-    """A new node object for one node line, never started: the one place a node line
+def make_node(node: ExpandedNode, tree: Rendered) -> BaseNode:
+    """A new node object for one plan node, never started: the one place a plan node
     becomes a node object (the build's loop, the editor's view of each node on its own,
     and its preview of a node not yet written all call it).
 
@@ -47,7 +51,7 @@ def make_node(line: NodeLine, tree: Rendered) -> BaseNode:
         ValueError, TypeError: What the node class's constructor raises for settings its
             Config accepted.
     """
-    node_class, config = node_config(line.type, line.id, line.directive, tree)
+    node_class, config = node_config(node.type, node.path_id, node.directive, tree, node.params)
     return node_class(config)
 
 
@@ -64,14 +68,14 @@ def build_plan(
 
     Args:
         tree: The rendered config.
-        keep: Running nodes, by id, whose own settings did not change. They are
+        keep: Running nodes, by plan id, whose own settings did not change. They are
             reused as they are; their config is not read.
-        update: Running nodes, by id, whose settings changed and that take a new
+        update: Running nodes, by plan id, whose settings changed and that take a new
             config in place (``update_config``). They are reused, and the new
             validated config of each is returned for the caller to apply.
 
     Returns:
-        (plan, the new config of each node in ``update``, by id).
+        (plan, the new config of each node in ``update``, by plan id).
 
     Raises:
         ConfigError: If the config is invalid. Reused nodes are left as they were.
@@ -80,35 +84,37 @@ def build_plan(
     keep = keep or {}
     update = update or {}
 
+    expansion = expand(read_graph_lines(tree))
     builder = GraphBuilder()
-    node_directives: dict[str, Directive] = {}
+    places: dict[str, Directive] = {}
     configs: dict[str, Any] = {}
 
-    # First pass: build all nodes
-    for node_line in read_graph_lines(tree).nodes:
-        node_id = node_line.id
+    # First pass: build all plan nodes
+    for planned in expansion.nodes:
+        node_id = planned.path_id
         if node_id in keep:
             node = keep[node_id]
         elif node_id in update:
             node = update[node_id]
-            configs[node_id] = node_config(node_line.type, node_id, node_line.directive, tree)[1]
+            configs[node_id] = node_config(planned.type, node_id, planned.directive, tree, planned.params)[1]
         else:
-            node = make_node(node_line, tree)
+            node = make_node(planned, tree)
         builder.add_node(node)
-        node_directives[node_id] = node_line.directive
+        places[node_id] = planned.place
 
-    # Second pass: each node's connect directives become edges, now that every
+    # Second pass: each node line's connect directives become edges, now that every
     # node (and so every port) is known. An error is placed on the connect line
-    # that asks for the connection, and carries the graph's ConnectError.
-    edge_lines: list[tuple[int, Directive]] = []  # (first edge index, connect line)
-    for node_id, directive in node_directives.items():
-        for line in children(directive, "connect"):
+    # that asks for the connection (or, for an inner node's, on its owner's node
+    # line), and carries the graph's ConnectError.
+    edge_lines: list[tuple[int, Directive, ConnectBlock]] = []  # (first edge index, connect line, its block)
+    for block in expansion.connect_blocks:
+        for line in children(block.directive, "connect"):
             try:
                 descriptor = parse_connect_directive(line)
-                edge_lines.append((len(builder.edges), line))
-                resolve_connections(builder, node_id, [descriptor])
+                edge_lines.append((len(builder.edges), line, block))
+                resolve_connections(builder, [descriptor], block.scope)
             except (KeyError, ValueError, TypeError) as e:
-                raise _connect_error(line, node_id, e, tree) from e
+                raise _connect_error(line, block, e, tree) from e
 
     try:
         plan = builder.build()
@@ -116,21 +122,19 @@ def build_plan(
         # A pass-through output's type is known only once every edge is: placed on
         # the connect line that made the edge
         index = builder.edges.index(e.edge)
-        line = next(line for first, line in reversed(edge_lines) if first <= index)
-        raise _connect_error(line, e.node, e, tree) from e
+        _, line, block = next(found for found in reversed(edge_lines) if found[0] <= index)
+        raise _connect_error(line, block, e, tree) from e
     # A node's rate comes from its settings: check it here, on the node's line
     for node_id, node in plan.nodes.items():
         try:
             pull_rate_of(node_id, node, plan.wiring(node_id))
         except ValueError as e:
-            raise config_error(
-                node_directives[node_id], str(e), code="rasl/rate", tree=tree
-            ) from e
-    _log_plan_warnings(plan, node_directives, tree)
+            raise config_error(places[node_id], str(e), code="rasl/rate", tree=tree) from e
+    _log_plan_warnings(plan, places, tree)
     return plan, configs
 
 
-def _log_plan_warnings(plan: ExecutionPlan, node_directives: dict[str, Directive], tree: Rendered) -> None:
+def _log_plan_warnings(plan: ExecutionPlan, places: dict[str, Directive], tree: Rendered) -> None:
     """Log each node class's ``plan_warnings`` on its node's line, as ``config.warning``."""
     by_class: dict[type, list[str]] = {}
     for node_id, node in plan.nodes.items():
@@ -148,7 +152,7 @@ def _log_plan_warnings(plan: ExecutionPlan, node_directives: dict[str, Directive
         for warning in found:
             try:
                 node_id, code, message = warning
-                config_warning(node_directives[node_id], message, code=code, tree=tree)
+                config_warning(places[node_id], message, code=code, tree=tree)
             except Exception as e:
                 logger.error(
                     "plan_warnings_failed",
@@ -159,11 +163,15 @@ def _log_plan_warnings(plan: ExecutionPlan, node_directives: dict[str, Directive
                 )
 
 
-def _connect_error(line: Directive, node_id: str, error: Exception, tree: Rendered) -> ConfigError:
-    """A connect line's error, placed on that line, with the graph's ``ConnectError``."""
+def _connect_error(line: Directive, block: ConnectBlock, error: Exception, tree: Rendered) -> ConfigError:
+    """A connect line's error, with the graph's ``ConnectError``: placed on that line, or,
+    for an inner node's line, on its owner's node line, naming the inner line's place."""
+    node_id, _ = block.scope.target(None)
     message = error.args[0] if isinstance(error, KeyError) and error.args else str(error)
+    if block.place is not None:
+        message = f"{message} (at {line.origin.place.resolved_path}:{line_of(line)})"
     return config_error(
-        line,
+        block.place or line,
         f"Node '{node_id}': {message}",
         code="rasl/connect",
         tree=tree,

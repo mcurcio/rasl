@@ -42,6 +42,8 @@ export type ConfigNode = {
   readonly inputs: readonly Port[];
   readonly outputs: readonly Port[];
   readonly error: string | null;
+  /** The plan ids it runs as: its own id, or a node of a graph type's inner path ids (`left/smooth`). */
+  readonly planNodes: readonly string[];
 };
 
 export type ConfigEdge = {
@@ -193,7 +195,7 @@ const PROBLEM = `message formatted path line column connection {
   problem supplied takes
   source { node port sliceStart sliceEnd } target { node port sliceStart sliceEnd } other { node port sliceStart sliceEnd } }`;
 const SETTING = "key index values written locked hasBlock definition { kind name values uses locked }";
-const NODE = `id type place { path line } locked values use settings { ${SETTING} } inputs { ${PORT} } outputs { ${PORT} } error`;
+const NODE = `id type place { path line } locked values use settings { ${SETTING} } inputs { ${PORT} } outputs { ${PORT} } error planNodes`;
 
 export async function fetchConfigGraph(): Promise<ConfigGraph | null> {
   const data = await request<{ configGraph: ConfigGraph | null }>(`{ configGraph {

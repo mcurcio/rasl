@@ -1,25 +1,31 @@
 """Live reload: turn a change to the config files into an update of the running plan.
 
-A ``ConfigSession`` keeps the config as last loaded. ``reload()`` loads the files
-again, asks knobly what changed between the two renders, and sorts those changes
-by node:
+A ``ConfigSession`` keeps the config as last loaded, and each plan node's print: its
+line, its settings (with what a node of a graph type gives them) and its connections
+(the plan node, port and rows each ``connect`` line reads), all printed (``NodePrint``).
+``reload()`` loads the files again, prints every plan node of the new config
+(``rasl.config.expand``) and compares the prints by plan id; that one comparison
+decides what happens to each plan node:
 
-- a node only in the new config is **added**; one only in the old is **removed**;
-- a node whose own line changed (its type or positional values), or whose
+- a plan node only in the new config is **added**; one only in the old is **removed**;
+- a plan node whose own line changed (its type or positional values), or whose
   settings changed and that cannot take them in place, is **restarted**: the
   running object is stopped and a new one is built and started;
-- a node whose settings changed and whose class defines ``update_config`` is
+- a plan node whose settings changed and whose class defines ``update_config`` is
   **updated** in place: it keeps running and is handed its new config;
-- a node whose ``connect`` lines alone changed is **rerouted**: it keeps running
-  and only the routing around it is rebuilt;
+- a plan node whose connections alone changed is **rerouted**: it keeps running
+  and only the routing around it is rebuilt. Connections are compared as resolved,
+  so moving a graph type's ``output`` line to another inner node reroutes every
+  node that reads that output;
 - a node whose class sets ``restart_on_wiring_change`` and whose wiring (which of
   its ports have edges) changed, by its own ``connect`` lines or another node's,
   is **restarted**;
 - every other node is untouched and keeps running.
 
-A node is known by its id, so moving its lines around changes nothing, and a
-changed ``@set`` variable or included file shows up as changes to the nodes that
-read it. A reload that fails for any reason changes nothing: the session keeps
+A plan node is known by its plan id, so moving its lines around (or a graph type's
+block to another file) changes nothing, and a changed ``@set`` variable or included
+file shows up as changes to the nodes that read it. knobly's diff of the two renders
+is only for people (``PlanUpdate.changes``, ``ignored``). A reload that fails for any reason changes nothing: the session keeps
 the last good config, and the caller keeps the running plan.
 
 ``reload()`` only works the update out. The session goes on describing what is
@@ -43,9 +49,11 @@ from pathlib import Path
 from typing import Any
 
 from rasl.config.build import build_plan
-from rasl.config.document import ConfigError, Directive, Rendered, load_document
+from rasl.config.connect import parse_connect_directive
+from rasl.config.document import ConfigError, Directive, Rendered, children, load_document, print_directive
+from rasl.config.expand import ConnectScope, Expansion, expand
 from rasl.config.settings import RuntimeSettings, UiSettings, runtime_settings, ui_settings
-from rasl.config.structure import GRAPH, in_running_graph, node_id_of, read_graph_lines
+from rasl.config.structure import GRAPH, in_running_graph, node_id_of, parse_port_ref, read_graph_lines
 from rasl.graph import ExecutionPlan
 from rasl.graph.node import get_node_class
 from rasl.runtime.plan_update import PlanUpdate
@@ -54,18 +62,91 @@ _CONNECTION_KEYWORDS = ("connect", "edge")
 """The lines in a node's block that describe routing, not the node's settings."""
 
 
+@dataclass(frozen=True)
+class ConnectionPrint:
+    """One ``connect`` line of a plan node, as resolved.
+
+    Attributes:
+        source: The plan id its source resolves to (through a graph type's outputs).
+        source_port: The source's output port as resolved; None for its default.
+        rows: The source's slice as written (``[0~3]``), or "".
+        rest: The line printed without its first value: target port, rows, repeat.
+    """
+
+    source: str
+    source_port: str | None
+    rows: str
+    rest: str
+
+
+@dataclass(frozen=True)
+class NodePrint:
+    """A plan node, printed: what a reload compares.
+
+    Attributes:
+        head: Its type and the values after its id (the id itself left out).
+        settings: Its setting lines, printed with a node of a graph type's values in
+            place of the inner lines they replace, in order.
+        connections: Its ``connect`` lines, resolved, in order.
+    """
+
+    head: str
+    settings: tuple[str, ...]
+    connections: tuple[ConnectionPrint, ...]
+
+
 def _node_key(directive: Directive) -> str | None:
     """knobly's key rule for rasl: a running graph's node is known by its id."""
     return node_id_of(directive) if in_running_graph(directive) else None
 
 
-def _block_nodes(kind: str, directive: Directive, *, before: Rendered, after: Rendered) -> set[str]:
-    """The ids of the nodes in ``directive`` when the change is a whole running graph block
-    added (read in ``after``) or removed (read in ``before``); else none."""
-    if kind not in ("added", "removed") or directive.name != GRAPH or directive.parent is not None:
-        return set()
-    lines = read_graph_lines(after if kind == "added" else before)
-    return {line.id for line in lines.nodes if line.directive.parent is directive}
+def _in_graph(directive: Directive) -> bool:
+    """True for a line in a top-level ``graph`` block, unnamed or named, or such a block."""
+    return directive.closest(lambda d: d.name == GRAPH and d.parent is None) is not None
+
+
+def _renamed(directive: Directive, key: str) -> str:
+    """``directive`` printed as if its name were ``key``."""
+    return key + print_directive(directive)[len(directive.name) :]
+
+
+def _connection(line: Directive, scope: ConnectScope) -> ConnectionPrint:
+    """One ``connect`` line, as resolved through ``scope``. A line that does not resolve
+    is printed as written; building the plan reports it."""
+    first = line.values[0].text if line.values else ""
+    rest = line.name + print_directive(line)[len(line.name) + 1 + len(first) :]
+    try:
+        ref = scope.source(parse_port_ref(parse_connect_directive(line).source))
+    except (KeyError, ValueError):
+        return ConnectionPrint(source=first, source_port=None, rows="", rest=rest)
+    rows = ""
+    if ref.slice_ is not None:
+        rows = f"[{ref.slice_.start}~{'' if ref.slice_.end is None else ref.slice_.end}]"
+    return ConnectionPrint(source=ref.node or "", source_port=ref.port, rows=rows, rest=rest)
+
+
+def node_prints(expansion: Expansion) -> dict[str, NodePrint]:
+    """Every plan node of ``expansion``, printed, by plan id."""
+    connections: dict[str, list[ConnectionPrint]] = {}
+    for block in expansion.connect_blocks:
+        target, _ = block.scope.target(None)
+        connections[target] = [_connection(line, block.scope) for line in children(block.directive, "connect")]
+    prints: dict[str, NodePrint] = {}
+    for node in expansion.nodes:
+        directive = node.directive
+        replaced = {param.key for param in node.params}
+        settings = [
+            print_directive(child)
+            for child in children(directive)
+            if child.name not in _CONNECTION_KEYWORDS and child.name not in replaced
+        ]
+        settings.extend(_renamed(param.directive, param.key) for param in node.params)
+        prints[node.path_id] = NodePrint(
+            head=" ".join([node.type, *(value.text for value in directive.values[2:])]),
+            settings=tuple(settings),
+            connections=tuple(connections.get(node.path_id, ())),
+        )
+    return prints
 
 
 @dataclass(frozen=True)
@@ -110,6 +191,8 @@ class ConfigSession:
         self.ui: UiSettings = ui_settings(self.tree)
         self.runtime: RuntimeSettings = runtime_settings(self.tree)
         self.plan: ExecutionPlan = build_plan(self.tree)[0]
+        self._prints = node_prints(expand(read_graph_lines(self.tree)))
+        self._pending: tuple[Rendered, dict[str, NodePrint]] | None = None
         self._attempted: tuple[str, ...] = ()
         self.last_reload: ReloadOutcome | None = None
 
@@ -132,6 +215,11 @@ class ConfigSession:
         describes the old config, so an update that was never applied is worked
         out again by the next ``reload()``.
         """
+        pending = self._pending
+        if pending is not None and pending[0] is update.tree:
+            self._prints = pending[1]
+        else:
+            self._prints = node_prints(expand(read_graph_lines(update.tree)))
         self.tree = update.tree
         self.plan = update.plan
 
@@ -141,8 +229,10 @@ class ConfigSession:
         The session itself is not changed (see ``commit``).
 
         Returns:
-            The update to hand to the runtime, or None when nothing a program
-            reads changed (a comment, the layout, a quote style).
+            The update to hand to the runtime, or None when knobly finds no change and
+            every plan node prints as before (a comment, the layout, a quote style).
+            An update with the running plan when only lines outside the graphs changed,
+            or lines that print the same (a graph type's block moved to another file).
 
         Raises:
             ConfigError: If the config is now invalid.
@@ -161,64 +251,45 @@ class ConfigSession:
         ui_settings(tree)
         runtime_settings(tree)
         changes = self.tree.diff(tree, key=_node_key)
-        if not changes:
+        expansion = expand(read_graph_lines(tree))
+        prints = node_prints(expansion)
+        old_prints = self._prints
+        if not changes and prints == old_prints:
             self.tree = tree  # the same directives, at their new places in the files
             return None
+        self._pending = (tree, prints)
+        log = tuple(f"{change.kind} {change.address}" for change in changes)
+        ignored = tuple(
+            f"{change.kind} {change.address}"
+            for change in changes
+            if not _in_graph(change.before if change.kind in ("removed", "unknown") else change.after)
+        )
 
         old_nodes = self.plan.nodes
-        added: set[str] = set()
-        removed: set[str] = set()
-        replaced: set[str] = set()  # the node's own line changed
-        settings: set[str] = set()
-        connections: set[str] = set()
-        ignored: list[str] = []
-
-        for change in changes:
-            directive = change.before if change.kind == "removed" or change.kind == "unknown" else change.after
-            block_nodes = _block_nodes(change.kind, directive, before=self.tree, after=tree)
-            node = directive.closest(in_running_graph)
-            node_id = node_id_of(node) if node is not None else None
-            if block_nodes:
-                # A whole running graph block added or removed: every node in it
-                (added if change.kind == "added" else removed).update(block_nodes)
-            elif node is None or node_id is None:
-                ignored.append(f"{change.kind} {change.address}")
-            elif directive is node:
-                {"added": added, "removed": removed}.get(change.kind, replaced).add(node_id)
-            elif directive.closest(
-                lambda d: d.name in _CONNECTION_KEYWORDS and d.parent is node
-            ):
-                connections.add(node_id)
-            else:
-                settings.add(node_id)
-
-        # An id both removed and added (two nodes swapped ids, say) is a replacement
-        replaced |= added & removed
-        added -= replaced
-        removed -= replaced
-        # Only a node now running can be stopped, replaced or kept
-        added |= {n for n in replaced | settings | connections if n not in old_nodes}
-        removed &= old_nodes.keys()
-
-        if not (added or removed or replaced or settings or connections):
-            # Nothing a node reads changed: the running plan stands
-            return PlanUpdate(
-                plan=self.plan,
-                tree=tree,
-                changes=tuple(f"{change.kind} {change.address}" for change in changes),
-                ignored=tuple(ignored),
-            )
-
-        new_lines = read_graph_lines(tree)
+        added = prints.keys() - old_prints.keys()
+        removed = old_prints.keys() - prints.keys()
+        restarted: set[str] = set()
         update: dict[str, Any] = {}
-        for node_id in settings - replaced - added - removed:
-            running = old_nodes[node_id]
-            new_line = new_lines.node(node_id)
-            assert new_line is not None  # a node with changed settings is in the new graph
-            node_type = new_line.type
-            if hasattr(running, "update_config") and get_node_class(node_type) is type(running):
-                update[node_id] = running
-        restarted = (replaced | settings) - added - removed - update.keys()
+        rerouted: set[str] = set()
+        for node_id in prints.keys() & old_prints.keys():
+            new, old = prints[node_id], old_prints[node_id]
+            if new.head != old.head:
+                restarted.add(node_id)
+            elif new.settings != old.settings:
+                running = old_nodes[node_id]
+                planned = expansion.node(node_id)
+                assert planned is not None  # every print is of a plan node
+                if hasattr(running, "update_config") and get_node_class(planned.type) is type(running):
+                    update[node_id] = running
+                else:
+                    restarted.add(node_id)
+            elif new.connections != old.connections:
+                rerouted.add(node_id)
+
+        if not (added or removed or restarted or update or rerouted):
+            # Nothing a node reads changed: the running plan stands
+            return PlanUpdate(plan=self.plan, tree=tree, changes=log, ignored=ignored)
+
         keep = {
             node_id: node
             for node_id, node in old_nodes.items()
@@ -248,7 +319,7 @@ class ConfigSession:
             removed=tuple(sorted(removed)),
             restarted=tuple(sorted(restarted)),
             updated=configs,
-            rerouted=tuple(sorted(connections - added - removed - restarted - update.keys())),
-            changes=tuple(f"{change.kind} {change.address}" for change in changes),
-            ignored=tuple(ignored),
+            rerouted=tuple(sorted(rerouted - restarted - update.keys())),
+            changes=log,
+            ignored=ignored,
         )

@@ -67,7 +67,7 @@ import { QueuedChanges } from "./components/queued-changes";
 import { layout, type Positions } from "./layout";
 import { editorCommands, KEYS, shortcutLines, typeCommands } from "./palette";
 import { THEME_KEY } from "./theme";
-import { accepts, connectEdit, queue, stage, type StagedGraph, type ViewEdge, type ViewNode } from "./model";
+import { accepts, connectEdit, queue, rollUp, stage, type StagedGraph, type ViewEdge, type ViewNode } from "./model";
 
 const NODE_TYPES = { card: NodeCard };
 const EDGE_TYPES = { wire: Wire };
@@ -527,7 +527,7 @@ function Editor(): ReactElement {
         connectable: graph?.editable === true && node.status !== "removed",
         data: {
           node,
-          metrics: metrics.get(node.renamedFrom ?? node.id),
+          metrics: rollUp(metrics, node.planNodes),
           problemPorts: problems.get(node.id) ?? new Map(),
         } satisfies NodeCardData,
       })),
@@ -570,7 +570,7 @@ function Editor(): ReactElement {
       <Inspector
         node={selectedNode}
         edge={selectedEdge}
-        metrics={selectedNode ? metrics.get(selectedNode.renamedFrom ?? selectedNode.id) : undefined}
+        metrics={selectedNode ? rollUp(metrics, selectedNode.planNodes) : undefined}
         editable={editable}
         onRename={(id, newId) => push({ renameNode: { id, newId } })}
         onRemove={(id) => push({ removeNode: { id } })}

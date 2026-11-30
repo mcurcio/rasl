@@ -6,7 +6,8 @@ The grammar of a port reference (``PortRef``, ``parse_port_ref``) is
 This module provides:
 - ConnectionDescriptor: Raw connection info from config (unresolved)
 - parse_connect_directive: A ``connect`` directive as a ConnectionDescriptor
-- resolve_connections: A node's descriptors as edges of a GraphBuilder
+- resolve_connections: A node line's descriptors as edges of a GraphBuilder, through
+  the names its scope gives (``rasl.config.expand.ConnectScope``)
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from rasl.config.document import Directive, arg_texts, children
+from rasl.config.expand import ConnectScope
 from rasl.config.structure import parse_port_ref
 from rasl.graph import (
     ConnectKeyError,
@@ -98,14 +100,16 @@ def parse_connect_directive(directive: Directive) -> ConnectionDescriptor:
 
 def resolve_connections(
     builder: GraphBuilder,
-    target_node_id: str,
     descriptors: Sequence[ConnectionDescriptor],
+    scope: ConnectScope,
 ) -> None:
-    """Turn one node's connect descriptors into edges of the graph.
+    """Turn one node line's connect descriptors into edges of the graph.
 
     Called once every node has been added. The node owns its ports; the
     loader owns its connections: port names left out are the node's default
-    ports, and a repeat becomes one edge per copy.
+    ports, and a repeat becomes one edge per copy. ``scope`` turns the names the
+    lines write into plan ids (``rasl.config.expand``): connect never learns about
+    graph types.
 
     For repeat connections:
     - If source has no slice, uses source port's channel count as slice length
@@ -113,8 +117,8 @@ def resolve_connections(
 
     Args:
         builder: The graph being assembled, with every node already added.
-        target_node_id: ID of the node the descriptors were written on.
-        descriptors: What its ``connect`` directives said.
+        descriptors: What the node line's ``connect`` directives said.
+        scope: The names those lines may use, and the plan node that receives.
 
     Raises:
         KeyError: If target or source node not found.
@@ -122,6 +126,7 @@ def resolve_connections(
         TypeError: If the graph refuses the connection's types.
     """
     nodes = builder.nodes
+    target_node_id, _ = scope.target(None)
     if target_node_id not in nodes:
         raise ConnectKeyError(
             ConnectProblem.UNKNOWN_NODE,
@@ -149,7 +154,10 @@ def resolve_connections(
                 target=target_end,
             )
 
+        # The written source as the plan node and port it reads
+        source_ref = scope.source(source_ref)
         source_node_id = source_ref.node
+        assert source_node_id is not None  # a scope keeps the node set
         source_end = Endpoint(source_node_id, source_ref.port, source_ref.slice_)
         if source_node_id not in nodes:
             raise ConnectKeyError(
@@ -183,17 +191,18 @@ def resolve_connections(
             )
 
         # Resolve target port (use default if not specified)
+        written_port: str | None = None
+        target_slice_base = None
         if desc.target:
             target_ref = parse_port_ref(desc.target)
-            if target_ref.node:
-                # Could be port name (no dot) parsed as node
-                target_port = target_ref.node
-            else:
-                target_port, _ = tgt_inputs.get_default()
+            # Could be port name (no dot) parsed as node
+            written_port = target_ref.node
             target_slice_base = target_ref.slice_
-        else:
+        _, resolved_port = scope.target(written_port)
+        if resolved_port is None:
             target_port, _ = tgt_inputs.get_default()
-            target_slice_base = None
+        else:
+            target_port = resolved_port
 
         # If repeat is specified without explicit source/target slicing, treat it as
         # an implicit repeat of the entire upstream frame. The runtime will expand

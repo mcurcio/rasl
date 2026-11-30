@@ -1,6 +1,16 @@
 // The graph the editor shows: the config as written with the queued edits laid over it.
 // Pure functions only; the components render what these return.
-import type { ConfigEdge, ConfigGraph, ConfigNode, Edit, PayloadType, Port, Setting, SettingLine } from "./api";
+import type {
+  ConfigEdge,
+  ConfigGraph,
+  ConfigNode,
+  Edit,
+  NodeMetrics,
+  PayloadType,
+  Port,
+  Setting,
+  SettingLine,
+} from "./api";
 
 /** How a node or connection differs from the saved files. */
 export const Statuses = {
@@ -25,6 +35,8 @@ export type ViewNode = {
   readonly locked: string | null;
   readonly error: string | null;
   readonly place: ConfigNode["place"] | null;
+  /** The plan ids its live values roll up from (`rollUp`): the saved node's, or `[id]` for a node being added. */
+  readonly planNodes: readonly string[];
 };
 
 /** A node's setting line, with any queued change to it. */
@@ -91,6 +103,32 @@ function renameRef(text: string, from: string, to: string): string {
   return text.replace(new RegExp(`^${from}(?=$|[.[])`), to);
 }
 
+/** What joins a node's id and an inner node's id in a path id (`rasl.config.expand.PATH_SEPARATOR`). */
+const PATH_SEPARATOR = "/";
+
+/**
+ * A card's live values, rolled up from the plan nodes it runs as (a node of a graph type runs as several): the first
+ * inner `lastError` in `planNodes` order, the lowest success rate, the most handles, and the summed time. Undefined
+ * when none of them has metrics yet.
+ */
+export function rollUp(
+  metrics: ReadonlyMap<string, NodeMetrics>,
+  planNodes: readonly string[],
+): NodeMetrics | undefined {
+  const found = planNodes.flatMap((id) => metrics.get(id) ?? []);
+  const [first] = found;
+  if (first === undefined) return undefined;
+  if (planNodes.length === 1) return first;
+  return {
+    // The card's id: the part of a path id before its separator (the node the inner nodes belong to)
+    nodeId: first.nodeId.split(PATH_SEPARATOR)[0] ?? first.nodeId,
+    lastError: found.find((m) => m.lastError !== null)?.lastError ?? null,
+    successRate: Math.min(...found.map((m) => m.successRate)),
+    handleCount: Math.max(...found.map((m) => m.handleCount)),
+    avgExecutionTimeMs: found.reduce((sum, m) => sum + m.avgExecutionTimeMs, 0),
+  };
+}
+
 /** The saved graph with ``edits`` laid over it. ``previews`` gives added nodes their ports. */
 export function stage(
   base: ConfigGraph,
@@ -110,6 +148,7 @@ export function stage(
     locked: n.locked,
     error: n.error,
     place: n.place,
+    planNodes: n.planNodes,
   }));
   let edges: ViewEdge[] = base.edges.map((e) => ({
     key: edgeKey(e.target, e.source, e.port),
@@ -153,6 +192,7 @@ export function stage(
         locked: null,
         error: preview?.error ?? null,
         place: null,
+        planNodes: [id],
       });
     } else if ("removeNode" in edit) {
       const { id } = edit.removeNode;

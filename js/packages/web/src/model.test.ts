@@ -1,7 +1,7 @@
 import { describe as group, expect, it } from "vitest";
 
-import type { ConfigGraph, Edit, Port } from "./api";
-import { accepts, changeOf, connectEdit, nextId, parseRef, queue, stage, Statuses } from "./model";
+import type { ConfigGraph, Edit, NodeMetrics, Port } from "./api";
+import { accepts, changeOf, connectEdit, nextId, parseRef, queue, rollUp, stage, Statuses } from "./model";
 
 const port = (name: string, isDefault = true): Port => ({
   name,
@@ -29,6 +29,7 @@ const BASE: ConfigGraph = {
       inputs: [],
       outputs: [port("out")],
       error: null,
+      planNodes: ["wave"],
     },
     {
       id: "sink",
@@ -41,6 +42,7 @@ const BASE: ConfigGraph = {
       inputs: [port("dmx")],
       outputs: [],
       error: null,
+      planNodes: ["sink"],
     },
   ],
   edges: [
@@ -261,5 +263,40 @@ group("accepts", () => {
 
   it("refuses a type outside the chain", () => {
     expect(accepts(out("color:hsbk"), input("bool"), types)).toBe(false);
+  });
+});
+
+group("rollUp", () => {
+  const metrics = (nodeId: string, lastError: string | null, successRate = 1): NodeMetrics => ({
+    nodeId,
+    successRate,
+    avgExecutionTimeMs: 2,
+    lastError,
+    handleCount: nodeId.length,
+  });
+
+  it("marks a node of a graph type failing when one inner node has an error", () => {
+    const live = new Map([
+      ["left/receive", metrics("left/receive", null)],
+      ["left/smooth", metrics("left/smooth", "boom", 0.5)],
+    ]);
+    expect(rollUp(live, ["left/receive", "left/smooth"])).toEqual({
+      nodeId: "left",
+      successRate: 0.5,
+      avgExecutionTimeMs: 4,
+      lastError: "boom",
+      handleCount: "left/receive".length,
+    });
+  });
+
+  it("is a plain node's own metrics, and undefined before any arrive", () => {
+    const wave = metrics("wave", null);
+    expect(rollUp(new Map([["wave", wave]]), ["wave"])).toBe(wave);
+    expect(rollUp(new Map(), ["left/receive", "left/smooth"])).toBeUndefined();
+  });
+
+  it("keeps the saved node's plan ids on its card, and gives an added node its own id", () => {
+    const staged = stage(BASE, [{ addNode: { type: "Waveform", id: "extra", values: "", settings: [] } }], new Map());
+    expect(staged.nodes.map((n) => n.planNodes)).toEqual([["wave"], ["sink"], ["extra"]]);
   });
 });

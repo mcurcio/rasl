@@ -83,6 +83,8 @@ class ConfigNode:
     """A node as written (``rasl.config.view.NodeView``).
 
     ``settings`` are its block's lines other than ``connect``, as key and values text.
+    ``plan_nodes`` are the plan ids it runs as: its own id, or for a node of a graph type
+    its inner nodes' path ids (``left/smooth``); its live values roll up from them.
     """
 
     id: str
@@ -95,6 +97,7 @@ class ConfigNode:
     inputs: list[Port]
     outputs: list[Port]
     error: Optional[str]
+    plan_nodes: list[str]
 
 
 @strawberry.type
@@ -476,6 +479,7 @@ def _node(node: NodeView) -> ConfigNode:
         inputs=[_port(p) for p in node.inputs],
         outputs=[_port(p) for p in node.outputs],
         error=node.error,
+        plan_nodes=list(node.plan_nodes),
     )
 
 
@@ -601,7 +605,7 @@ class EditorQuery:
         except ConfigError as error:
             return ConfigNode(
                 id="preview", type=type, place=SourcePlace(path="", line=0), locked=None, values=values,
-                use=None, settings=[], inputs=[], outputs=[], error=error.message,
+                use=None, settings=[], inputs=[], outputs=[], error=error.message, plan_nodes=["preview"],
             )
         return _node(view)
 

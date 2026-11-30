@@ -254,6 +254,115 @@ class TestReload:
         assert session.reload() is None
 
 
+TYPES = """\
+graph VideoView {
+    param universe receive.universe;
+    param smoothing smooth.smooth_period;
+    node SacnUniverse receive { universe 1; channels 3; }
+    node Smooth smooth { smooth_period 1s; connect receive input; }
+    output out smooth;
+    output raw receive;
+}
+graph {
+    node VideoView left { universe 7; }
+    node VideoView right { universe 8; smoothing 250ms; }
+    node ConsoleSink sink { connect left dmx[0~3]; connect right.raw dmx[3~6]; }
+}
+"""
+
+
+class TestReloadGraphTypes:
+    """A reload of nodes of graph types: one comparison of every plan node's print (rasl-e1a.2)."""
+
+    @pytest.fixture
+    def typed(self, tmp_path: Path) -> Path:
+        path = tmp_path / "main.conf"
+        path.write_text(TYPES)
+        return path
+
+    def test_an_inner_line_reaches_every_node_of_the_type_that_does_not_set_it(self, typed: Path) -> None:
+        session = ConfigSession(typed)
+        before = dict(session.plan.nodes)
+        edit(typed, "smooth_period 1s;", "smooth_period 2s;")
+
+        update = session.reload()
+
+        assert update is not None
+        # right sets smoothing itself, so only left/smooth reads the type's line
+        assert (update.added, update.removed, update.restarted, update.rerouted) == ((), (), (), ())
+        assert list(update.updated) == ["left/smooth"]
+        assert all(update.plan.nodes[node_id] is node for node_id, node in before.items())
+
+    def test_an_inner_line_with_no_override_reaches_every_node_of_the_type(self, typed: Path) -> None:
+        edit(typed, "smoothing 250ms; ", "")
+        session = ConfigSession(typed)
+        edit(typed, "smooth_period 1s;", "smooth_period 2s;")
+
+        update = session.reload()
+
+        assert update is not None
+        assert sorted(update.updated) == ["left/smooth", "right/smooth"]
+        assert (update.added, update.removed, update.restarted, update.rerouted) == ((), (), (), ())
+
+    def test_one_nodes_setting_updates_only_its_inner_node(self, typed: Path) -> None:
+        session = ConfigSession(typed)
+        edit(typed, "smoothing 250ms;", "smoothing 500ms;")
+
+        update = session.reload()
+
+        assert update is not None
+        assert list(update.updated) == ["right/smooth"]
+        assert (update.added, update.removed, update.restarted, update.rerouted) == ((), (), (), ())
+        assert str(update.updated["right/smooth"].smooth_period) == "500ms"
+
+    def test_moving_a_type_to_an_included_file_restarts_nothing(self, typed: Path) -> None:
+        session = ConfigSession(typed)
+        plan = session.plan
+        definition, running = TYPES.split("graph {\n", 1)
+        (typed.parent / "types.conf").write_text(definition)
+        typed.write_text('@include "types.conf";\ngraph {\n' + running)
+
+        update = session.reload()
+
+        assert update is None or (
+            (update.added, update.removed, update.restarted, update.rerouted, dict(update.updated))
+            == ((), (), (), (), {})
+            and update.plan is plan
+        )
+
+    def test_moving_an_output_reroutes_the_nodes_that_read_it(self, typed: Path) -> None:
+        # Mutation probe (a): comparing printed lines alone would lose this
+        session = ConfigSession(typed)
+        before = dict(session.plan.nodes)
+        edit(typed, "output out smooth;", "output out receive;")
+
+        update = session.reload()
+
+        assert update is not None
+        assert (update.added, update.removed, update.restarted, dict(update.updated)) == ((), (), (), {})
+        assert update.rerouted == ("sink",)
+        assert update.plan.nodes == before
+        into_sink = sorted(
+            edge.source for edges in update.plan.adjacency.values() for edge in edges if edge.target == "sink"
+        )
+        assert into_sink == ["left/receive", "right/receive"]
+
+    def test_renaming_the_type_keeps_every_inner_node_running(self, typed: Path) -> None:
+        # Mutation probe (b): printing the outer node line's head into inner prints would restart them
+        session = ConfigSession(typed)
+        before = dict(session.plan.nodes)
+        typed.write_text(TYPES.replace("VideoView", "CameraView"))
+
+        update = session.reload()
+
+        assert update is None or (
+            (update.added, update.removed, update.restarted, update.rerouted, dict(update.updated))
+            == ((), (), (), (), {})
+        )
+        if update is not None:
+            assert update.plan.nodes == before
+
+
 class Recorder:
     """Records each node's start, stop and update_config by patching the classes."""
 

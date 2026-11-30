@@ -189,3 +189,62 @@ def test_a_reshape_preview_shows_its_ports(client: Client) -> None:
         "outputs": [{"name": "output", "components": 3}],
         "error": None,
     }
+
+
+TYPED = """\
+graph VideoView {
+    param universe receive.universe;
+    param smoothing smooth.smooth_period;
+    node SacnUniverse receive { universe 1; channels 3; }
+    node Smooth smooth { smooth_period 1s; connect receive input; }
+    output out smooth;
+    output raw receive;
+}
+graph {
+    node VideoView left { universe 7; smoothing 250ms; }
+    node ConsoleSink sink { connect left dmx[0~3]; connect left.raw dmx[3~6]; }
+}
+"""
+
+TYPED_GRAPH = """
+{ configGraph {
+    nodes { id type planNodes settings { key values } inputs { name } outputs { name default } error }
+    edges { target source sourceNode sourcePort }
+    error { message } } }
+"""
+
+
+def test_a_node_of_a_graph_type_is_one_ordinary_node(tmp_path: Path) -> None:
+    path = tmp_path / "rasl.conf"
+    path.write_text(TYPED)
+    graph = _gql(Client(ConfigSession(path)), TYPED_GRAPH)["configGraph"]
+
+    assert graph["error"] is None
+    left, sink = graph["nodes"]
+    assert left == {
+        "id": "left",
+        "type": "VideoView",
+        "planNodes": ["left/receive", "left/smooth"],
+        "settings": [{"key": "universe", "values": "7"}, {"key": "smoothing", "values": "250ms"}],
+        "inputs": [],
+        "outputs": [{"name": "out", "default": True}, {"name": "raw", "default": False}],
+        "error": None,
+    }
+    assert sink["planNodes"] == ["sink"]
+    assert graph["edges"] == [  # from `left` as written
+        {"target": "sink", "source": "left", "sourceNode": "left", "sourcePort": "out"},
+        {"target": "sink", "source": "left.raw", "sourceNode": "left", "sourcePort": "raw"},
+    ]
+
+
+def test_an_inner_nodes_error_rolls_up_to_its_node(tmp_path: Path) -> None:
+    path = tmp_path / "rasl.conf"
+    path.write_text(TYPED)
+    session = ConfigSession(path)
+    path.write_text(TYPED.replace("universe 7;", "universe lots;"))
+
+    graph = _gql(Client(session), TYPED_GRAPH)["configGraph"]
+
+    left = graph["nodes"][0]
+    assert left["error"].startswith("left/receive: Invalid config for node 'left/receive'")
+    assert graph["error"] is not None

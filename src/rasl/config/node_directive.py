@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import types
 import typing
+from collections.abc import Sequence
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
@@ -20,7 +21,16 @@ from rasl.config.document import (
     config_error,
     scalar,
 )
-from rasl.graph.node import get_node_class
+from rasl.config.expand import ParamValue
+from rasl.graph.node import BaseNode, get_node_class
+
+
+def _accumulated(existing: Any, value: Any) -> Any:
+    """A repeated setting's values once ``value`` is added to what earlier lines gave."""
+    if isinstance(existing, list) and existing and isinstance(existing[0], list):
+        existing.append(value)
+        return existing
+    return [existing, value]
 
 
 def _extract_config_dict(
@@ -47,20 +57,9 @@ def _extract_config_dict(
 
     def _accumulate(key: str, value: Any, at: Directive) -> None:
         """Add value to result, accumulating repeated keys."""
-        if key not in result:
-            result[key] = value
-            if placed is not None:
-                placed[key] = at
-        else:
-            existing = result[key]
-            if not isinstance(existing, list):
-                result[key] = [existing, value]
-            elif existing and isinstance(existing[0], list):
-                existing.append(value)
-            else:
-                result[key] = [existing, value]
-            if placed is not None:
-                placed[key] = at
+        result[key] = _accumulated(result[key], value) if key in result else value
+        if placed is not None:
+            placed[key] = at
 
     def _accumulate_block(key: str, value: Any, at: Directive) -> None:
         """Add nested block value to result, preserving repeats."""
@@ -189,19 +188,40 @@ def _wrap_single_blocks(config_class: Any, raw_config: dict[str, Any]) -> None:
                 raw_config[key] = [raw_config[key]]
 
 
+def _apply_params(raw: dict[str, Any], placed: dict[str, Directive], params: Sequence[ParamValue]) -> None:
+    """Replace ``raw``'s settings with what a node of a graph type gives them.
+
+    Each key a param names loses the inner line's own value; the params' scalar values
+    then accumulate like a repeated key (one value: a scalar; several: a list), and
+    ``placed`` points each key at the setting line that gave it.
+    """
+    for key in {param.key for param in params}:
+        raw.pop(key, None)
+    for param in params:
+        values = [scalar(value) for value in param.directive.values]
+        value: Any = True if not values else values[0] if len(values) == 1 else values
+        raw[param.key] = _accumulated(raw[param.key], value) if param.key in raw else value
+        placed[param.key] = param.directive
+
+
 def node_config(
     node_type: str,
     node_id: str,
     directive: Directive,
     tree: Rendered,
-) -> tuple[Any, Any]:
+    params: Sequence[ParamValue] = (),
+) -> tuple[type[BaseNode], BaseModel]:
     """A node's class and its validated config, from its directive.
 
     Args:
         node_type: Node type name.
-        node_id: Unique node identifier.
+        node_id: Unique node identifier (a plan id: ``left/smooth`` for an inner node).
         directive: Directive containing node config.
         tree: The rendered config the directive belongs to.
+        params: Values a node of a graph type gives this inner node: each replaces the
+            directive's own setting of its key before validation (several for one key
+            accumulate like a repeated setting), and an invalid one is placed on the
+            setting line that gives it.
 
     Returns:
         (node class, validated Config instance).
@@ -228,6 +248,7 @@ def node_config(
     # Track the directive that set each key for better error reporting
     placed: dict[str, Directive] = {}
     raw_config = _extract_config_dict(directive, exclude={"connect", "edge"}, placed=placed)
+    _apply_params(raw_config, placed, params)
     raw_config["id"] = node_id
 
     # Values on the node's own line, after its type and name, are the node type's to read
