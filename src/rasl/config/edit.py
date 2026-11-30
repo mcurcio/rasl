@@ -901,11 +901,8 @@ class _Batch:
         if origin is None:
             raise self.refuse("Not made by @use")
         use = self.written_use(origin)
-        made = [
-            line.directive
-            for line in self.lines.nodes
-            if use_origin(line.directive.origin.via) == origin
-        ]
+        # The nodes it made are in the graph the batch edits: the running graph or a type's
+        made = [directive for directive in self.nodes.values() if use_origin(directive.origin.via) == origin]
         # The comments written above the @use line stay above the nodes that replace it
         above = use.text[: origin.offset - use.place.span.start.offset]
         use.replace_with_text(config_text(above + "\n".join(print_directive(d) for d in made)))
