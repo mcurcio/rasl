@@ -1,6 +1,9 @@
 """Effect nodes for animation and modulation.
 
 This package contains nodes for generating animated effects:
+    - BandsNode: Lays a few colors along the string as bands sized by their shares
+    - EnergyNode: How fast a picture changes, and when it cuts to a new scene
+    - PropagateNode: Delays each row more than the one before, turning a change into a wave
     - WaveformNode: Configurable waveform generator (sine, triangle, attack_decay)
     - SeededRandomNode: Deterministic per-channel random values
     - TwinkleEffectNode: TwinkleFOX-style brightness modulation
@@ -11,10 +14,13 @@ This package contains nodes for generating animated effects:
     - ThresholdNode: True once a matrix has stayed below a level for a set time
 """
 
+from rasl.nodes.effects.bands import BandsNode
 from rasl.nodes.effects.cron import CronNode
 from rasl.nodes.effects.crossfade import CrossfadeNode
+from rasl.nodes.effects.energy import EnergyNode
 from rasl.nodes.effects.math import MathNode
 from rasl.nodes.effects.matrix_multiply import MatrixMultiplyNode
+from rasl.nodes.effects.propagate import PropagateNode
 from rasl.nodes.effects.range_map import RangeMapNode
 from rasl.nodes.effects.reshape import ReshapeNode
 from rasl.nodes.effects.threshold import ThresholdNode
@@ -22,10 +28,13 @@ from rasl.nodes.effects.twinkle import TwinkleEffectNode
 from rasl.nodes.effects.waveform import WaveformNode
 
 __all__ = [
+    "BandsNode",
     "CronNode",
     "CrossfadeNode",
+    "EnergyNode",
     "MatrixMultiplyNode",
     "MathNode",
+    "PropagateNode",
     "RangeMapNode",
     "ReshapeNode",
     "ThresholdNode",

@@ -270,6 +270,42 @@ Gamma, saturation, brightness, and per-channel scale and offset.
 | `r_scale`, `g_scale`, `b_scale` | float | `1.0` | Per-channel scale. |
 | `r_offset`, `g_offset`, `b_offset` | float | `0.0` | Per-channel offset. |
 
+### Palette
+
+Finds the main colors of a picture sent as a few hundred cells (for example a TV picture as a 16x9 grid).
+A plain average of such a picture turns grey; Palette keeps its strong colors instead. On each new frame it
+groups the cells by color (k-means in OKLab) into `count` slots. A slot's color has the mean lightness and
+hue of its cells and the average chroma (colorfulness) of its cells, so a group of reds stays as red as its
+cells. Slots are ranked by `share x (1 + vividness x chroma / 0.2)`, so a colorful slot can rank above a duller
+one that covers a little more of the picture. A slot passes the one above it only when its score is more than
+10% higher, so near-equal slots do not swap from frame to frame.
+
+Outputs, written on every pull once the first frame has arrived (nothing before that):
+
+- `colors`: `count` rows of sRGB, best first.
+- `shares`: `count` x 1 matrix, the fraction of cells in each slot. A picture with fewer distinct colors than
+  `count` fills the rest with share 0.
+- `accent`: one row, the most colorful cell that is not dark, as it came in.
+
+The input is a color payload of any model, or a plain N x 3 matrix taken as sRGB. A new frame is one with a
+new timestamp; the clustering starts from the last frame's slots, so the palette follows a changing picture
+smoothly. A slot of cells whose hues disagree (red with cyan, say) fades toward grey rather than taking a
+vivid color neither has. Slot colors are clipped into sRGB, so a very vivid mix can shift a little in hue at
+the gamut edge. `count` sets the output sizes when the graph is built, so a config reload that changes it is
+refused whole (the node keeps all its old settings and logs the error); restart to change it. The clustering stops once no cell changes slot;
+a new frame of 144 cells takes about 0.2 ms with the defaults and under 0.8 ms at the largest settings
+(measured on an arm64 laptop).
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `count` | int, 1 to 8 | `4` | How many colors the palette holds. |
+| `vividness` | float, 0 to 4 | `1.0` | How much a slot's chroma raises its rank; 0 ranks by share alone. |
+| `iterations` | int, 1 to 20 | `4` | Clustering steps run on each new frame. |
+
+```nginx
+node Palette screen { count 4; vividness 1.5; connect cells; }
+```
+
 ### Math
 
 Element-wise arithmetic on inputs `a` and `b`. A constant can stand in for an input that is not
@@ -385,6 +421,92 @@ It writes false on its first pull and a value on every pull, so it can drive a `
 node Threshold tv_off { level 0.05; below_for 30s; above_for 2s; connect picture; }
 ```
 
+### Bands
+
+Lays `colors` along a string as bands as wide as their `shares`. `colors` is k colors (a color payload, or a
+plain matrix taken as sRGB) and `shares` is k numbers (k x 1); only their ratio matters, so 3:1 gives a band of
+three quarters of the string and one of a quarter. The bands follow the input order from the first light to the
+last. A share below `min_share` of the total is dropped and the others fill the string (if every share is that
+small, the largest is kept). Negative or non-number shares count as 0, and if the inputs differ in length the
+extra rows of the longer one are ignored.
+
+- `repeat` lays the whole pattern that many times along the string.
+- Each light takes the color at its centre, so band edges move a little at a time when shares change (with
+  `blend` 0 an edge still moves one whole light at a time).
+- `blend` softens each edge: the zone is `blend` times the width of the narrower band beside it, centred on the
+  edge, mixed in OKLab (red and green meet at a clean orange). The last band blends into the first, so the
+  pattern has no seam.
+- `drift` scrolls the pattern by that many lights per second toward higher light numbers (negative toward
+  lower), counted from the tick time so it does not depend on the pull rate. A config reload keeps the offset.
+- With no frame on an input, or shares that are all 0, it writes nothing. Otherwise it writes `count` rows of
+  sRGB on every pull.
+- `count` is fixed when the graph is built: a reload that changes it is refused whole (the node keeps all its
+  old settings and logs the error); restart to change it. A color that is not a number reads as black.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `count` | int, 1 or more | required | Number of lights in the output. |
+| `repeat` | int, 1 or more | `1` | How many times the pattern repeats along the string. |
+| `blend` | float, 0 to 1 | `0.3` | Share of each band edge cross-faded into its neighbour. |
+| `drift` | float | `0.0` | Lights per second the pattern scrolls. |
+| `min_share` | float, 0 to 1 | `0.02` | Bands whose share of the total is below this are dropped. |
+
+```nginx
+node Bands stripes {
+    count 530; repeat 2; blend 0.3; drift 4;
+    connect screen.colors colors;
+    connect screen.shares shares;
+}
+```
+
+### Energy
+
+Measures how fast the input picture is changing, and flags a hard cut. Each new frame (one with a new
+timestamp) is compared with the previous new frame: the raw change is the mean absolute difference of all their
+stored values (encoded values for a color payload; NaN left out). A re-read of the same frame adds no change
+and cannot fire a cut.
+
+- `energy`: a 1 x 1 matrix in 0..1, the raw change times `gain` (clipped), smoothed with a time constant of
+  `smoothing`. Between new frames it keeps heading for the last frame's value, so the pull rate does not matter;
+  once no new frame has arrived for 0.25 s it heads for 0, so a static or stalled picture decays to 0.
+- `cut`: a 1 x 1 boolean, true from the frame whose raw change reached `cut_level` until `cut_hold` has passed.
+  A new cut during the hold restarts it. False on the first pull.
+- A frame of a different shape counts as a cut and restarts the comparison from the new frame.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `gain` | float, above 0 | `4.0` | Scales the raw change into 0..1. |
+| `smoothing` | duration | `500ms` | Time constant of the smoothing of `energy`; `0s` turns it off. |
+| `cut_level` | float, 0 to 1 | `0.25` | Raw change per new frame at or above which a scene cut fires. |
+| `cut_hold` | duration | `300ms` | How long `cut` stays true. |
+
+```nginx
+node Energy motion { gain 4; smoothing 500ms; cut_level 0.25; connect cells; }
+```
+
+### Propagate
+
+Turns a change in the input into a wave along the rows. Row `i` of the output is row `i` of the input as it was
+a while ago, and the wait grows in a straight line from nothing at row 0 to `spread` at the last row. A change
+shows on row 0 at once and reaches the last row `spread` later. With `reverse` the last row is first.
+
+- The input is a matrix with one row per pixel (any number of components) or a color payload; the output has the
+  same type and shape. Rows are copied, never blended between two moments.
+- Time is the sum of the tick's `dt`, pulls without a frame included, so the delays do not depend on the pull
+  rate. Until the history reaches back far enough, a row shows the oldest input held. Each frame it writes is
+  stamped with the tick's time, since the rows change while the input holds.
+- The history holds about `spread x pull rate + 2` copies of the input (3 s at 40 Hz of 530 x 3 values is about
+  0.8 MB). A shape change clears it. A pull with no frame writes nothing.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `spread` | duration | required | The delay of the last row. |
+| `reverse` | bool | `false` | When true the delay grows from the last row back to the first. |
+
+```nginx
+node Propagate wave { spread 3s; connect stripes input; }
+```
+
 ### TwinkleEffect
 
 Per-pixel twinkle over a color input.
@@ -414,6 +536,42 @@ node Crossfade fade {
     connect night selector;
 }
 ```
+
+### Example: a screen-reactive string
+
+The four nodes above together, for a picture sent as a 16x9 grid of RGB cells. The picture's main colors
+become bands along the string, a sparkle in the most colorful cell brightens with the picture's motion, and
+changes travel outward along the string.
+
+```nginx
+graph {
+    node SacnUniverse capture { universe 1; channels 432; }
+    node Reshape cells { components 3; connect capture; }
+
+    # The picture's four main colors and their shares, strongest first.
+    node Palette screen { count 4; vividness 1.5; connect cells; }
+    node Energy motion { gain 4; connect cells; }
+
+    # Palette into Bands: the colors become bands sized by their shares.
+    node Bands stripes {
+        count 530; blend 0.3;
+        connect screen.colors colors;
+        connect screen.shares shares;
+    }
+
+    # Energy scales the accent: a still picture dims the sparkle, motion brightens it.
+    node Math sparkle_level { operation multiply; connect screen.accent a; connect motion.energy b; }
+    # Math writes a plain matrix: Color reads it back as an sRGB color.
+    node Color sparkle rgb { connect sparkle_level; }
+
+    # Propagate carries a change in the bands outward over three seconds.
+    node Propagate wave { spread 3s; connect stripes input; }
+}
+```
+
+`wave` is the string's base color; `sparkle` is the accent scaled by `Energy`, as a color, ready to feed a
+`TwinkleEffect`, a `Crossfade` or a second string. `motion.cut` is true for a moment at a scene cut, so it can drive a
+`Crossfade` selector to flash to the new colors.
 
 ## Sinks
 
