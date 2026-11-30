@@ -9,6 +9,8 @@ Available packages:
     - ddp: Distributed Display Protocol (sink node)
     - govee: Govee LAN protocol (sink node)
     - lifx: LIFX LAN protocol (sink node)
+    - homeassistant: Home Assistant over MQTT (HassLight source, HassBinarySensor sink),
+      on the shared broker connection in mqtt
 
 These packages are optional and can be imported independently:
 
@@ -19,6 +21,6 @@ The registry imports this package as the "rasl.nodes" entry point named
 "devices", which registers every node below.
 """
 
-from rasl.devices import ddp, govee, lifx, sacn
+from rasl.devices import ddp, govee, homeassistant, lifx, sacn
 
-__all__ = ["ddp", "govee", "lifx", "sacn"]
+__all__ = ["ddp", "govee", "homeassistant", "lifx", "sacn"]

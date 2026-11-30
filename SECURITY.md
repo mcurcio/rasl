@@ -33,6 +33,8 @@ These are how rasl works today, not vulnerabilities:
   connections), its metrics and the last config error through the web UI, `/graphql` and `/health`. When the
   config is watched, they can also **change the config files** through the graph editor (the `applyEdits`
   mutation); the running graph then reloads them. Put the server behind a sign-in before exposing it.
+  The editor cannot make rasl send a secret from its environment (an MQTT node's `password_env`) anywhere the
+  config files do not already send it: such a batch of edits is refused.
 - Outside the container, the web server listens on `127.0.0.1` unless `--api-host` (with `--api-port`) or the
   `ui` block's `host` says otherwise. The container's
   default command passes `--api-host 0.0.0.0`, so it listens on every interface of the container.

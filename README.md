@@ -31,10 +31,10 @@ runtime in `src/rasl/` is the product. `js/` (a pnpm workspace, see [js/README.m
 
 - **Config-driven graphs.** Nodes and their connections live in a [knobly](https://github.com/mcurcio/knobly)
   file, with variables, snippets and includes. Errors point at the file, line and column.
-- **21 built-in node types.** Waveforms, random fields, cron schedules, constants, color models and
+- **28 built-in node types.** Waveforms, random fields, cron schedules, constants, color models and
   color correction, math, smoothing, crossfades and a twinkle effect.
 - **Outputs and inputs.** Send over sACN, DDP, LIFX and the Govee LAN API; receive sACN; print frames to the
-  terminal for testing.
+  terminal for testing. Home Assistant (over MQTT) controls a light in the graph and sees a sensor it computes.
 - **Live reload.** Save the config and only the nodes you changed restart. A broken edit is never applied.
 - **Web UI and API.** A graph editor at `/`: wire ports and add or remove nodes, and the changes are written
   to the config file (comments kept) when you save. A GraphQL API at `/graphql`, and `GET /health` for monitors.
@@ -247,6 +247,7 @@ defaults, and has a working example for each sink.
 | `literal` | A constant, e.g. `node literal red color:srgb [[1,0,0]];` | | `out` |
 | `cron` | 1 while the local time matches a cron schedule, else 0, e.g. `node cron night 0 22;` | | `out` |
 | `SacnUniverse` | One sACN universe: receives it (raw channel values, a packet counter, a stream-terminated flag) when an output is connected, sends it when `dmx` is | `dmx` | `dmx` (the default), `count`, `terminated` |
+| `HassLight` | A light in Home Assistant (MQTT): what it sets comes out as on/off, a brightness level and one flag per effect | | `on`, `brightness`, the names in `effects { }` |
 | **Transforms** | | | |
 | `Compose` | Interleaves named inputs into one payload, such as a color | the names in `ports { }` | `out` |
 | `Color` | Converts to a color model, e.g. `node Color rgb rgb { ... }` | `color` | `color` |
@@ -270,6 +271,7 @@ defaults, and has a working example for each sink.
 | `DdpSink` | Sends pixels over DDP | `input` | |
 | `LifxSink` | Sets LIFX bulbs | `color` | |
 | `GoveeLight` | Sets a Govee light over its LAN API | `light` | |
+| `HassBinarySensor` | Shows a bool in Home Assistant as a binary sensor (MQTT) | `state` | |
 
 `uv run rasl --describe <file>` prints the nodes, their ports and the edges of a config as JSON.
 

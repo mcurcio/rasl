@@ -8,6 +8,8 @@
 - ``TickContext`` and ``pull_rate``: what ``pull`` is told, and how a sink
   declares the rate it drives; ``Wiring``: which of a node's ports the plan connects
 - the node registry: ``@node("Name")`` and lookups by type name
+- ``SendsSecret`` and ``secret_destinations``: where nodes send secrets from rasl's
+  environment, which only the config files' author may change
 """
 
 from rasl.graph.node.base import BaseNode, PlanWarning, has_own_pull
@@ -25,6 +27,7 @@ from rasl.graph.node.registry import (
     reset_registries,
 )
 from rasl.graph.node.resources import EndOfTick, Lease, ResourceKey, Resources
+from rasl.graph.node.secrets import SendsSecret, secret_destinations
 from rasl.graph.node.tick import TickContext, pull_rate
 from rasl.graph.node.wiring import Wiring
 
@@ -39,6 +42,7 @@ __all__ = [
     "PlanWarning",
     "ResourceKey",
     "Resources",
+    "SendsSecret",
     "SinkNodeConfig",
     "SourceNodeConfig",
     "StartTaskCallable",
@@ -56,4 +60,5 @@ __all__ = [
     "node",
     "pull_rate",
     "reset_registries",
+    "secret_destinations",
 ]

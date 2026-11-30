@@ -55,6 +55,12 @@ config is watched, they can also **change the config files** through the graph e
 (`rasl-6sr.8`). It binds `127.0.0.1` by default. Bind another address only on a trusted network, or put the server behind
 a proxy that checks who is signing in. [SECURITY.md](../SECURITY.md) says more.
 
+The editor cannot change where a secret goes. An MQTT node's `password_env` names an environment variable
+whose value rasl sends to the node's broker; an editor who could set it could read any variable of the rasl
+process at a host of their choosing. A batch of edits whose result sends a secret anywhere the config does
+not already send it (another broker, port, TLS setting, user or variable) is refused, whichever edits make it;
+edits that keep or remove those destinations are allowed.
+
 ## Routes
 
 | Route | What it serves |

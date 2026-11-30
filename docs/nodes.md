@@ -45,7 +45,7 @@ Value types used below:
 | `metadata` | map of strings | empty | Key-value metadata attached to the node's frames: `metadata { room den; zone 2; }`, or `metadata "room=den" "zone=2";`. Both forms may be used together; a key given twice is an error. |
 | `max_consecutive_errors` | int, 0 or more | the `runtime` block's (10) | Disable this node after this many failed pulls in a row; 0 means never. |
 
-Source nodes (`Waveform`, `SineSource`, `SeededRandom`, `literal`, `cron`) also accept `fps`
+Source nodes (`Waveform`, `SineSource`, `SeededRandom`, `literal`, `cron`, `HassLight`) also accept `fps`
 (a frequency from 0.1 to 1000 Hz, unset by default). Only `SineSource` uses it; the other sources run at
 the rate the sinks set.
 
@@ -220,6 +220,59 @@ Send 340 RGB pixels across two universes that change together (510 channels each
 node Waveform pattern { output_channels 1020; }
 node SacnUniverse wall_1 { universe 10; channels 510; sync 99; connect pattern[0~510]; }
 node SacnUniverse wall_2 { universe 11; channels 510; sync 99; connect pattern[510~1020]; }
+```
+
+### HassLight
+
+A light in Home Assistant whose settings drive the graph. It appears in Home Assistant through MQTT discovery
+as a light with on/off, brightness and an effect list (the JSON schema), and what Home Assistant sets comes out
+of its outputs. It needs Home Assistant's MQTT integration and a broker both can reach; see
+[Home Assistant over MQTT](#home-assistant-over-mqtt) for the topics and the shared connection.
+
+| Output | Type | Meaning |
+|---|---|---|
+| `on` | bool, 1 element | Whether the light is on. |
+| `brightness` | matrix, 1 element, 1 column | The output level, 0 to 1: the level set while on, 0 while off. Multiply a look by it (`Math`) to dim it and black it out when the light is off. |
+| one per effect, named as the effect | bool, 1 element | True for the effect selected, false for the others, whether the light is on or off. Each can drive a `Crossfade` selector or mask a `Math`. |
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `effects` | block of names | none | The effects, in the order Home Assistant lists them: `effects { movie; ambient; }`. Each is an output, so each must be a port name (letters, digits and `_`), not `on` or `brightness`, and not named twice. |
+| `broker` | string | required | The MQTT broker's host name or IP address. |
+| `port` | int, 1 to 65535 | `1883`, or `8883` with `tls` | The broker's TCP port. |
+| `tls` | bool | `false` | Connect over TLS, checking the broker's certificate. |
+| `tls_ca` | string | unset | A CA certificate file (PEM) to check the broker against; unset uses the system's trusted CAs. Needs `tls`. |
+| `username` | string | unset | The user to sign in as; unset signs in anonymously. |
+| `password_env` | string | unset | The name of the environment variable that holds the password (never the password itself). Needs `username`; without `tls` the node loads with a warning (`rasl/mqtt-cleartext-password`), as the password would cross the network in the clear. |
+| `client_id` | string | `rasl` | The MQTT client id, and the first level of every topic this rasl publishes. Give each rasl on one broker its own. |
+| `discovery_prefix` | string | `homeassistant` | Home Assistant's MQTT discovery prefix. |
+| `object_id` | string | the node id | The entity's id within this rasl, and its topic level: letters, digits, `_` and `-`. A node whose id is not one (a quoted id) must set it. |
+| `name` | string | the node id | The name Home Assistant shows. |
+
+- **Starting.** Until Home Assistant or the broker says otherwise, the light is on, at full brightness, in the
+  first effect. At start it takes the first retained state the broker sends, if one comes before any command,
+  as its state: its last setting, from before a restart or a reload. It publishes no state of its own until
+  it has restored one or taken a command, so a first run never overwrites a setting the broker holds.
+- **Commands.** Turned off, it keeps its brightness and effect for when it comes back. Turned on from off
+  without an effect named, it shows the first effect; already on, it keeps its effect. A brightness of 0
+  turns it off, as Home Assistant does. Transitions and colors are ignored. A command it cannot read (an
+  unknown effect, a brightness out of range) is logged and changes nothing.
+- **Echo.** Every change goes back to Home Assistant on the state topic, retained, and is published again
+  on every reconnect.
+- **Outputs are pushed.** They are written as commands arrive and published at the start of the next tick;
+  the node has no rate of its own.
+- **Outages.** It never waits for the broker. While the broker is unreachable the outputs stay as they were
+  and Home Assistant shows the light unavailable.
+
+```nginx
+node HassLight living_room {
+    broker mqtt.example.lan;
+    tls true;
+    username rasl;
+    password_env RASL_MQTT_PASSWORD;
+    name "Living Room";
+    effects { movie; ambient; }
+}
 ```
 
 ## Transforms
@@ -672,3 +725,115 @@ graph {
     }
 }
 ```
+
+### HassBinarySensor
+
+Shows a bool from the graph in Home Assistant as a binary sensor (MQTT discovery), such as whether the TV is
+on. `fps` times a second it reads its `state` input (bool, 1 element; a matrix counts as true when any value
+is not 0). When the value differs from the one last published it publishes `ON` or `OFF`, retained. Before
+its first frame it publishes nothing, so Home Assistant shows the sensor as unknown. On every connect it
+publishes its discovery config and then its current value, so a broker outage loses nothing that matters.
+It shares its connection, topics and broker settings with [HassLight](#hasslight).
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `fps` | frequency | `10hz` | How often it reads its input. |
+| `broker` | string | required | The MQTT broker's host name or IP address. |
+| `port` | int, 1 to 65535 | `1883`, or `8883` with `tls` | The broker's TCP port. |
+| `tls` | bool | `false` | Connect over TLS, checking the broker's certificate. |
+| `tls_ca` | string | unset | A CA certificate file (PEM) to check the broker against; unset uses the system's trusted CAs. Needs `tls`. |
+| `username` | string | unset | The user to sign in as; unset signs in anonymously. |
+| `password_env` | string | unset | The name of the environment variable that holds the password (never the password itself). Needs `username`; without `tls` the node loads with a warning (`rasl/mqtt-cleartext-password`), as the password would cross the network in the clear. |
+| `client_id` | string | `rasl` | The MQTT client id, and the first level of every topic this rasl publishes. Give each rasl on one broker its own. |
+| `discovery_prefix` | string | `homeassistant` | Home Assistant's MQTT discovery prefix. |
+| `object_id` | string | the node id | The entity's id within this rasl, and its topic level: letters, digits, `_` and `-`. A node whose id is not one (a quoted id) must set it. |
+| `name` | string | the node id | The name Home Assistant shows. |
+
+```nginx
+node Threshold tv_dark { level 0.05; below_for 30s; connect pixels; }
+node HassBinarySensor tv_dark_sensor { broker mqtt.example.lan; name "TV dark"; connect tv_dark.below state; }
+```
+
+### Home Assistant over MQTT
+
+`HassLight` and `HassBinarySensor` are entities in Home Assistant through its
+[MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery). Home Assistant groups them
+under one device named after `client_id`. Each entity uses these topics (`<client_id>` and `<object_id>` are
+the settings):
+
+| Topic | Retained | What |
+|---|---|---|
+| `<discovery_prefix>/<light or binary_sensor>/<client_id>/<object_id>/config` | yes | The discovery config, published on every connect. |
+| `<client_id>/<object_id>/state` | yes | The entity's state. |
+| `<client_id>/<object_id>/set` | no | Home Assistant's commands (lights only). |
+| `<client_id>/status` | yes | `online` while rasl is connected, `offline` once it is not (MQTT's last will covers a crash). |
+
+- **One connection per broker.** Nodes with the same broker settings share one connection, so many entities
+  cost one client. A live reload that keeps the settings keeps the connection; one that changes them opens a
+  new connection and closes the old one. Two nodes with one `client_id` on one broker but other settings
+  that differ (a user, TLS) would push each other off, and load with a warning (`rasl/mqtt-client-id`); so
+  do two entities with one `object_id` (`rasl/ha-object-id`), which would share topics.
+- **The password** never goes in the config file: `password_env` names the environment variable that holds
+  it, read when the connection opens. A node whose variable is not set fails to start, with the variable's
+  name in the error. Where a password goes (broker, port, TLS, user and variable) is set in the config files
+  only: the graph editor refuses an edit that would send one anywhere the config does not already send it
+  ([web API, Security](web-api.md#security)).
+- **Outages.** The connection is kept up by its own task: the graph never waits for the broker, and a lost
+  connection is logged and tried again after 1 s, then 2, 4 ... up to 60 s. The wait starts again at 1 s
+  only after a connection has stayed up 10 s, so a broker that accepts and then drops at once is retried
+  ever more slowly too. What is published while it is down is dropped; each entity publishes its state
+  again when it is back.
+- **Message size.** A message larger than 64 KiB on a topic rasl reads is dropped and logged, never parsed:
+  commands and states are a few hundred bytes.
+
+### Example: Home Assistant controls the lights and sees the TV
+
+`HassLight` picks the look and dims it before an sACN output; `Threshold` decides whether the TV is showing a
+picture, and `HassBinarySensor` reports it.
+
+```nginx
+graph {
+    # The light Home Assistant shows as "Living Room": on/off, brightness, and two effects.
+    node HassLight living_room {
+        broker mqtt.example.lan;
+        tls true;
+        username rasl;
+        password_env RASL_MQTT_PASSWORD;
+        name "Living Room";
+        effects { movie; ambient; }
+    }
+
+    # The TV's picture, as two RGB pixels.
+    node SacnUniverse capture { universe 1; channels 6; }
+    node Reshape pixels { components 3; connect capture; }
+    node Color picture rgb { connect pixels; }
+    node literal warm color:srgb [[1, 0.6, 0.2], [1, 0.6, 0.2]];
+
+    # The ambient effect picks the look: false shows the picture, true the warm color.
+    node Crossfade look {
+        seconds 2;
+        connect picture input0;
+        connect warm input1;
+        connect living_room.ambient selector;
+    }
+    node Color look_rgb rgb { connect look; }
+    # brightness is 0 while the light is off, so this blacks the look out.
+    node Math dimmed { operation multiply; connect look_rgb a; connect living_room.brightness b; }
+    node SacnUniverse lights { universe 2; channels 6; connect dimmed; }
+
+    # The TV counts as off once its picture has been dark for 30 s; the sensor reports it on.
+    node Threshold tv_dark { level 0.05; below_for 30s; above_for 2s; connect pixels; }
+    node Math tv_on { operation subtract; constant_a 1; connect tv_dark.below b; }
+    node HassBinarySensor tv {
+        broker mqtt.example.lan;
+        tls true;
+        username rasl;
+        password_env RASL_MQTT_PASSWORD;
+        name "TV";
+        connect tv_on state;
+    }
+}
+```
+
+Both nodes have the same broker settings, so they share one connection. With more effects, each effect's
+output can drive its own `Crossfade` or mask (`Math multiply`) its own look.

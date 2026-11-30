@@ -1,10 +1,13 @@
 """Tests for PortSpec channel configuration."""
 
+from typing import Annotated
+
 import numpy as np
 import pytest
+from pydantic import BaseModel, ValidationError
 
 from rasl.color import RgbColorPayload
-from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
+from rasl.graph.ports import InputPortSpec, NameBlock, OutputPortSpec, PortGroup, PortName, names_of_block
 from rasl.signal import Frame, MatrixPayload, RollingCounter
 
 
@@ -312,3 +315,15 @@ class TestDebugFrameBuffers:
         port.acquire(2)
         with pytest.raises(FrameLifetimeError, match="acquire"):
             port.commit(Frame(topic="t", timestamp=0.0, payload=MatrixPayload(stale)))
+
+
+def test_a_block_of_bare_names_is_their_list_in_order() -> None:
+    assert names_of_block({"movie": True, "ambient": True}) == ["movie", "ambient"]
+    assert names_of_block(["a"]) == ["a"]
+
+    class Settings(BaseModel):
+        names: Annotated[list[PortName], NameBlock]
+
+    assert Settings(names={"b": True, "a": True}).names == ["b", "a"]
+    with pytest.raises(ValidationError):
+        Settings(names=["not a port"])
