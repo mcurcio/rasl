@@ -62,11 +62,11 @@ def test_a_password_sent_without_tls_is_warned() -> None:
     plan = parse_config(
         """graph {
             node literal on matrix [[1]];
-            node HaBinarySensor plain { broker mqtt.example.lan; username rasl; password_env P; connect on; }
-            node HaBinarySensor secure {
+            node HassBinarySensor plain { broker mqtt.example.lan; username rasl; password_env P; connect on; }
+            node HassBinarySensor secure {
                 broker mqtt.example.lan; tls true; username rasl; password_env P; client_id other; connect on;
             }
-            node HaBinarySensor anonymous { broker mqtt.example.lan; client_id third; connect on; }
+            node HassBinarySensor anonymous { broker mqtt.example.lan; client_id third; connect on; }
         }"""
     )
     warnings = broker_warnings(plan, ["plain", "secure", "anonymous"])
@@ -103,10 +103,10 @@ def test_nodes_with_one_client_id_and_different_settings_are_warned() -> None:
     plan = parse_config(
         """graph {
             node literal on matrix [[1]];
-            node HaBinarySensor a { broker mqtt.example.lan; connect on; }
-            node HaBinarySensor b { broker mqtt.example.lan; username rasl; object_id b; connect on; }
-            node HaBinarySensor c { broker mqtt.example.lan; client_id other; connect on; }
-            node HaBinarySensor d { broker mqtt.example.lan; object_id d; connect on; }
+            node HassBinarySensor a { broker mqtt.example.lan; connect on; }
+            node HassBinarySensor b { broker mqtt.example.lan; username rasl; object_id b; connect on; }
+            node HassBinarySensor c { broker mqtt.example.lan; client_id other; connect on; }
+            node HassBinarySensor d { broker mqtt.example.lan; object_id d; connect on; }
         }"""
     )
     warnings = client_id_conflicts(plan, ["a", "b", "c", "d"])

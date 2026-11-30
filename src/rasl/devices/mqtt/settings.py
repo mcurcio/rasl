@@ -95,7 +95,7 @@ class MqttBrokerSettings(BaseModel):
     """The broker settings every MQTT node takes, mixed into its ``Config``.
 
     Example config:
-        node HaLight tv {
+        node HassLight tv {
             broker mqtt.example.lan;
             username rasl;
             password_env RASL_MQTT_PASSWORD;

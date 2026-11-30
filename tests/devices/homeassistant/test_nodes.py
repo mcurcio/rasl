@@ -1,4 +1,4 @@
-"""HaLight and HaBinarySensor through the session port, on a fake session: what reaches
+"""HassLight and HassBinarySensor through the session port, on a fake session: what reaches
 Home Assistant, what comes out of the outputs, and how a restart restores the light."""
 
 from __future__ import annotations
@@ -18,8 +18,8 @@ from rasl.runtime.resources import ResourceRegistry
 from rasl.signal import BoolPayload, Frame, MatrixPayload
 from tests.devices.mqtt.fake import FakeSession, context, share_fake
 
-LIGHT = 'node HaLight living { broker mqtt.example.lan; name "Living Room"; effects { movie; ambient; } }'
-SENSOR = 'node HaBinarySensor tv { broker mqtt.example.lan; name "TV"; connect on state; }'
+LIGHT = 'node HassLight living { broker mqtt.example.lan; name "Living Room"; effects { movie; ambient; } }'
+SENSOR = 'node HassBinarySensor tv { broker mqtt.example.lan; name "TV"; connect on state; }'
 DISCOVERY = "homeassistant/light/rasl/living/config"
 STATE = "rasl/living/state"
 COMMAND = "rasl/living/set"
@@ -139,7 +139,7 @@ async def test_an_unreadable_retained_state_is_refused_and_a_readable_one_still_
     before = outputs.state()
     with capture_logs() as logs:
         fake.deliver(STATE, b'{"state": "ON", "brightness": NaN}', retained=True)
-    assert [e["event"] for e in logs] == ["ha_light_restore_refused"]
+    assert [e["event"] for e in logs] == ["hass_light_restore_refused"]
     assert outputs.state() == before
     assert fake.on(STATE) == []  # still not its own state: nothing published over the broker's
     fake.deliver(STATE, b'{"state": "OFF", "brightness": 128, "effect": "ambient"}', retained=True)
@@ -155,7 +155,7 @@ async def test_a_lost_connection_is_logged_once(registry: ResourceRegistry) -> N
         fake.connect()
         fake.disconnect()
         fake.disconnect()
-    assert [e["event"] for e in logs] == ["ha_entity_offline"]
+    assert [e["event"] for e in logs] == ["hass_entity_offline"]
     await node.stop(context(registry, "living"))
 
 
@@ -163,10 +163,10 @@ async def test_a_lost_connection_is_logged_once(registry: ResourceRegistry) -> N
 def test_a_node_id_that_is_not_a_topic_level_needs_an_object_id(node_id: str) -> None:
     """Else the id lands in the topics: '+' would subscribe to every other light's."""
     with pytest.raises(ConfigError, match="set object_id"):
-        build(f"node HaLight {node_id} {{ broker mqtt.example.lan; }}")
+        build(f"node HassLight {node_id} {{ broker mqtt.example.lan; }}")
     with pytest.raises(ConfigError, match="set object_id"):
-        build(f"node HaBinarySensor {node_id} {{ broker mqtt.example.lan; connect on state; }}")
-    build(f"node HaLight {node_id} {{ broker mqtt.example.lan; object_id fine; }}")
+        build(f"node HassBinarySensor {node_id} {{ broker mqtt.example.lan; connect on state; }}")
+    build(f"node HassLight {node_id} {{ broker mqtt.example.lan; object_id fine; }}")
 
 
 async def test_a_restart_restores_the_last_setting(registry: ResourceRegistry) -> None:
@@ -212,12 +212,12 @@ async def test_stopping_the_last_node_closes_the_session(registry: ResourceRegis
 @pytest.mark.parametrize("effects", ["effects { on; }", "effects { brightness; }", "effects movie movie;"])
 def test_effects_may_not_shadow_outputs_or_repeat(effects: str) -> None:
     with pytest.raises(ConfigError):
-        build(f"node HaLight living {{ broker h; {effects} }}")
+        build(f"node HassLight living {{ broker h; {effects} }}")
 
 
 def test_an_effect_must_be_a_port_name() -> None:
     with pytest.raises(ConfigError):
-        build('node HaLight living { broker h; effects "two words"; }')
+        build('node HassLight living { broker h; effects "two words"; }')
 
 
 def test_effects_are_outputs_a_crossfade_and_math_can_read() -> None:
@@ -268,7 +268,7 @@ async def test_binary_sensor_publishes_on_change_and_on_reconnect(registry: Reso
 def test_the_same_object_id_twice_is_warned_on_the_later_node() -> None:
     plan = build(
         LIGHT,
-        "node HaBinarySensor living2 { broker mqtt.example.lan; object_id living; connect on state; }",
+        "node HassBinarySensor living2 { broker mqtt.example.lan; object_id living; connect on state; }",
         SENSOR,
     )
     light, sensor = type(plan.nodes["living"]), type(plan.nodes["tv"])
@@ -284,7 +284,7 @@ async def test_an_unset_password_variable_fails_start(
 
     monkeypatch.delenv("RASL_TEST_UNSET", raising=False)
     node = build(
-        "node HaLight living { broker mqtt.example.lan; username rasl; password_env RASL_TEST_UNSET; }"
+        "node HassLight living { broker mqtt.example.lan; username rasl; password_env RASL_TEST_UNSET; }"
     ).nodes["living"]
     with pytest.raises(MqttConfigError):
         await node.start(context(registry, "living"))

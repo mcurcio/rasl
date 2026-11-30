@@ -52,7 +52,7 @@ Component = Literal["light", "binary_sensor"]
 """The Home Assistant MQTT platforms rasl publishes."""
 
 
-class HaEntitySettings(MqttBrokerSettings):
+class HassEntitySettings(MqttBrokerSettings):
     """The settings every Home Assistant node takes, mixed into its ``Config``: the
     broker's, and the entity's own."""
 
@@ -69,7 +69,7 @@ class HaEntitySettings(MqttBrokerSettings):
     name: Optional[str] = Field(None, min_length=1, description="The name Home Assistant shows; unset is the node id")
 
     @model_validator(mode="after")
-    def _node_id_is_a_topic_level(self) -> "HaEntitySettings":
+    def _node_id_is_a_topic_level(self) -> "HassEntitySettings":
         """With ``object_id`` unset, refuse a node id that is not one topic level
         (``TOPIC_SEGMENT_PATTERN``): a quoted id may hold ``/``, ``+`` or ``#``, which
         would change the entity's topics or subscribe it to other entities' ones.
@@ -127,7 +127,7 @@ class EntityIdentity:
 
 
 def entity_identity(
-    component: Component, settings: HaEntitySettings, node_id: str
+    component: Component, settings: HassEntitySettings, node_id: str
 ) -> EntityIdentity:
     """The identity and topics of the entity a node with ``settings`` and ``node_id`` is.
 
@@ -153,7 +153,7 @@ def entity_identity(
 
 
 @runtime_checkable
-class HaEntityNode(Protocol):
+class HassEntityNode(Protocol):
     """A node that is a Home Assistant entity; ``entity_conflicts`` finds them in a plan."""
 
     @property
@@ -177,7 +177,7 @@ def entity_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[Pla
       state; every one after the first is warned.
 
     Args:
-        plan: The built plan; every ``HaEntityNode`` in it is compared, whatever its class.
+        plan: The built plan; every ``HassEntityNode`` in it is compared, whatever its class.
         node_ids: The nodes to warn about.
 
     Returns:
@@ -187,7 +187,7 @@ def entity_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[Pla
     first: dict[tuple[str, int, str, str], str] = {}
     wanted = set(node_ids)
     for node_id, node in plan.nodes.items():
-        if not isinstance(node, HaEntityNode):
+        if not isinstance(node, HassEntityNode):
             continue
         broker, identity = node.broker_config, node.identity
         key = (broker.host, broker.port, identity.client_id, identity.object_id)
@@ -201,7 +201,7 @@ def entity_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[Pla
     return warnings
 
 
-class HaEntity:
+class HassEntity:
     """A node's link to the broker as one entity: it shares the session, keeps the
     discovery config published, and publishes and subscribes on the entity's topics.
 
@@ -236,7 +236,7 @@ class HaEntity:
 
         On every connect (at once, if the session is already connected) it publishes the
         discovery config, retained, then calls ``on_connected``, where the node publishes
-        its state. A lost connection is logged (``ha_entity_offline``) and nothing else:
+        its state. A lost connection is logged (``hass_entity_offline``) and nothing else:
         the node keeps running on what it has.
 
         Raises:
@@ -263,7 +263,7 @@ class HaEntity:
             self._was_connected = False
             if self._logger is not None:
                 self._logger.warning(
-                    "ha_entity_offline", entity=self._identity.unique_id, **self._broker.describe()
+                    "hass_entity_offline", entity=self._identity.unique_id, **self._broker.describe()
                 )
 
     def publish_state(self, payload: bytes) -> None:
@@ -304,11 +304,11 @@ class HaEntity:
                 await lease.release()
 
 
-class HaEntityNodeBase(BaseNode):
+class HassEntityNodeBase(BaseNode):
     """What every Home Assistant node shares: its connection, its identity, its link to
     the broker (``self._entity``, opened in the subclass's ``start`` and closed in its
     ``stop``), and the load-time warnings. A subclass's ``Config`` mixes in
-    ``HaEntitySettings``; it is an ``HaEntityNode``."""
+    ``HassEntitySettings``; it is an ``HassEntityNode``."""
 
     def __init__(
         self,
@@ -319,16 +319,16 @@ class HaEntityNodeBase(BaseNode):
         """Build the identity and the entity from ``config``; opens nothing.
 
         Args:
-            config: The node's config, an ``HaEntitySettings``.
+            config: The node's config, an ``HassEntitySettings``.
             component: The Home Assistant platform it is.
             discovery: Its discovery config, from its identity
                 (``rasl.devices.homeassistant.discovery``).
         """
         super().__init__(config)
-        assert isinstance(config, HaEntitySettings)
+        assert isinstance(config, HassEntitySettings)
         self._broker = config.broker_config()
         self._identity = entity_identity(component, config, self.id)
-        self._entity = HaEntity(self._broker, self._identity, discovery(self._identity))
+        self._entity = HassEntity(self._broker, self._identity, discovery(self._identity))
 
     @property
     def broker_config(self) -> BrokerConfig:
@@ -355,10 +355,10 @@ __all__ = [
     "Component",
     "EntityIdentity",
     "EntityTopics",
-    "HaEntity",
-    "HaEntityNode",
-    "HaEntityNodeBase",
-    "HaEntitySettings",
+    "HassEntity",
+    "HassEntityNode",
+    "HassEntityNodeBase",
+    "HassEntitySettings",
     "entity_conflicts",
     "entity_identity",
 ]

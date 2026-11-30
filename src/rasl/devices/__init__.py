@@ -9,7 +9,7 @@ Available packages:
     - ddp: Distributed Display Protocol (sink node)
     - govee: Govee LAN protocol (sink node)
     - lifx: LIFX LAN protocol (sink node)
-    - homeassistant: Home Assistant over MQTT (HaLight source, HaBinarySensor sink),
+    - homeassistant: Home Assistant over MQTT (HassLight source, HassBinarySensor sink),
       on the shared broker connection in mqtt
 
 These packages are optional and can be imported independently:

@@ -1,4 +1,4 @@
-"""HaBinarySensor: a bool in the graph, shown in Home Assistant as a binary sensor."""
+"""HassBinarySensor: a bool in the graph, shown in Home Assistant as a binary sensor."""
 
 from __future__ import annotations
 
@@ -8,15 +8,15 @@ import numpy as np
 from pydantic import Field
 
 from rasl.devices.homeassistant.discovery import binary_sensor_discovery, binary_state_payload
-from rasl.devices.homeassistant.entity import HaEntityNodeBase, HaEntitySettings
+from rasl.devices.homeassistant.entity import HassEntityNodeBase, HassEntitySettings
 from rasl.graph.node import NodeContext, SinkNodeConfig, TickContext, node, pull_rate
 from rasl.graph.ports import InputPortSpec, PortGroup
 from rasl.signal import BoolPayload
 from rasl.units import Frequency
 
 
-@node("HaBinarySensorNode", "HaBinarySensor")
-class HaBinarySensorNode(HaEntityNodeBase):
+@node("HassBinarySensorNode", "HassBinarySensor")
+class HassBinarySensorNode(HassEntityNodeBase):
     """A binary sensor in Home Assistant (MQTT discovery) that shows the ``state`` input.
 
     ``fps`` times a second it reads ``state`` (bool, 1 element; a matrix is taken as
@@ -27,8 +27,8 @@ class HaBinarySensorNode(HaEntityNodeBase):
     A broker outage drops what it would publish; the reconnect sends the value then.
     """
 
-    class Config(SinkNodeConfig, HaEntitySettings):
-        """Broker, entity and read rate of an HaBinarySensor."""
+    class Config(SinkNodeConfig, HassEntitySettings):
+        """Broker, entity and read rate of a HassBinarySensor."""
 
         fps: Frequency = Field(Frequency("10hz"), description="How often it reads its input (e.g. '10', '10hz')")
 
@@ -75,4 +75,4 @@ class HaBinarySensorNode(HaEntityNodeBase):
         self._published = self._value
 
 
-__all__ = ["HaBinarySensorNode"]
+__all__ = ["HassBinarySensorNode"]

@@ -1,5 +1,5 @@
 """A running graph against an in-process broker (amqtt): Home Assistant's command reaches
-an HaLight, flows through the graph, and comes back out of an HaBinarySensor."""
+a HassLight, flows through the graph, and comes back out of a HassBinarySensor."""
 
 from __future__ import annotations
 
@@ -38,8 +38,8 @@ def make_broker(port: int) -> Broker:
 
 
 GRAPH = """graph {{
-    node HaLight living {{ broker "127.0.0.1"; port {port}; effects {{ movie; ambient; }} }}
-    node HaBinarySensor mirror {{ broker "127.0.0.1"; port {port}; fps 50; connect living.on state; }}
+    node HassLight living {{ broker "127.0.0.1"; port {port}; effects {{ movie; ambient; }} }}
+    node HassBinarySensor mirror {{ broker "127.0.0.1"; port {port}; fps 50; connect living.on state; }}
 }}"""
 
 

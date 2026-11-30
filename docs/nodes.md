@@ -45,7 +45,7 @@ Value types used below:
 | `metadata` | map of strings | empty | Key-value metadata attached to the node's frames: `metadata { room den; zone 2; }`, or `metadata "room=den" "zone=2";`. Both forms may be used together; a key given twice is an error. |
 | `max_consecutive_errors` | int, 0 or more | the `runtime` block's (10) | Disable this node after this many failed pulls in a row; 0 means never. |
 
-Source nodes (`Waveform`, `SineSource`, `SeededRandom`, `literal`, `cron`, `HaLight`) also accept `fps`
+Source nodes (`Waveform`, `SineSource`, `SeededRandom`, `literal`, `cron`, `HassLight`) also accept `fps`
 (a frequency from 0.1 to 1000 Hz, unset by default). Only `SineSource` uses it; the other sources run at
 the rate the sinks set.
 
@@ -222,7 +222,7 @@ node SacnUniverse wall_1 { universe 10; channels 510; sync 99; connect pattern[0
 node SacnUniverse wall_2 { universe 11; channels 510; sync 99; connect pattern[510~1020]; }
 ```
 
-### HaLight
+### HassLight
 
 A light in Home Assistant whose settings drive the graph. It appears in Home Assistant through MQTT discovery
 as a light with on/off, brightness and an effect list (the JSON schema), and what Home Assistant sets comes out
@@ -265,7 +265,7 @@ of its outputs. It needs Home Assistant's MQTT integration and a broker both can
   and Home Assistant shows the light unavailable.
 
 ```nginx
-node HaLight living_room {
+node HassLight living_room {
     broker mqtt.example.lan;
     tls true;
     username rasl;
@@ -726,14 +726,14 @@ graph {
 }
 ```
 
-### HaBinarySensor
+### HassBinarySensor
 
 Shows a bool from the graph in Home Assistant as a binary sensor (MQTT discovery), such as whether the TV is
 on. `fps` times a second it reads its `state` input (bool, 1 element; a matrix counts as true when any value
 is not 0). When the value differs from the one last published it publishes `ON` or `OFF`, retained. Before
 its first frame it publishes nothing, so Home Assistant shows the sensor as unknown. On every connect it
 publishes its discovery config and then its current value, so a broker outage loses nothing that matters.
-It shares its connection, topics and broker settings with [HaLight](#halight).
+It shares its connection, topics and broker settings with [HassLight](#hasslight).
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -751,12 +751,12 @@ It shares its connection, topics and broker settings with [HaLight](#halight).
 
 ```nginx
 node Threshold tv_dark { level 0.05; below_for 30s; connect pixels; }
-node HaBinarySensor tv_dark_sensor { broker mqtt.example.lan; name "TV dark"; connect tv_dark.below state; }
+node HassBinarySensor tv_dark_sensor { broker mqtt.example.lan; name "TV dark"; connect tv_dark.below state; }
 ```
 
 ### Home Assistant over MQTT
 
-`HaLight` and `HaBinarySensor` are entities in Home Assistant through its
+`HassLight` and `HassBinarySensor` are entities in Home Assistant through its
 [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery). Home Assistant groups them
 under one device named after `client_id`. Each entity uses these topics (`<client_id>` and `<object_id>` are
 the settings):
@@ -788,13 +788,13 @@ the settings):
 
 ### Example: Home Assistant controls the lights and sees the TV
 
-`HaLight` picks the look and dims it before an sACN output; `Threshold` decides whether the TV is showing a
-picture, and `HaBinarySensor` reports it.
+`HassLight` picks the look and dims it before an sACN output; `Threshold` decides whether the TV is showing a
+picture, and `HassBinarySensor` reports it.
 
 ```nginx
 graph {
     # The light Home Assistant shows as "Living Room": on/off, brightness, and two effects.
-    node HaLight living_room {
+    node HassLight living_room {
         broker mqtt.example.lan;
         tls true;
         username rasl;
@@ -824,7 +824,7 @@ graph {
     # The TV counts as off once its picture has been dark for 30 s; the sensor reports it on.
     node Threshold tv_dark { level 0.05; below_for 30s; above_for 2s; connect pixels; }
     node Math tv_on { operation subtract; constant_a 1; connect tv_dark.below b; }
-    node HaBinarySensor tv {
+    node HassBinarySensor tv {
         broker mqtt.example.lan;
         tls true;
         username rasl;

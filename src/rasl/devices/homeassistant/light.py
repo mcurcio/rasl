@@ -1,4 +1,4 @@
-"""HaLight: a light in Home Assistant whose settings drive the graph."""
+"""HassLight: a light in Home Assistant whose settings drive the graph."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import numpy as np
 from pydantic import Field, field_validator
 
 from rasl.devices.homeassistant.discovery import light_discovery
-from rasl.devices.homeassistant.entity import HaEntityNodeBase, HaEntitySettings
+from rasl.devices.homeassistant.entity import HassEntityNodeBase, HassEntitySettings
 from rasl.devices.homeassistant.light_state import (
     LightPayloadError,
     LightState,
@@ -26,8 +26,8 @@ RESERVED_PORTS: Final = frozenset({"on", "brightness"})
 """Output names an effect may not take."""
 
 
-@node("HaLightNode", "HaLight")
-class HaLightNode(HaEntityNodeBase):
+@node("HassLightNode", "HassLight")
+class HassLightNode(HassEntityNodeBase):
     """A light in Home Assistant (MQTT discovery, JSON schema) with on/off, brightness and
     one effect per name in ``effects``. What Home Assistant sets comes out as outputs, all
     pushed (written as commands arrive, published at the start of the next tick):
@@ -49,8 +49,8 @@ class HaLightNode(HaEntityNodeBase):
     setting. A broker outage leaves the outputs as they are.
     """
 
-    class Config(SourceNodeConfig, HaEntitySettings):
-        """Broker, entity and effects of an HaLight."""
+    class Config(SourceNodeConfig, HassEntitySettings):
+        """Broker, entity and effects of a HassLight."""
 
         effects: Annotated[list[PortName], NameBlock] = Field(
             default_factory=list,
@@ -133,7 +133,7 @@ class HaLightNode(HaEntityNodeBase):
             state = apply_light_command(self._state, message.payload, self._effects)
         except LightPayloadError as error:
             if self._ctx is not None:
-                self._ctx.logger.warning("ha_light_command_refused", error=str(error), entity=self._identity.unique_id)
+                self._ctx.logger.warning("hass_light_command_refused", error=str(error), entity=self._identity.unique_id)
             return
         self._settled = True
         self._state = state
@@ -149,13 +149,13 @@ class HaLightNode(HaEntityNodeBase):
             state = decode_light_state(message.payload, self._effects)
         except LightPayloadError as error:
             if self._ctx is not None:
-                self._ctx.logger.warning("ha_light_restore_refused", error=str(error), entity=self._identity.unique_id)
+                self._ctx.logger.warning("hass_light_restore_refused", error=str(error), entity=self._identity.unique_id)
             return
         self._settled = True
         self._state = state
         if self._ctx is not None:
             self._ctx.logger.info(
-                "ha_light_restored", on=state.on, brightness=state.brightness, effect=state.effect
+                "hass_light_restored", on=state.on, brightness=state.brightness, effect=state.effect
             )
         self._write_outputs()
         # What was restored may differ from what was retained (an effect since removed)
@@ -177,4 +177,4 @@ class HaLightNode(HaEntityNodeBase):
             write(effect, BoolPayload(np.array([[effect == state.effect]], dtype=np.float32)))
 
 
-__all__ = ["RESERVED_PORTS", "HaLightNode"]
+__all__ = ["RESERVED_PORTS", "HassLightNode"]

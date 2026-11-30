@@ -311,7 +311,7 @@ class TestSecretDestinations:
     an editor that could set it could read any variable at any host."""
 
     SECURE = (
-        "    node HaBinarySensor tv {\n"
+        "    node HassBinarySensor tv {\n"
         "        broker mqtt.example.lan;\n"
         "        tls true;\n"
         "        username rasl;\n"
@@ -332,7 +332,7 @@ class TestSecretDestinations:
             _apply(
                 config,
                 AddNode(
-                    "HaBinarySensor",
+                    "HassBinarySensor",
                     "x",
                     settings=(("broker", "attacker.example"), ("username", "u"), ("password_env", "HOME")),
                 ),
@@ -352,7 +352,7 @@ class TestSecretDestinations:
             secured,
             SetSetting("tv", "fps", "5"),
             AddNode(
-                "HaBinarySensor",
+                "HassBinarySensor",
                 "tv2",
                 settings=(
                     ("broker", "mqtt.example.lan"), ("tls", "true"), ("username", "rasl"),

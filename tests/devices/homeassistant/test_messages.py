@@ -11,7 +11,7 @@ from rasl.devices.homeassistant.discovery import (
     binary_state_payload,
     light_discovery,
 )
-from rasl.devices.homeassistant.entity import HaEntitySettings, entity_identity
+from rasl.devices.homeassistant.entity import HassEntitySettings, entity_identity
 from rasl.devices.homeassistant.light_state import (
     LightPayloadError,
     LightState,
@@ -101,8 +101,8 @@ def test_a_restored_effect_no_longer_listed_becomes_the_first() -> None:
         decode_light_state(b'{"brightness": 3}', EFFECTS)
 
 
-def settings(**values: object) -> HaEntitySettings:
-    return HaEntitySettings(broker="mqtt.example.lan", **values)  # type: ignore[arg-type]
+def settings(**values: object) -> HassEntitySettings:
+    return HassEntitySettings(broker="mqtt.example.lan", **values)  # type: ignore[arg-type]
 
 
 def test_topics_follow_the_layout() -> None:
