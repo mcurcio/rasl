@@ -304,3 +304,28 @@ class TestVariablesAndUse:
         assert "@use sink" not in text
         assert "    node ConsoleSink out {\n        fps 9;\n        connect wave;\n    }\n" in text
         assert "@snippet sink" in text
+
+    def test_detach_of_a_use_in_an_included_file_writes_the_nodes_in_that_file(self, tmp_path: Path) -> None:
+        """rasl-e1a.5: the ``@use`` line is in an included file, so the last step of the
+        nodes' origin is the ``@include``, not the ``@use``."""
+        root = tmp_path / "rasl.conf"
+        root.write_text(
+            "@snippet pair $name $echo {\n"
+            "    node ConsoleSink $name { connect wave; }\n"
+            "    node ConsoleSink $echo { connect wave; }\n"
+            "}\n"
+            "graph {\n"
+            "    node Waveform wave { output_channels 3; }\n"
+            '    @include "room.conf";\n'
+            "}\n"
+        )
+        room = tmp_path / "room.conf"
+        room.write_text("# the room\n@use pair left echo;\nnode ConsoleSink other { connect wave; }\n")
+        result = _apply(root, Detach("left"))
+        assert result.ok, result.error
+        text = room.read_text()
+        assert "@use pair" not in text
+        assert "node ConsoleSink left {\n    connect wave;\n}\n" in text
+        assert "node ConsoleSink echo {\n    connect wave;\n}\n" in text
+        assert text.endswith("node ConsoleSink other { connect wave; }\n")
+        assert set(load_config(root).nodes) == {"wave", "left", "echo", "other"}
