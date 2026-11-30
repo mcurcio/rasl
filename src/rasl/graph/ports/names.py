@@ -13,6 +13,7 @@ Example:
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Annotated, Final
 
 from pydantic import BeforeValidator, StringConstraints
@@ -33,7 +34,9 @@ def names_of_block(value: object) -> object:
     Returns:
         The map's keys as a list, or ``value`` unchanged.
     """
-    raise NotImplementedError
+    if isinstance(value, Mapping):
+        return list(value.keys())
+    return value
 
 
 PortName = Annotated[str, StringConstraints(pattern=f"^{PORT_NAME_PATTERN}$")]

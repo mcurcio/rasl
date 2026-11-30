@@ -16,6 +16,7 @@ entity's ``unique_id`` there is ``<client_id>_<object_id>``.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -31,13 +32,20 @@ from typing import (
 
 from pydantic import Field
 
-from rasl.devices.mqtt import BrokerConfig, MessageHandler, MqttBrokerSettings, MqttSubscription
+from rasl.devices.mqtt import (
+    BrokerConfig,
+    MessageHandler,
+    MqttBrokerSettings,
+    MqttSession,
+    MqttSubscription,
+    acquire_session,
+    client_id_conflicts,
+)
 from rasl.devices.mqtt.settings import TOPIC_SEGMENT_PATTERN
-from rasl.graph.node import Resources
+from rasl.graph.node import Lease, PlanWarning, Resources
 
 if TYPE_CHECKING:
     from rasl.graph import ExecutionPlan
-    from rasl.graph.node import PlanWarning
 
 Component = Literal["light", "binary_sensor"]
 """The Home Assistant MQTT platforms rasl publishes."""
@@ -98,7 +106,7 @@ class EntityIdentity:
     @property
     def unique_id(self) -> str:
         """``<client_id>_<object_id>``: the entity's id in Home Assistant."""
-        raise NotImplementedError
+        return f"{self.client_id}_{self.object_id}"
 
 
 def entity_identity(
@@ -109,7 +117,22 @@ def entity_identity(
     ``object_id`` and ``name`` default to ``node_id``. A light gets a command topic; a
     binary sensor does not.
     """
-    raise NotImplementedError
+    broker = settings.broker_config()
+    object_id = settings.object_id or node_id
+    base = f"{broker.client_id}/{object_id}"
+    topics = EntityTopics(
+        discovery=f"{settings.discovery_prefix}/{component}/{broker.client_id}/{object_id}/config",
+        state=f"{base}/state",
+        command=f"{base}/set" if component == "light" else None,
+        availability=broker.status_topic,
+    )
+    return EntityIdentity(
+        component=component,
+        client_id=broker.client_id,
+        object_id=object_id,
+        name=settings.name or node_id,
+        topics=topics,
+    )
 
 
 @runtime_checkable
@@ -127,7 +150,7 @@ class HaEntityNode(Protocol):
         ...
 
 
-def entity_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list["PlanWarning"]:
+def entity_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[PlanWarning]:
     """Every load-time warning about Home Assistant nodes, for a class's ``plan_warnings``.
 
     - ``rasl/mqtt-client-id``: ``rasl.devices.mqtt.client_id_conflicts``.
@@ -142,7 +165,22 @@ def entity_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list["Pl
     Returns:
         The warnings, each on a node in ``node_ids``.
     """
-    raise NotImplementedError
+    warnings = client_id_conflicts(plan, node_ids)
+    first: dict[tuple[str, int, str, str], str] = {}
+    wanted = set(node_ids)
+    for node_id, node in plan.nodes.items():
+        if not isinstance(node, HaEntityNode):
+            continue
+        broker, identity = node.broker_config, node.identity
+        key = (broker.host, broker.port, identity.client_id, identity.object_id)
+        holder = first.setdefault(key, node_id)
+        if holder != node_id and node_id in wanted:
+            warnings.append(PlanWarning(node_id, "rasl/ha-object-id", (
+                f"'{node_id}' and '{holder}' are both entity '{identity.object_id}' of client id "
+                f"'{identity.client_id}' on {broker.host}:{broker.port}, so they overwrite each other's state; "
+                "give one its own object_id"
+            )))
+    return warnings
 
 
 class HaEntity:
@@ -160,12 +198,20 @@ class HaEntity:
             discovery: Its discovery config (``rasl.devices.homeassistant.discovery``),
                 sent as JSON.
         """
-        raise NotImplementedError
+        self._broker = broker
+        self._identity = identity
+        self._discovery = json.dumps(dict(discovery)).encode("utf-8")
+        self._lease: Optional[Lease[MqttSession]] = None
+        self._watch: Optional[MqttSubscription] = None
+        self._subscriptions: list[MqttSubscription] = []
+        self._logger: Any = None
+        self._on_connected: Optional[Callable[[], None]] = None
+        self._was_connected = False
 
     @property
     def connected(self) -> bool:
         """Whether the session is connected now; False before ``open`` and after ``close``."""
-        raise NotImplementedError
+        return self._lease is not None and self._lease.value.connected
 
     async def open(self, resources: Resources, logger: Any, on_connected: Callable[[], None]) -> None:
         """Share the session and watch it, without waiting for the broker.
@@ -179,12 +225,35 @@ class HaEntity:
             MqttConfigError: If the password's environment variable is not set.
             OSError: If ``tls_ca`` cannot be read.
         """
-        raise NotImplementedError
+        self._logger = logger
+        self._on_connected = on_connected
+        self._lease = await acquire_session(resources, self._broker)
+        self._watch = self._lease.value.watch(self._on_connection)
+
+    def _on_connection(self, connected: bool) -> None:
+        """On the loop: republish the discovery config and the state on a connect; log a
+        lost connection."""
+        lease = self._lease
+        if lease is None:
+            return
+        if connected:
+            self._was_connected = True
+            lease.value.publish(self._identity.topics.discovery, self._discovery, retain=True)
+            if self._on_connected is not None:
+                self._on_connected()
+        elif self._was_connected:
+            self._was_connected = False
+            if self._logger is not None:
+                self._logger.warning(
+                    "ha_entity_offline", entity=self._identity.unique_id, **self._broker.describe()
+                )
 
     def publish_state(self, payload: bytes) -> None:
         """Publish ``payload`` to the state topic, retained. Dropped while disconnected
         (``on_connected`` publishes again)."""
-        raise NotImplementedError
+        if self._lease is None or not self._lease.value.connected:
+            return
+        self._lease.value.publish(self._identity.topics.state, payload, retain=True)
 
     def subscribe(self, topic: str, handler: MessageHandler) -> MqttSubscription:
         """Subscribe ``handler`` to one of this entity's topics (its state or command
@@ -193,13 +262,28 @@ class HaEntity:
         Raises:
             RuntimeError: If called before ``open``.
         """
-        raise NotImplementedError
+        if self._lease is None:
+            raise RuntimeError(f"entity '{self._identity.unique_id}' subscribed before it was opened")
+        subscription = self._lease.value.subscribe(topic, handler)
+        self._subscriptions.append(subscription)
+        return subscription
 
     async def close(self) -> None:
         """Close every subscription, stop watching and release the session. Publishes
         nothing: the entity stays in Home Assistant, unavailable once no session on this
         client id is connected. Closing twice does nothing the second time."""
-        raise NotImplementedError
+        subscriptions, self._subscriptions = self._subscriptions, []
+        watch, self._watch = self._watch, None
+        lease, self._lease = self._lease, None
+        self._was_connected = False
+        try:
+            for subscription in subscriptions:
+                subscription.close()
+            if watch is not None:
+                watch.close()
+        finally:
+            if lease is not None:
+                await lease.release()
 
 
 __all__ = [

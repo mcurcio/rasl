@@ -12,8 +12,11 @@ message, ``decode_light_state``).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Optional, Sequence
+import json
+from dataclasses import dataclass, replace
+from typing import Any, Optional, Sequence
+
+from rasl.devices.homeassistant.discovery import BRIGHTNESS_SCALE
 
 
 class LightPayloadError(ValueError):
@@ -40,12 +43,76 @@ class LightState:
     def initial(cls, effects: Sequence[str]) -> "LightState":
         """The state before Home Assistant or a retained message has set one: on, at
         full brightness, showing the first effect (None when there are none)."""
-        raise NotImplementedError
+        return cls(on=True, brightness=1.0, effect=_first(effects))
 
     @property
     def level(self) -> float:
         """The light's output level, 0 to 1: ``brightness`` while on, 0 while off."""
-        raise NotImplementedError
+        return self.brightness if self.on else 0.0
+
+
+def _first(effects: Sequence[str]) -> Optional[str]:
+    """The first effect, or None when there are none."""
+    return effects[0] if effects else None
+
+
+def _object(payload: bytes) -> dict[str, Any]:
+    """The payload as a JSON object.
+
+    Raises:
+        LightPayloadError: If it is not UTF-8 JSON, or not an object.
+    """
+    try:
+        value = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        raise LightPayloadError(f"not a JSON object: {error}") from None
+    if not isinstance(value, dict):
+        raise LightPayloadError(f"not a JSON object: {type(value).__name__}")
+    return value
+
+
+def _on_off(message: dict[str, Any]) -> Optional[bool]:
+    """``state`` as True (``ON``) or False (``OFF``); None when absent.
+
+    Raises:
+        LightPayloadError: If it is neither.
+    """
+    if "state" not in message:
+        return None
+    state = message["state"]
+    if state not in ("ON", "OFF"):
+        raise LightPayloadError(f"state must be ON or OFF, got {state!r}")
+    return bool(state == "ON")
+
+
+def _brightness(message: dict[str, Any]) -> Optional[int]:
+    """``brightness`` on the wire scale (0 to ``BRIGHTNESS_SCALE``); None when absent.
+
+    Raises:
+        LightPayloadError: If it is not a whole number in range.
+    """
+    if "brightness" not in message:
+        return None
+    value = message["brightness"]
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
+        raise LightPayloadError(f"brightness must be a whole number, got {value!r}")
+    if not 0 <= value <= BRIGHTNESS_SCALE:
+        raise LightPayloadError(f"brightness must be 0 to {BRIGHTNESS_SCALE}, got {value!r}")
+    return int(value)
+
+
+def _effect(message: dict[str, Any]) -> Optional[str]:
+    """``effect``; None when absent.
+
+    Raises:
+        LightPayloadError: If it is not a string.
+    """
+    if "effect" not in message:
+        return None
+    value = message["effect"]
+    if not isinstance(value, str):
+        raise LightPayloadError(f"effect must be a string, got {value!r}")
+    return value
 
 
 def apply_light_command(state: LightState, payload: bytes, effects: Sequence[str]) -> LightState:
@@ -61,14 +128,35 @@ def apply_light_command(state: LightState, payload: bytes, effects: Sequence[str
         LightPayloadError: If the payload cannot be read, or names an effect that is not
             one of ``effects``.
     """
-    raise NotImplementedError
+    message = _object(payload)
+    on = _on_off(message)
+    brightness = _brightness(message)
+    effect = _effect(message)
+    if effect is not None and effect not in effects:
+        raise LightPayloadError(f"effect {effect!r} is not one of {list(effects)}")
+    if on is False:
+        return replace(state, on=False)
+    if brightness == 0:
+        return replace(state, on=False)
+    turned_on = on is True and not state.on
+    level = state.brightness if brightness is None else brightness / BRIGHTNESS_SCALE
+    if effect is None:
+        effect = _first(effects) if turned_on else state.effect
+    return LightState(on=state.on or turned_on, brightness=level, effect=effect)
 
 
 def encode_light_state(state: LightState) -> bytes:
     """The state message for ``state``: ``state`` (``ON``/``OFF``), ``brightness`` (0
     to 255, also while off, so a restore keeps it), ``color_mode`` ``brightness``, and
     ``effect`` when there is one. UTF-8 JSON."""
-    raise NotImplementedError
+    message: dict[str, Any] = {
+        "state": "ON" if state.on else "OFF",
+        "brightness": round(state.brightness * BRIGHTNESS_SCALE),
+        "color_mode": "brightness",
+    }
+    if state.effect is not None:
+        message["effect"] = state.effect
+    return json.dumps(message).encode("utf-8")
 
 
 def decode_light_state(payload: bytes, effects: Sequence[str]) -> LightState:
@@ -79,7 +167,16 @@ def decode_light_state(payload: bytes, effects: Sequence[str]) -> LightState:
     Raises:
         LightPayloadError: If the payload cannot be read.
     """
-    raise NotImplementedError
+    message = _object(payload)
+    on = _on_off(message)
+    if on is None:
+        raise LightPayloadError("a state message needs state")
+    brightness = _brightness(message)
+    effect = _effect(message)
+    if effect not in effects:
+        effect = _first(effects)
+    level = 1.0 if brightness is None else brightness / BRIGHTNESS_SCALE
+    return LightState(on=on, brightness=level, effect=effect)
 
 
 __all__ = [

@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Optional, Sequence
 
+import numpy as np
 from pydantic import Field
 
-from rasl.devices.homeassistant.entity import EntityIdentity, HaEntitySettings
+from rasl.devices.homeassistant.discovery import binary_sensor_discovery, binary_state_payload
+from rasl.devices.homeassistant.entity import (
+    EntityIdentity,
+    HaEntity,
+    HaEntitySettings,
+    entity_conflicts,
+    entity_identity,
+)
 from rasl.devices.mqtt import BrokerConfig
 from rasl.graph import ExecutionPlan
 from rasl.graph.node import BaseNode, NodeContext, PlanWarning, SinkNodeConfig, TickContext, node, pull_rate
@@ -36,22 +44,30 @@ class HaBinarySensorNode(BaseNode):
 
     def __init__(self, config: Config) -> None:
         """Build the entity from ``config``; opens nothing."""
-        raise NotImplementedError
+        super().__init__(config)
+        self._fps = config.fps.hz
+        self._broker = config.broker_config()
+        self._identity = entity_identity("binary_sensor", config, config.id)
+        self._entity = HaEntity(self._broker, self._identity, binary_sensor_discovery(self._identity))
+        self._value: Optional[bool] = None
+        """The value last read; None before the first frame."""
+        self._published: Optional[bool] = None
+        """The value last published."""
 
     @property
     def broker_config(self) -> BrokerConfig:
         """The connection this sensor uses."""
-        raise NotImplementedError
+        return self._broker
 
     @property
     def identity(self) -> EntityIdentity:
         """The entity this sensor is."""
-        raise NotImplementedError
+        return self._identity
 
     @classmethod
     def plan_warnings(cls, plan: ExecutionPlan, node_ids: Sequence[str]) -> list[PlanWarning]:
         """``rasl.devices.homeassistant.entity.entity_conflicts`` for these nodes."""
-        raise NotImplementedError
+        return entity_conflicts(plan, node_ids)
 
     async def start(self, ctx: NodeContext) -> None:
         """Open the entity, without waiting for the broker.
@@ -60,17 +76,29 @@ class HaBinarySensorNode(BaseNode):
             MqttConfigError: If the password's environment variable is not set.
             OSError: If ``tls_ca`` cannot be read.
         """
-        raise NotImplementedError
+        await self._entity.open(ctx.resources, ctx.logger, self._publish_value)
 
     @pull_rate(lambda self: self._fps)
     async def pull(self, tick: TickContext) -> None:
         """Read ``state`` and publish it when it differs from the value last published
         and the session is connected. Never waits on the network."""
-        raise NotImplementedError
+        frame = self.inputs.state.read()
+        if frame is None:
+            return
+        self._value = bool(np.any(np.asarray(frame.payload, dtype=np.float32) != 0))
+        if self._value != self._published and self._entity.connected:
+            self._publish_value()
 
     async def stop(self, ctx: NodeContext) -> None:
         """Close the entity (its share of the session)."""
-        raise NotImplementedError
+        await self._entity.close()
+
+    def _publish_value(self) -> None:
+        """Publish the value last read, if there is one (on a connect, and on a change)."""
+        if self._value is None:
+            return
+        self._entity.publish_state(binary_state_payload(self._value))
+        self._published = self._value
 
 
 __all__ = ["HaBinarySensorNode"]

@@ -9,14 +9,16 @@ opens.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Optional, Protocol, Sequence, runtime_checkable
 
 from pydantic import BaseModel, Field, model_validator
 
+from rasl.graph.node import PlanWarning
+
 if TYPE_CHECKING:
     from rasl.graph import ExecutionPlan
-    from rasl.graph.node import PlanWarning
 
 MQTT_PORT: Final = 1883
 """The broker port when ``tls`` is off and ``port`` is unset."""
@@ -61,7 +63,7 @@ class BrokerConfig:
     def status_topic(self) -> str:
         """``<client_id>/status``: ``online`` while the session is connected, else
         ``offline`` (retained; see ``rasl.devices.mqtt.session``)."""
-        raise NotImplementedError
+        return f"{self.client_id}/status"
 
     def password(self) -> Optional[str]:
         """The password, read from ``password_env`` now; None when it is unset.
@@ -69,11 +71,24 @@ class BrokerConfig:
         Raises:
             MqttConfigError: If ``password_env`` names a variable that is not set.
         """
-        raise NotImplementedError
+        if self.password_env is None:
+            return None
+        value = os.environ.get(self.password_env)
+        if value is None:
+            raise MqttConfigError(
+                f"password_env names {self.password_env}, which is not set in rasl's environment"
+            )
+        return value
 
     def describe(self) -> dict[str, object]:
         """Log fields: host, port, tls, username and client_id. Never the password."""
-        raise NotImplementedError
+        return {
+            "host": self.host,
+            "port": self.port,
+            "tls": self.tls,
+            "username": self.username,
+            "client_id": self.client_id,
+        }
 
 
 class MqttBrokerSettings(BaseModel):
@@ -114,12 +129,23 @@ class MqttBrokerSettings(BaseModel):
         Raises:
             ValueError: If ``password_env`` is set and ``username`` is not.
         """
-        raise NotImplementedError
+        if self.password_env is not None and self.username is None:
+            raise ValueError("password_env needs username: MQTT sends no password without a user")
+        return self
 
     def broker_config(self) -> BrokerConfig:
         """The connection these settings describe, with ``port`` resolved (1883, or
         8883 with ``tls``, when unset). Reads no environment variable."""
-        raise NotImplementedError
+        port = self.port if self.port is not None else (MQTTS_PORT if self.tls else MQTT_PORT)
+        return BrokerConfig(
+            host=self.broker,
+            port=port,
+            tls=self.tls,
+            tls_ca=self.tls_ca,
+            username=self.username,
+            password_env=self.password_env,
+            client_id=self.client_id,
+        )
 
 
 @runtime_checkable
@@ -132,7 +158,7 @@ class UsesBroker(Protocol):
         ...
 
 
-def client_id_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list["PlanWarning"]:
+def client_id_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[PlanWarning]:
     """Warnings for nodes that would fight over one client id.
 
     Two connections with one ``client_id`` on one broker (host and port) push each other
@@ -147,7 +173,29 @@ def client_id_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[
     Returns:
         One warning per node in ``node_ids`` that conflicts with another node.
     """
-    raise NotImplementedError
+    configs = {
+        node_id: node.broker_config for node_id, node in plan.nodes.items() if isinstance(node, UsesBroker)
+    }
+    warnings: list[PlanWarning] = []
+    for node_id in node_ids:
+        mine = configs.get(node_id)
+        if mine is None:
+            continue
+        others = [
+            other_id
+            for other_id, other in configs.items()
+            if other_id != node_id
+            and (other.host, other.port, other.client_id) == (mine.host, mine.port, mine.client_id)
+            and other != mine
+        ]
+        if others:
+            listed = ", ".join(f"'{other_id}'" for other_id in others)
+            warnings.append(PlanWarning(node_id, "rasl/mqtt-client-id", (
+                f"'{node_id}' and {listed} use client id '{mine.client_id}' on {mine.host}:{mine.port} "
+                "with different broker settings, so their connections push each other off; "
+                "give them the same settings or each its own client_id"
+            )))
+    return warnings
 
 
 __all__ = [

@@ -23,6 +23,7 @@ from rasl.graph import (
     Slice,
 )
 from rasl.graph.node import get_inputs, get_outputs
+from rasl.graph.ports import PORT_NAME_PATTERN
 
 
 @dataclass(frozen=True)
@@ -66,7 +67,7 @@ _PORT_REF_PATTERN = re.compile(
     r"^"
     r"(?P<node>[A-Za-z_][A-Za-z0-9_]*)?"  # Optional node name
     r"(?:\[(?P<slice1_start>\d*):?(?P<slice1_end>\d*)\])?"  # Optional [start:end] after node
-    r"(?:\.(?P<port>[A-Za-z_][A-Za-z0-9_]*))?"  # Optional .port
+    rf"(?:\.(?P<port>{PORT_NAME_PATTERN}))?"  # Optional .port
     r"(?:\[(?P<slice2_start>\d*):?(?P<slice2_end>\d*)\])?"  # Optional [start:end] after port
     r"$"
 )
