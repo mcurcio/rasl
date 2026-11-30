@@ -544,13 +544,10 @@ test("a click on empty canvas keeps the view following: the next layout is fitte
   const before = await viewport.getAttribute("style");
   // A click that deselects does not move the view, so the view still follows the layout
   await page.locator(".react-flow__pane").click({ position: { x: 10, y: 10 } });
-  await page.getByRole("button", { name: /Add node/ }).click();
-  await page.getByRole("dialog", { name: "Add a node" }).getByRole("combobox", { name: "Add a node" }).fill("console");
-  await typeOption(page, "ConsoleSink").click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("fps", { exact: true }).fill("1");
-  await dialog.getByRole("button", { name: "Queue" }).click();
-  await expect(card(page, "console_sink_1")).toHaveAttribute("data-change", "added");
+  // A new layout whose bounds differ: expanding a node in place grows it into a box around its inner nodes (a node
+  // added with no wires can land inside the old bounds, where the fitted view is the same)
+  await card(page, "fade_b").getByRole("button", { name: "Expand fade_b" }).click();
+  await expect(card(page, "fade_b/smooth")).toBeVisible();
   await settle(page);
   // The new layout was fitted: the view moved, and the fit tool leaves it where it is
   const followed = await viewport.getAttribute("style");
