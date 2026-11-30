@@ -47,7 +47,7 @@ class BandsNode(BaseNode):
     Example config:
         graph {
             node literal tints color:srgb [[1, 0.1, 0.1], [0.1, 1, 0.1], [0.1, 0.1, 1]];
-            node literal weights [[3], [2], [1]];
+            node literal weights matrix [[3], [2], [1]];
             node Bands stripes {
                 count 530;
                 repeat 2;

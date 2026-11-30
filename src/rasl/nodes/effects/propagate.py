@@ -45,7 +45,7 @@ class PropagateNode(BaseNode):
 
     Example config:
         graph {
-            node Waveform source { output_channels 530; }
+            node Waveform source { output_channels 1590; }
             node Reshape pixels { components 3; connect source; }
             node Color picture rgb { connect pixels; }
             node Propagate wave {

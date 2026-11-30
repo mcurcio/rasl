@@ -9,11 +9,15 @@ nodes/
 │   ├── twinkle.py      - TwinkleEffectNode (TwinkleFOX-style modulation)
 │   ├── math.py         - MathNode (element-wise operations)
 │   ├── reshape.py      - ReshapeNode (regroup values into rows of N)
-│   └── threshold.py    - ThresholdNode (true once below a level for a time)
+│   ├── threshold.py    - ThresholdNode (true once below a level for a time)
+│   ├── bands.py        - BandsNode (colors as share-sized bands along the string)
+│   ├── energy.py       - EnergyNode (how fast a picture changes, scene cuts)
+│   └── propagate.py    - PropagateNode (per-row delay, a change becomes a wave)
 ├── color/              - Color processing nodes
 │   ├── convert.py      - Color conversion utilities
 │   ├── color_node.py   - ColorNode (universal color converter)
-│   └── compose_node.py - ComposeNode (interleave inputs)
+│   ├── compose_node.py - ComposeNode (interleave inputs)
+│   └── palette.py      - PaletteNode (a picture's main colors)
 └── debug/              - Testing and debugging nodes
     ├── console_sink.py - ConsoleSinkNode (log to console)
     └── sine_source.py  - SineSourceNode (test waveform)
@@ -46,12 +50,16 @@ Example configuration::
 # Importing a node module registers its class (@node)
 from rasl.nodes.color.color_node import ColorNode
 from rasl.nodes.color.compose_node import ComposeNode
+from rasl.nodes.color.palette import PaletteNode
 from rasl.nodes.debug.console_sink import ConsoleSinkNode
 from rasl.nodes.debug.sine_source import SineSourceNode
+from rasl.nodes.effects.bands import BandsNode
 from rasl.nodes.effects.cron import CronNode
 from rasl.nodes.effects.crossfade import CrossfadeNode
+from rasl.nodes.effects.energy import EnergyNode
 from rasl.nodes.effects.math import MathNode
 from rasl.nodes.effects.matrix_multiply import MatrixMultiplyNode
+from rasl.nodes.effects.propagate import PropagateNode
 from rasl.nodes.effects.random_map import RandomMapNode
 from rasl.nodes.effects.range_map import RangeMapNode
 from rasl.nodes.effects.reshape import ReshapeNode
@@ -63,14 +71,18 @@ from rasl.nodes.effects.waveform import WaveformNode
 from rasl.nodes.literal_node import LiteralNode
 
 __all__ = [
+    "BandsNode",
     "ColorNode",
     "ComposeNode",
     "ConsoleSinkNode",
     "CronNode",
     "CrossfadeNode",
+    "EnergyNode",
     "LiteralNode",
     "MathNode",
     "MatrixMultiplyNode",
+    "PaletteNode",
+    "PropagateNode",
     "RandomMapNode",
     "RangeMapNode",
     "ReshapeNode",
