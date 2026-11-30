@@ -1,7 +1,8 @@
 """Building an ExecutionPlan from a rendered config.
 
-- the ``graph`` block holds the nodes
-- each ``node`` directive becomes a node (``rasl.config.node_directive``)
+- the running graph's ``node`` lines are read by ``rasl.config.structure`` (every unnamed
+  top-level ``graph`` block, run together)
+- each ``node`` line becomes a node (``make_node``, ``rasl.config.node_directive``)
 - each ``connect`` directive in a node's block becomes edges, resolved
   against the ports the nodes declare (``rasl.config.connect``)
 """
@@ -26,26 +27,12 @@ from rasl.config.document import (
     parse_document,
 )
 from rasl.config.node_directive import node_config
-from rasl.config.structure import NodeLine, node_spec
+from rasl.config.structure import NodeLine, read_graph_lines
 from rasl.graph import ConnectError, ExecutionPlan, GraphBuilder, PortTypeError
 from rasl.graph.node import BaseNode, ensure_nodes_loaded
 from rasl.runtime import pull_rate_of
 
 logger = structlog.get_logger()
-
-
-def graph_directive(tree: Rendered) -> Directive:
-    """The config's ``graph`` block.
-
-    Raises:
-        ConfigError: If there is none.
-    """
-    graph_directives = tree.block.directives("graph")
-    if not graph_directives:
-        raise config_error(
-            tree, "No 'graph' block found in configuration", code="rasl/no-graph", tree=tree
-        )
-    return graph_directives[0]
 
 
 def make_node(line: NodeLine, tree: Rendered) -> BaseNode:
@@ -60,7 +47,8 @@ def make_node(line: NodeLine, tree: Rendered) -> BaseNode:
         ValueError, TypeError: What the node class's constructor raises for settings its
             Config accepted.
     """
-    raise NotImplementedError("rasl-e1a.1")
+    node_class, config = node_config(line.type, line.id, line.directive, tree)
+    return node_class(config)
 
 
 def build_plan(
@@ -97,19 +85,17 @@ def build_plan(
     configs: dict[str, Any] = {}
 
     # First pass: build all nodes
-    for directive in children(graph_directive(tree), "node"):
-        node_type, node_id = node_spec(directive, tree)
+    for node_line in read_graph_lines(tree).nodes:
+        node_id = node_line.id
         if node_id in keep:
             node = keep[node_id]
+        elif node_id in update:
+            node = update[node_id]
+            configs[node_id] = node_config(node_line.type, node_id, node_line.directive, tree)[1]
         else:
-            node_class, config = node_config(node_type, node_id, directive, tree)
-            if node_id in update:
-                node = update[node_id]
-                configs[node_id] = config
-            else:
-                node = node_class(config)
+            node = make_node(node_line, tree)
         builder.add_node(node)
-        node_directives[node_id] = directive
+        node_directives[node_id] = node_line.directive
 
     # Second pass: each node's connect directives become edges, now that every
     # node (and so every port) is known. An error is placed on the connect line

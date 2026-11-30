@@ -23,12 +23,12 @@ Edits name what to do, not text:
 
 Where a new node goes (owner, 2026-11-16, approved): in the block of the nodes the batch
 connects it to; after the last node it reads from, in the order the graph lists them;
-else before the first node that reads from it; else at the end of the root file's
-``graph`` block. A node added from an output thus lands right below that node, and the
+else before the first node that reads from it; else at the end of the first ``graph``
+block the config reads. A node added from an output thus lands right below that node, and the
 file reads in the order the signal flows.
 
 A line read more than once (a file included twice) or written in a ``@snippet`` is
-locked: an edit to it would change every copy. Such edits are refused with the reason
+locked: an edit to it would change every place that reads it. Such edits are refused with the reason
 (rasl-6sr.7 decides how they become editable).
 
 Every call loads the files again. ``version`` names their content; an edit sent with
@@ -52,13 +52,15 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from rasl.config.build import build_plan, graph_directive
+from rasl.config.build import build_plan
 from rasl.config.document import (
     BadText,
     ConfigError,
     Directive,
     LostUpdate,
+    OriginStep,
     Statement,
+    UseOrigin,
     WrittenGraph,
     children,
     config_text,
@@ -67,9 +69,10 @@ from rasl.config.document import (
     print_directive,
     render_written,
     save_written,
+    use_origin,
 )
 from rasl.config.locks import lock_reason, statement_lock, version_of
-from rasl.config.structure import WRITTEN_ID, node_id_of, parse_port_ref
+from rasl.config.structure import WRITTEN_ID, node_id_of, parse_port_ref, read_graph_lines
 
 
 @dataclass(frozen=True)
@@ -380,15 +383,10 @@ class _Batch:
         self.edits = edits
         self.index = index
         try:
-            tree = render_written(graph)
-            self.graph_block = graph_directive(tree)
+            self.lines = read_graph_lines(render_written(graph))
         except ConfigError as error:
             raise EditRefused(index, f"The config does not load: {error.message}") from error
-        self.nodes: dict[str, Directive] = {}
-        for directive in children(self.graph_block, "node"):
-            node_id = node_id_of(directive)
-            if node_id is not None:
-                self.nodes[node_id] = directive
+        self.nodes: dict[str, Directive] = {line.id: line.directive for line in self.lines.nodes}
 
     def refuse(self, message: str) -> EditRefused:
         """An ``EditRefused`` for this edit."""
@@ -481,7 +479,7 @@ class _Batch:
         elif after:
             self.editable(self.nodes[after[0]], f"Node '{after[0]}'").insert_before(config_text(line))
         else:
-            graph_line = self.editable(self.graph_block, "The graph block")
+            graph_line = self.editable(self.lines.blocks[0], "The graph block")
             assert graph_line.block is not None  # a rendered graph block has one
             graph_line.block.add_statements(config_text(line))
 
@@ -617,18 +615,26 @@ class _Batch:
             raise self.refuse(f"${winner.name} takes one value from @use {use.snippet_name}")
         use.values[position].set(config_text(values))
 
-    def use_line_of(self, via: Sequence[object]) -> Statement:
-        """The written ``@use`` line of the last use step in ``via`` (it must be editable)."""
-        steps = [step for step in via if getattr(getattr(step, "kind", None), "value", None) == "use"]
-        if not steps:
+    def use_line_of(self, via: Sequence[OriginStep]) -> Statement:
+        """The written ``@use`` line of the outermost use step in ``via`` (it must be editable)."""
+        origin = use_origin(via)
+        if origin is None:
             raise self.refuse("Not made by @use")
-        place = steps[-1].place  # type: ignore[attr-defined]
+        return self.written_use(origin)
+
+    def written_use(self, origin: UseOrigin) -> Statement:
+        """The written ``@use`` statement ``origin`` names (it must be editable).
+
+        A statement's place starts at the comments written above it, so the one whose
+        text holds the ``@use`` line's start is the one.
+        """
         for document in self.graph.documents.values():
             for statement in document.block.walk():
+                span = statement.place.span
                 if (
                     statement.kind == "use"
-                    and str(statement.place.resolved_path) == str(place.resolved_path)
-                    and statement.place.span.start.offset == place.span.start.offset
+                    and str(statement.place.resolved_path) == origin.path
+                    and span.start.offset <= origin.offset < span.end.offset
                 ):
                     reason = statement_lock(statement)
                     if reason is not None:
@@ -655,21 +661,18 @@ class _Batch:
             raise self.refuse(edit_error(error, values).message) from error
 
     def detach(self, node_id: str) -> None:
-        directive = self.node(node_id)
-        use = self.use_line_of(directive.origin.via)
+        origin = use_origin(self.node(node_id).origin.via)
+        if origin is None:
+            raise self.refuse("Not made by @use")
+        use = self.written_use(origin)
         made = [
-            d
-            for d in children(self.graph_block)
-            if d.origin.via and _same_place(d.origin.via[-1].place, use.place)
+            line.directive
+            for line in self.lines.nodes
+            if use_origin(line.directive.origin.via) == origin
         ]
-        use.replace_with_text(config_text("\n".join(print_directive(d) for d in made)))
-
-
-def _same_place(a: object, b: object) -> bool:
-    """Whether two knobly places start at the same offset of the same file."""
-    return str(getattr(a, "resolved_path")) == str(getattr(b, "resolved_path")) and (
-        getattr(a, "span").start.offset == getattr(b, "span").start.offset
-    )
+        # The comments written above the @use line stay above the nodes that replace it
+        above = use.text[: origin.offset - use.place.span.start.offset]
+        use.replace_with_text(config_text(above + "\n".join(print_directive(d) for d in made)))
 
 
 def _source_node(ref: str) -> str | None:

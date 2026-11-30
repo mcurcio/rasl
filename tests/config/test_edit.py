@@ -329,3 +329,50 @@ class TestVariablesAndUse:
         assert "node ConsoleSink echo {\n    connect wave;\n}\n" in text
         assert text.endswith("node ConsoleSink other { connect wave; }\n")
         assert set(load_config(root).nodes) == {"wave", "left", "echo", "other"}
+
+
+class TestSeveralGraphBlocks:
+    """rasl-e1a.1: the editor reads every unnamed graph block as the one running graph."""
+
+    TEXT = "graph {\n    node Waveform a;\n}\ngraph {\n    node ConsoleSink s { connect a; }\n}\n"
+
+    def test_a_node_in_the_second_block_is_edited(self, tmp_path: Path) -> None:
+        path = tmp_path / "rasl.conf"
+        path.write_text(self.TEXT)
+        result = _apply(path, RenameNode("a", "wave"))
+        assert result.ok, result.error
+        assert path.read_text() == self.TEXT.replace("Waveform a;", "Waveform wave;").replace(
+            "connect a;", "connect wave;"
+        )
+
+    def test_a_new_node_with_no_neighbour_goes_at_the_end_of_the_first_block(self, tmp_path: Path) -> None:
+        path = tmp_path / "rasl.conf"
+        path.write_text(self.TEXT)
+        result = _apply(path, AddNode("Waveform", "b"))
+        assert result.ok, result.error
+        assert path.read_text().startswith("graph {\n    node Waveform a;\n    node Waveform b;\n}\ngraph {\n")
+
+
+class TestDescribeConfig:
+    def test_wrong_graph_lines_are_described_with_the_error_and_no_nodes(self, tmp_path: Path) -> None:
+        from rasl.config.view import describe_config
+
+        path = tmp_path / "rasl.conf"
+        path.write_text("graph {\n    node Waveform a;\n    subgrph g { node Waveform w; }\n}\n")
+        view = describe_config(path)
+        assert (view.nodes, view.edges) == ((), ())
+        assert view.error is not None
+        assert [d.code for d in view.error.diagnostics] == ["rasl/unknown-directive"]
+
+    def test_nodes_of_every_block_are_described_with_their_use_and_edges(self, tmp_path: Path) -> None:
+        from rasl.config.view import describe_config
+
+        path = tmp_path / "rasl.conf"
+        path.write_text(
+            "@snippet sink $name { node ConsoleSink $name { connect a; } }\n"
+            "graph {\n    node Waveform a;\n}\ngraph {\n    @use sink s;\n}\n"
+        )
+        view = describe_config(path)
+        assert view.error is None
+        assert [(node.id, node.use) for node in view.nodes] == [("a", None), ("s", "sink")]
+        assert [(edge.source_node, edge.target) for edge in view.edges] == [("a", "s")]

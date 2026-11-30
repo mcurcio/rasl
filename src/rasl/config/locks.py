@@ -44,5 +44,5 @@ def statement_lock(statement: Statement) -> str | None:
         if parent.kind == "snippet":
             return f"is written in @snippet {parent.name}"
         parent = parent.parent
-    copies = len(statement.copies())
-    return None if copies == 1 else f"is in a file read {copies} times"
+    reads = len(statement.copies())
+    return None if reads == 1 else f"is in a file read {reads} times"

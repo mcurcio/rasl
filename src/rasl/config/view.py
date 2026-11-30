@@ -12,23 +12,24 @@ is made against.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
-from rasl.config.build import build_plan, graph_directive
+from rasl.config.build import build_plan, make_node
 from rasl.config.connect import parse_connect_directive
 from rasl.config.document import (
     ConfigError,
     Directive,
+    Rendered,
     children,
     line_of,
     load_written,
     render_written,
+    use_origin,
 )
 from rasl.config.locks import lock_reason, statement_lock, version_of
-from rasl.config.node_directive import node_config
-from rasl.config.structure import node_spec, parse_port_ref
+from rasl.config.structure import NodeLine, parse_port_ref, read_graph_lines
 from rasl.graph.node import ensure_nodes_loaded, get_inputs, get_outputs
 
 
@@ -183,7 +184,9 @@ class ConfigView:
         nodes: Every node, in the order the graph lists them.
         edges: Every ``connect`` line, in the same order by node, then line.
         error: Why the whole config does not build, or None when it does (it is what
-            would keep a reload from applying it).
+            would keep a reload from applying it). When the graph's lines themselves are
+            wrong (``rasl.config.structure.read_graph_lines``), ``nodes`` and ``edges``
+            are empty.
     """
 
     path: str
@@ -281,52 +284,59 @@ def _default_port(ports: tuple[PortView, ...]) -> str | None:
     return next((port.name for port in ports if port.default), None)
 
 
+def _node_view(line: NodeLine, tree: Rendered) -> NodeView:
+    """One node line as the editor shows it, built on its own for its ports."""
+    directive = line.directive
+    inputs: tuple[PortView, ...] = ()
+    outputs: tuple[PortView, ...] = ()
+    error: str | None = None
+    try:
+        node = make_node(line, tree)
+        inputs, outputs = _ports(get_inputs(node)), _ports(get_outputs(node))
+    except (ConfigError, ValueError, TypeError) as caught:
+        error = getattr(caught, "message", None) or str(caught)
+    origin = use_origin(directive.origin.via)
+    return NodeView(
+        id=line.id,
+        type=line.type,
+        place=_place(directive),
+        locked=lock_reason(directive),
+        values=" ".join(value.text for value in directive.values[2:]),
+        use=origin.snippet if origin is not None else None,
+        settings=_settings(directive),
+        inputs=inputs,
+        outputs=outputs,
+        error=error,
+    )
+
+
 def describe_config(path: str | Path) -> ConfigView:
     """The graph as the files at ``path`` write it.
 
     Raises:
         ConfigError: If the files do not render (a syntax error): there is no graph to
-            show. A config that renders but does not build is described, with ``error``.
+            show. A config that renders but whose graph lines are wrong (an unknown
+            directive, an id written twice) is described with no nodes and that
+            ``error``; one that does not build is described, with ``error``.
         FileNotFoundError: If the file doesn't exist.
     """
     ensure_nodes_loaded()
     graph = load_written(path)
     tree = render_written(graph)
-    graph_block = graph_directive(tree)
+    version = version_of(graph)
+    try:
+        lines = read_graph_lines(tree)
+    except ConfigError as caught:
+        return ConfigView(path=str(Path(path)), version=version, nodes=(), edges=(), error=caught)
 
-    nodes: list[NodeView] = []
-    built: dict[str, NodeView] = {}
-    for directive in children(graph_block, "node"):
-        node_type, node_id = node_spec(directive, tree)
-        inputs: tuple[PortView, ...] = ()
-        outputs: tuple[PortView, ...] = ()
-        error: str | None = None
-        try:
-            node_class, config = node_config(node_type, node_id, directive, tree)
-            node = node_class(config)
-            inputs, outputs = _ports(get_inputs(node)), _ports(get_outputs(node))
-        except (ConfigError, ValueError, TypeError) as caught:
-            error = getattr(caught, "message", None) or str(caught)
-        use_steps = [step for step in directive.origin.via if step.kind.value == "use"]
-        view = NodeView(
-            id=node_id,
-            type=node_type,
-            place=_place(directive),
-            locked=lock_reason(directive),
-            values=" ".join(value.text for value in directive.values[2:]),
-            use=use_steps[-1].name if use_steps else None,
-            settings=_settings(directive),
-            inputs=inputs,
-            outputs=outputs,
-            error=error,
-        )
-        nodes.append(view)
-        built[node_id] = view
+    nodes = [_node_view(line, tree) for line in lines.nodes]
+    built = {node.id: node for node in nodes}
 
     edges: list[EdgeView] = []
     for node in nodes:
-        directive = next(d for d in children(graph_block, "node") if node_spec(d, tree)[1] == node.id)
-        for line in children(directive, "connect"):
+        node_line = lines.node(node.id)
+        assert node_line is not None  # every view was made from a line of ``lines``
+        for line in children(node_line.directive, "connect"):
             values = [value.text for value in line.values]
             source = values[0] if values else ""
             port = values[1] if len(values) > 1 else None
@@ -372,7 +382,7 @@ def describe_config(path: str | Path) -> ConfigView:
 
     return ConfigView(
         path=str(Path(path)),
-        version=version_of(graph),
+        version=version,
         nodes=tuple(nodes),
         edges=tuple(edges),
         error=whole_error,
@@ -437,28 +447,8 @@ def preview_node(type_name: str, values: str = "", settings: tuple[tuple[str, st
     body = "".join(f"{key} {text};" for key, text in settings)
     line = f"node {type_name} preview" + (f" {values}" if values else "") + f" {{ {body} }}"
     tree = parse_document(f"graph {{ {line} }}")
-    directive = children(graph_directive(tree), "node")[0]
-    inputs: tuple[PortView, ...] = ()
-    outputs: tuple[PortView, ...] = ()
-    error: str | None = None
-    try:
-        node_class, config = node_config(type_name, "preview", directive, tree)
-        node = node_class(config)
-        inputs, outputs = _ports(get_inputs(node)), _ports(get_outputs(node))
-    except (ConfigError, ValueError, TypeError) as caught:
-        error = getattr(caught, "message", None) or str(caught)
-    return NodeView(
-        id="preview",
-        type=type_name,
-        place=Place("", 0),
-        locked=None,
-        values=values,
-        use=None,
-        settings=_settings(directive),
-        inputs=inputs,
-        outputs=outputs,
-        error=error,
-    )
+    view = _node_view(read_graph_lines(tree).nodes[0], tree)
+    return replace(view, place=Place("", 0), values=values)
 
 
 @dataclass(frozen=True)

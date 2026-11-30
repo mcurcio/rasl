@@ -624,3 +624,22 @@ def test_a_node_updated_in_place_whose_wiring_changes_is_restarted(config: Path,
     update = session.reload()
     assert "smooth" in update.restarted
     assert "smooth" not in update.updated
+
+
+def test_a_node_in_a_second_graph_block_is_added(config: Path) -> None:
+    """rasl-e1a.1: every unnamed graph block is part of the running graph."""
+    session = ConfigSession(config)
+    config.write_text(config.read_text() + "graph {\n    node ConsoleSink late { connect other; }\n}\n")
+    update = session.reload()
+    assert update is not None
+    assert (update.added, update.removed, update.restarted) == (("late",), (), ())
+    assert [edge.target for edge in update.plan.adjacency["other"]] == ["late"]
+
+
+def test_a_removed_graph_block_removes_its_nodes(config: Path) -> None:
+    config.write_text(config.read_text() + "graph {\n    node ConsoleSink late { connect other; }\n}\n")
+    session = ConfigSession(config)
+    config.write_text(BASE)
+    update = session.reload()
+    assert update is not None
+    assert (update.added, update.removed, update.restarted) == ((), ("late",), ())

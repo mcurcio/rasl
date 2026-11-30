@@ -18,8 +18,8 @@ adds when it reads one:
 - ``use_origin``: the written ``@use`` line that made a line, if one did.
 
 Example:
-    >>> tree = parse_document("graph { node Waveform wave { fps 30; } }")
-    >>> node = tree.block.directives("graph")[0].block[0]
+    >>> tree = parse_document("node Waveform wave { fps 30; }")
+    >>> node = tree.block[0]
     >>> node.name, arg_texts(node)
     ('node', ('Waveform', 'wave'))
 """
@@ -40,6 +40,7 @@ from knobly import (
     LocatedDiagnostic,
     LostUpdateError,
     Step,
+    StepKind,
     memory_source,
     rendered,
     text,
@@ -382,4 +383,8 @@ def use_origin(via: Sequence[OriginStep]) -> UseOrigin | None:
     ``via`` lists steps innermost first, ``@include`` steps among them: the last
     ``@use`` step is the outermost.
     """
-    raise NotImplementedError("rasl-e1a.5")
+    uses = [step for step in via if step.kind is StepKind.USE]
+    if not uses:
+        return None
+    place = uses[-1].place
+    return UseOrigin(uses[-1].name, str(place.resolved_path), place.span.start.offset)

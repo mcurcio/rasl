@@ -371,3 +371,58 @@ class TestMetadata:
         with pytest.raises(ConfigError, match=message) as caught:
             self._md(body)
         assert caught.value.line == 2
+
+
+class TestRunningGraph:
+    """rasl-e1a.1: every unnamed top-level graph block is part of the one running graph."""
+
+    def test_two_graph_blocks_run_as_one_graph(self) -> None:
+        plan = parse_config("graph { node Waveform a; }\ngraph { node ConsoleSink s { connect a; } }\n")
+        assert set(plan.nodes) == {"a", "s"}
+        assert [edge.target for edge in plan.adjacency["a"]] == ["s"]
+
+    def test_a_graph_block_in_an_included_file_joins_the_running_graph(self, tmp_path) -> None:
+        from rasl.config.build import load_config
+
+        (tmp_path / "more.conf").write_text("graph { node ConsoleSink s { connect a; } }\n")
+        root = tmp_path / "rasl.conf"
+        root.write_text('graph { node Waveform a; }\n@include "more.conf";\n')
+        plan = load_config(root)
+        assert set(plan.nodes) == {"a", "s"}
+        assert [edge.target for edge in plan.adjacency["a"]] == ["s"]
+
+    def test_an_id_in_two_blocks_is_an_error_naming_both_places(self, tmp_path) -> None:
+        from rasl.config.build import load_config
+
+        (tmp_path / "more.conf").write_text("# more\ngraph {\n    node Waveform a;\n}\n")
+        root = tmp_path / "rasl.conf"
+        root.write_text('graph {\n    node Waveform a;\n}\n@include "more.conf";\n')
+        with pytest.raises(ConfigError) as caught:
+            load_config(root)
+        error = caught.value
+        assert [d.code for d in error.diagnostics] == ["rasl/duplicate-id"]
+        assert error.message == f"Node id 'a' is also written at {root}:2"
+        assert str(error).startswith(f"{tmp_path / 'more.conf'}:3:")
+
+    def test_an_id_written_twice_in_one_block_is_placed_on_the_second(self) -> None:
+        with pytest.raises(ConfigError) as caught:
+            parse_config("graph {\n    node Waveform a;\n    node ConsoleSink a;\n}\n")
+        error = caught.value
+        assert [d.code for d in error.diagnostics] == ["rasl/duplicate-id"]
+        assert (error.line, error.message) == (3, "Node id 'a' is also written at config:2")
+
+    def test_an_unknown_directive_in_a_graph_block_is_an_error(self) -> None:
+        with pytest.raises(ConfigError) as caught:
+            parse_config("graph {\n    node Waveform a;\n    subgrph g { node Waveform w; }\n}\n")
+        error = caught.value
+        assert [d.code for d in error.diagnostics] == ["rasl/unknown-directive"]
+        assert error.line == 3
+        assert "'subgrph'" in error.message
+
+    def test_a_named_graph_is_not_built_yet(self) -> None:
+        with pytest.raises(ConfigError) as caught:
+            parse_config("graph Video {\n    node Waveform w;\n}\ngraph {\n    node Waveform a;\n}\n")
+        error = caught.value
+        assert [d.code for d in error.diagnostics] == ["rasl/not-supported"]
+        assert error.line == 1
+        assert error.message == "graph Video defines a node type; this version of rasl does not build node types yet"

@@ -42,10 +42,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from rasl.config.build import build_plan, graph_directive
-from rasl.config.document import ConfigError, Directive, Rendered, children, load_document
+from rasl.config.build import build_plan
+from rasl.config.document import ConfigError, Directive, Rendered, load_document
 from rasl.config.settings import RuntimeSettings, UiSettings, runtime_settings, ui_settings
-from rasl.config.structure import node_id_of, node_spec
+from rasl.config.structure import GRAPH, in_running_graph, node_id_of, read_graph_lines
 from rasl.graph import ExecutionPlan
 from rasl.graph.node import get_node_class
 from rasl.runtime.plan_update import PlanUpdate
@@ -54,20 +54,18 @@ _CONNECTION_KEYWORDS = ("connect", "edge")
 """The lines in a node's block that describe routing, not the node's settings."""
 
 
-def _is_graph_node(directive: Directive) -> bool:
-    """True for a ``node`` written directly in a top-level ``graph`` block."""
-    parent = directive.parent
-    return (
-        directive.name == "node"
-        and parent is not None
-        and parent.name == "graph"
-        and parent.parent is None
-    )
-
-
 def _node_key(directive: Directive) -> str | None:
-    """knobly's key rule for rasl: a graph's node is known by its id."""
-    return node_id_of(directive) if _is_graph_node(directive) else None
+    """knobly's key rule for rasl: a running graph's node is known by its id."""
+    return node_id_of(directive) if in_running_graph(directive) else None
+
+
+def _block_nodes(kind: str, directive: Directive, *, before: Rendered, after: Rendered) -> set[str]:
+    """The ids of the nodes in ``directive`` when the change is a whole running graph block
+    added (read in ``after``) or removed (read in ``before``); else none."""
+    if kind not in ("added", "removed") or directive.name != GRAPH or directive.parent is not None:
+        return set()
+    lines = read_graph_lines(after if kind == "added" else before)
+    return {line.id for line in lines.nodes if line.directive.parent is directive}
 
 
 @dataclass(frozen=True)
@@ -177,9 +175,13 @@ class ConfigSession:
 
         for change in changes:
             directive = change.before if change.kind == "removed" or change.kind == "unknown" else change.after
-            node = directive.closest(_is_graph_node)
+            block_nodes = _block_nodes(change.kind, directive, before=self.tree, after=tree)
+            node = directive.closest(in_running_graph)
             node_id = node_id_of(node) if node is not None else None
-            if node is None or node_id is None:
+            if block_nodes:
+                # A whole running graph block added or removed: every node in it
+                (added if change.kind == "added" else removed).update(block_nodes)
+            elif node is None or node_id is None:
                 ignored.append(f"{change.kind} {change.address}")
             elif directive is node:
                 {"added": added, "removed": removed}.get(change.kind, replaced).add(node_id)
@@ -207,11 +209,13 @@ class ConfigSession:
                 ignored=tuple(ignored),
             )
 
-        new_directives = {node_id_of(d): d for d in children(graph_directive(tree), "node")}
+        new_lines = read_graph_lines(tree)
         update: dict[str, Any] = {}
         for node_id in settings - replaced - added - removed:
             running = old_nodes[node_id]
-            node_type = node_spec(new_directives[node_id], tree)[0]
+            new_line = new_lines.node(node_id)
+            assert new_line is not None  # a node with changed settings is in the new graph
+            node_type = new_line.type
             if hasattr(running, "update_config") and get_node_class(node_type) is type(running):
                 update[node_id] = running
         restarted = (replaced | settings) - added - removed - update.keys()

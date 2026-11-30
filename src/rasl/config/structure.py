@@ -29,7 +29,7 @@ Example:
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Final
 
 from rasl.config.document import (
@@ -39,6 +39,7 @@ from rasl.config.document import (
     arg_texts,
     children,
     config_error,
+    line_of,
 )
 from rasl.graph.slices import Slice
 
@@ -207,10 +208,24 @@ class GraphLines:
     tree: Rendered
     blocks: tuple[Directive, ...]
     nodes: tuple[NodeLine, ...]
+    _by_id: dict[str, NodeLine] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "_by_id", {line.id: line for line in self.nodes})
 
     def node(self, node_id: str) -> NodeLine | None:
         """The node line with id ``node_id``, or None when the running graph has none."""
-        raise NotImplementedError("rasl-e1a.1")
+        return self._by_id.get(node_id)
+
+
+def _is_running_block(directive: Directive) -> bool:
+    """True for an unnamed ``graph`` block at the top level of the config."""
+    return (
+        directive.name == GRAPH
+        and not directive.values
+        and directive.block is not None
+        and directive.parent is None
+    )
 
 
 def in_running_graph(directive: Directive) -> bool:
@@ -219,7 +234,8 @@ def in_running_graph(directive: Directive) -> bool:
     What knobly's diff keys by node id (``rasl.config.reload``), and what the editor's
     lookups accept as a node of the running graph.
     """
-    raise NotImplementedError("rasl-e1a.1")
+    parent = directive.parent
+    return directive.name == "node" and parent is not None and _is_running_block(parent)
 
 
 def read_graph_lines(tree: Rendered) -> GraphLines:
@@ -243,4 +259,63 @@ def read_graph_lines(tree: Rendered) -> GraphLines:
               block or two; placed on the second, its message naming the first's file and
               line.
     """
-    raise NotImplementedError("rasl-e1a.1")
+    problems: list[ConfigError] = []
+
+    def problem(at: Rendered | Directive, message: str, code: str) -> None:
+        problems.append(config_error(at, message, code=code, tree=tree))
+
+    blocks: list[Directive] = []
+    for directive in tree.block:
+        if directive.name != GRAPH:
+            continue
+        if directive.block is None or len(directive.values) > 1:
+            problem(
+                directive,
+                "A 'graph' line takes a block, and at most one name: 'graph { ... }' or 'graph Name { ... }'",
+                "rasl/graph-syntax",
+            )
+        elif directive.values:
+            name = directive.values[0].text
+            problem(
+                directive,
+                f"graph {name} defines a node type; this version of rasl does not build node types yet",
+                "rasl/not-supported",
+            )
+        else:
+            blocks.append(directive)
+    if not blocks:
+        problem(tree, "No 'graph' block found in configuration", "rasl/no-graph")
+
+    nodes: list[NodeLine] = []
+    first: dict[str, NodeLine] = {}
+    for block in blocks:
+        for directive in children(block):
+            if directive.name not in RUNNING_GRAPH_DIRECTIVES:
+                problem(
+                    directive,
+                    f"Unknown directive '{directive.name}' in a graph block: it holds only 'node' lines",
+                    "rasl/unknown-directive",
+                )
+                continue
+            try:
+                node_type, node_id = node_spec(directive, tree)
+            except ConfigError as error:
+                problems.append(error)
+                continue
+            line = NodeLine(id=node_id, type=node_type, directive=directive)
+            earlier = first.get(node_id)
+            if earlier is not None:
+                place = earlier.directive.origin.place
+                problem(
+                    directive,
+                    f"Node id '{node_id}' is also written at {place.resolved_path}:{line_of(earlier.directive)}",
+                    "rasl/duplicate-id",
+                )
+                continue
+            first[node_id] = line
+            nodes.append(line)
+
+    if problems:
+        diagnostics = tuple(d for error in problems for d in error.diagnostics)
+        raise ConfigError.from_diagnostics(diagnostics, tree.graph)
+    return GraphLines(tree=tree, blocks=tuple(blocks), nodes=tuple(nodes))
