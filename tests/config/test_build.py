@@ -465,6 +465,15 @@ class TestGraphTypes:
         plan = parse_config(VIDEO_VIEW.replace("{ universe 7; smoothing 250ms; }", "{ universe 7; }"))
         assert plan.nodes["left/smooth"]._tau_seconds == pytest.approx(1.0)
 
+    def test_a_block_setting_given_through_a_param_keeps_its_block(self) -> None:
+        """The same block that builds on a plain node builds when a param hands it on."""
+        plan = parse_config(
+            "graph Split {\n    param ports c.ports;\n    input a;\n"
+            "    node Compose c { ports { h; s; l; } connect a h; connect a s; connect a l; }\n    output out c;\n}\n"
+            "graph {\n    node Waveform w;\n    node Split s { ports { l; s; h; } connect w; }\n}\n"
+        )
+        assert plan.nodes["s/c"]._port_names == ["l", "s", "h"]
+
     def test_a_bad_param_value_is_placed_on_the_nodes_setting_line(self) -> None:
         # Mutation probe (d): applying params after validation would place it elsewhere
         text = VIDEO_VIEW.replace(

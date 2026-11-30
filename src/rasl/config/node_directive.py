@@ -33,6 +33,34 @@ def _accumulated(existing: Any, value: Any) -> Any:
     return [existing, value]
 
 
+def _put_setting(result: dict[str, Any], child: Directive, key: str | None = None) -> None:
+    """Add one setting line's value to ``result``, under ``key`` (default: its keyword).
+
+    A nested block becomes a map (its own values, if any, as ``id``: one, or ``_args``:
+    several) and repeated blocks a list of maps; a line with no value is a flag
+    (``True``); one value is a scalar and several a list. A repeated key accumulates.
+    """
+    keyword = child.name if key is None else key
+    values = [scalar(value) for value in child.values]
+    if child.block:
+        child_dict = _extract_config_dict(child)
+        if len(values) == 1:
+            child_dict.setdefault("id", values[0])
+        elif values:
+            child_dict.setdefault("_args", values)
+        if keyword not in result:
+            result[keyword] = child_dict
+        elif isinstance(result[keyword], list):
+            result[keyword].append(child_dict)
+        else:
+            result[keyword] = [result[keyword], child_dict]
+    elif not values:
+        result[keyword] = True
+    else:
+        value = values[0] if len(values) == 1 else values
+        result[keyword] = _accumulated(result[keyword], value) if keyword in result else value
+
+
 def _extract_config_dict(
     directive: Directive,
     exclude: set[str] | None = None,
@@ -54,57 +82,12 @@ def _extract_config_dict(
     """
     exclude = exclude or set()
     result: dict[str, Any] = {}
-
-    def _accumulate(key: str, value: Any, at: Directive) -> None:
-        """Add value to result, accumulating repeated keys."""
-        result[key] = _accumulated(result[key], value) if key in result else value
-        if placed is not None:
-            placed[key] = at
-
-    def _accumulate_block(key: str, value: Any, at: Directive) -> None:
-        """Add nested block value to result, preserving repeats."""
-        if key not in result:
-            result[key] = value
-            if placed is not None:
-                placed[key] = at
-            return
-
-        existing = result[key]
-        if not isinstance(existing, list):
-            result[key] = [existing, value]
-        else:
-            result[key].append(value)
-        if placed is not None:
-            placed[key] = at
-
     for child in children(directive):
-        keyword = child.name
-        if keyword in exclude:
+        if child.name in exclude:
             continue
-        values = [scalar(value) for value in child.values]
-
-        if child.block:
-            # Nested block
-            child_dict = _extract_config_dict(child)
-            if values:
-                arg_values = values
-                child_dict = dict(child_dict)
-                if len(arg_values) == 1:
-                    child_dict.setdefault("id", arg_values[0])
-                else:
-                    child_dict.setdefault("_args", arg_values)
-            _accumulate_block(keyword, child_dict, child)
-        elif len(values) == 0:
-            # Flag directive
-            result[keyword] = True
-            if placed is not None:
-                placed[keyword] = child
-        elif len(values) == 1:
-            _accumulate(keyword, values[0], child)
-        else:
-            # Multiple args -> list
-            _accumulate(keyword, values, child)
-
+        _put_setting(result, child)
+        if placed is not None:
+            placed[child.name] = child
     return result
 
 
@@ -191,16 +174,15 @@ def _wrap_single_blocks(config_class: Any, raw_config: dict[str, Any]) -> None:
 def _apply_params(raw: dict[str, Any], placed: dict[str, Directive], params: Sequence[ParamValue]) -> None:
     """Replace ``raw``'s settings with what a node of a graph type gives them.
 
-    Each key a param names loses the inner line's own value; the params' scalar values
-    then accumulate like a repeated key (one value: a scalar; several: a list), and
-    ``placed`` points each key at the setting line that gave it.
+    Each key a param names loses the inner line's own value; the params' setting lines
+    then give it their values as if written on the inner node under that key (a block
+    included), accumulating like a repeated key, and ``placed`` points each key at the
+    setting line that gave it.
     """
     for key in {param.key for param in params}:
         raw.pop(key, None)
     for param in params:
-        values = [scalar(value) for value in param.directive.values]
-        value: Any = True if not values else values[0] if len(values) == 1 else values
-        raw[param.key] = _accumulated(raw[param.key], value) if param.key in raw else value
+        _put_setting(raw, param.directive, param.key)
         placed[param.key] = param.directive
 
 
