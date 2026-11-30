@@ -241,12 +241,12 @@ of its outputs. It needs Home Assistant's MQTT integration and a broker both can
 | `broker` | string | required | The MQTT broker's host name or IP address. |
 | `port` | int, 1 to 65535 | `1883`, or `8883` with `tls` | The broker's TCP port. |
 | `tls` | bool | `false` | Connect over TLS, checking the broker's certificate. |
-| `tls_ca` | string | unset | A CA certificate file (PEM) to check the broker against; unset uses the system's trusted CAs. |
+| `tls_ca` | string | unset | A CA certificate file (PEM) to check the broker against; unset uses the system's trusted CAs. Needs `tls`. |
 | `username` | string | unset | The user to sign in as; unset signs in anonymously. |
-| `password_env` | string | unset | The name of the environment variable that holds the password (never the password itself). Needs `username`. |
+| `password_env` | string | unset | The name of the environment variable that holds the password (never the password itself). Needs `username`; without `tls` the node loads with a warning (`rasl/mqtt-cleartext-password`), as the password would cross the network in the clear. |
 | `client_id` | string | `rasl` | The MQTT client id, and the first level of every topic this rasl publishes. Give each rasl on one broker its own. |
 | `discovery_prefix` | string | `homeassistant` | Home Assistant's MQTT discovery prefix. |
-| `object_id` | string | the node id | The entity's id within this rasl, and its topic level. |
+| `object_id` | string | the node id | The entity's id within this rasl, and its topic level: letters, digits, `_` and `-`. A node whose id is not one (a quoted id) must set it. |
 | `name` | string | the node id | The name Home Assistant shows. |
 
 - **Starting.** Until Home Assistant or the broker says otherwise, the light is on, at full brightness, in the
@@ -267,6 +267,7 @@ of its outputs. It needs Home Assistant's MQTT integration and a broker both can
 ```nginx
 node HaLight living_room {
     broker mqtt.example.lan;
+    tls true;
     username rasl;
     password_env RASL_MQTT_PASSWORD;
     name "Living Room";
@@ -740,12 +741,12 @@ It shares its connection, topics and broker settings with [HaLight](#halight).
 | `broker` | string | required | The MQTT broker's host name or IP address. |
 | `port` | int, 1 to 65535 | `1883`, or `8883` with `tls` | The broker's TCP port. |
 | `tls` | bool | `false` | Connect over TLS, checking the broker's certificate. |
-| `tls_ca` | string | unset | A CA certificate file (PEM) to check the broker against; unset uses the system's trusted CAs. |
+| `tls_ca` | string | unset | A CA certificate file (PEM) to check the broker against; unset uses the system's trusted CAs. Needs `tls`. |
 | `username` | string | unset | The user to sign in as; unset signs in anonymously. |
-| `password_env` | string | unset | The name of the environment variable that holds the password (never the password itself). Needs `username`. |
+| `password_env` | string | unset | The name of the environment variable that holds the password (never the password itself). Needs `username`; without `tls` the node loads with a warning (`rasl/mqtt-cleartext-password`), as the password would cross the network in the clear. |
 | `client_id` | string | `rasl` | The MQTT client id, and the first level of every topic this rasl publishes. Give each rasl on one broker its own. |
 | `discovery_prefix` | string | `homeassistant` | Home Assistant's MQTT discovery prefix. |
-| `object_id` | string | the node id | The entity's id within this rasl, and its topic level. |
+| `object_id` | string | the node id | The entity's id within this rasl, and its topic level: letters, digits, `_` and `-`. A node whose id is not one (a quoted id) must set it. |
 | `name` | string | the node id | The name Home Assistant shows. |
 
 ```nginx
@@ -774,10 +775,16 @@ the settings):
   do two entities with one `object_id` (`rasl/ha-object-id`), which would share topics.
 - **The password** never goes in the config file: `password_env` names the environment variable that holds
   it, read when the connection opens. A node whose variable is not set fails to start, with the variable's
-  name in the error.
+  name in the error. Where a password goes (broker, port, TLS, user and variable) is set in the config files
+  only: the graph editor refuses an edit that would send one anywhere the config does not already send it
+  ([web API, Security](web-api.md#security)).
 - **Outages.** The connection is kept up by its own task: the graph never waits for the broker, and a lost
-  connection is logged and tried again after 1 s, then 2, 4 ... up to 60 s. What is published while it is
-  down is dropped; each entity publishes its state again when it is back.
+  connection is logged and tried again after 1 s, then 2, 4 ... up to 60 s. The wait starts again at 1 s
+  only after a connection has stayed up 10 s, so a broker that accepts and then drops at once is retried
+  ever more slowly too. What is published while it is down is dropped; each entity publishes its state
+  again when it is back.
+- **Message size.** A message larger than 64 KiB on a topic rasl reads is dropped and logged, never parsed:
+  commands and states are a few hundred bytes.
 
 ### Example: Home Assistant controls the lights and sees the TV
 
@@ -789,6 +796,7 @@ graph {
     # The light Home Assistant shows as "Living Room": on/off, brightness, and two effects.
     node HaLight living_room {
         broker mqtt.example.lan;
+        tls true;
         username rasl;
         password_env RASL_MQTT_PASSWORD;
         name "Living Room";
@@ -818,6 +826,7 @@ graph {
     node Math tv_on { operation subtract; constant_a 1; connect tv_dark.below b; }
     node HaBinarySensor tv {
         broker mqtt.example.lan;
+        tls true;
         username rasl;
         password_env RASL_MQTT_PASSWORD;
         name "TV";

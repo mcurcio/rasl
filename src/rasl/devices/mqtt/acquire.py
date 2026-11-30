@@ -12,6 +12,7 @@ starting a node; the node then shares the fake (``Resources.acquire``: the opene
 
 from __future__ import annotations
 
+from dataclasses import astuple
 from typing import cast
 
 from rasl.devices.mqtt.aiomqtt_session import AiomqttSession
@@ -22,19 +23,9 @@ from rasl.graph.node import Lease, ResourceKey, Resources
 
 def session_key(config: BrokerConfig) -> ResourceKey[MqttSession]:
     """The key of the session for ``config``: kind ``mqtt.session``, every field of the
-    config as its params (the password's variable name, never the password)."""
-    return ResourceKey(
-        "mqtt.session",
-        (
-            config.host,
-            config.port,
-            config.tls,
-            config.tls_ca,
-            config.username,
-            config.password_env,
-            config.client_id,
-        ),
-    )
+    config as its params (the password's variable name, never the password), so a field
+    added to ``BrokerConfig`` is part of the key without a change here."""
+    return ResourceKey("mqtt.session", astuple(config))
 
 
 async def acquire_session(resources: Resources, config: BrokerConfig) -> Lease[MqttSession]:

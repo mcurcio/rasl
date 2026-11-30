@@ -13,6 +13,7 @@ message, ``decode_light_state``).
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, replace
 from typing import Any, Optional, Sequence
 
@@ -56,15 +57,26 @@ def _first(effects: Sequence[str]) -> Optional[str]:
     return effects[0] if effects else None
 
 
+def _refuse_constant(name: str) -> object:
+    """``json.loads``'s ``parse_constant``: refuse ``NaN``, ``Infinity`` and
+    ``-Infinity``, which Python reads but JSON does not allow.
+
+    Raises:
+        ValueError: Always, naming the constant.
+    """
+    raise ValueError(f"{name} is not JSON")
+
+
 def _object(payload: bytes) -> dict[str, Any]:
     """The payload as a JSON object.
 
     Raises:
-        LightPayloadError: If it is not UTF-8 JSON, or not an object.
+        LightPayloadError: If it is not UTF-8 JSON (``NaN`` and ``Infinity`` included),
+            is nested too deeply to read, or is not an object.
     """
     try:
-        value = json.loads(payload.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as error:
+        value = json.loads(payload.decode("utf-8"), parse_constant=_refuse_constant)
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
         raise LightPayloadError(f"not a JSON object: {error}") from None
     if not isinstance(value, dict):
         raise LightPayloadError(f"not a JSON object: {type(value).__name__}")
@@ -89,12 +101,14 @@ def _brightness(message: dict[str, Any]) -> Optional[int]:
     """``brightness`` on the wire scale (0 to ``BRIGHTNESS_SCALE``); None when absent.
 
     Raises:
-        LightPayloadError: If it is not a whole number in range.
+        LightPayloadError: If it is not a finite whole number in range.
     """
     if "brightness" not in message:
         return None
     value = message["brightness"]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != int(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise LightPayloadError(f"brightness must be a whole number, got {value!r}")
+    if isinstance(value, float) and (not math.isfinite(value) or not value.is_integer()):
         raise LightPayloadError(f"brightness must be a whole number, got {value!r}")
     if not 0 <= value <= BRIGHTNESS_SCALE:
         raise LightPayloadError(f"brightness must be 0 to {BRIGHTNESS_SCALE}, got {value!r}")

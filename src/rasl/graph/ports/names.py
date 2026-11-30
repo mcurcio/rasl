@@ -1,14 +1,14 @@
 """Port names a node takes from its settings.
 
-Some nodes name their ports in their settings (``Compose``'s ``ports``, ``HaLight``'s
-``effects``), written as a block of bare names: ``ports { hue; saturation; }``. The
-config hands such a block over as a map of names to ``true``; ``NameBlock`` turns it
-into the list of names, in the order written. ``PortName`` is a name a ``connect`` line
-can reach: the config's port references (``node.port``) take only these.
+A node may name its ports in its settings, written as a block of bare names:
+``effects { movie; ambient; }`` (``HaLight``'s ``effects``). The config hands such a
+block over as a map of names to ``true``; ``NameBlock`` turns it into the list of names,
+in the order written. ``PortName`` is a name a ``connect`` line can reach: the config's
+port references (``node.port``) take only these.
 
 Example:
-    >>> class Config(TransformNodeConfig):
-    ...     ports: Annotated[list[PortName], NameBlock]
+    >>> class Config(SourceNodeConfig):
+    ...     effects: Annotated[list[PortName], NameBlock]
 """
 
 from __future__ import annotations

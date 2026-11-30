@@ -3,19 +3,13 @@
 from __future__ import annotations
 
 import time
-from typing import Annotated, Final, Optional, Sequence
+from typing import Annotated, Final, Optional
 
 import numpy as np
 from pydantic import Field, field_validator
 
 from rasl.devices.homeassistant.discovery import light_discovery
-from rasl.devices.homeassistant.entity import (
-    EntityIdentity,
-    HaEntity,
-    HaEntitySettings,
-    entity_conflicts,
-    entity_identity,
-)
+from rasl.devices.homeassistant.entity import HaEntityNodeBase, HaEntitySettings
 from rasl.devices.homeassistant.light_state import (
     LightPayloadError,
     LightState,
@@ -23,9 +17,8 @@ from rasl.devices.homeassistant.light_state import (
     decode_light_state,
     encode_light_state,
 )
-from rasl.devices.mqtt import BrokerConfig, MqttMessage
-from rasl.graph import ExecutionPlan
-from rasl.graph.node import BaseNode, NodeContext, PlanWarning, SourceNodeConfig, node
+from rasl.devices.mqtt import MqttMessage
+from rasl.graph.node import NodeContext, SourceNodeConfig, node
 from rasl.graph.ports import NameBlock, OutputPortSpec, PortGroup, PortName
 from rasl.signal import BoolPayload, Frame, MatrixPayload
 
@@ -34,7 +27,7 @@ RESERVED_PORTS: Final = frozenset({"on", "brightness"})
 
 
 @node("HaLightNode", "HaLight")
-class HaLightNode(BaseNode):
+class HaLightNode(HaEntityNodeBase):
     """A light in Home Assistant (MQTT discovery, JSON schema) with on/off, brightness and
     one effect per name in ``effects``. What Home Assistant sets comes out as outputs, all
     pushed (written as commands arrive, published at the start of the next tick):
@@ -84,11 +77,8 @@ class HaLightNode(BaseNode):
 
     def __init__(self, config: Config) -> None:
         """Build the outputs and the entity from ``config``; opens nothing."""
-        super().__init__(config)
         self._effects: tuple[str, ...] = tuple(config.effects)
-        self._broker = config.broker_config()
-        self._identity = entity_identity("light", config, config.id)
-        self._entity = HaEntity(self._broker, self._identity, light_discovery(self._identity, self._effects))
+        super().__init__(config, "light", lambda identity: light_discovery(identity, self._effects))
         self.outputs = PortGroup.outputs(
             on=OutputPortSpec(BoolPayload, count=1, pushed=True, description="Whether the light is on"),
             brightness=OutputPortSpec(
@@ -104,21 +94,6 @@ class HaLightNode(BaseNode):
         """Whether the state is the node's own: restored or commanded. Until then it publishes none."""
         self._ctx: Optional[NodeContext] = None
         self._topic = f"homeassistant.light.{self.id}"
-
-    @property
-    def broker_config(self) -> BrokerConfig:
-        """The connection this light uses."""
-        return self._broker
-
-    @property
-    def identity(self) -> EntityIdentity:
-        """The entity this light is."""
-        return self._identity
-
-    @classmethod
-    def plan_warnings(cls, plan: ExecutionPlan, node_ids: Sequence[str]) -> list[PlanWarning]:
-        """``rasl.devices.homeassistant.entity.entity_conflicts`` for these nodes."""
-        return entity_conflicts(plan, node_ids)
 
     async def start(self, ctx: NodeContext) -> None:
         """Write the initial state to the outputs, subscribe to the command and state

@@ -124,13 +124,17 @@ class MqttBrokerSettings(BaseModel):
 
     @model_validator(mode="after")
     def _password_needs_username(self) -> "MqttBrokerSettings":
-        """Refuse ``password_env`` without ``username`` (MQTT sends no password alone).
+        """Refuse ``password_env`` without ``username`` (MQTT sends no password alone),
+        and ``tls_ca`` without ``tls`` (it would be ignored and the connection plain).
 
         Raises:
-            ValueError: If ``password_env`` is set and ``username`` is not.
+            ValueError: If ``password_env`` is set and ``username`` is not, or ``tls_ca``
+                is set and ``tls`` is off.
         """
         if self.password_env is not None and self.username is None:
             raise ValueError("password_env needs username: MQTT sends no password without a user")
+        if self.tls_ca is not None and not self.tls:
+            raise ValueError("tls_ca needs tls on: without it the connection is plain and the CA unused")
         return self
 
     def broker_config(self) -> BrokerConfig:
@@ -158,6 +162,35 @@ class UsesBroker(Protocol):
         ...
 
 
+def _broker_configs(plan: "ExecutionPlan") -> dict[str, BrokerConfig]:
+    """Every ``UsesBroker`` node's connection in ``plan``, by node id."""
+    return {node_id: node.broker_config for node_id, node in plan.nodes.items() if isinstance(node, UsesBroker)}
+
+
+def broker_warnings(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[PlanWarning]:
+    """Every load-time warning about broker settings, for a class's ``plan_warnings``:
+    ``client_id_conflicts``, and ``rasl/mqtt-cleartext-password`` on a node that sends a
+    password with ``tls`` off, where anyone on the path can read it.
+
+    Args:
+        plan: The built plan.
+        node_ids: The nodes to warn about.
+
+    Returns:
+        The warnings, each on a node in ``node_ids``.
+    """
+    warnings = client_id_conflicts(plan, node_ids)
+    configs = _broker_configs(plan)
+    for node_id in node_ids:
+        config = configs.get(node_id)
+        if config is not None and config.password_env is not None and not config.tls:
+            warnings.append(PlanWarning(node_id, "rasl/mqtt-cleartext-password", (
+                f"'{node_id}' sends the password from {config.password_env} to {config.host}:{config.port} "
+                "without tls, so anyone on the network path can read it; turn tls on"
+            )))
+    return warnings
+
+
 def client_id_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[PlanWarning]:
     """Warnings for nodes that would fight over one client id.
 
@@ -173,9 +206,7 @@ def client_id_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[
     Returns:
         One warning per node in ``node_ids`` that conflicts with another node.
     """
-    configs = {
-        node_id: node.broker_config for node_id, node in plan.nodes.items() if isinstance(node, UsesBroker)
-    }
+    configs = _broker_configs(plan)
     warnings: list[PlanWarning] = []
     for node_id in node_ids:
         mine = configs.get(node_id)
@@ -206,5 +237,6 @@ __all__ = [
     "MqttBrokerSettings",
     "MqttConfigError",
     "UsesBroker",
+    "broker_warnings",
     "client_id_conflicts",
 ]

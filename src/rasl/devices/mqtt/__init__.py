@@ -24,6 +24,7 @@ from rasl.devices.mqtt.settings import (
     MqttBrokerSettings,
     MqttConfigError,
     UsesBroker,
+    broker_warnings,
     client_id_conflicts,
 )
 
@@ -38,6 +39,7 @@ __all__ = [
     "MqttSubscription",
     "UsesBroker",
     "acquire_session",
+    "broker_warnings",
     "client_id_conflicts",
     "session_key",
 ]

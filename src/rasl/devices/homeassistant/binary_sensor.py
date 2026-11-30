@@ -2,29 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Optional, Sequence
+from typing import Optional
 
 import numpy as np
 from pydantic import Field
 
 from rasl.devices.homeassistant.discovery import binary_sensor_discovery, binary_state_payload
-from rasl.devices.homeassistant.entity import (
-    EntityIdentity,
-    HaEntity,
-    HaEntitySettings,
-    entity_conflicts,
-    entity_identity,
-)
-from rasl.devices.mqtt import BrokerConfig
-from rasl.graph import ExecutionPlan
-from rasl.graph.node import BaseNode, NodeContext, PlanWarning, SinkNodeConfig, TickContext, node, pull_rate
+from rasl.devices.homeassistant.entity import HaEntityNodeBase, HaEntitySettings
+from rasl.graph.node import NodeContext, SinkNodeConfig, TickContext, node, pull_rate
 from rasl.graph.ports import InputPortSpec, PortGroup
 from rasl.signal import BoolPayload
 from rasl.units import Frequency
 
 
 @node("HaBinarySensorNode", "HaBinarySensor")
-class HaBinarySensorNode(BaseNode):
+class HaBinarySensorNode(HaEntityNodeBase):
     """A binary sensor in Home Assistant (MQTT discovery) that shows the ``state`` input.
 
     ``fps`` times a second it reads ``state`` (bool, 1 element; a matrix is taken as
@@ -44,30 +36,12 @@ class HaBinarySensorNode(BaseNode):
 
     def __init__(self, config: Config) -> None:
         """Build the entity from ``config``; opens nothing."""
-        super().__init__(config)
+        super().__init__(config, "binary_sensor", binary_sensor_discovery)
         self._fps = config.fps.hz
-        self._broker = config.broker_config()
-        self._identity = entity_identity("binary_sensor", config, config.id)
-        self._entity = HaEntity(self._broker, self._identity, binary_sensor_discovery(self._identity))
         self._value: Optional[bool] = None
         """The value last read; None before the first frame."""
         self._published: Optional[bool] = None
         """The value last published."""
-
-    @property
-    def broker_config(self) -> BrokerConfig:
-        """The connection this sensor uses."""
-        return self._broker
-
-    @property
-    def identity(self) -> EntityIdentity:
-        """The entity this sensor is."""
-        return self._identity
-
-    @classmethod
-    def plan_warnings(cls, plan: ExecutionPlan, node_ids: Sequence[str]) -> list[PlanWarning]:
-        """``rasl.devices.homeassistant.entity.entity_conflicts`` for these nodes."""
-        return entity_conflicts(plan, node_ids)
 
     async def start(self, ctx: NodeContext) -> None:
         """Open the entity, without waiting for the broker.

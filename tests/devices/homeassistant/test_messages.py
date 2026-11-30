@@ -57,15 +57,33 @@ def test_other_keys_are_ignored() -> None:
     assert command(LightState(True, 1.0, "movie"), state="ON", transition=2, color={"r": 1}).on
 
 
+UNREADABLE_NUMBERS = [
+    b'{"state": "ON", "brightness": NaN}',
+    b'{"state": "ON", "brightness": Infinity}',
+    b'{"state": "ON", "brightness": -Infinity}',
+    b'{"state": "ON", "brightness": 1e400}',
+    b'{"state": "ON", "brightness": 51.5}',
+    b"[" * 100_000,
+]
+
+
 @pytest.mark.parametrize(
     "payload",
     [b"not json", b"[1]", b'{"state": "MAYBE"}', b'{"state": "ON", "brightness": 300}',
      b'{"state": "ON", "brightness": "full"}', b'{"state": "ON", "effect": "disco"}',
-     b'{"state": "ON", "effect": 3}', b"\xff"],
+     b'{"state": "ON", "effect": 3}', b"\xff", *UNREADABLE_NUMBERS],
 )
 def test_a_command_rasl_cannot_read_is_refused(payload: bytes) -> None:
     with pytest.raises(LightPayloadError):
         apply_light_command(LightState.initial(EFFECTS), payload, EFFECTS)
+
+
+@pytest.mark.parametrize("payload", UNREADABLE_NUMBERS)
+def test_a_state_message_rasl_cannot_read_is_refused(payload: bytes) -> None:
+    """Python's json reads these, and int() then raises ValueError, OverflowError or
+    RecursionError: each must come out as the one refusal the node logs."""
+    with pytest.raises(LightPayloadError):
+        decode_light_state(payload, EFFECTS)
 
 
 def test_state_round_trips_and_keeps_brightness_while_off() -> None:

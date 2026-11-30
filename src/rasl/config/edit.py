@@ -27,6 +27,12 @@ else before the first node that reads from it; else at the end of the root file'
 ``graph`` block. A node added from an output thus lands right below that node, and the
 file reads in the order the signal flows.
 
+Where a secret goes is the config files' author's alone: a batch whose result sends a
+secret from rasl's environment (an MQTT node's ``password_env``) somewhere the config
+does not already send it (another broker, user, port or variable) is refused, whichever
+edits made it (``rasl.graph.node.secrets``). Without that, an editor could name any
+environment variable and any host and read the secret there.
+
 A line read more than once (a file included twice) or written in a ``@snippet`` is
 locked: an edit to it would change every copy. Such edits are refused with the reason
 (rasl-6sr.7 decides how they become editable).
@@ -49,7 +55,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import re
-from collections.abc import Sequence
+from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -70,6 +76,7 @@ from rasl.config.document import (
     save_written,
 )
 from rasl.config.node_directive import node_id_of
+from rasl.graph.node import secret_destinations
 
 _ID = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 """What a node id may be: what a ``connect`` line can name (``rasl.config.connect``)."""
@@ -372,6 +379,7 @@ class ConfigEditor:
     def _apply(
         self, graph: WrittenGraph, edits: Sequence[Edit]
     ) -> tuple[tuple[FileChange, ...], ConfigError | None]:
+        before = _secret_destinations(graph)
         for index, edit in enumerate(edits):
             _Batch(graph, edits, index).apply(edit)
         changes = tuple(
@@ -380,10 +388,27 @@ class ConfigEditor:
             if document.text != document.saved_text
         )
         try:
-            build_plan(render_written(graph))
+            plan, _ = build_plan(render_written(graph))
         except ConfigError as error:
             return changes, error
+        if secret_destinations(plan) - before:
+            raise EditRefused(
+                len(edits) - 1,
+                "The edit would send a secret from rasl's environment (a password_env) somewhere the config "
+                "does not already send it: another host, port, user or variable. Where a secret goes is set "
+                "in the config files only",
+            )
         return changes, None
+
+
+def _secret_destinations(graph: WrittenGraph) -> frozenset[Hashable]:
+    """``secret_destinations`` of the config as written now; none when it does not
+    build (so every destination an edit makes is new)."""
+    try:
+        plan, _ = build_plan(render_written(graph))
+    except ConfigError:
+        return frozenset()
+    return secret_destinations(plan)
 
 
 def lock_reason(directive: Directive) -> str | None:

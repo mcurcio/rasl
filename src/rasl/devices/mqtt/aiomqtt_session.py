@@ -6,7 +6,9 @@ worker thread, so the loop never waits on DNS, TCP or TLS), sets the status topi
 ``online``, subscribes again to every topic its handlers want, tells its listeners, then
 sends what is queued and hands out what arrives. When the connection fails or drops it
 tells its listeners, waits ``reconnect_delay(failures)`` and tries again, for as long as
-it is open (aiomqtt's documented reconnection loop).
+it is open (aiomqtt's documented reconnection loop). ``failures`` counts attempts in a
+row that did not stay up ``STABLE_SECONDS``, so a broker that accepts and then drops at
+once is retried ever more slowly, like one that refuses.
 """
 
 from __future__ import annotations
@@ -48,6 +50,14 @@ CLOSE_TIMEOUT_SECONDS: Final = 2.0
 
 PUBLISH_QUEUE_SIZE: Final = 1024
 """Messages queued for sending at most; past it the oldest is dropped (and logged)."""
+
+STABLE_SECONDS: Final = 10.0
+"""A connection that stays up this long resets the reconnect delay to its first step."""
+
+MAX_PAYLOAD_BYTES: Final = 64 * 1024
+"""Received messages larger than this are dropped before any handler sees them (counted
+and logged once per connection): what rasl reads is a few hundred bytes of JSON, and a
+large one would be parsed on the loop the scheduler shares."""
 
 
 def reconnect_delay(failures: int) -> float:
@@ -122,9 +132,11 @@ class AiomqttSession:
         self._handlers: list[_Handler] = []
         self._listeners: list[_Listener] = []
         self._subscribed: set[str] = set()
+        self._resubscribe: set[str] = set()
         self._queue: deque[tuple[str, bytes, bool]] = deque()
         self._dropped = 0
         self._overflowed = 0
+        self._oversized = 0
 
     @classmethod
     async def open(cls, config: BrokerConfig) -> "AiomqttSession":
@@ -136,7 +148,8 @@ class AiomqttSession:
             OSError: If ``tls_ca`` cannot be read.
         """
         password = config.password()
-        tls_context = ssl.create_default_context(cafile=config.tls_ca) if config.tls else None
+        # Loading the CAs reads files: off the loop, which the scheduler shares
+        tls_context = await asyncio.to_thread(ssl.create_default_context, cafile=config.tls_ca) if config.tls else None
         session = cls(config, password, asyncio.get_running_loop())
         session._tls_context = tls_context
         session._task = session._loop.create_task(session._run(), name=f"mqtt-session-{config.client_id}")
@@ -150,6 +163,7 @@ class AiomqttSession:
 
     def publish(self, topic: str, payload: bytes, *, retain: bool) -> None:
         """See ``MqttSession.publish``."""
+        aiomqtt.Topic(topic)  # raises ValueError on a wildcard or an empty level set
         if self._closing or not self._connected:
             if self._dropped == 0:
                 logger.warning("mqtt_publish_dropped", topic=topic, reason="disconnected", **self._config.describe())
@@ -165,6 +179,10 @@ class AiomqttSession:
 
     def subscribe(self, topic: str, handler: MessageHandler) -> MqttSubscription:
         """See ``MqttSession.subscribe``."""
+        aiomqtt.Wildcard(topic)  # raises ValueError: a bad filter must not reach, and drop, the connection
+        if topic in self._subscribed:
+            # Subscribing again makes the broker send the retained message to this handler too
+            self._resubscribe.add(topic)
         registration = _Handler(topic, handler, self._remove_handler)
         self._handlers.append(registration)
         self._wake.set()
@@ -244,11 +262,14 @@ class AiomqttSession:
         ``close``."""
         failures = 0
         while not self._closing:
+            connected_at: Optional[float] = None
             try:
                 async with self._client() as client:
-                    failures = 0
+                    connected_at = self._loop.time()
                     await self._serve(client)
             except Exception as error:  # a broker outage, or anything else: never end the session
+                if connected_at is not None and self._loop.time() - connected_at >= STABLE_SECONDS:
+                    failures = 0
                 failures += 1
                 lost = self._connected
                 self._lose_connection()
@@ -276,6 +297,7 @@ class AiomqttSession:
     def _lose_connection(self) -> None:
         """Forget the connection: what was queued is dropped, listeners are told."""
         self._subscribed.clear()
+        self._resubscribe.clear()
         if self._queue:
             self._dropped += len(self._queue)
             self._queue.clear()
@@ -291,7 +313,7 @@ class AiomqttSession:
             logger.info(
                 "mqtt_reconnected", dropped=self._dropped, overflowed=self._overflowed, **self._config.describe()
             )
-        self._dropped = self._overflowed = 0
+        self._dropped = self._overflowed = self._oversized = 0
         logger.info("mqtt_connected", **self._config.describe())
         self._set_connected(True)
         sender = asyncio.ensure_future(self._send(client))
@@ -308,9 +330,11 @@ class AiomqttSession:
                 raise error
 
     async def _sync_subscriptions(self, client: aiomqtt.Client) -> None:
-        """Subscribe to every topic a handler wants and unsubscribe from the rest."""
+        """Subscribe to every topic a handler wants, again to one a new handler joined
+        (so the broker resends its retained message), and unsubscribe from the rest."""
         wanted = {registration.topic for registration in self._handlers}
-        for topic in sorted(wanted - self._subscribed):
+        again, self._resubscribe = self._resubscribe & wanted & self._subscribed, set()
+        for topic in sorted((wanted - self._subscribed) | again):
             await client.subscribe(topic, qos=QOS)
             self._subscribed.add(topic)
         for topic in sorted(self._subscribed - wanted):
@@ -319,24 +343,40 @@ class AiomqttSession:
 
     async def _send(self, client: aiomqtt.Client) -> None:
         """Make the subscriptions handlers want and send what is queued, in order, until
-        the session closes; then set the status topic to ``offline`` and return."""
+        the session closes; then send what is still queued (``publish`` takes no more once
+        closing), set the status topic to ``offline`` and return."""
         while not self._closing:
             self._wake.clear()
             await self._sync_subscriptions(client)
-            while self._queue and not self._closing:
-                topic, payload, retain = self._queue.popleft()
-                await client.publish(topic, payload, qos=QOS, retain=retain)
+            await self._flush(client)
             if not self._closing:
                 # Set by anything that happened since the clear above, so nothing is missed
                 await self._wake.wait()
+        await self._flush(client)
         await client.publish(self._config.status_topic, OFFLINE, qos=QOS, retain=True)
+
+    async def _flush(self, client: aiomqtt.Client) -> None:
+        """Send every queued message, in order."""
+        while self._queue:
+            topic, payload, retain = self._queue.popleft()
+            await client.publish(topic, payload, qos=QOS, retain=retain)
 
     async def _receive(self, client: aiomqtt.Client) -> None:
         """Hand every message to the handlers whose topic filter it matches."""
         async for message in client.messages:
-            received = MqttMessage(
-                topic=message.topic.value, payload=_payload_bytes(message.payload), retained=bool(message.retain)
-            )
+            payload = _payload_bytes(message.payload)
+            if len(payload) > MAX_PAYLOAD_BYTES:
+                if self._oversized == 0:
+                    logger.warning(
+                        "mqtt_message_dropped",
+                        topic=message.topic.value,
+                        size=len(payload),
+                        reason="too_large",
+                        **self._config.describe(),
+                    )
+                self._oversized += 1
+                continue
+            received = MqttMessage(topic=message.topic.value, payload=payload, retained=bool(message.retain))
             for registration in list(self._handlers):
                 if registration in self._handlers and message.topic.matches(registration.topic):
                     self._call(registration.handler, received)
@@ -345,9 +385,11 @@ class AiomqttSession:
 __all__ = [
     "CLOSE_TIMEOUT_SECONDS",
     "KEEPALIVE_SECONDS",
+    "MAX_PAYLOAD_BYTES",
     "PUBLISH_QUEUE_SIZE",
     "RECONNECT_FIRST_SECONDS",
     "RECONNECT_MAX_SECONDS",
+    "STABLE_SECONDS",
     "AiomqttSession",
     "reconnect_delay",
 ]

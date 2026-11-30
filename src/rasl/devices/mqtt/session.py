@@ -17,6 +17,10 @@ Contract every implementation keeps:
 - While disconnected, ``publish`` drops the message (counted and logged, at most once
   per outage). Nodes republish what matters when told the connection is back.
 - Every message is sent and every subscription made at QoS 1 (at least once).
+- A received message larger than ``MAX_PAYLOAD_BYTES`` (64 KiB in ``AiomqttSession``) is
+  dropped and logged, never handed to a handler.
+- A topic or filter MQTT cannot carry is refused by ``publish`` or ``subscribe`` with
+  ``ValueError``, in the caller, so it never reaches (and drops) the shared connection.
 - The session's status topic (``BrokerConfig.status_topic``) reads ``online`` (retained)
   while it is connected. The broker sets ``offline`` (retained, the last will) when the
   connection drops, and the session sets it itself when it closes.
@@ -81,6 +85,9 @@ class MqttSession(Protocol):
             topic: A topic name, no wildcards.
             payload: The message body.
             retain: Ask the broker to keep it as the topic's retained message.
+
+        Raises:
+            ValueError: If ``topic`` is not a topic name (empty, or holds ``+`` or ``#``).
         """
         ...
 
@@ -89,7 +96,9 @@ class MqttSession(Protocol):
 
         The session subscribes at once when connected and again after every reconnect,
         so the broker sends the topic's retained message (``MqttMessage.retained``) each
-        time. Several handlers may share one topic; each gets every message.
+        time. Several handlers may share one topic; each gets every message. A handler
+        added to a topic already subscribed makes the session subscribe to it again, so
+        it gets the retained message too (and so do the topic's other handlers).
 
         Args:
             topic: A topic name or filter (``+`` and ``#`` allowed).
@@ -97,6 +106,10 @@ class MqttSession(Protocol):
 
         Returns:
             The subscription; close it to stop.
+
+        Raises:
+            ValueError: If ``topic`` is not a valid filter (``#`` not last, ``+`` or ``#``
+                inside a level, or empty).
         """
         ...
 

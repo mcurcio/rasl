@@ -3,6 +3,8 @@ the warnings about nodes that would fight over one client id."""
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 from pydantic import ValidationError
 
@@ -11,6 +13,7 @@ from rasl.devices.mqtt import (
     BrokerConfig,
     MqttBrokerSettings,
     MqttConfigError,
+    broker_warnings,
     client_id_conflicts,
     session_key,
 )
@@ -48,6 +51,28 @@ def test_the_password_is_read_from_the_environment_when_asked(monkeypatch: pytes
     assert MqttBrokerSettings(broker="h").broker_config().password() is None
 
 
+def test_a_ca_file_without_tls_is_refused() -> None:
+    """It would be ignored, and the connection plain, while the reader thinks it checked."""
+    with pytest.raises(ValidationError, match="tls_ca needs tls"):
+        MqttBrokerSettings(broker="mqtt.example.lan", tls_ca="/etc/ssl/broker.pem")
+    assert MqttBrokerSettings(broker="h", tls=True, tls_ca="/etc/ssl/broker.pem").broker_config().tls_ca
+
+
+def test_a_password_sent_without_tls_is_warned() -> None:
+    plan = parse_config(
+        """graph {
+            node literal on matrix [[1]];
+            node HaBinarySensor plain { broker mqtt.example.lan; username rasl; password_env P; connect on; }
+            node HaBinarySensor secure {
+                broker mqtt.example.lan; tls true; username rasl; password_env P; client_id other; connect on;
+            }
+            node HaBinarySensor anonymous { broker mqtt.example.lan; client_id third; connect on; }
+        }"""
+    )
+    warnings = broker_warnings(plan, ["plain", "secure", "anonymous"])
+    assert [(w.node_id, w.code) for w in warnings] == [("plain", "rasl/mqtt-cleartext-password")]
+
+
 def test_status_topic_is_under_the_client_id() -> None:
     assert BrokerConfig("h", 1883, False, None, None, None, "den").status_topic == "den/status"
 
@@ -56,6 +81,17 @@ def test_a_session_is_shared_by_equal_configs_only() -> None:
     a = MqttBrokerSettings(broker="h").broker_config()
     assert session_key(a) == session_key(MqttBrokerSettings(broker="h").broker_config())
     assert session_key(a) != session_key(MqttBrokerSettings(broker="h", client_id="other").broker_config())
+
+
+def test_every_broker_setting_is_part_of_the_session_key() -> None:
+    """Nodes that differ in any field must not share one connection."""
+    base = BrokerConfig("h", 1883, False, None, None, None, "rasl")
+    other: dict[str, object] = dict(
+        host="g", port=1884, tls=True, tls_ca="ca.pem", username="u", password_env="P", client_id="x"
+    )
+    assert set(other) == {field.name for field in dataclasses.fields(BrokerConfig)}
+    for name, value in other.items():
+        assert session_key(dataclasses.replace(base, **{name: value})) != session_key(base), name
 
 
 def test_the_reconnect_delay_doubles_up_to_a_cap() -> None:

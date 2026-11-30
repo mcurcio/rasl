@@ -304,3 +304,62 @@ class TestVariablesAndUse:
         assert "@use sink" not in text
         assert "    node ConsoleSink out {\n        fps 9;\n        connect wave;\n    }\n" in text
         assert "@snippet sink" in text
+
+
+class TestSecretDestinations:
+    """Where a password from rasl's environment goes is the config files' author's alone:
+    an editor that could set it could read any variable at any host."""
+
+    SECURE = (
+        "    node HaBinarySensor tv {\n"
+        "        broker mqtt.example.lan;\n"
+        "        tls true;\n"
+        "        username rasl;\n"
+        "        password_env RASL_MQTT_PASSWORD;\n"
+        "        connect minute state;\n"
+        "    }\n"
+    )
+
+    @pytest.fixture
+    def secured(self, tmp_path: Path) -> Path:
+        path = tmp_path / "rasl.conf"
+        path.write_text(BASE.replace("graph {\n", "graph {\n" + self.SECURE, 1))
+        return path
+
+    def test_a_new_node_naming_any_variable_and_host_is_refused(self, config: Path) -> None:
+        before = config.read_text()
+        with pytest.raises(EditRefused, match="secret from rasl's environment"):
+            _apply(
+                config,
+                AddNode(
+                    "HaBinarySensor",
+                    "x",
+                    settings=(("broker", "attacker.example"), ("username", "u"), ("password_env", "HOME")),
+                ),
+            )
+        assert config.read_text() == before
+
+    @pytest.mark.parametrize(
+        "key, values",
+        [("broker", "attacker.example"), ("password_env", "HOME"), ("username", "other"), ("tls", "false")],
+    )
+    def test_pointing_an_existing_password_elsewhere_is_refused(self, secured: Path, key: str, values: str) -> None:
+        with pytest.raises(EditRefused, match="secret from rasl's environment"):
+            _apply(secured, SetSetting("tv", key, values))
+
+    def test_edits_that_keep_where_the_password_goes_are_allowed(self, secured: Path) -> None:
+        result = _apply(
+            secured,
+            SetSetting("tv", "fps", "5"),
+            AddNode(
+                "HaBinarySensor",
+                "tv2",
+                settings=(
+                    ("broker", "mqtt.example.lan"), ("tls", "true"), ("username", "rasl"),
+                    ("password_env", "RASL_MQTT_PASSWORD"), ("object_id", "tv2"),
+                ),
+            ),
+            Connect("minute", "tv2", "state"),
+        )
+        assert result.ok, result.error
+        assert _apply(secured, RemoveNode("tv2"), RemoveNode("tv")).ok

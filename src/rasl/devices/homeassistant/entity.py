@@ -17,6 +17,7 @@ entity's ``unique_id`` there is ``<client_id>_<object_id>``.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -30,7 +31,7 @@ from typing import (
     runtime_checkable,
 )
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from rasl.devices.mqtt import (
     BrokerConfig,
@@ -39,10 +40,10 @@ from rasl.devices.mqtt import (
     MqttSession,
     MqttSubscription,
     acquire_session,
-    client_id_conflicts,
+    broker_warnings,
 )
 from rasl.devices.mqtt.settings import TOPIC_SEGMENT_PATTERN
-from rasl.graph.node import Lease, PlanWarning, Resources
+from rasl.graph.node import BaseNode, BaseNodeConfig, Lease, PlanWarning, Resources
 
 if TYPE_CHECKING:
     from rasl.graph import ExecutionPlan
@@ -66,6 +67,22 @@ class HaEntitySettings(MqttBrokerSettings):
         description="The entity's topic level and id within this rasl; unset is the node id",
     )
     name: Optional[str] = Field(None, min_length=1, description="The name Home Assistant shows; unset is the node id")
+
+    @model_validator(mode="after")
+    def _node_id_is_a_topic_level(self) -> "HaEntitySettings":
+        """With ``object_id`` unset, refuse a node id that is not one topic level
+        (``TOPIC_SEGMENT_PATTERN``): a quoted id may hold ``/``, ``+`` or ``#``, which
+        would change the entity's topics or subscribe it to other entities' ones.
+
+        Raises:
+            ValueError: Naming the id and asking for an ``object_id``.
+        """
+        node_id = getattr(self, "id", None)  # the node config this is mixed into has one
+        if self.object_id is None and isinstance(node_id, str) and not re.match(TOPIC_SEGMENT_PATTERN, node_id):
+            raise ValueError(
+                f"node id '{node_id}' cannot be a topic level (letters, digits, _ and - only); set object_id"
+            )
+        return self
 
 
 @dataclass(frozen=True, slots=True)
@@ -153,7 +170,8 @@ class HaEntityNode(Protocol):
 def entity_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[PlanWarning]:
     """Every load-time warning about Home Assistant nodes, for a class's ``plan_warnings``.
 
-    - ``rasl/mqtt-client-id``: ``rasl.devices.mqtt.client_id_conflicts``.
+    - ``rasl.devices.mqtt.broker_warnings``: client id conflicts and a password sent
+      without TLS.
     - ``rasl/ha-object-id``: two entity nodes on one broker (host, port) with one
       ``client_id`` and one ``object_id`` share topics, so each overwrites the other's
       state; every one after the first is warned.
@@ -165,7 +183,7 @@ def entity_conflicts(plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[Pla
     Returns:
         The warnings, each on a node in ``node_ids``.
     """
-    warnings = client_id_conflicts(plan, node_ids)
+    warnings = broker_warnings(plan, node_ids)
     first: dict[tuple[str, int, str, str], str] = {}
     wanted = set(node_ids)
     for node_id, node in plan.nodes.items():
@@ -286,12 +304,60 @@ class HaEntity:
                 await lease.release()
 
 
+class HaEntityNodeBase(BaseNode):
+    """What every Home Assistant node shares: its connection, its identity, its link to
+    the broker (``self._entity``, opened in the subclass's ``start`` and closed in its
+    ``stop``), and the load-time warnings. A subclass's ``Config`` mixes in
+    ``HaEntitySettings``; it is an ``HaEntityNode``."""
+
+    def __init__(
+        self,
+        config: BaseNodeConfig,
+        component: Component,
+        discovery: Callable[[EntityIdentity], Mapping[str, Any]],
+    ) -> None:
+        """Build the identity and the entity from ``config``; opens nothing.
+
+        Args:
+            config: The node's config, an ``HaEntitySettings``.
+            component: The Home Assistant platform it is.
+            discovery: Its discovery config, from its identity
+                (``rasl.devices.homeassistant.discovery``).
+        """
+        super().__init__(config)
+        assert isinstance(config, HaEntitySettings)
+        self._broker = config.broker_config()
+        self._identity = entity_identity(component, config, self.id)
+        self._entity = HaEntity(self._broker, self._identity, discovery(self._identity))
+
+    @property
+    def broker_config(self) -> BrokerConfig:
+        """The connection this node uses."""
+        return self._broker
+
+    @property
+    def identity(self) -> EntityIdentity:
+        """The entity this node is."""
+        return self._identity
+
+    @property
+    def secret_destination(self) -> Optional[BrokerConfig]:
+        """``SendsSecret``: the connection, when it sends a password; else None."""
+        return self._broker if self._broker.password_env is not None else None
+
+    @classmethod
+    def plan_warnings(cls, plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[PlanWarning]:
+        """``entity_conflicts`` for these nodes."""
+        return entity_conflicts(plan, node_ids)
+
+
 __all__ = [
     "Component",
     "EntityIdentity",
     "EntityTopics",
     "HaEntity",
     "HaEntityNode",
+    "HaEntityNodeBase",
     "HaEntitySettings",
     "entity_conflicts",
     "entity_identity",

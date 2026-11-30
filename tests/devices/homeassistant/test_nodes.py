@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from structlog.testing import capture_logs
 
 from rasl.config import ConfigError
 from rasl.config.build import parse_config
@@ -128,6 +129,44 @@ async def test_a_command_before_any_retained_state_wins(registry: ResourceRegist
     fake.deliver(STATE, b'{"state": "ON", "brightness": 10}', retained=True)
     assert outputs.value("on") == 0.0
     await node.stop(context(registry, "living"))
+
+
+async def test_an_unreadable_retained_state_is_refused_and_a_readable_one_still_taken(
+    registry: ResourceRegistry,
+) -> None:
+    node, fake, outputs = await started_light(registry)
+    fake.connect()
+    before = outputs.state()
+    with capture_logs() as logs:
+        fake.deliver(STATE, b'{"state": "ON", "brightness": NaN}', retained=True)
+    assert [e["event"] for e in logs] == ["ha_light_restore_refused"]
+    assert outputs.state() == before
+    assert fake.on(STATE) == []  # still not its own state: nothing published over the broker's
+    fake.deliver(STATE, b'{"state": "OFF", "brightness": 128, "effect": "ambient"}', retained=True)
+    assert outputs.state() == {"on": 0.0, "brightness": 0.0, "movie": 0.0, "ambient": 1.0}
+    assert json.loads(fake.on(STATE)[-1])["state"] == "OFF"
+    await node.stop(context(registry, "living"))
+
+
+async def test_a_lost_connection_is_logged_once(registry: ResourceRegistry) -> None:
+    node, fake, _ = await started_light(registry)
+    with capture_logs() as logs:
+        fake.disconnect()  # never connected: nothing to report
+        fake.connect()
+        fake.disconnect()
+        fake.disconnect()
+    assert [e["event"] for e in logs] == ["ha_entity_offline"]
+    await node.stop(context(registry, "living"))
+
+
+@pytest.mark.parametrize("node_id", ['"a/#"', '"+"', '"a.b"', '"two words"'])
+def test_a_node_id_that_is_not_a_topic_level_needs_an_object_id(node_id: str) -> None:
+    """Else the id lands in the topics: '+' would subscribe to every other light's."""
+    with pytest.raises(ConfigError, match="set object_id"):
+        build(f"node HaLight {node_id} {{ broker mqtt.example.lan; }}")
+    with pytest.raises(ConfigError, match="set object_id"):
+        build(f"node HaBinarySensor {node_id} {{ broker mqtt.example.lan; connect on state; }}")
+    build(f"node HaLight {node_id} {{ broker mqtt.example.lan; object_id fine; }}")
 
 
 async def test_a_restart_restores_the_last_setting(registry: ResourceRegistry) -> None:
