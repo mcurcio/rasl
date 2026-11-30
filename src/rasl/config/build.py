@@ -3,10 +3,12 @@
 - the running graph's ``node`` lines are read by ``rasl.config.structure`` (every unnamed
   top-level ``graph`` block, run together), with the node types written as graphs
 - they are expanded into plan nodes (``rasl.config.expand``): a node of a graph type runs
-  as its type's nodes, under path ids (``left/smooth``)
+  as its type's nodes, under path ids (``left/smooth``), and each of its inputs as a
+  ``GraphInputNode`` (``left/a``)
 - each plan node becomes a node object (``make_node``, ``rasl.config.node_directive``)
 - each ``connect`` directive becomes edges, resolved through its block's scope against
-  the ports the nodes declare (``rasl.config.connect``)
+  the ports the nodes declare (``rasl.config.connect``). An input that no outside line
+  fills leaves the inner lines that read it unconnected.
 """
 
 from __future__ import annotations
@@ -17,7 +19,7 @@ from typing import Any
 
 import structlog
 
-from rasl.config.connect import parse_connect_directive, resolve_connections
+from rasl.config.connect import ConnectionDescriptor, parse_connect_directive, resolve_connections
 from rasl.config.document import (
     ConfigError,
     Directive,
@@ -31,9 +33,9 @@ from rasl.config.document import (
 )
 from rasl.config.expand import ConnectBlock, ExpandedNode, expand
 from rasl.config.node_directive import node_config
-from rasl.config.structure import read_graph_lines
+from rasl.config.structure import parse_port_ref, read_graph_lines
 from rasl.graph import ConnectError, ExecutionPlan, GraphBuilder, PortTypeError
-from rasl.graph.node import BaseNode, ensure_nodes_loaded
+from rasl.graph.node import BaseNode, GraphInputNode, ensure_nodes_loaded
 from rasl.runtime import pull_rate_of
 
 logger = structlog.get_logger()
@@ -44,6 +46,8 @@ def make_node(node: ExpandedNode, tree: Rendered) -> BaseNode:
     becomes a node object (the build's loop, the editor's view of each node on its own,
     and its preview of a node not yet written all call it).
 
+    An input of a node of a graph type (``kind`` "input") becomes a ``GraphInputNode``.
+
     Raises:
         ConfigError: Placed on the node's line or the setting at fault:
             ``rasl/unknown-node``, ``rasl/node-syntax``, ``rasl/invalid-node`` or
@@ -51,6 +55,8 @@ def make_node(node: ExpandedNode, tree: Rendered) -> BaseNode:
         ValueError, TypeError: What the node class's constructor raises for settings its
             Config accepted.
     """
+    if node.kind == "input":
+        return GraphInputNode(GraphInputNode.Config(id=node.path_id))
     node_class, config = node_config(node.type, node.path_id, node.directive, tree, node.params)
     return node_class(config)
 
@@ -105,16 +111,40 @@ def build_plan(
     # Second pass: each node line's connect directives become edges, now that every
     # node (and so every port) is known. An error is placed on the connect line
     # that asks for the connection (or, for an inner node's, on its owner's node
-    # line), and carries the graph's ConnectError.
+    # line), and carries the graph's ConnectError. A line that reads an input of a
+    # node of a graph type waits until the lines filling that input are in: an input
+    # nothing fills leaves its readers unconnected.
     edge_lines: list[tuple[int, Directive, ConnectBlock]] = []  # (first edge index, connect line, its block)
+    inputs = {node.path_id for node in expansion.nodes if node.kind == "input"}
+    waiting: list[tuple[str, Directive, ConnectBlock, ConnectionDescriptor]] = []
+
+    def add_edges(line: Directive, block: ConnectBlock, descriptor: ConnectionDescriptor) -> None:
+        try:
+            edge_lines.append((len(builder.edges), line, block))
+            resolve_connections(builder, [descriptor], block.scope)
+        except (KeyError, ValueError, TypeError) as e:
+            raise _connect_error(line, block, e, tree) from e
+
     for block in expansion.connect_blocks:
         for line in children(block.directive, "connect"):
             try:
                 descriptor = parse_connect_directive(line)
-                edge_lines.append((len(builder.edges), line, block))
-                resolve_connections(builder, [descriptor], block.scope)
+                source = _input_source(descriptor, block, inputs)
             except (KeyError, ValueError, TypeError) as e:
                 raise _connect_error(line, block, e, tree) from e
+            if source is None:
+                add_edges(line, block, descriptor)
+            else:
+                waiting.append((source, line, block, descriptor))
+    filled = True
+    while filled:
+        filled = False
+        for entry in list(waiting):
+            source, line, block, descriptor = entry
+            if any(edge.target == source for edge in builder.edges):
+                waiting.remove(entry)
+                add_edges(line, block, descriptor)
+                filled = True
 
     try:
         plan = builder.build()
@@ -163,10 +193,21 @@ def _log_plan_warnings(plan: ExecutionPlan, places: dict[str, Directive], tree: 
                 )
 
 
+def _input_source(descriptor: ConnectionDescriptor, block: ConnectBlock, inputs: set[str]) -> str | None:
+    """The plan id of the input of a node of a graph type a connect line reads, or None
+    when it reads anything else (or its source does not resolve: adding its edges says why)."""
+    try:
+        ref = parse_port_ref(descriptor.source)
+        source = block.scope.source(ref).node if ref.node else None
+    except (KeyError, ValueError):
+        return None
+    return source if source in inputs else None
+
+
 def _connect_error(line: Directive, block: ConnectBlock, error: Exception, tree: Rendered) -> ConfigError:
     """A connect line's error, with the graph's ``ConnectError``: placed on that line, or,
     for an inner node's line, on its owner's node line, naming the inner line's place."""
-    node_id, _ = block.scope.target(None)
+    node_id = block.node
     message = error.args[0] if isinstance(error, KeyError) and error.args else str(error)
     if block.place is not None:
         message = f"{message} (at {line.origin.place.resolved_path}:{line_of(line)})"

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from rasl.config.document import ConfigError, Directive, parse_document, use_origin
+from rasl.config.document import ConfigError, Directive, load_document, parse_document, use_origin
 from rasl.config.structure import in_running_graph, read_graph_lines
 
 
@@ -49,7 +49,7 @@ class TestReadGraphLines:
         assert _codes(text) == [
             "rasl/graph-syntax",
             "rasl/graph-syntax",
-            "rasl/not-supported",
+            "rasl/graph-type-line",
             "rasl/unknown-directive",
             "rasl/node-syntax",
             "rasl/duplicate-id",
@@ -155,21 +155,61 @@ class TestGraphTypes:
         text = "graph A { node Waveform w; }\ngraph A { node Waveform v; }\ngraph { node Waveform a; }\n"
         assert _diagnostics(text) == [("rasl/type-name-clash", 2, "graph A is also written at config:1")]
 
-    def test_input_ports_and_types_inside_types_are_not_supported(self) -> None:
-        text = (
-            "graph Inner { node Waveform w; output out w; }\n"
-            "graph Outer {\n"
-            "    input in w;\n"
-            "    node Inner i;\n"
-            "    group g;\n"
-            "}\n"
-            "graph { node Waveform a; }\n"
+    def test_input_lines_are_read_in_order_and_a_type_may_use_another(self) -> None:
+        lines = read_graph_lines(
+            parse_document(
+                "graph Inner { input x; node Smooth s { connect x; } output out s; }\n"
+                "graph Outer {\n"
+                "    input a;\n"
+                "    input b;\n"
+                "    node Inner i { connect b; }\n"
+                "    output out i;\n"
+                "}\n"
+                "graph { node Outer o; }\n"
+            )
         )
-        assert [(code, line) for code, line, _ in _diagnostics(text)] == [
-            ("rasl/not-supported", 3),
-            ("rasl/unknown-directive", 5),
-            ("rasl/not-supported", 4),
+        outer = lines.types["Outer"]
+        assert [(port.name, port.directive.name) for port in outer.inputs] == [("a", "input"), ("b", "input")]
+        assert [(line.id, line.type) for line in outer.nodes] == [("i", "Inner")]
+
+    def test_input_lines_that_do_not_read(self) -> None:
+        text = (
+            "graph Pulse {\n"
+            "    node Waveform wave;\n"
+            "    input in wave;\n"  # 3: two values
+            "    input wave;\n"  # 4: an inner node's id
+            "    input a;\n"
+            "    input a;\n"  # 6: a name twice
+            "    group g;\n"  # 7: unknown
+            "}\n"
+            "graph { node Waveform w; }\n"
+        )
+        found = _diagnostics(text)
+        assert [(code, line) for code, line, _ in found] == [
+            ("rasl/unknown-directive", 7),
+            ("rasl/graph-type-line", 3),
+            ("rasl/graph-type-line", 4),
+            ("rasl/graph-type-line", 6),
         ]
+        assert "input 'wave' has the id of a node of this graph" in found[2][2]
+
+    def test_param_and_output_lines_into_a_type_inside_a_type_name_its_settings_and_ports(self) -> None:
+        text = (
+            "graph Inner { param rate w.fps; node Waveform w; output out w; }\n"
+            "graph Outer {\n"
+            "    node Inner i;\n"
+            "    param speed i.fps;\n"  # 4: Inner has no setting fps
+            "    output out i.raw;\n"  # 5: Inner has no output raw
+            "    output ok i;\n"
+            "}\n"
+            "graph { node Outer o; }\n"
+        )
+        found = _diagnostics(text)
+        assert [(code, line) for code, line, _ in found] == [
+            ("rasl/graph-type-line", 4),
+            ("rasl/graph-type-line", 5),
+        ]
+        assert "'i' is a Inner, which has no setting 'fps' (its settings: rate)" in found[0][2]
 
     def test_a_connect_in_a_type_reaches_only_its_own_nodes(self) -> None:
         # Mutation probe (c): falling back to the running graph's names would accept `sink`
@@ -183,4 +223,91 @@ class TestGraphTypes:
         )
         [(code, line, message)] = _diagnostics(text)
         assert (code, line) == ("rasl/graph-type-scope", 3)
-        assert "'sink' is not a node of this graph" in message
+        assert "'sink' is not a node or input of this graph" in message
+
+    def test_a_connect_in_a_type_may_read_its_inputs(self) -> None:
+        lines = read_graph_lines(
+            parse_document(
+                "graph Pulse { input level; node Smooth smooth { connect level; } output out smooth; }\n"
+                "graph { node Pulse p; }\n"
+            )
+        )
+        assert [port.name for port in lines.types["Pulse"].inputs] == ["level"]
+
+
+class TestTypeChecks:
+    """Checks made once per type: place, cycles, names (rasl-e1a.4)."""
+
+    def test_a_type_that_uses_itself_is_a_cycle_on_its_first_types_line(self) -> None:
+        text = (
+            "graph Solo { node Solo s; }\n"
+            "graph Pair { node Other o; }\n"
+            "graph Other { node Pair p; }\n"
+            "graph { node Waveform w; }\n"
+        )
+        assert _diagnostics(text) == [
+            ("rasl/graph-type-cycle", 1, "graph Solo uses itself: Solo -> Solo"),
+            ("rasl/graph-type-cycle", 2, "graph Pair uses itself: Pair -> Other -> Pair"),
+        ]
+
+    def test_a_cycle_is_named_from_its_first_type_in_reading_order(self) -> None:
+        text = (
+            "graph Entry { node Late l; }\n"
+            "graph Early { node Late l; }\n"
+            "graph Late { node Early e; }\n"
+            "graph { node Waveform w; }\n"
+        )
+        assert _diagnostics(text) == [("rasl/graph-type-cycle", 2, "graph Early uses itself: Early -> Late -> Early")]
+
+    @pytest.mark.parametrize(
+        ("name", "cls"),
+        [("Smooth", "rasl.nodes.effects.smooth.SmoothNode"), ("SineSource", "rasl.nodes.debug.sine_source.SineSourceNode")],
+    )
+    def test_a_type_named_like_a_registered_node_type_or_alias_names_both(self, name: str, cls: str) -> None:
+        # Mutation probe (c): checking primary names only would let the alias `SineSource` load
+        text = f"graph {name} {{ node Waveform w; output out w; }}\ngraph {{ node Waveform a; }}\n"
+        [(code, line, message)] = _diagnostics(text)
+        assert (code, line) == ("rasl/type-name-clash", 1)
+        assert f"graph {name} (at config:1)" in message
+        assert cls in message
+
+    def test_a_written_id_may_not_hold_a_slash(self) -> None:
+        text = (
+            "graph Pulse { node Waveform in/side; }\n"
+            "graph {\n"
+            "    node Smooth a/b;\n"
+            "}\n"
+        )
+        found = _diagnostics(text)
+        assert [(code, line) for code, line, _ in found] == [("rasl/node-id", 1), ("rasl/node-id", 3)]
+        assert "Node id 'a/b' holds '/'" in found[1][2]
+
+    def test_a_named_graph_made_by_a_snippet_is_misplaced(self) -> None:
+        text = (
+            "@snippet kit { graph Kit { node Waveform w; output out w; } }\n"
+            "@use kit;\n"
+            "graph { node Waveform a; }\n"
+        )
+        [(code, line, message)] = _diagnostics(text)
+        assert (code, line) == ("rasl/graph-type-place", 1)
+        assert "@use of a snippet" in message
+
+    def test_a_named_graph_inside_a_graph_is_misplaced(self) -> None:
+        text = "graph {\n    node Waveform a;\n    graph Kit { node Waveform w; }\n}\n"
+        assert [(code, line) for code, line, _ in _diagnostics(text)] == [("rasl/graph-type-place", 3)]
+
+    def test_a_named_graph_in_a_file_included_twice_is_misplaced(self, tmp_path) -> None:
+        (tmp_path / "kit.conf").write_text("graph Kit { node Waveform w; output out w; }\n")
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "kit.conf";\n@include "kit.conf";\ngraph { node Kit k; }\n')
+        with pytest.raises(ConfigError) as caught:
+            read_graph_lines(load_document(root))
+        [diagnostic] = caught.value.diagnostics
+        assert diagnostic.code == "rasl/graph-type-place"
+        assert "included more than once" in diagnostic.message
+
+    def test_a_named_graph_in_a_file_included_once_is_a_type(self, tmp_path) -> None:
+        (tmp_path / "kit.conf").write_text("graph Kit { node Waveform w; output out w; }\n")
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "kit.conf";\ngraph { node Kit k; }\n')
+        assert list(read_graph_lines(load_document(root)).types) == ["Kit"]

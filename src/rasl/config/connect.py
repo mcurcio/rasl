@@ -118,7 +118,8 @@ def resolve_connections(
     Args:
         builder: The graph being assembled, with every node already added.
         descriptors: What the node line's ``connect`` directives said.
-        scope: The names those lines may use, and the plan node that receives.
+        scope: The names those lines may use, and the plan node and port each line's
+            target names.
 
     Raises:
         KeyError: If target or source node not found.
@@ -126,18 +127,27 @@ def resolve_connections(
         TypeError: If the graph refuses the connection's types.
     """
     nodes = builder.nodes
-    target_node_id, _ = scope.target(None)
-    if target_node_id not in nodes:
-        raise ConnectKeyError(
-            ConnectProblem.UNKNOWN_NODE,
-            f"Unknown target node '{target_node_id}'",
-            source=Endpoint(""),
-            target=Endpoint(target_node_id),
-        )
-
-    tgt_inputs = get_inputs(nodes[target_node_id])
 
     for desc in descriptors:
+        # The receiving plan node and port: a node of a graph type receives on the plan
+        # node of the input the line names (its first input by default)
+        written_port: str | None = None
+        target_slice_base = None
+        if desc.target:
+            target_ref = parse_port_ref(desc.target)
+            # Could be port name (no dot) parsed as node
+            written_port = target_ref.node
+            target_slice_base = target_ref.slice_
+        target_node_id, resolved_port = scope.target(written_port)
+        if target_node_id not in nodes:
+            raise ConnectKeyError(
+                ConnectProblem.UNKNOWN_NODE,
+                f"Unknown target node '{target_node_id}'",
+                source=Endpoint(""),
+                target=Endpoint(target_node_id),
+            )
+        tgt_inputs = get_inputs(nodes[target_node_id])
+
         # Parse source reference
         target_end = Endpoint(target_node_id)
         try:
@@ -191,14 +201,6 @@ def resolve_connections(
             )
 
         # Resolve target port (use default if not specified)
-        written_port: str | None = None
-        target_slice_base = None
-        if desc.target:
-            target_ref = parse_port_ref(desc.target)
-            # Could be port name (no dot) parsed as node
-            written_port = target_ref.node
-            target_slice_base = target_ref.slice_
-        _, resolved_port = scope.target(written_port)
         if resolved_port is None:
             target_port, _ = tgt_inputs.get_default()
         else:

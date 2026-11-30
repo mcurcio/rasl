@@ -127,16 +127,16 @@ class NodeView:
         use: The ``@snippet`` whose ``@use`` made it, or None; such a node can be
             detached (``rasl.config.edit.Detach``).
         settings: Its block's lines other than ``connect``.
-        inputs: Its input ports; empty when it does not build (and for a node of a
-            graph type, which has none in this version).
+        inputs: Its input ports; empty when it does not build. For a node of a graph
+            type, one per ``input`` line of its type (the first is the default).
         outputs: Its output ports; empty when it does not build. For a node of a graph
             type, one per ``output`` line of its type (the first is the default), with
             the types and counts of the inner port it reads.
         error: Why it does not build on its own, or None. For a node of a graph type,
             the first inner node's error, prefixed with that inner node's path id.
         plan_nodes: The plan ids it runs as (``rasl.config.expand``): ``(id,)`` for a
-            plain node, its inner nodes' path ids for a node of a graph type. What its
-            live values and errors roll up from.
+            plain node, every plan id under it for a node of a graph type (its inputs'
+            and inner nodes', at every depth). What its live values and errors roll up from.
     """
 
     id: str
@@ -335,8 +335,8 @@ def _plain_view(line: NodeLine, node: ExpandedNode, tree: Rendered) -> NodeView:
 
 
 def _type_view(found: NodeOfType, expansion: Expansion, tree: Rendered) -> NodeView:
-    """A node of a graph type: an ordinary node with its type's outputs, each inner node
-    built on its own for the ports they read and for errors."""
+    """A node of a graph type: an ordinary node with its type's inputs and outputs, each
+    plan node under it built on its own for the ports they read and for errors."""
     built: dict[str, BaseNode] = {}
     error: str | None = None
     for inner_id in found.inner:
@@ -347,6 +347,12 @@ def _type_view(found: NodeOfType, expansion: Expansion, tree: Rendered) -> NodeV
             built[inner_id] = node
         elif error is None:
             error = f"{inner_id}: {inner_error}"
+    inputs: list[PortView] = []
+    for index, (name, input_id) in enumerate(found.inputs.items()):
+        node = built.get(input_id)
+        port = next(iter(_ports(get_inputs(node))), None) if node is not None else None
+        if port is not None:
+            inputs.append(replace(port, name=name, default=index == 0))
     outputs: list[PortView] = []
     for index, (name, target) in enumerate(found.outputs.items()):
         node = built.get(target.path_id)
@@ -358,7 +364,7 @@ def _type_view(found: NodeOfType, expansion: Expansion, tree: Rendered) -> NodeV
         port = next((p for p in _ports(get_outputs(node)) if p.name == port_name), None)
         if port is not None:
             outputs.append(replace(port, name=name, default=index == 0))
-    return _node_view(found.line, (), tuple(outputs), error, found.inner)
+    return _node_view(found.line, tuple(inputs), tuple(outputs), error, found.inner)
 
 
 def describe_config(path: str | Path) -> ConfigView:

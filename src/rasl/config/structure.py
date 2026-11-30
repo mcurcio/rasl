@@ -9,12 +9,16 @@ is the only one that reads them; building (``rasl.config.build``), reloading
   blocks run together, in reading order, and a node id used twice in them is an error
   naming both places (``rasl/duplicate-id``).
 - A named ``graph Name { ... }`` at the top level defines a node type (``GraphType``): its
-  ``node`` lines (the type's graph), its settings (``param`` lines) and its output ports
-  (``output`` lines). A ``node Name id { ... }`` line in the running graph is a node of
-  that type: an ordinary node, expanded at build (``rasl.config.expand``).
+  ``node`` lines (the type's graph), its settings (``param`` lines), its input ports
+  (``input`` lines) and its output ports (``output`` lines). A ``node Name id { ... }``
+  line, in the running graph or in another type's graph, is a node of that type: an
+  ordinary node, expanded at build (``rasl.config.expand``).
 - Inside a running graph block only ``node`` lines are allowed, inside a type's graph only
-  ``node``, ``param`` and ``output`` lines; any other directive is an error placed on its
-  line (``rasl/unknown-directive``), never dropped.
+  ``node``, ``param``, ``input`` and ``output`` lines; any other directive is an error
+  placed on its line (``rasl/unknown-directive``), never dropped.
+- The types are checked once each, whatever number of nodes use them: their place, their
+  lines, the names a ``connect`` line in them may use, that no type uses itself, and that
+  no type has the name of a registered node type (``ensure_type_names_free``).
 
 It also holds the grammar of the names a graph line writes: what a node id may be
 (``ID_PATTERN``, ``WRITTEN_ID``) and what a ``connect`` line's source or port reference may
@@ -40,11 +44,13 @@ from rasl.config.document import (
     ConfigError,
     Directive,
     Rendered,
+    StepKind,
     arg_texts,
     children,
     config_error,
     line_of,
 )
+from rasl.graph.node import ensure_nodes_loaded, get_node_registry
 from rasl.graph.slices import Slice
 
 GRAPH: Final = "graph"
@@ -53,16 +59,20 @@ GRAPH: Final = "graph"
 RUNNING_GRAPH_DIRECTIVES: Final[frozenset[str]] = frozenset({"node"})
 """What a running graph block may hold; anything else is ``rasl/unknown-directive``."""
 
-TYPE_GRAPH_DIRECTIVES: Final[frozenset[str]] = frozenset({"node", "param", "output"})
-"""What a type's graph (a named ``graph Name { ... }``) may hold; ``input`` is
-``rasl/not-supported`` in this version, anything else ``rasl/unknown-directive``."""
+TYPE_GRAPH_DIRECTIVES: Final[frozenset[str]] = frozenset({"node", "param", "input", "output"})
+"""What a type's graph (a named ``graph Name { ... }``) may hold; anything else is
+``rasl/unknown-directive``."""
 
 ID_PATTERN: Final = r"[A-Za-z_][A-Za-z0-9_]*"
 """A name a graph line writes (a node id, a port): letters, digits and ``_``, not first a
-digit. The web editor keeps its own copy (``js/packages/web/src/model.ts``)."""
+digit. The web editor keeps its own copy (``js/packages/web/src/model.ts``), kept equal
+by ``tests/config/test_id_pattern.py``."""
 
 WRITTEN_ID: Final[re.Pattern[str]] = re.compile(rf"^{ID_PATTERN}$")
 """What a node id a new edit writes may be: what a ``connect`` line can name."""
+
+_PATH_SEPARATOR: Final = "/"
+"""What rasl joins path ids with (``rasl.config.expand.PATH_SEPARATOR``): never in a written id."""
 
 _PARAM_TARGET: Final[re.Pattern[str]] = re.compile(rf"^(?P<node>{ID_PATTERN})\.(?P<key>{ID_PATTERN})$")
 """What a ``param`` line points at: ``<inner node>.<setting key>``."""
@@ -226,6 +236,22 @@ class ParamLine:
 
 
 @dataclass(frozen=True)
+class InputLine:
+    """One ``input <port>;`` line of a type's graph: an input port with its own rows.
+
+    The outside ``connect`` lines into the port fill it (slices and repeats included);
+    the type's inner lines read it by its name.
+
+    Attributes:
+        name: The port's name on a node of the type; never an inner node's id.
+        directive: The ``input`` line.
+    """
+
+    name: str
+    directive: Directive
+
+
+@dataclass(frozen=True)
 class OutputLine:
     """One ``output <port> <inner node>[.<port>];`` line of a type's graph: an output port.
 
@@ -251,6 +277,8 @@ class GraphType:
         directive: The ``graph Name { ... }`` line.
         nodes: The type's graph's ``node`` lines, by local id, in reading order.
         params: Its settings (``param`` lines), in reading order.
+        inputs: Its input ports (``input`` lines), in reading order; the first is the
+            default one.
         outputs: Its output ports (``output`` lines), in reading order; the first is the
             default one.
     """
@@ -259,6 +287,7 @@ class GraphType:
     directive: Directive
     nodes: tuple[NodeLine, ...]
     params: tuple[ParamLine, ...]
+    inputs: tuple[InputLine, ...]
     outputs: tuple[OutputLine, ...]
 
     def node(self, local_id: str) -> NodeLine | None:
@@ -330,17 +359,24 @@ def read_graph_lines(tree: Rendered) -> GraphLines:
             - ``rasl/no-graph``: no unnamed top-level ``graph`` block (placed on the config);
             - ``rasl/graph-syntax``: a top-level ``graph`` line with no block, or with more
               than one value;
-            - ``rasl/type-name-clash``: two named graphs with one name; placed on the
-              second, its message naming the first's file and line;
+            - ``rasl/graph-type-place``: a named graph that is not at the top level of the
+              root file or of a file included once: made by a ``@use`` of a snippet, read
+              twice (its file included twice), or written inside another graph;
+            - ``rasl/type-name-clash``: two named graphs with one name (placed on the
+              second, its message naming the first's file and line), or a named graph
+              with the name of a registered node type (``ensure_type_names_free``);
             - ``rasl/unknown-directive``: a directive a block may not hold
               (``RUNNING_GRAPH_DIRECTIVES``, ``TYPE_GRAPH_DIRECTIVES``);
-            - ``rasl/not-supported``: an ``input`` line in a type's graph, or a node line
-              there whose type is itself a graph type (neither is built yet);
-            - ``rasl/graph-type-line``: a ``param`` or ``output`` line that does not read
-              (``_read_type``);
+            - ``rasl/graph-type-line``: a ``param``, ``input`` or ``output`` line that does
+              not read (``_read_type``), or that names a setting or output port a node of
+              a graph type in the type's graph does not have;
             - ``rasl/graph-type-scope``: a ``connect`` line in a type's graph whose source
-              is not one of that graph's nodes;
+              is not one of that graph's nodes or inputs;
+            - ``rasl/graph-type-cycle``: a type that uses itself, directly or through
+              other types (placed on the graph line of the first type in the cycle);
             - ``rasl/node-syntax``: a ``node`` line with no id or no type (``node_spec``);
+            - ``rasl/node-id``: a written node id holding ``/``, which rasl keeps for
+              the path ids of inner nodes;
             - ``rasl/duplicate-id``: a node id written twice in the running graph (in one
               block or two) or in one type's graph; placed on the second, its message
               naming the first's file and line.
@@ -363,13 +399,30 @@ def read_graph_lines(tree: Rendered) -> GraphLines:
             )
         elif directive.values:
             name = directive.values[0].text
-            earlier = named.get(name)
-            if earlier is not None:
+            if any(step.kind is StepKind.USE for step in directive.origin.via):
                 problem(
                     directive,
-                    f"graph {name} is also written at {_place_text(earlier)}",
-                    "rasl/type-name-clash",
+                    f"graph {name} is made by a @use of a snippet; a named graph is written at the "
+                    "top level of the root file or of a file included once",
+                    "rasl/graph-type-place",
                 )
+                continue
+            earlier = named.get(name)
+            if earlier is not None:
+                if earlier.origin.place == directive.origin.place:
+                    problem(
+                        directive,
+                        f"graph {name} is read twice: its file "
+                        f"{directive.origin.place.resolved_path} is included more than once; a "
+                        "named graph is written in the root file or in a file included once",
+                        "rasl/graph-type-place",
+                    )
+                else:
+                    problem(
+                        directive,
+                        f"graph {name} is also written at {_place_text(earlier)}",
+                        "rasl/type-name-clash",
+                    )
                 continue
             named[name] = directive
         else:
@@ -377,10 +430,7 @@ def read_graph_lines(tree: Rendered) -> GraphLines:
     if not blocks:
         problem(tree, "No 'graph' block found in configuration", "rasl/no-graph")
 
-    types = {
-        name: _read_type(name, directive, named.keys(), tree, problem, problems)
-        for name, directive in named.items()
-    }
+    types = {name: _read_type(name, directive, tree, problem, problems) for name, directive in named.items()}
     nodes = _read_nodes(
         (child for block in blocks for child in children(block)),
         RUNNING_GRAPH_DIRECTIVES,
@@ -389,11 +439,47 @@ def read_graph_lines(tree: Rendered) -> GraphLines:
         problem,
         problems,
     )
+    _check_types_inside_types(types, problem)
+    _check_cycles(types, problem)
+    try:
+        ensure_type_names_free(types, tree)
+    except ConfigError as error:
+        problems.append(error)
 
     if problems:
         diagnostics = tuple(d for error in problems for d in error.diagnostics)
         raise ConfigError.from_diagnostics(diagnostics, tree.graph)
     return GraphLines(tree=tree, blocks=tuple(blocks), nodes=tuple(nodes), types=types)
+
+
+def ensure_type_names_free(types: Mapping[str, GraphType], tree: Rendered) -> None:
+    """Check that no node type written as a graph has the name of a registered node type.
+
+    Every registered name counts, aliases included (``SineSource`` as well as
+    ``SineSourceNode``), so a rasl upgrade that adds a node type of a graph's name fails
+    the config rather than silently changing what its ``node`` lines mean. Loads the node
+    types once (``ensure_nodes_loaded``).
+
+    Raises:
+        ConfigError: ``rasl/type-name-clash`` on each such graph line, its message naming
+            the graph line's place and the registered class (``module.qualname``).
+    """
+    ensure_nodes_loaded()
+    registry = get_node_registry()
+    problems = [
+        config_error(
+            graph_type.directive,
+            f"graph {name} (at {_place_text(graph_type.directive)}) has the name of a built-in "
+            f"node type, {cls.__module__}.{cls.__qualname__}; give the graph another name",
+            code="rasl/type-name-clash",
+            tree=tree,
+        )
+        for name, graph_type in types.items()
+        if (cls := registry.get(name)) is not None
+    ]
+    if problems:
+        diagnostics = tuple(d for error in problems for d in error.diagnostics)
+        raise ConfigError.from_diagnostics(diagnostics, tree.graph)
 
 
 _Problem = Callable[[Directive, str, str], None]
@@ -415,12 +501,22 @@ def _read_nodes(
 ) -> list[NodeLine]:
     """The ``node`` lines among ``directives`` (one graph's lines), each id once.
 
-    A directive not in ``allowed`` is ``rasl/unknown-directive`` (``where`` says what holds
-    it); a directive in ``allowed`` other than ``node`` is skipped, for the caller to read.
+    A named ``graph`` among them is ``rasl/graph-type-place``; any other directive not in
+    ``allowed`` is ``rasl/unknown-directive`` (``where`` says what holds it); a directive
+    in ``allowed`` other than ``node`` is skipped, for the caller to read. A written id
+    holding ``/`` is ``rasl/node-id``.
     """
     nodes: list[NodeLine] = []
     first: dict[str, NodeLine] = {}
     for directive in directives:
+        if directive.name == GRAPH and directive.values and directive.block is not None:
+            problem(
+                directive,
+                f"graph {directive.values[0].text} is written inside a graph; a named graph is "
+                "written at the top level of the root file or of a file included once",
+                "rasl/graph-type-place",
+            )
+            continue
         if directive.name not in allowed:
             problem(
                 directive,
@@ -434,6 +530,14 @@ def _read_nodes(
             node_type, node_id = node_spec(directive, tree)
         except ConfigError as error:
             problems.append(error)
+            continue
+        if _PATH_SEPARATOR in node_id:
+            problem(
+                directive,
+                f"Node id '{node_id}' holds '{_PATH_SEPARATOR}': rasl names the nodes inside a node "
+                f"of a graph type '<node>{_PATH_SEPARATOR}<inner>', so a written id may not hold it",
+                "rasl/node-id",
+            )
             continue
         line = NodeLine(id=node_id, type=node_type, directive=directive)
         earlier = first.get(node_id)
@@ -452,7 +556,6 @@ def _read_nodes(
 def _read_type(
     name: str,
     directive: Directive,
-    type_names: Iterable[str],
     tree: Rendered,
     problem: _Problem,
     problems: list[ConfigError],
@@ -460,46 +563,61 @@ def _read_type(
     """One named ``graph Name { ... }`` as a ``GraphType``, its problems recorded.
 
     Checked once per type, whatever number of nodes use it: each ``param`` line is
-    ``<setting> <inner node>.<key>``, each ``output`` line ``<port> <inner node>[.<port>]``
-    (no slice), each name given once, each inner node one of the type's; a ``connect``
-    line's source is one of the type's nodes (``rasl/graph-type-scope``).
+    ``<setting> <inner node>.<key>``, each ``input`` line ``<port>`` (not an inner node's
+    id), each ``output`` line ``<port> <inner node>[.<port>]`` (no slice), each name given
+    once, each inner node one of the type's; a ``connect`` line's source is one of the
+    type's nodes or inputs (``rasl/graph-type-scope``).
     """
     lines = children(directive)
-    for line in lines:
-        if line.name == "input":
-            problem(
-                line,
-                f"graph {name}: input ports on a node type are not supported yet",
-                "rasl/not-supported",
-            )
     nodes = _read_nodes(
-        (line for line in lines if line.name != "input"),
+        lines,
         TYPE_GRAPH_DIRECTIVES,
-        f"graph {name}: a node type's graph holds only 'node', 'param' and 'output' lines",
+        f"graph {name}: a node type's graph holds only 'node', 'param', 'input' and 'output' lines",
         tree,
         problem,
         problems,
     )
     local = {line.id for line in nodes}
-    graph_types = set(type_names)
-    for line in nodes:
-        if line.type in graph_types:
+
+    def unique(line: Directive, kind: str, names: set[str]) -> bool:
+        written = arg_texts(line)[0]
+        if written in names:
+            problem(line, f"graph {name}: {kind} '{written}' is given twice", "rasl/graph-type-line")
+            return False
+        names.add(written)
+        return True
+
+    inputs: list[InputLine] = []
+    input_names: set[str] = set()
+    for line in lines:
+        if line.name != "input":
+            continue
+        values = arg_texts(line)
+        if len(values) != 1 or line.block is not None or not WRITTEN_ID.match(values[0]):
+            problem(line, f"graph {name}: input takes one name, like 'input <port>'", "rasl/graph-type-line")
+        elif values[0] in local:
             problem(
-                line.directive,
-                f"graph {name}: a node of a graph type ({line.type}) inside a node type's graph is not supported yet",
-                "rasl/not-supported",
+                line,
+                f"graph {name}: input '{values[0]}' has the id of a node of this graph; "
+                "give the input another name",
+                "rasl/graph-type-line",
             )
+        elif unique(line, "input", input_names):
+            inputs.append(InputLine(values[0], line))
+
+    readable = local | input_names
+    for line in nodes:
         for connect in children(line.directive, "connect"):
             source = arg_texts(connect)[:1]
             try:
                 ref = parse_port_ref(source[0]) if source else None
             except ValueError:
                 ref = None  # the build reports a source that does not read
-            if ref is not None and ref.node is not None and ref.node not in local:
+            if ref is not None and ref.node is not None and ref.node not in readable:
                 problem(
                     connect,
-                    f"graph {name}: '{ref.node}' is not a node of this graph; a node type's graph "
-                    f"connects only its own nodes ({', '.join(sorted(local)) or 'none'})",
+                    f"graph {name}: '{ref.node}' is not a node or input of this graph; a node "
+                    f"type's graph connects only its own nodes and inputs ({', '.join(sorted(readable)) or 'none'})",
                     "rasl/graph-type-scope",
                 )
 
@@ -524,14 +642,6 @@ def _read_type(
             return None
         return match
 
-    def unique(line: Directive, kind: str, names: set[str]) -> bool:
-        written = arg_texts(line)[0]
-        if written in names:
-            problem(line, f"graph {name}: {kind} '{written}' is given twice", "rasl/graph-type-line")
-            return False
-        names.add(written)
-        return True
-
     params: list[ParamLine] = []
     outputs: list[OutputLine] = []
     param_names: set[str] = set()
@@ -545,4 +655,81 @@ def _read_type(
             match = target(line, "output", "output <port> <node>[.<port>]", _OUTPUT_TARGET)
             if match is not None and unique(line, "output", output_names):
                 outputs.append(OutputLine(arg_texts(line)[0], match.group("node"), match.group("port"), line))
-    return GraphType(name=name, directive=directive, nodes=tuple(nodes), params=tuple(params), outputs=tuple(outputs))
+    return GraphType(
+        name=name,
+        directive=directive,
+        nodes=tuple(nodes),
+        params=tuple(params),
+        inputs=tuple(inputs),
+        outputs=tuple(outputs),
+    )
+
+
+def _check_types_inside_types(types: Mapping[str, GraphType], problem: _Problem) -> None:
+    """Check, once per type, the lines that point into a node of another graph type in its
+    graph: a ``param`` line names one of that type's settings, an ``output`` line one of
+    its output ports (``rasl/graph-type-line``)."""
+    for graph_type in types.values():
+        for param in graph_type.params:
+            inner = graph_type.node(param.node)
+            used = types.get(inner.type) if inner is not None else None
+            if used is not None and all(p.name != param.key for p in used.params):
+                settings = ", ".join(p.name for p in used.params) or "none"
+                problem(
+                    param.directive,
+                    f"graph {graph_type.name}: '{param.node}' is a {used.name}, which has no setting "
+                    f"'{param.key}' (its settings: {settings})",
+                    "rasl/graph-type-line",
+                )
+        for output in graph_type.outputs:
+            inner = graph_type.node(output.node)
+            used = types.get(inner.type) if inner is not None else None
+            if used is None:
+                continue
+            port = output.port if output.port is not None else next((o.name for o in used.outputs), None)
+            if all(o.name != port for o in used.outputs):
+                ports = ", ".join(o.name for o in used.outputs) or "none"
+                problem(
+                    output.directive,
+                    f"graph {graph_type.name}: '{output.node}' is a {used.name}, which has no output "
+                    f"port '{port or ''}' (its outputs: {ports})",
+                    "rasl/graph-type-line",
+                )
+
+
+def _check_cycles(types: Mapping[str, GraphType], problem: _Problem) -> None:
+    """Report each type that uses itself, directly or through others
+    (``rasl/graph-type-cycle``): once per cycle, on the graph line of its first type in
+    reading order."""
+    uses = {
+        name: [line.type for line in graph_type.nodes if line.type in types]
+        for name, graph_type in types.items()
+    }
+    order = {name: index for index, name in enumerate(types)}
+    done: set[str] = set()
+    reported: set[str] = set()
+
+    def visit(name: str, path: list[str]) -> None:
+        if name in path:
+            cycle = path[path.index(name) :]
+            start = min(range(len(cycle)), key=lambda index: order[cycle[index]])
+            cycle = cycle[start:] + cycle[:start]
+            if not reported & set(cycle):
+                reported.update(cycle)
+                first = cycle[0]
+                problem(
+                    types[first].directive,
+                    f"graph {first} uses itself: {' -> '.join([*cycle, first])}",
+                    "rasl/graph-type-cycle",
+                )
+            return
+        if name in done:
+            return
+        path.append(name)
+        for used in uses[name]:
+            visit(used, path)
+        path.pop()
+        done.add(name)
+
+    for name in types:
+        visit(name, [])

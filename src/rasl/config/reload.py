@@ -16,7 +16,8 @@ decides what happens to each plan node:
 - a plan node whose connections alone changed is **rerouted**: it keeps running
   and only the routing around it is rebuilt. Connections are compared as resolved,
   so moving a graph type's ``output`` line to another inner node reroutes every
-  node that reads that output;
+  node that reads that output, and an outside ``connect`` into a node of a graph type
+  counts as a connection of the input's plan node it fills;
 - a node whose class sets ``restart_on_wiring_change`` and whose wiring (which of
   its ports have edges) changed, by its own ``connect`` lines or another node's,
   is **restarted**;
@@ -51,7 +52,7 @@ from typing import Any
 from rasl.config.build import build_plan
 from rasl.config.connect import parse_connect_directive
 from rasl.config.document import ConfigError, Directive, Rendered, children, load_document, print_directive
-from rasl.config.expand import ConnectScope, Expansion, expand
+from rasl.config.expand import ConnectBlock, ConnectScope, Expansion, expand
 from rasl.config.settings import RuntimeSettings, UiSettings, runtime_settings, ui_settings
 from rasl.config.structure import GRAPH, in_running_graph, node_id_of, parse_port_ref, read_graph_lines
 from rasl.graph import ExecutionPlan
@@ -125,12 +126,24 @@ def _connection(line: Directive, scope: ConnectScope) -> ConnectionPrint:
     return ConnectionPrint(source=ref.node or "", source_port=ref.port, rows=rows, rest=rest)
 
 
+def _receiver(line: Directive, block: ConnectBlock) -> str:
+    """The plan node a ``connect`` line fills: its node, or, for a node of a graph type,
+    the plan node of the input it names. A line whose target does not resolve is kept
+    with its node (building the plan reports it)."""
+    try:
+        target = parse_connect_directive(line).target
+        port = parse_port_ref(target).node if target else None
+        return block.scope.target(port)[0]
+    except (KeyError, ValueError):
+        return block.node
+
+
 def node_prints(expansion: Expansion) -> dict[str, NodePrint]:
     """Every plan node of ``expansion``, printed, by plan id."""
     connections: dict[str, list[ConnectionPrint]] = {}
     for block in expansion.connect_blocks:
-        target, _ = block.scope.target(None)
-        connections[target] = [_connection(line, block.scope) for line in children(block.directive, "connect")]
+        for line in children(block.directive, "connect"):
+            connections.setdefault(_receiver(line, block), []).append(_connection(line, block.scope))
     prints: dict[str, NodePrint] = {}
     for node in expansion.nodes:
         directive = node.directive

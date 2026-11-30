@@ -752,3 +752,66 @@ def test_a_removed_graph_block_removes_its_nodes(config: Path) -> None:
     update = session.reload()
     assert update is not None
     assert (update.added, update.removed, update.restarted) == ((), ("late",), ())
+
+
+NESTED_TYPES = """\
+graph Blend {
+    input a;
+    input b;
+    param amount mix.mix;
+    node Math mix { operation lerp; connect a a; connect b b; }
+    output out mix;
+}
+graph Room {
+    input level;
+    node Blend left { amount 0.5; connect level; }
+    output out left;
+}
+"""
+
+NESTED_RUNNING = """\
+graph {
+    node Waveform wave { output_channels 6; }
+    node Waveform other { output_channels 6; }
+    node Room room { connect wave; }
+    node ConsoleSink sink { fps 30; connect room; }
+}
+"""
+
+
+class TestReloadTheFullLanguage:
+    """Reload of inputs and of types inside types, by path id (rasl-e1a.4)."""
+
+    @pytest.fixture
+    def nested(self, tmp_path: Path) -> Path:
+        path = tmp_path / "main.conf"
+        path.write_text(NESTED_TYPES + NESTED_RUNNING)
+        return path
+
+    def test_moving_a_type_used_inside_a_type_to_another_file_restarts_nothing(self, nested: Path) -> None:
+        session = ConfigSession(nested)
+        plan = session.plan
+        assert {"room/level", "room/left/a", "room/left/mix"} <= set(plan.nodes)
+        (nested.parent / "types.conf").write_text(NESTED_TYPES)
+        nested.write_text('@include "types.conf";\n' + NESTED_RUNNING)
+
+        update = session.reload()
+
+        assert update is None or (
+            (update.added, update.removed, update.restarted, update.rerouted, dict(update.updated))
+            == ((), (), (), (), {})
+            and update.plan is plan
+        )
+
+    def test_retargeting_an_outside_connect_reroutes_only_the_input_it_fills(self, nested: Path) -> None:
+        session = ConfigSession(nested)
+        before = dict(session.plan.nodes)
+        edit(nested, "node Room room { connect wave; }", "node Room room { connect other; }")
+
+        update = session.reload()
+
+        assert update is not None
+        assert (update.added, update.removed, update.restarted, dict(update.updated)) == ((), (), (), {})
+        assert update.rerouted == ("room/level",)
+        assert update.plan.nodes == before
+        assert [edge.target for edge in update.plan.adjacency["other"]] == ["room/level"]

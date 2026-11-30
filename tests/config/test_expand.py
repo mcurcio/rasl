@@ -1,4 +1,4 @@
-"""Tests for rasl.config.expand: nodes of graph types as plan nodes (rasl-e1a.2)."""
+"""Tests for rasl.config.expand: nodes of graph types as plan nodes (rasl-e1a.2, rasl-e1a.4)."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ def test_settings_become_param_values_of_the_inner_nodes_they_name() -> None:
 
 def test_scopes_resolve_names_to_plan_ids() -> None:
     expansion = _expand(VIEW)
-    sink = next(block for block in expansion.connect_blocks if block.scope.target(None)[0] == "sink")
+    sink = next(block for block in expansion.connect_blocks if block.node == "sink")
     assert sink.place is None
     assert sink.scope.source(PortRef("left", None, None)) == PortRef("left/smooth", None, None)
     assert sink.scope.source(PortRef("left", "raw", None)) == PortRef("left/receive", None, None)
@@ -73,16 +73,16 @@ def test_scopes_resolve_names_to_plan_ids() -> None:
     with pytest.raises(ConnectKeyError):
         sink.scope.source(PortRef("nowhere", None, None))
 
-    inner = next(block for block in expansion.connect_blocks if block.scope.target(None)[0] == "left/smooth")
+    inner = next(block for block in expansion.connect_blocks if block.node == "left/smooth")
     assert inner.place is expansion.of_type["left"].line.directive
     assert inner.scope.source(PortRef("receive", None, None)) == PortRef("left/receive", None, None)
     assert inner.scope.target("input") == ("left/smooth", "input")
 
 
-def test_a_setting_with_no_param_values_after_the_id_and_a_connect_are_errors() -> None:
+def test_a_setting_with_no_param_and_values_after_the_id_are_errors() -> None:
     text = VIEW.replace(
         "node VideoView left { universe 7; smoothing 250ms; }",
-        "node VideoView left extra {\n        brightness 2;\n        connect sink;\n    }",
+        "node VideoView left extra {\n        brightness 2;\n    }",
     )
     with pytest.raises(ConfigError) as caught:
         _expand(text)
@@ -90,7 +90,82 @@ def test_a_setting_with_no_param_values_after_the_id_and_a_connect_are_errors() 
     assert [(code, line) for code, line, _ in found] == [
         ("rasl/node-syntax", 10),
         ("rasl/invalid-node", 11),
-        ("rasl/connect", 12),
     ]
     assert "its settings: universe, smoothing" in found[1][2]
-    assert found[2][2] == "Node 'left': VideoView has no input ports"
+
+
+BLEND = """\
+graph Blend {
+    input a;
+    input b;
+    param amount mix.mix;
+    node Math mix { operation lerp; connect a a; connect b b; }
+    output out mix;
+}
+graph Room {
+    param amount left.amount;
+    node Blend left { amount 0.5; }
+    output out left;
+}
+graph {
+    node Waveform a;
+    node Waveform colour;
+    node Room room { amount 0.25; }
+    node Blend tint { connect a[0~3] a; connect colour b { repeat 2; } }
+}
+"""
+
+
+class TestInputs:
+    """An input port of a node of a graph type is a plan node of its own (rasl-e1a.4)."""
+
+    def test_each_input_is_a_plan_node_under_the_nodes_path_id(self) -> None:
+        expansion = _expand(BLEND)
+        tint = expansion.of_type["tint"]
+        assert dict(tint.inputs) == {"a": "tint/a", "b": "tint/b"}
+        assert tint.inner == ("tint/a", "tint/b", "tint/mix")
+        found = expansion.node("tint/a")
+        assert found is not None
+        assert (found.kind, found.type, found.owner) == ("input", "", "tint")
+        assert found.place is tint.line.directive
+
+    def test_an_outside_connect_fills_the_input_it_names_the_first_by_default(self) -> None:
+        tint = next(block for block in _expand(BLEND).connect_blocks if block.node == "tint")
+        assert tint.place is None  # errors go on the outside connect line
+        assert tint.scope.target(None) == ("tint/a", "in")
+        assert tint.scope.target("b") == ("tint/b", "in")
+        with pytest.raises(ConnectValueError, match="no input port 'c'"):
+            tint.scope.target("c")
+
+    def test_an_inner_line_reads_its_own_nodes_input_not_a_running_node_of_that_name(self) -> None:
+        # Mutation probe (d): the running graph has a node `a` too
+        mix = next(block for block in _expand(BLEND).connect_blocks if block.node == "tint/mix")
+        assert mix.scope.source(PortRef("a", None, None)) == PortRef("tint/a", None, None)
+        assert mix.scope.target("b") == ("tint/mix", "b")
+
+
+class TestTypesInsideTypes:
+    """A node of a graph type inside a type's graph expands one level deeper (rasl-e1a.4)."""
+
+    def test_path_ids_reach_every_depth(self) -> None:
+        expansion = _expand(BLEND)
+        assert expansion.plan_ids("room") == ("room/left/a", "room/left/b", "room/left/mix")
+        assert set(expansion.of_type) == {"room", "room/left", "tint"}
+        left = expansion.of_type["room/left"]
+        assert dict(left.inputs) == {"a": "room/left/a", "b": "room/left/b"}
+        assert dict(expansion.of_type["room"].outputs) == {"out": OutputTarget("room/left/mix", None)}
+        mix = expansion.node("room/left/mix")
+        assert mix is not None and mix.owner == "room"
+
+    def test_a_param_reaches_through_a_type_inside_a_type(self) -> None:
+        mix = _expand(BLEND).node("room/left/mix")
+        assert mix is not None
+        # room's own setting wins over the value Room's graph gives left
+        [value] = mix.params
+        assert (value.key, value.directive.values[0].text) == ("mix", "0.25")
+
+    def test_without_a_setting_the_type_graphs_value_is_given(self) -> None:
+        mix = _expand(BLEND.replace("node Room room { amount 0.25; }", "node Room room;")).node("room/left/mix")
+        assert mix is not None
+        [value] = mix.params
+        assert value.directive.values[0].text == "0.5"
