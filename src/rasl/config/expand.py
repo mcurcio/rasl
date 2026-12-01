@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import Final, Literal
 
 from rasl.config.connect import ConnectScope
-from rasl.config.document import ConfigError, Directive, Rendered, children, config_error
+from rasl.config.document import ConfigError, Directive, children, config_error
 from rasl.config.structure import (
     PATH_SEPARATOR,
     ROUTING_KEYWORDS,
@@ -42,6 +42,7 @@ from rasl.config.structure import (
     NodeLine,
     ParamValue,
     PortRef,
+    required_settings,
 )
 from rasl.graph.errors import ConnectKeyError, ConnectProblem, ConnectValueError, Endpoint
 
@@ -71,6 +72,10 @@ class ExpandedNode:
             running graph's node line it belongs to for an inner one.
         kind: ``"node"``, or ``"input"`` for an input port of a node of a graph type:
             the build makes a ``GraphInputNode`` for it.
+        supplied: Its settings that a ``param`` line of the type being expanded on its
+            own (``expand_type``) feeds, though nothing gives them a value there: a node
+            of the type would; or, in ``expand``, fed by a required setting a node of a
+            graph type misses, which is reported on that node instead. Never missing.
     """
 
     path_id: str
@@ -80,6 +85,7 @@ class ExpandedNode:
     owner: str
     place: Directive
     kind: Literal["node", "input"] = "node"
+    supplied: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -236,62 +242,6 @@ class Expansion:
         return self._by_id.get(plan_id)
 
 
-def _type_settings(
-    line: NodeLine,
-    node_id: str,
-    graph_type: GraphType,
-    given: Sequence[ParamValue],
-    tree: Rendered,
-    problems: list[ConfigError],
-) -> dict[str, list[ParamValue]]:
-    """A node of a graph type's settings as the values they give its inner nodes, by inner
-    node's local id, in written order.
-
-    Its own setting lines count, except those whose key ``given`` holds: what the type's
-    graph it is written in gives it (a ``param`` line naming it). Each own line that is
-    not a setting of the type is recorded in ``problems``.
-    """
-    directive = line.directive
-    if len(directive.values) > 2:
-        problems.append(
-            config_error(
-                directive,
-                f"Node '{node_id}' of type {graph_type.name} takes no values after its id; "
-                "write its settings in its block",
-                code="rasl/node-syntax",
-                tree=tree,
-            )
-        )
-    by_name = {param.name: param for param in graph_type.params}
-    overridden = {value.key for value in given}
-    settings: dict[str, list[ParamValue]] = {}
-    for child in children(directive):
-        if child.name in ROUTING_KEYWORDS:
-            continue
-        if child.name == "type" and len(directive.values) == 1:
-            continue  # ``node <id> { type <Type>; }`` names the type there
-        param = by_name.get(child.name)
-        if param is None:
-            names = ", ".join(by_name) or "none"
-            problems.append(
-                config_error(
-                    child,
-                    f"Invalid config for node '{node_id}': {graph_type.name} has no setting "
-                    f"'{child.name}' (its settings: {names})",
-                    code="rasl/invalid-node",
-                    tree=tree,
-                )
-            )
-            continue
-        if child.name not in overridden:
-            settings.setdefault(param.node, []).append(ParamValue(key=param.key, directive=child))
-    for value in given:
-        param = by_name.get(value.key)
-        if param is not None:  # read_graph_lines checked the param line's key
-            settings.setdefault(param.node, []).append(ParamValue(key=param.key, directive=value.directive))
-    return settings
-
-
 class _Expander:
     """An expansion under way: the plan nodes, records and connect blocks made so far, and
     the problems found, each on its line."""
@@ -303,6 +253,84 @@ class _Expander:
         self.of_type: dict[str, NodeOfType] = {}
         self.blocks: list[ConnectBlock] = []
 
+    def type_settings(
+        self,
+        line: NodeLine,
+        node_id: str,
+        graph_type: GraphType,
+        given: Sequence[ParamValue],
+        supplied: frozenset[str],
+    ) -> tuple[dict[str, list[ParamValue]], dict[str, frozenset[str]]]:
+        """A node of a graph type's settings as the values they give its inner nodes, and
+        what it passes on of ``supplied``.
+
+        Its own setting lines count, except those whose key ``given`` holds: what the
+        type's graph it is written in gives it (a ``param`` line naming it). Each own line
+        that is not a setting of the type, and each required setting of the type
+        (``required_settings``) it neither writes, is given, nor is ``supplied`` (fed by a
+        param of the type being expanded on its own), is recorded in ``problems``.
+
+        Returns:
+            (the values by inner node's local id, in written order; the inner settings
+            its ``supplied`` and missing settings feed, by inner node's local id).
+        """
+        tree = self.lines.tree
+        directive = line.directive
+        if len(directive.values) > 2:
+            self.problems.append(
+                config_error(
+                    directive,
+                    f"Node '{node_id}' of type {graph_type.name} takes no values after its id; "
+                    "write its settings in its block",
+                    code="rasl/node-syntax",
+                    tree=tree,
+                )
+            )
+        by_name = {param.name: param for param in graph_type.params}
+        overridden = {value.key for value in given}
+        written = set(overridden)
+        settings: dict[str, list[ParamValue]] = {}
+        for child in children(directive):
+            if child.name in ROUTING_KEYWORDS:
+                continue
+            if child.name == "type" and len(directive.values) == 1:
+                continue  # ``node <id> { type <Type>; }`` names the type there
+            param = by_name.get(child.name)
+            if param is None:
+                names = ", ".join(by_name) or "none"
+                self.problems.append(
+                    config_error(
+                        child,
+                        f"Invalid config for node '{node_id}': {graph_type.name} has no setting "
+                        f"'{child.name}' (its settings: {names})",
+                        code="rasl/invalid-node",
+                        tree=tree,
+                    )
+                )
+                continue
+            written.add(child.name)
+            if child.name not in overridden:
+                settings.setdefault(param.node, []).append(ParamValue(key=param.key, directive=child))
+        for value in given:
+            param = by_name.get(value.key)
+            if param is not None:  # read_graph_lines checked the param line's key
+                settings.setdefault(param.node, []).append(ParamValue(key=param.key, directive=value.directive))
+        missing = required_settings(graph_type.name, self.lines.types) - written - supplied
+        for name in sorted(missing):
+            self.problems.append(
+                config_error(
+                    directive,
+                    f"Node '{node_id}' of type {graph_type.name} is missing required setting '{name}'",
+                    code="rasl/invalid-node",
+                    tree=tree,
+                )
+            )
+        passed: dict[str, frozenset[str]] = {}
+        for param in graph_type.params:  # a missing one is reported here, not again inside
+            if param.name in supplied | missing and param.name not in written:
+                passed[param.node] = passed.get(param.node, frozenset()) | {param.key}
+        return settings, passed
+
     def graph(
         self,
         node_lines: Sequence[NodeLine],
@@ -310,10 +338,13 @@ class _Expander:
         inputs: Mapping[str, str],
         top: NodeLine | None,
         given: Mapping[str, Sequence[ParamValue]],
+        supplied: Mapping[str, frozenset[str]],
     ) -> _Names:
         """One graph's node lines as plan nodes: a graph whose ids are plan ids (``prefix``
         None: the running graph, or a type's graph on its own) or the type's graph of the
-        node of a graph type at path id ``prefix``."""
+        node of a graph type at path id ``prefix``. ``given`` and ``supplied`` are by local
+        id: the values a node of the type gives, and the settings fed with no value
+        (``ExpandedNode.supplied``)."""
         names = _Names(inputs=inputs)
         for line in node_lines:
             node_id = line.id if prefix is None else path_id(prefix, line.id)
@@ -329,13 +360,14 @@ class _Expander:
                         params=tuple(given.get(line.id, ())),
                         owner=owner.id,
                         place=owner.directive,
+                        supplied=supplied.get(line.id, frozenset()),
                     )
                 )
             else:
-                settings = _type_settings(
-                    line, node_id, graph_type, given.get(line.id, ()), self.lines.tree, self.problems
+                settings, passed = self.type_settings(
+                    line, node_id, graph_type, given.get(line.id, ()), supplied.get(line.id, frozenset())
                 )
-                names.of_type[line.id] = self.node_of_type(line, node_id, graph_type, owner, settings)
+                names.of_type[line.id] = self.node_of_type(line, node_id, graph_type, owner, settings, passed)
             self.blocks.append(
                 ConnectBlock(
                     directive=line.directive,
@@ -374,12 +406,13 @@ class _Expander:
         graph_type: GraphType,
         owner: NodeLine,
         settings: Mapping[str, Sequence[ParamValue]],
+        supplied: Mapping[str, frozenset[str]],
     ) -> NodeOfType:
         """The node of a graph type ``line`` at path id ``node_id``: its inputs' and inner
         nodes' plan nodes, and its record."""
         start = len(self.nodes)
         own_inputs = self.inputs(graph_type, node_id, owner)
-        inner = self.graph(graph_type.nodes, node_id, own_inputs, owner, settings)
+        inner = self.graph(graph_type.nodes, node_id, own_inputs, owner, settings, supplied)
         record = NodeOfType(
             id=node_id,
             type=graph_type,
@@ -428,10 +461,11 @@ def expand(lines: GraphLines) -> Expansion:
     Raises:
         ConfigError: Every problem with a node of a graph type, each on its line:
             ``rasl/node-syntax`` (values after its id), ``rasl/invalid-node`` (a setting
-            its type has no ``param`` line for).
+            its type has no ``param`` line for, or a required setting of its type it does
+            not write, ``required_settings``).
     """
     expander = _Expander(lines)
-    expander.graph(lines.nodes, None, {}, None, {})
+    expander.graph(lines.nodes, None, {}, None, {}, {})
     expander.raise_problems()
     return expander.expansion()
 
@@ -440,7 +474,8 @@ def expand(lines: GraphLines) -> Expansion:
 class TypeExpansion:
     """A graph type's graph expanded on its own, as the editor describes the type: its
     inner nodes and inputs as plan nodes under their own ids (``smooth``, ``level``), given
-    no settings by a node of the type and filled by nothing.
+    no settings by a node of the type and filled by nothing; the inner settings its
+    ``param`` lines feed are ``supplied``, never missing.
 
     Attributes:
         expansion: Its plan nodes (each input's first, then the inner nodes, in reading
@@ -448,7 +483,8 @@ class TypeExpansion:
         inputs: Its input ports by name, each the plan id of the input's plan node.
         outputs: What its output ports read, by name, in written order.
         problems: What expanding it found, each on its line (a node of another graph type
-            in it given a setting that type does not have).
+            in it given a setting that type does not have, or missing a required one that
+            no ``param`` line of this type feeds).
     """
 
     expansion: Expansion
@@ -462,7 +498,10 @@ def expand_type(lines: GraphLines, graph_type: GraphType) -> TypeExpansion:
     its nodes' ports and its errors, by the same rules a node of the type runs by."""
     expander = _Expander(lines)
     inputs = expander.inputs(graph_type, None, None)
-    inner = expander.graph(graph_type.nodes, None, inputs, None, {})
+    supplied: dict[str, frozenset[str]] = {}
+    for param in graph_type.params:  # what a node of the type would give
+        supplied[param.node] = supplied.get(param.node, frozenset()) | {param.key}
+    inner = expander.graph(graph_type.nodes, None, inputs, None, {}, supplied)
     return TypeExpansion(
         expansion=expander.expansion(),
         inputs=inputs,

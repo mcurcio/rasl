@@ -136,6 +136,9 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.required-mark {
+  margin-left: 6px;
+}
 .setting-source {
   grid-column: 2 / -1;
   display: flex;

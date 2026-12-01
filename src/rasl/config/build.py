@@ -52,12 +52,14 @@ def make_node(node: ExpandedNode, tree: Rendered) -> BaseNode:
         ConfigError: Placed on the node's line or the setting at fault:
             ``rasl/unknown-node``, ``rasl/node-syntax``, ``rasl/invalid-node`` or
             ``rasl/metadata`` (``rasl.config.node_directive.node_config``).
+        SuppliedSettingsMissing: The plan node of a type's graph expanded on its own
+            (``expand_type``) lacks only settings a ``param`` line feeds.
         ValueError, TypeError: What the node class's constructor raises for settings its
             Config accepted.
     """
     if node.kind == "input":
         return GraphInputNode(GraphInputNode.Config(id=node.path_id))
-    node_class, config = node_config(node.type, node.path_id, node.directive, tree, node.params)
+    node_class, config = node_config(node.type, node.path_id, node.directive, tree, node.params, node.supplied)
     return node_class(config)
 
 

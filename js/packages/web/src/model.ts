@@ -7,6 +7,7 @@ import type {
   Edit,
   GraphType,
   InnerGraph,
+  JsonSchema,
   NodeMetrics,
   PayloadType,
   Port,
@@ -731,4 +732,21 @@ export function changeOf(edit: Edit): ChangeWords {
   if ("renameGraphType" in edit)
     return { change: "renamed", label: `→ ${edit.renameGraphType.newName}`, detail: "graph type" };
   return { change: "removed", label: "the graph type", detail: "graph type" };
+}
+
+/**
+ * A graph type's settings as a JSON Schema, like a built-in type's: one property per `param` line, saying the inner
+ * setting it feeds, and `required` listing those a node of the type must write.
+ */
+export function graphTypeSchema(type: GraphType): JsonSchema {
+  return {
+    type: "object",
+    properties: Object.fromEntries(type.params.map((p) => [p.name, { description: `Gives its value to ${p.node}.${p.key}` }])),
+    required: type.params.filter((p) => p.required).map((p) => p.name),
+  };
+}
+
+/** The settings a node of a type with this schema must write: its `required` list. The one place the editor reads it. */
+export function requiredSettings(schema: JsonSchema | null): ReadonlySet<string> {
+  return new Set(schema?.required ?? []);
 }

@@ -25,6 +25,12 @@ from rasl.config.structure import ROUTING_KEYWORDS, ParamValue
 from rasl.graph.node import BaseNode, get_node_class
 
 
+class SuppliedSettingsMissing(Exception):
+    """A node's Config fails only for missing settings it was told are ``supplied``: in the
+    editor's view of a graph type, those a ``param`` line feeds (``ExpandedNode.supplied``).
+    Not an error of the node; there is no node object to show either."""
+
+
 def _accumulated(existing: Any, value: Any) -> Any:
     """A repeated setting's values once ``value`` is added to what earlier lines gave."""
     if isinstance(existing, list) and existing and isinstance(existing[0], list):
@@ -191,6 +197,7 @@ def node_config(
     directive: Directive,
     tree: Rendered,
     params: Sequence[ParamValue] = (),
+    supplied: Collection[str] = (),
 ) -> tuple[type[BaseNode], BaseModel]:
     """A node's class and its validated config, from its directive.
 
@@ -203,12 +210,16 @@ def node_config(
             directive's own setting of its key before validation (several for one key
             accumulate like a repeated setting), and an invalid one is placed on the
             setting line that gives it.
+        supplied: Settings a ``param`` line feeds though nothing gives them a value here
+            (``ExpandedNode.supplied``): their being missing is no error.
 
     Returns:
         (node class, validated Config instance).
 
     Raises:
         ConfigError: If node type unknown or config invalid.
+        SuppliedSettingsMissing: If the config is invalid only for missing ``supplied``
+            settings.
     """
     node_class = get_node_class(node_type)
     if node_class is None:
@@ -256,9 +267,16 @@ def node_config(
     try:
         validated_config = config_class.model_validate(raw_config)
     except ValidationError as e:
+        failures = [
+            err
+            for err in e.errors()
+            if not (err["type"] == "missing" and err["loc"] and str(err["loc"][0]) in supplied)
+        ]
+        if not failures:
+            raise SuppliedSettingsMissing(node_id) from None
         # Place the error on the directive that set the first failing key
         at = directive
-        for err in e.errors():
+        for err in failures:
             if err['loc']:
                 key = str(err['loc'][0])
                 if key in placed:
@@ -267,7 +285,7 @@ def node_config(
 
         errors = "; ".join(
             f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}"
-            for err in e.errors()
+            for err in failures
         )
         raise config_error(
             at,

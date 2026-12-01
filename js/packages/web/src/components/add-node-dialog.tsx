@@ -11,7 +11,8 @@ import { Button, Dialog, Field, TextInput } from "@mcurcio/patchbay/primitives";
 import { type ReactElement, useEffect, useMemo, useRef, useState } from "react";
 
 import { type ConfigNode, type GraphType, type JsonSchema, previewNode, type Setting } from "../api";
-import { nextId } from "../model";
+import { graphTypeSchema, nextId, requiredSettings } from "../model";
+import { RequiredMark } from "./required-mark";
 import type { Choice } from "../palette";
 
 export type AddNodeRequest = {
@@ -40,11 +41,6 @@ function fields(schema: JsonSchema | null): readonly [string, JsonSchema][] {
   return Object.entries(schema?.properties ?? {}).filter(([key]) => !HIDDEN_FIELDS.has(key));
 }
 
-/** A graph type's fields: one per setting, saying the inner setting it gives its value to. */
-function paramFields(type: GraphType): readonly [string, JsonSchema][] {
-  return type.params.map((p) => [p.name, { description: `Gives its value to ${p.node}.${p.key}` }]);
-}
-
 /** A new node of a graph type as it will be: the type's ports and error, read from the type itself. */
 function graphTypeNode(type: GraphType, id: string): ConfigNode {
   return {
@@ -67,6 +63,8 @@ function graphTypeNode(type: GraphType, id: string): ConfigNode {
 
 export function AddNodeDialog({ type, takenIds, from, onAdd, onBack, onClose }: AddNodeDialogProps): ReactElement {
   const graphType = type.kind === "graph type" ? type.graphType : null;
+  const schema = type.kind === "graph type" ? graphTypeSchema(type.graphType) : type.nodeType.schema;
+  const required = requiredSettings(schema);
   const [id, setId] = useState(() => nextId(type.name, takenIds));
   const [values, setValues] = useState("");
   const [settings, setSettings] = useState<Record<string, string>>({});
@@ -162,13 +160,21 @@ export function AddNodeDialog({ type, takenIds, from, onAdd, onBack, onClose }: 
             <TextInput font="code" placeholder="(none)" value={values} onChange={(e) => setValues(e.target.value)} />
           </Field>
         )}
-        {(type.kind === "graph type" ? paramFields(type.graphType) : fields(type.nodeType.schema)).map(([key, schema]) => (
-          <Field label={key} layout="inline" key={key} title={schema.description}>
+        {fields(schema).map(([key, field]) => (
+          <Field
+            label={
+              <>
+                {key}
+                {required.has(key) ? <RequiredMark /> : null}
+              </>
+            }
+            layout="inline"
+            key={key}
+            title={field.description}
+          >
             <TextInput
               font="code"
-              placeholder={
-                schema.default === undefined || schema.default === null ? "" : JSON.stringify(schema.default)
-              }
+              placeholder={field.default === undefined || field.default === null ? "" : JSON.stringify(field.default)}
               value={settings[key] ?? ""}
               onChange={(e) => setSettings({ ...settings, [key]: e.target.value })}
             />

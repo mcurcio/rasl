@@ -78,6 +78,8 @@ export type GraphParam = {
   readonly key: string;
   readonly place: SourcePlace;
   readonly locked: string | null;
+  /** A node of the type must write it: the inner setting it feeds is required, and the type's graph gives none. */
+  readonly required: boolean;
 };
 
 /** A node type written as a graph (`graph Name { ... }`): its settings, ports, and its graph by local id. */
@@ -281,7 +283,7 @@ export async function fetchConfigGraph(): Promise<ConfigGraph | null> {
     edges { ${EDGE} }
     graphTypes {
       name place { path line } locked usedBy error
-      params { name node key place { path line } locked }
+      params { name node key place { path line } locked required }
       inputs { ${PORT} } outputs { ${PORT} }
       nodes { ${NODE} ${NO_INNER} }
       edges { ${EDGE} }

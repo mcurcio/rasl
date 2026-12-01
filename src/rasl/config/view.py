@@ -55,6 +55,7 @@ from rasl.config.expand import (
 )
 from rasl.config.frames import Frame, frame_id, frames_of
 from rasl.config.locks import lock_reason, statement_lock, version_of
+from rasl.config.node_directive import SuppliedSettingsMissing
 from rasl.config.structure import (
     ROUTING_KEYWORDS,
     GraphLines,
@@ -62,6 +63,7 @@ from rasl.config.structure import (
     NodeLine,
     parse_port_ref,
     read_graph_lines,
+    required_settings,
 )
 from rasl.graph.node import BaseNode, ensure_nodes_loaded, get_inputs, get_outputs
 
@@ -277,6 +279,9 @@ class ParamView:
         key: That inner node's setting key.
         place: Where the line is.
         locked: Why the editor may not change the line, or None when it may.
+        required: True when a node of the type must write it: it feeds a setting its
+            inner node's type requires and the type's graph gives none
+            (``rasl.config.structure.required_settings``).
     """
 
     name: str
@@ -284,6 +289,7 @@ class ParamView:
     key: str
     place: Place
     locked: str | None
+    required: bool
 
 
 @dataclass(frozen=True)
@@ -442,9 +448,12 @@ def _default_port(ports: tuple[PortView, ...]) -> str | None:
 
 
 def _built(node: ExpandedNode, tree: Rendered) -> tuple[BaseNode | None, str | None]:
-    """A plan node built on its own (never started), or why it does not build."""
+    """A plan node built on its own (never started), or why it does not build; neither for
+    one of a type's graph that lacks only settings a ``param`` line feeds."""
     try:
         return make_node(node, tree), None
+    except SuppliedSettingsMissing:
+        return None, None
     except (ConfigError, ValueError, TypeError) as caught:
         return None, getattr(caught, "message", None) or str(caught)
 
@@ -513,7 +522,7 @@ def _type_view(found: NodeOfType, builds: _Builds) -> NodeView:
         node, inner_error = builds[inner_id]
         if node is not None:
             built[inner_id] = node
-        elif error is None:
+        elif error is None and inner_error is not None:
             error = f"{inner_id}: {inner_error}"
     inputs: list[PortView] = []
     for index, (name, input_id) in enumerate(found.inputs.items()):
@@ -749,6 +758,7 @@ def _graph_type_view(graph_type: GraphType, lines: GraphLines, tree: Rendered) -
             found = next((p for p in by_id[reader.target].inputs if p.name == reader.target_port), None)
         inputs.append(replace(found or _unknown_port(port.name), name=port.name, default=index == 0))
     built = {plan_id: node for plan_id, (node, _) in builds.items() if node is not None}
+    required = required_settings(graph_type.name, lines.types)
 
     return GraphTypeView(
         name=graph_type.name,
@@ -761,6 +771,7 @@ def _graph_type_view(graph_type: GraphType, lines: GraphLines, tree: Rendered) -
                 key=param.key,
                 place=_place(param.directive),
                 locked=lock_reason(param.directive),
+                required=param.name in required,
             )
             for param in graph_type.params
         ),

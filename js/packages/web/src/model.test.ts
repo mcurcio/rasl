@@ -6,9 +6,11 @@ import {
   changeOf,
   connectEdit,
   expandInPlace,
+  graphTypeSchema,
   nextId,
   parseRef,
   queue,
+  requiredSettings,
   rollUp,
   stage,
   Statuses,
@@ -454,5 +456,34 @@ group("expandInPlace", () => {
       sourceNode: "pair/first/smooth",
       sourcePort: "output",
     });
+  });
+});
+
+group("required settings (rasl-e1a.13)", () => {
+  it("reads a built-in type's schema and a graph type's params by one rule", () => {
+    expect([...requiredSettings({ properties: { level: {}, measure: {} }, required: ["id", "level"] })]).toEqual([
+      "id",
+      "level",
+    ]);
+    expect(requiredSettings(null).size).toBe(0);
+    const place = { path: "rasl.conf", line: 2 };
+    const gate = graphTypeSchema({
+      name: "Gate",
+      place,
+      locked: null,
+      params: [
+        { name: "lvl", node: "th", key: "level", place, locked: null, required: true },
+        { name: "how", node: "th", key: "measure", place, locked: null, required: false },
+      ],
+      inputs: [],
+      outputs: [],
+      nodes: [],
+      edges: [],
+      usedBy: [],
+      error: null,
+    });
+    expect(Object.keys(gate.properties ?? {})).toEqual(["lvl", "how"]);
+    expect(gate.properties?.lvl?.description).toBe("Gives its value to th.level");
+    expect([...requiredSettings(gate)]).toEqual(["lvl"]);
   });
 });

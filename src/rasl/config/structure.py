@@ -50,7 +50,7 @@ from rasl.config.document import (
     config_error,
     line_of,
 )
-from rasl.graph.node import ensure_nodes_loaded, get_node_registry
+from rasl.graph.node import ensure_nodes_loaded, get_node_class, get_node_registry
 from rasl.graph.slices import Slice
 
 GRAPH: Final = "graph"
@@ -495,6 +495,52 @@ def built_in_type(name: str) -> type | None:
     graph type may not have. Loads the node types once (``ensure_nodes_loaded``)."""
     ensure_nodes_loaded()
     return get_node_registry().get(name)
+
+
+def written_settings(line: NodeLine) -> frozenset[str]:
+    """The settings a node line gives itself: its block's setting lines (not ``connect``,
+    nor the ``type`` line of ``node <id> { type <Type>; }``) and, for a registered type,
+    what the values after its id give (``from_positional``; values it refuses give none,
+    the build reports them)."""
+    directive = line.directive
+    keys = {
+        child.name
+        for child in children(directive)
+        if child.name not in ROUTING_KEYWORDS and not (child.name == "type" and len(directive.values) == 1)
+    }
+    config = getattr(get_node_class(line.type), "Config", None)
+    words = arg_texts(directive)[2:]
+    if words and config is not None:
+        try:
+            keys.update(config.from_positional(words, [value.text for value in directive.values[2:]]))
+        except ValueError:
+            pass
+    return frozenset(keys)
+
+
+def required_settings(type_name: str, types: Mapping[str, GraphType]) -> frozenset[str]:
+    """The settings a node of type ``type_name`` must write: the one home of that rule
+    (rasl-e1a.13), which the build, the expansion and the editor's view all read.
+
+    A registered type's are its Config's required fields (by the name a config writes),
+    but ``id``, which rasl gives every node. A graph type's are its required ``param``
+    lines: each that feeds a setting its inner node's type requires (through a node of
+    another graph type, that type's required setting) and that the inner node's own line
+    does not give. An unknown type has none (the build reports it). ``types`` comes from
+    ``read_graph_lines``, which has refused a type that uses itself.
+    """
+    graph_type = types.get(type_name)
+    if graph_type is None:
+        ensure_nodes_loaded()
+        fields = getattr(getattr(get_node_class(type_name), "Config", None), "model_fields", {})
+        return frozenset(field.alias or name for name, field in fields.items() if field.is_required() and name != "id")
+    return frozenset(
+        param.name
+        for param in graph_type.params
+        if (inner := graph_type.node(param.node)) is not None
+        and param.key in required_settings(inner.type, types)
+        and param.key not in written_settings(inner)
+    )
 
 
 def ensure_type_names_free(types: Mapping[str, GraphType], tree: Rendered) -> None:

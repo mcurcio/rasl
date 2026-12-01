@@ -73,7 +73,7 @@ const FADE: GraphType = {
   name: "Fade",
   place: { path: "rasl.conf", line: 1 },
   locked: null,
-  params: [{ name: "period", node: "smooth", key: "smooth_period", place: { path: "rasl.conf", line: 2 }, locked: null }],
+  params: [{ name: "period", node: "smooth", key: "smooth_period", place: { path: "rasl.conf", line: 2 }, locked: null, required: false }],
   inputs: [port("level", true)],
   outputs: [port("out", true), port("raw", false)],
   nodes: [],

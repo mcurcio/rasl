@@ -58,6 +58,7 @@ import {
   fetchConfigGraph,
   fetchNodeTypes,
   fetchPayloadTypes,
+  type JsonSchema,
   type NodeMetrics,
   type NodeType,
   type PayloadType,
@@ -75,6 +76,7 @@ import {
   accepts,
   connectEdit,
   expandInPlace,
+  graphTypeSchema,
   queue,
   rollUp,
   stage,
@@ -295,6 +297,13 @@ function Editor(): ReactElement {
     if (graphTypeNames.has(node.type)) return node.type;
     const container = node.within === null ? undefined : typeOfNode.get(node.within);
     return container !== undefined && graphTypeNames.has(container) ? container : null;
+  };
+  // The settings' schema of a node's type: a built-in type's, or a graph type's made from its params
+  const schemaOf = (node: ViewNode | null): JsonSchema | null => {
+    if (node === null) return null;
+    const graphType = graph?.graphTypes.find((t) => t.name === node.type);
+    if (graphType) return graphTypeSchema(graphType);
+    return types.find((t) => t.name === node.type || t.aliases.includes(node.type))?.schema ?? null;
   };
 
   // The frames open in this browser for this config file (frames.ts): every other frame is folded, so a config opens
@@ -740,10 +749,7 @@ function Editor(): ReactElement {
               : { source: other, sourceHandle: handle, target: selectedNode?.id ?? "", targetHandle: here },
           );
         }}
-        schema={
-          types.find((t) => t.name === selectedNode?.type || t.aliases.includes(selectedNode?.type ?? ""))?.schema ??
-          null
-        }
+        schema={schemaOf(selectedNode)}
         onSetSetting={(key, index, values, scope) => {
           if (selectedNode) push({ setSetting: { node: selectedNode.id, key, index, values, scope } });
         }}

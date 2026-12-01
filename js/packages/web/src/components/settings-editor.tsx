@@ -7,7 +7,8 @@ import { Button, IconButton, RadioGroup, TextInput } from "@mcurcio/patchbay/pri
 import { type ReactElement, useEffect, useState } from "react";
 
 import type { JsonSchema, SettingScope } from "../api";
-import type { ViewNode, ViewSetting } from "../model";
+import { requiredSettings, type ViewNode, type ViewSetting } from "../model";
+import { RequiredMark } from "./required-mark";
 
 export type SettingsEditorProps = {
   readonly node: ViewNode;
@@ -29,13 +30,22 @@ function definitionLabel(setting: ViewSetting): string {
 
 type SettingRowProps = {
   readonly setting: ViewSetting;
+  /** The node must write this setting (its type's schema lists it as required). */
+  readonly required: boolean;
   readonly editable: boolean;
   readonly definitionsEditable: boolean;
   readonly onSet: (values: string, scope: SettingScope) => void;
   readonly onRemove: () => void;
 };
 
-function SettingRow({ setting, editable, definitionsEditable, onSet, onRemove }: SettingRowProps): ReactElement {
+function SettingRow({
+  setting,
+  required,
+  editable,
+  definitionsEditable,
+  onSet,
+  onRemove,
+}: SettingRowProps): ReactElement {
   const shown = setting.queued?.values ?? setting.values;
   const [value, setValue] = useState(shown);
   useEffect(() => setValue(shown), [shown]);
@@ -56,6 +66,7 @@ function SettingRow({ setting, editable, definitionsEditable, onSet, onRemove }:
     >
       <span className="setting-key mono" title={title}>
         {name}
+        {required ? <RequiredMark /> : null}
       </span>
       <TextInput
         className="setting-input"
@@ -117,6 +128,7 @@ export function SettingsEditor({
   const [values, setValues] = useState(node.values);
   useEffect(() => setValues(node.values), [node.values]);
   const present = new Set(node.settings.map((s) => s.key));
+  const required = requiredSettings(schema);
   const suggestions = Object.keys(schema?.properties ?? {}).filter(
     (key) => !present.has(key) && !["id", "type", "connect", "edge"].includes(key),
   );
@@ -154,6 +166,7 @@ export function SettingsEditor({
         <SettingRow
           key={`${setting.key}:${setting.index}`}
           setting={setting}
+          required={required.has(setting.key)}
           editable={editable}
           definitionsEditable={definitionsEditable}
           onSet={(v, scope) => onSet(setting.key, setting.index, v, scope)}

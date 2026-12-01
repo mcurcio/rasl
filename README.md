@@ -261,6 +261,9 @@ The lines of a named graph:
   other node types written as graphs, but a type may not use itself, directly or through others.
 - **`param <name> <node>.<key>;`** makes a setting of the type: a node of the type writes `<name> <value>;`,
   and that value goes to the inner node's `<key>` setting. A node of the type may write no other setting.
+  The setting is required when the inner node's type requires `<key>` and the type's graph gives it no
+  value there (`param level th.level;` over `node Threshold th;`): a node of the type that leaves it out
+  is refused on its own line, naming the setting (`rasl/invalid-node`). The editor marks it "required".
 - **`input <name>;`** adds an input port. Inner nodes read it by its name in their `connect` lines
   (`connect a a;`), and a `connect` line outside fills it (`connect warm a;`). With no port named, a
   `connect` line fills the first input.

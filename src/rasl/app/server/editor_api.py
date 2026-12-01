@@ -256,13 +256,15 @@ class ConfigProblem:
 
 @strawberry.type
 class GraphParam:
-    """A setting of a graph type: its ``param`` line (``rasl.config.view.ParamView``)."""
+    """A setting of a graph type: its ``param`` line (``rasl.config.view.ParamView``).
+    ``required``: a node of the type must write it."""
 
     name: str
     node: str
     key: str
     place: SourcePlace
     locked: Optional[str]
+    required: bool
 
 
 @strawberry.type
@@ -699,6 +701,7 @@ def _graph_type(t: GraphTypeView) -> GraphType:
                 key=p.key,
                 place=SourcePlace(path=p.place.path, line=p.place.line),
                 locked=p.locked,
+                required=p.required,
             )
             for p in t.params
         ],

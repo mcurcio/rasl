@@ -503,7 +503,7 @@ that hold nodes of the running graph, each after the frame it sits in.
 | Type | Fields |
 |---|---|
 | `GraphType` | `name`, `place` (file and line), `locked` (why its `graph` line may not change), `params: [GraphParam!]!`, `inputs`, `outputs` (ports), `nodes` and `edges` (its graph, by local id), `usedBy: [String!]!` (ids of the running graph's nodes of this type, and of types whose graph holds one), `error` |
-| `GraphParam` | `name` (what a node of the type writes), `node` and `key` (the inner node setting it feeds), `place`, `locked` |
+| `GraphParam` | `name` (what a node of the type writes), `node` and `key` (the inner node setting it feeds), `place`, `locked`, `required: Boolean!` (a node of the type must write it: the setting it feeds is required by its inner node's type and the type's graph gives none) |
 | `Frame` | `id` (the chain of included files that reaches it, joined by `\|`; stable when lines move inside a file), `label` (the file's name), `path`, `parent` (id of the frame it sits in, or null) |
 | `InnerGraph` | `nodes: [ConfigNode!]!` (every inner node at every depth, by path id), `edges`, `ports: [InnerPort!]!`; flat lists, so one query reaches every depth |
 | `InnerPort` | `within` (path id of the node), `kind: PortKind!`, `name`, `node` (the inner path id it goes through), `port` |

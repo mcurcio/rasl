@@ -110,3 +110,12 @@ group("Inspector on a read-only graph (patchbay U60)", () => {
     expect(render({ editable: true })).toContain("Double-click the canvas, or drop a wire on it, to add a node.");
   });
 });
+
+group("Inspector settings editor (rasl-e1a.13)", () => {
+  it("marks a setting its type requires, and no other", () => {
+    const schema = { properties: { rate: {}, depth: {} }, required: ["rate"] };
+    const html = render({ node: NODE, editable: true, schema });
+    expect(html).toMatch(/rate<span class="required-mark[^"]*">required<\/span>/);
+    expect(render({ node: NODE, editable: true, schema: { ...schema, required: [] } })).not.toContain("required-mark");
+  });
+});
