@@ -69,27 +69,27 @@ const storage = (): Storage => {
 };
 
 group("fold state", () => {
-  it("starts with every frame folded, and keeps the open ones per config file", () => {
+  it("starts with no frame folded, and keeps the folded ones per config file", () => {
     const kept = storage();
     expect([...loadFoldState("/c/root.conf", kept)]).toEqual([]);
     saveFoldState("/c/root.conf", new Set([HOUSE]), kept);
     expect([...loadFoldState("/c/root.conf", kept)]).toEqual([HOUSE]);
-    expect(kept.getItem(`rasl.frames.open:/c/root.conf`)).toBe(JSON.stringify([HOUSE]));
+    expect(kept.getItem(`rasl.frames.folded:/c/root.conf`)).toBe(JSON.stringify([HOUSE]));
     expect([...loadFoldState("/c/other.conf", kept)]).toEqual([]);
   });
 
-  it("reads anything else kept under its key as nothing open", () => {
+  it("reads anything else kept under its key as nothing folded", () => {
     const kept = storage();
-    kept.setItem("rasl.frames.open:/c/root.conf", "{not json");
+    kept.setItem("rasl.frames.folded:/c/root.conf", "{not json");
     expect([...loadFoldState("/c/root.conf", kept)]).toEqual([]);
-    kept.setItem("rasl.frames.open:/c/root.conf", JSON.stringify({ open: [HOUSE] }));
+    kept.setItem("rasl.frames.folded:/c/root.conf", JSON.stringify({ folded: [HOUSE] }));
     expect([...loadFoldState("/c/root.conf", kept)]).toEqual([]);
   });
 });
 
 group("frameGroups", () => {
-  it("gives each frame the nodes read directly in its file, folded unless open", () => {
-    expect(frameGroups(GRAPH, FRAMES, new Set([KITCHEN]))).toEqual([
+  it("gives each frame the nodes read directly in its file, open unless folded", () => {
+    expect(frameGroups(GRAPH, FRAMES, new Set([HOUSE]))).toEqual([
       { id: HOUSE, label: "house.conf", parent: null, folded: true, members: ["hall"] },
       { id: KITCHEN, label: "kitchen.conf", parent: HOUSE, folded: false, members: ["lamp", "fan"] },
     ]);
@@ -105,7 +105,7 @@ group("visible", () => {
   const ends = (graph: StagedGraph) => graph.edges.map((e) => [e.sourceNode, e.sourcePort, e.target, e.targetPort]);
 
   it("hides a folded frame's nodes, and their wires end on its box once per pair of ends", () => {
-    const groups = frameGroups(GRAPH, FRAMES, new Set([HOUSE]));
+    const groups = frameGroups(GRAPH, FRAMES, new Set([KITCHEN]));
     const shown = visible(GRAPH, groups);
     expect(shown.nodes.map((n) => n.id)).toEqual(["wave", "hall", "sink"]);
     expect(ends(shown)).toEqual([
@@ -117,7 +117,7 @@ group("visible", () => {
   });
 
   it("stands the outermost folded frame in for everything inside it, open frames included", () => {
-    const groups = frameGroups(GRAPH, FRAMES, new Set([KITCHEN]));
+    const groups = frameGroups(GRAPH, FRAMES, new Set([HOUSE]));
     const shown = visible(GRAPH, groups);
     expect(shown.nodes.map((n) => n.id)).toEqual(["wave", "sink"]);
     expect(ends(shown)).toEqual([
@@ -127,14 +127,14 @@ group("visible", () => {
     expect(shownGroups(GRAPH, groups).map((g) => g.id)).toEqual([HOUSE]);
   });
 
-  it("shows everything when every frame is open", () => {
-    expect(visible(GRAPH, frameGroups(GRAPH, FRAMES, new Set([HOUSE, KITCHEN])))).toEqual(GRAPH);
+  it("shows everything when no frame is folded", () => {
+    expect(visible(GRAPH, frameGroups(GRAPH, FRAMES, new Set()))).toEqual(GRAPH);
   });
 });
 
 group("layout", () => {
   it("draws an open frame around its nodes and a folded one as one box", async () => {
-    const groups = frameGroups(GRAPH, FRAMES, new Set([HOUSE]));
+    const groups = frameGroups(GRAPH, FRAMES, new Set([KITCHEN]));
     const at = await layout(visible(GRAPH, groups), groups);
     const house = at.get(HOUSE);
     const kitchen = at.get(KITCHEN);
@@ -153,7 +153,7 @@ group("layout", () => {
 
 group("frameAt", () => {
   it("is the innermost open frame drawn around a point, or null outside every open frame", async () => {
-    const open = frameGroups(GRAPH, FRAMES, new Set([HOUSE, KITCHEN]));
+    const open = frameGroups(GRAPH, FRAMES, new Set());
     const at = await layout(visible(GRAPH, open), open);
     const house = at.get(HOUSE)!;
     const kitchen = at.get(KITCHEN)!;
@@ -164,7 +164,7 @@ group("frameAt", () => {
   });
 
   it("passes over a folded frame to the open one around it", async () => {
-    const groups = frameGroups(GRAPH, FRAMES, new Set([HOUSE]));
+    const groups = frameGroups(GRAPH, FRAMES, new Set([KITCHEN]));
     const at = await layout(visible(GRAPH, groups), groups);
     const kitchen = at.get(KITCHEN)!;
     expect(frameAt(GRAPH, groups, at, { x: kitchen.x + 1, y: kitchen.y + 1 })).toBe(HOUSE);

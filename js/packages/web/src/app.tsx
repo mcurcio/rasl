@@ -321,31 +321,31 @@ function Editor(): ReactElement {
     return types.find((t) => t.name === node.type || t.aliases.includes(node.type))?.schema ?? null;
   };
 
-  // The frames open in this browser for this config file (frames.ts): every other frame is folded, so a config opens
-  // with all of them folded. A toggle is kept at once.
+  // The frames folded in this browser for this config file (frames.ts): every other frame is open, so a config opens
+  // with all of them open. A toggle is kept at once.
   const configPath = graph?.path ?? null;
-  const [folds, setFolds] = useState<{ readonly path: string | null; readonly open: FoldState }>({
+  const [folds, setFolds] = useState<{ readonly path: string | null; readonly folded: FoldState }>({
     path: null,
-    open: new Set(),
+    folded: new Set(),
   });
-  const openFrames = useMemo(
+  const foldedFrames = useMemo(
     () =>
-      configPath === null || folds.path === configPath ? folds.open : loadFoldState(configPath, window.localStorage),
+      configPath === null || folds.path === configPath ? folds.folded : loadFoldState(configPath, window.localStorage),
     [folds, configPath],
   );
   const toggleFrame = useCallback(
     (id: string): void => {
       if (configPath === null) return;
-      const next = new Set(openFrames);
+      const next = new Set(foldedFrames);
       if (!next.delete(id)) next.add(id);
       saveFoldState(configPath, next, window.localStorage);
-      setFolds({ path: configPath, open: next });
+      setFolds({ path: configPath, folded: next });
     },
-    [configPath, openFrames],
+    [configPath, foldedFrames],
   );
   const frames = useMemo(
-    () => (staged && base ? frameGroups(staged, base.frames, openFrames) : []),
-    [staged, base, openFrames],
+    () => (staged && base ? frameGroups(staged, base.frames, foldedFrames) : []),
+    [staged, base, foldedFrames],
   );
   // Frames first, then the expanded nodes' groups: each after the group it sits in
   const groups = useMemo(() => [...frames, ...(expansion?.groups ?? [])], [frames, expansion]);
