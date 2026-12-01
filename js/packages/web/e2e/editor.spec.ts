@@ -536,6 +536,8 @@ test("an empty graph says so on the canvas, with the add gestures only while it 
   await page.reload();
   await expect(hint).toBeVisible();
   await expect(page.getByText(/^Double-click to add a node/)).toHaveCount(0);
+  // A configGraph request still on its way must not outlive this test and fail the next one
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test("a click on empty canvas keeps the view following: the next layout is fitted", async ({ page }) => {
@@ -1085,4 +1087,74 @@ test("Edit graph type opens the type's graph; a setting changed there reaches ev
   await expect(
     page.getByRole("group", { name: "smooth_period", exact: true }).getByLabel("smooth_period", { exact: true }),
   ).toHaveValue("2s");
+});
+
+test("a node added with no wire goes in the frame it is added in, and is saved in that frame's file", async ({
+  page,
+}) => {
+  await open(page);
+  const response = await page.request.post("/graphql", { data: { query: "{ configGraph { frames { id } } }" } });
+  const body = (await response.json()) as { data: { configGraph: { frames: { id: string }[] } } };
+  const roomId = body.data.configGraph.frames[0]?.id ?? "";
+  const frame = node(page, roomId);
+  await frame.getByRole("button", { name: "Unfold fixture-room.conf" }).click();
+  await settle(page);
+  const palette = page.getByRole("dialog", { name: "Add a node" });
+  const dialog = page.getByRole("dialog");
+
+  // The A key with a node of the frame selected
+  await node(page, "shelf").click();
+  await page.keyboard.press("a");
+  await palette.getByRole("combobox", { name: "Add a node" }).fill("console");
+  await typeOption(page, "ConsoleSink").click();
+  await dialog.getByLabel("fps", { exact: true }).fill("1");
+  await dialog.getByRole("button", { name: "Queue" }).click();
+  await expect(card(page, "console_sink_1")).toHaveAttribute("data-change", "added");
+  await settle(page);
+
+  // A double-click on empty canvas inside the open frame's box
+  const box = await frame.boundingBox();
+  if (!box) throw new Error("no frame box");
+  await page.mouse.dblclick(box.x + 6, box.y + box.height - 6);
+  await palette.getByRole("combobox", { name: "Add a node" }).fill("waveform");
+  await typeOption(page, "Waveform").click();
+  await dialog.getByRole("button", { name: "Queue" }).click();
+  await expect(card(page, "waveform_1")).toHaveAttribute("data-change", "added");
+
+  await page.getByRole("button", { name: "Save" }).click();
+  // Both lines are written in the frame's file, and only there
+  await expect(page.getByRole("status").filter({ hasText: "Saved fixture-room.conf;" })).toBeVisible();
+  const room = readFileSync("e2e/.run/fixture-room.conf", "utf8");
+  expect(room).toContain("    node ConsoleSink console_sink_1 {\n        fps 1;\n    }\n");
+  expect(room).toContain("    node Waveform waveform_1;\n");
+  const root = readFileSync(CONFIG, "utf8");
+  expect(root).not.toContain("console_sink_1");
+  expect(root).not.toContain("waveform_1");
+  await expect.poll(() => runningNodes(page)).toEqual(expect.arrayContaining(["console_sink_1", "waveform_1"]));
+});
+
+test("the add-node dialog marks each setting the new node must write, of a built-in type and of a graph type", async ({
+  page,
+}) => {
+  await open(page);
+  const palette = page.getByRole("dialog", { name: "Add a node" });
+  const search = palette.getByRole("combobox", { name: "Add a node" });
+  const dialog = page.getByRole("dialog");
+  /** The names of the dialog's fields that carry the required mark. */
+  const marked = async (): Promise<string[]> =>
+    (await dialog.locator(".required-mark").evaluateAll((marks) => marks.map((m) => m.parentElement?.textContent)))
+      .map((text) => (text ?? "").replace(/required$/, ""));
+
+  await page.keyboard.press("a");
+  await search.fill("threshold");
+  await typeOption(page, "Threshold").click();
+  await expect(dialog).toHaveAccessibleName("New Threshold");
+  expect(await marked()).toEqual(["level"]);
+  await dialog.getByRole("button", { name: "Back" }).click();
+
+  // A graph type's setting is required when it feeds a required inner setting its graph leaves empty
+  await search.fill("gate");
+  await typeOption(page, "Gate").click();
+  await expect(dialog).toHaveAccessibleName("New Gate (graph type)");
+  expect(await marked()).toEqual(["level"]);
 });

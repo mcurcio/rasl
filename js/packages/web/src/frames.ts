@@ -3,7 +3,7 @@
 // drawn: they change no node id and nothing that runs.
 import type { Frame } from "./api";
 import type { Positions } from "./layout";
-import type { StagedGraph, ViewEdge } from "./model";
+import { PATH_SEPARATOR, type StagedGraph, type ViewEdge } from "./model";
 
 /** The ids of the frames that are open; a frame not in it is folded, so every frame starts folded. */
 export type FoldState = ReadonlySet<string>;
@@ -104,6 +104,16 @@ export function frameAt(
   });
   // Each group comes after the group it sits in, so the last one around the point is the innermost
   return around.at(-1)?.id ?? null;
+}
+
+/**
+ * The frame a node is drawn in, by its id, or by the path id of an inner node (the frame of the node it belongs to); null
+ * for the root file, no id, or an id no node of `graph` has.
+ */
+export function frameOfNode(graph: StagedGraph, id: string | undefined): string | null {
+  if (id === undefined) return null;
+  const owner = id.split(PATH_SEPARATOR)[0];
+  return graph.nodes.find((n) => n.id === owner)?.frame ?? null;
 }
 
 /** How many nodes a group holds, in its own file and in the files it includes. */

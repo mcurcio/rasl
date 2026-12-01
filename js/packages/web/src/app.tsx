@@ -74,6 +74,7 @@ import {
   type FoldState,
   frameAt,
   frameGroups,
+  frameOfNode,
   loadFoldState,
   nodeCount,
   saveFoldState,
@@ -493,8 +494,7 @@ function Editor(): ReactElement {
   );
 
   // The frame a node (or an inner node, by its path id) is drawn in; null for none or the root file
-  const frameOf = (id: string | undefined): string | null =>
-    id === undefined ? null : (staged?.nodes.find((n) => n.id === id.split("/")[0])?.frame ?? null);
+  const frameOf = (id: string | undefined): string | null => (staged ? frameOfNode(staged, id) : null);
 
   // A double-click on empty canvas, or a wire from an output dropped there, opens the palette at that point; the wire's
   // output is then joined to the new node. A wire from an input dropped there adds nothing.

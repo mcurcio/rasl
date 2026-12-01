@@ -26,7 +26,7 @@ def test_the_web_editors_node_name_pattern_is_the_config_languages() -> None:
 
 
 def test_the_web_editors_path_separator_is_the_config_languages() -> None:
-    found = re.search(r'^const PATH_SEPARATOR = "(?P<separator>[^"]+)";', MODEL_TS.read_text(), re.MULTILINE)
+    found = re.search(r'^(?:export )?const PATH_SEPARATOR = "(?P<separator>[^"]+)";', MODEL_TS.read_text(), re.MULTILINE)
     assert found is not None, f"no `const PATH_SEPARATOR = \"...\";` in {MODEL_TS}"
     assert found.group("separator") == PATH_SEPARATOR
 

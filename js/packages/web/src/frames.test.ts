@@ -1,7 +1,7 @@
 import { describe as group, expect, it } from "vitest";
 
 import type { Frame } from "./api";
-import { frameAt, frameGroups, loadFoldState, nodeCount, saveFoldState, shownGroups, visible } from "./frames";
+import { frameAt, frameGroups, frameOfNode, loadFoldState, nodeCount, saveFoldState, shownGroups, visible } from "./frames";
 import { layout } from "./layout";
 import { type StagedGraph, Statuses, type ViewEdge, type ViewNode } from "./model";
 
@@ -168,5 +168,19 @@ group("frameAt", () => {
     const at = await layout(visible(GRAPH, groups), groups);
     const kitchen = at.get(KITCHEN)!;
     expect(frameAt(GRAPH, groups, at, { x: kitchen.x + 1, y: kitchen.y + 1 })).toBe(HOUSE);
+  });
+});
+
+group("frameOfNode", () => {
+  it("is a node's frame, and for an inner node's path id the frame of the node it belongs to", () => {
+    expect(frameOfNode(GRAPH, "lamp")).toBe(KITCHEN);
+    expect(frameOfNode(GRAPH, "lamp/smooth")).toBe(KITCHEN);
+    expect(frameOfNode(GRAPH, "hall")).toBe(HOUSE);
+  });
+
+  it("is null in the root file, for no id, and for an id no node has", () => {
+    expect(frameOfNode(GRAPH, "wave")).toBeNull();
+    expect(frameOfNode(GRAPH, undefined)).toBeNull();
+    expect(frameOfNode(GRAPH, "gone")).toBeNull();
   });
 });

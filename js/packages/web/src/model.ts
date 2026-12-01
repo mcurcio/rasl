@@ -114,7 +114,7 @@ function renameRef(text: string, from: string, to: string): string {
 }
 
 /** What joins a node's id and an inner node's id in a path id (`rasl.config.structure.PATH_SEPARATOR`). */
-const PATH_SEPARATOR = "/";
+export const PATH_SEPARATOR = "/";
 
 /**
  * A card's live values, rolled up from the plan nodes it runs as (a node of a graph type runs as several): the first
