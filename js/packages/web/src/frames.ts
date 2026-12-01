@@ -1,7 +1,6 @@
 // Frames (rasl-e1a.3): the included files that hold nodes, drawn as boxes around their nodes. A frame starts open,
-// around its nodes; a person can fold one into a single box that stands for them, and which frames are folded is kept
-// per browser and config file. Frames are only
-// drawn: they change no node id and nothing that runs.
+// around its nodes; a person can fold one into a single box that stands for them, and which frames are folded is
+// kept per browser and config file. Frames are only drawn: they change no node id and nothing that runs.
 import type { Frame } from "./api";
 import type { Positions } from "./layout";
 import { PATH_SEPARATOR, type StagedGraph, type ViewEdge } from "./model";
