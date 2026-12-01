@@ -528,7 +528,25 @@ def required_settings(type_name: str, types: Mapping[str, GraphType]) -> frozens
     another graph type, that type's required setting) and that the inner node's own line
     does not give. An unknown type has none (the build reports it). ``types`` comes from
     ``read_graph_lines``, which has refused a type that uses itself.
+
+    Each type's are worked out once per call, so the cost grows with the number of types
+    and params, not with the number of paths through nested types (nesting has no cap).
     """
+    found: dict[str, frozenset[str]] = {}
+
+    def of(name: str) -> frozenset[str]:
+        known = found.get(name)
+        if known is None:
+            known = found[name] = _required_settings(name, types, of)
+        return known
+
+    return of(type_name)
+
+
+def _required_settings(
+    type_name: str, types: Mapping[str, GraphType], of: Callable[[str], frozenset[str]]
+) -> frozenset[str]:
+    """``required_settings`` of one type, reading the types inside it through ``of``."""
     graph_type = types.get(type_name)
     if graph_type is None:
         ensure_nodes_loaded()
@@ -538,7 +556,7 @@ def required_settings(type_name: str, types: Mapping[str, GraphType]) -> frozens
         param.name
         for param in graph_type.params
         if (inner := graph_type.node(param.node)) is not None
-        and param.key in required_settings(inner.type, types)
+        and param.key in of(inner.type)
         and param.key not in written_settings(inner)
     )
 

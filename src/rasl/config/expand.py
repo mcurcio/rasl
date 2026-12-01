@@ -115,6 +115,8 @@ class NodeOfType:
         outputs: Its output ports by name, in written order; the first is the default.
         inputs: Its input ports by name, each the path id of the input's plan node, in
             written order; the first is the default.
+        missing: One error on its line for each required setting of its type it does not
+            write, nor is given or ``supplied`` (``_Expander.type_settings``).
     """
 
     id: str
@@ -123,6 +125,7 @@ class NodeOfType:
     inner: tuple[str, ...]
     outputs: Mapping[str, OutputTarget]
     inputs: Mapping[str, str]
+    missing: tuple[ConfigError, ...]
 
 
 @dataclass(frozen=True)
@@ -249,6 +252,8 @@ class _Expander:
     def __init__(self, lines: GraphLines) -> None:
         self.lines = lines
         self.problems: list[ConfigError] = []
+        self.missing: list[ConfigError] = []
+        """The problems that are required settings a node of a graph type misses."""
         self.nodes: list[ExpandedNode] = []
         self.of_type: dict[str, NodeOfType] = {}
         self.blocks: list[ConnectBlock] = []
@@ -260,7 +265,7 @@ class _Expander:
         graph_type: GraphType,
         given: Sequence[ParamValue],
         supplied: frozenset[str],
-    ) -> tuple[dict[str, list[ParamValue]], dict[str, frozenset[str]]]:
+    ) -> tuple[dict[str, list[ParamValue]], dict[str, frozenset[str]], tuple[ConfigError, ...]]:
         """A node of a graph type's settings as the values they give its inner nodes, and
         what it passes on of ``supplied``.
 
@@ -272,7 +277,8 @@ class _Expander:
 
         Returns:
             (the values by inner node's local id, in written order; the inner settings
-            its ``supplied`` and missing settings feed, by inner node's local id).
+            its ``supplied`` and missing settings feed, by inner node's local id; one
+            error for each missing setting, also in ``problems`` and ``missing``).
         """
         tree = self.lines.tree
         directive = line.directive
@@ -316,20 +322,22 @@ class _Expander:
             if param is not None:  # read_graph_lines checked the param line's key
                 settings.setdefault(param.node, []).append(ParamValue(key=param.key, directive=value.directive))
         missing = required_settings(graph_type.name, self.lines.types) - written - supplied
-        for name in sorted(missing):
-            self.problems.append(
-                config_error(
-                    directive,
-                    f"Node '{node_id}' of type {graph_type.name} is missing required setting '{name}'",
-                    code="rasl/invalid-node",
-                    tree=tree,
-                )
+        errors = tuple(
+            config_error(
+                directive,
+                f"Node '{node_id}' of type {graph_type.name} is missing required setting '{name}'",
+                code="rasl/invalid-node",
+                tree=tree,
             )
+            for name in sorted(missing)
+        )
+        self.problems.extend(errors)
+        self.missing.extend(errors)
         passed: dict[str, frozenset[str]] = {}
         for param in graph_type.params:  # a missing one is reported here, not again inside
             if param.name in supplied | missing and param.name not in written:
                 passed[param.node] = passed.get(param.node, frozenset()) | {param.key}
-        return settings, passed
+        return settings, passed, errors
 
     def graph(
         self,
@@ -364,10 +372,12 @@ class _Expander:
                     )
                 )
             else:
-                settings, passed = self.type_settings(
+                settings, passed, missing = self.type_settings(
                     line, node_id, graph_type, given.get(line.id, ()), supplied.get(line.id, frozenset())
                 )
-                names.of_type[line.id] = self.node_of_type(line, node_id, graph_type, owner, settings, passed)
+                names.of_type[line.id] = self.node_of_type(
+                    line, node_id, graph_type, owner, settings, passed, missing
+                )
             self.blocks.append(
                 ConnectBlock(
                     directive=line.directive,
@@ -407,9 +417,11 @@ class _Expander:
         owner: NodeLine,
         settings: Mapping[str, Sequence[ParamValue]],
         supplied: Mapping[str, frozenset[str]],
+        missing: tuple[ConfigError, ...],
     ) -> NodeOfType:
         """The node of a graph type ``line`` at path id ``node_id``: its inputs' and inner
-        nodes' plan nodes, and its record."""
+        nodes' plan nodes, and its record (``missing``: its errors for required settings
+        it misses)."""
         start = len(self.nodes)
         own_inputs = self.inputs(graph_type, node_id, owner)
         inner = self.graph(graph_type.nodes, node_id, own_inputs, owner, settings, supplied)
@@ -420,6 +432,7 @@ class _Expander:
             inner=tuple(node.path_id for node in self.nodes[start:]),
             outputs=_outputs(graph_type, inner),
             inputs=own_inputs,
+            missing=missing,
         )
         self.of_type[node_id] = record
         return record
@@ -430,10 +443,13 @@ class _Expander:
             lines=self.lines, nodes=tuple(self.nodes), of_type=self.of_type, connect_blocks=tuple(self.blocks)
         )
 
-    def raise_problems(self) -> None:
-        """Raise every problem found, as one ``ConfigError``; nothing when there is none."""
-        if self.problems:
-            diagnostics = tuple(d for error in self.problems for d in error.diagnostics)
+    def raise_problems(self, *, missing: bool = True) -> None:
+        """Raise every problem found, as one ``ConfigError``; nothing when there is none.
+        ``missing`` False leaves out the required settings nodes miss (``self.missing``)."""
+        left_out = set() if missing else {id(error) for error in self.missing}
+        problems = [error for error in self.problems if id(error) not in left_out]
+        if problems:
+            diagnostics = tuple(d for error in problems for d in error.diagnostics)
             raise ConfigError.from_diagnostics(diagnostics, self.lines.tree.graph)
 
 
@@ -467,6 +483,21 @@ def expand(lines: GraphLines) -> Expansion:
     expander = _Expander(lines)
     expander.graph(lines.nodes, None, {}, None, {}, {})
     expander.raise_problems()
+    return expander.expansion()
+
+
+def expand_as_written(lines: GraphLines) -> Expansion:
+    """``expand``, for the editor's view of a config that may not build: a required
+    setting a node of a graph type misses is no reason to show no graph, so it is not
+    raised but kept on that node's record (``NodeOfType.missing``). The build reads
+    ``expand``, which refuses it.
+
+    Raises:
+        ConfigError: Every other problem ``expand`` raises.
+    """
+    expander = _Expander(lines)
+    expander.graph(lines.nodes, None, {}, None, {}, {})
+    expander.raise_problems(missing=False)
     return expander.expansion()
 
 

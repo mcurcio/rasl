@@ -147,3 +147,50 @@ class TestTheView:
         path.write_text(GATE.replace("    param lvl th.level;\n", "").replace("lvl 0.5; ", ""))
         (gate,) = describe_config(path).graph_types
         assert gate.error is not None and "level: Field required" in gate.error
+
+    def test_a_node_missing_a_required_setting_keeps_the_rest_of_the_graph_in_view(self, tmp_path: Path) -> None:
+        """The view shows every node and type, with the error on the node that omits it."""
+        path = tmp_path / "rasl.conf"
+        path.write_text(GATE.replace("node Gate g { lvl 0.5; connect w; }", "node Gate g { connect w; }"))
+        view = describe_config(path)
+        assert [(node.id, node.error) for node in view.nodes] == [
+            ("w", None),
+            ("g", "Node 'g' of type Gate is missing required setting 'lvl'"),
+        ]
+        assert [t.name for t in view.graph_types] == ["Gate"]
+        assert view.error is not None
+        assert [d.message for d in view.error.diagnostics] == ["Node 'g' of type Gate is missing required setting 'lvl'"]
+
+    def test_an_inner_nodes_other_error_is_named_without_the_setting_a_param_gives(self, tmp_path: Path) -> None:
+        path = tmp_path / "rasl.conf"
+        path.write_text(GATE.replace("node Threshold th {", "node Threshold th { measure bogus;"))
+        (gate,) = describe_config(path).graph_types
+        assert gate.error is not None and "measure: Input should be" in gate.error
+        assert "level" not in gate.error
+
+
+class TestDeepNesting:
+    def test_each_types_required_settings_are_worked_out_once_per_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No cap on nesting (owner, 2026-11-30): the rule's cost grows with the number of
+        types, not with the number of paths through them."""
+        from rasl.config import structure
+
+        depth, width = 8, 4
+        params = "".join(f"param p{i} th.level; " for i in range(width))
+        text = f"graph L0 {{ input a; {params}node Threshold th {{ connect a; }} output out th; }}\n"
+        for level in range(1, depth + 1):
+            params = "".join(f"param p{i} n.p{i}; " for i in range(width))
+            text += f"graph L{level} {{ input a; {params}node L{level - 1} n {{ connect a; }} output out n; }}\n"
+        text += "graph { node Waveform w; }\n"
+        lines = _lines(text)
+        calls = 0
+        real = structure.written_settings
+
+        def counted(line):  # type: ignore[no-untyped-def]
+            nonlocal calls
+            calls += 1
+            return real(line)
+
+        monkeypatch.setattr(structure, "written_settings", counted)
+        assert required_settings(f"L{depth}", lines.types) == {f"p{i}" for i in range(width)}
+        assert calls <= (depth + 1) * width

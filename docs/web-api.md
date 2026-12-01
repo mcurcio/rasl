@@ -492,7 +492,8 @@ in config notation (`hue.out[0~3]`). A setting line is known by its key and, for
 parameter). `detach` replaces a `@use` line with the nodes it makes, written out. A new node goes after the last node the batch connects it from, else before the first node it
 feeds. A node with no connection goes at the end of the last unnamed `graph` block in the file of its `frame` (a
 `Frame.id`: the frame the node is added in), or of the root file when `frame` is null; when that file has no such
-block, at the end of the first one the config reads. In a type's graph it goes at the end of the type's block, and
+block (or `frame` names no file), at the end of the root file's last one; when the root file has none either, at the
+end of the first one the config reads. In a type's graph it goes at the end of the type's block, and
 `frame` is not used. Comments and layout are kept.
 
 ### Node types written as graphs

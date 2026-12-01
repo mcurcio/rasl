@@ -46,8 +46,9 @@ else before the first node that reads from it; else at the end of the root file'
 lands right below that node, and the file reads in the order the signal flows. A node with
 no connection goes where the user is working (rasl-e1a.14, owner 2026-11-30: "placed
 \"intelligently\" based on the context"): sent with a ``frame``, at the end of the last
-unnamed ``graph`` block in that frame's file; with none, the root file's last one; when
-that file has none, the first the config reads.
+unnamed ``graph`` block in that frame's file; with none there (or a frame that names no
+file), or no frame, the root file's last one; when that file has none, the first the
+config reads.
 
 A line read more than once (a file included twice) or written in a ``@snippet`` is
 locked: an edit to it would change every place that reads it. Such edits are refused with the reason
@@ -709,11 +710,16 @@ class _Batch:
 
     def add_to_block(self, line: str, frame: str | None = None) -> None:
         """Add ``line`` at the end of the block of the graph the batch edits: the type's
-        block, or for the running graph the last unnamed ``graph`` block in ``frame``'s file
-        (the root file's for None), else the first block the config reads."""
+        block, or for the running graph the last unnamed ``graph`` block in ``frame``'s file;
+        when that file has none (or ``frame`` is None or names no file), the root file's
+        last; when the root file has none either, the first block the config reads."""
         if self.graph_type is None:
-            in_file = [block for block in self.lines.blocks if frame_id(include_chain(block)) == frame]
-            block = in_file[-1] if in_file else self.lines.blocks[0]
+
+            def in_file(wanted: str | None) -> list[Directive]:
+                return [block for block in self.lines.blocks if frame_id(include_chain(block)) == wanted]
+
+            found = in_file(frame) or in_file(None)
+            block = found[-1] if found else self.lines.blocks[0]
             graph_line = self.editable(block, "The graph block")
         else:
             graph_line = self.editable(self.graph_type.directive, f"The line 'graph {self.graph_type.name}'")

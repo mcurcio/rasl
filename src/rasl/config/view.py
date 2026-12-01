@@ -50,6 +50,7 @@ from rasl.config.expand import (
     NodeOfType,
     OutputTarget,
     expand,
+    expand_as_written,
     expand_type,
     path_id,
 )
@@ -515,9 +516,10 @@ def _build_inner(found: NodeOfType, expansion: Expansion, tree: Rendered) -> _Bu
 
 def _type_view(found: NodeOfType, builds: _Builds) -> NodeView:
     """A node of a graph type: an ordinary node with its type's inputs and outputs, from
-    the plan nodes under it (``builds``) for the ports they read and for errors."""
+    the plan nodes under it (``builds``) for the ports they read and for errors. Its error
+    is the first required setting it misses, else the first of the plan nodes under it."""
     built: dict[str, BaseNode] = {}
-    error: str | None = None
+    error: str | None = found.missing[0].message if found.missing else None
     for inner_id in found.inner:
         node, inner_error = builds[inner_id]
         if node is not None:
@@ -687,7 +689,7 @@ def describe_config(path: str | Path) -> ConfigView:
     version = version_of(graph)
     try:
         lines = read_graph_lines(tree)
-        expansion = expand(lines)
+        expansion = expand_as_written(lines)
     except ConfigError as caught:
         return ConfigView(path=str(Path(path)), version=version, nodes=(), edges=(), error=caught)
 

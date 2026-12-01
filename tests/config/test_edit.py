@@ -430,6 +430,44 @@ class TestWhereANewNodeGoes:
         assert "    node Waveform c;\n    node ConsoleSink more {\n" in root.read_text()
         assert room.read_text() == before
 
+    def test_with_no_block_in_the_root_file_it_goes_in_the_first_block_read(self, tmp_path: Path) -> None:
+        (tmp_path / "a.conf").write_text(self.ROOM)
+        other = "graph {\n    node Waveform s;\n}\n"
+        (tmp_path / "b.conf").write_text(other)
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "a.conf";\n@include "b.conf";\n')
+        result = _apply(root, AddNode("Waveform", "n"))
+        assert result.ok, result.error
+        assert (tmp_path / "a.conf").read_text() == "graph {\n    node Waveform r;\n    node Waveform n;\n}\n"
+        assert (tmp_path / "b.conf").read_text() == other
+
+    def test_a_frame_that_names_no_file_with_a_block_goes_in_the_root_files_block(self, root: Path) -> None:
+        room = root.parent / "room.conf"
+        result = _apply(root, AddNode("Waveform", "b", frame=str(root.parent / "nope.conf")))
+        assert result.ok, result.error
+        assert root.read_text().endswith("graph {\n    node Waveform c;\n    node Waveform b;\n}\n")
+        assert room.read_text() == self.ROOM
+
+    def test_a_frame_whose_file_only_includes_goes_in_the_root_files_block(self, tmp_path: Path) -> None:
+        (tmp_path / "inner.conf").write_text(self.ROOM)
+        (tmp_path / "outer.conf").write_text('@include "inner.conf";\n')
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "outer.conf";\ngraph {\n    node Waveform a;\n}\n')
+        result = _apply(root, AddNode("Waveform", "b", frame=str((tmp_path / "outer.conf").resolve())))
+        assert result.ok, result.error
+        assert root.read_text().endswith("graph {\n    node Waveform a;\n    node Waveform b;\n}\n")
+        assert (tmp_path / "inner.conf").read_text() == self.ROOM
+
+    def test_a_node_that_feeds_another_goes_before_it_whatever_the_frame(self, tmp_path: Path) -> None:
+        room = tmp_path / "room.conf"
+        room.write_text(self.ROOM)
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "room.conf";\ngraph {\n    node Waveform a;\n    node ConsoleSink s { fps 1; }\n}\n')
+        result = _apply(root, AddNode("Waveform", "n", frame=str(room.resolve())), Connect("n", "s"))
+        assert result.ok, result.error
+        assert "    node Waveform a;\n    node Waveform n;\n    node ConsoleSink s {" in root.read_text()
+        assert room.read_text() == self.ROOM
+
 
 class TestDescribeConfig:
     def test_wrong_graph_lines_are_described_with_the_error_and_no_nodes(self, tmp_path: Path) -> None:
