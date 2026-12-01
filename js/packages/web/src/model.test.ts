@@ -1,7 +1,20 @@
 import { describe as group, expect, it } from "vitest";
 
-import type { ConfigGraph, Edit, Port } from "./api";
-import { accepts, changeOf, connectEdit, nextId, parseRef, queue, stage, Statuses } from "./model";
+import type { ConfigEdge, ConfigGraph, ConfigNode, Edit, InnerGraph, NodeMetrics, Port } from "./api";
+import {
+  accepts,
+  changeOf,
+  connectEdit,
+  expandInPlace,
+  graphTypeSchema,
+  nextId,
+  parseRef,
+  queue,
+  requiredSettings,
+  rollUp,
+  stage,
+  Statuses,
+} from "./model";
 
 const port = (name: string, isDefault = true): Port => ({
   name,
@@ -29,6 +42,10 @@ const BASE: ConfigGraph = {
       inputs: [],
       outputs: [port("out")],
       error: null,
+      planNodes: ["wave"],
+      frame: null,
+      within: null,
+      inner: null,
     },
     {
       id: "sink",
@@ -41,6 +58,10 @@ const BASE: ConfigGraph = {
       inputs: [port("dmx")],
       outputs: [],
       error: null,
+      planNodes: ["sink"],
+      frame: null,
+      within: null,
+      inner: null,
     },
   ],
   edges: [
@@ -57,6 +78,8 @@ const BASE: ConfigGraph = {
       locked: null,
     },
   ],
+  frames: [],
+  graphTypes: [],
 };
 
 group("parseRef", () => {
@@ -78,6 +101,20 @@ group("stage", () => {
     expect(staged.nodes.find((n) => n.id === "debug")?.status).toBe(Statuses.Added);
     const edge = staged.edges.find((e) => e.target === "debug");
     expect(edge).toMatchObject({ status: Statuses.Added, sourcePort: "out", targetPort: "dmx" });
+  });
+
+  it("draws an added node in the frame it is added in", () => {
+    const edits: Edit[] = [
+      { addNode: { type: "Waveform", id: "extra", values: "", settings: [], frame: "/c/a.conf" } },
+      { addNode: { type: "Waveform", id: "more", values: "", settings: [] } },
+    ];
+    const staged = stage(BASE, edits, new Map());
+    expect(staged.nodes.map((n) => [n.id, n.frame])).toEqual([
+      ["wave", null],
+      ["sink", null],
+      ["extra", "/c/a.conf"],
+      ["more", null],
+    ]);
   });
 
   it("marks a removed node and its connections removed", () => {
@@ -261,5 +298,206 @@ group("accepts", () => {
 
   it("refuses a type outside the chain", () => {
     expect(accepts(out("color:hsbk"), input("bool"), types)).toBe(false);
+  });
+});
+
+group("rollUp", () => {
+  const metrics = (nodeId: string, lastError: string | null, successRate = 1): NodeMetrics => ({
+    nodeId,
+    successRate,
+    avgExecutionTimeMs: 2,
+    lastError,
+    handleCount: nodeId.length,
+  });
+
+  it("marks a node of a graph type failing when one inner node has an error", () => {
+    const live = new Map([
+      ["left/receive", metrics("left/receive", null)],
+      ["left/smooth", metrics("left/smooth", "boom", 0.5)],
+    ]);
+    expect(rollUp(live, ["left/receive", "left/smooth"])).toEqual({
+      nodeId: "left",
+      successRate: 0.5,
+      avgExecutionTimeMs: 4,
+      lastError: "boom",
+      handleCount: "left/receive".length,
+    });
+  });
+
+  it("is a plain node's own metrics, and undefined before any arrive", () => {
+    const wave = metrics("wave", null);
+    expect(rollUp(new Map([["wave", wave]]), ["wave"])).toBe(wave);
+    expect(rollUp(new Map(), ["left/receive", "left/smooth"])).toBeUndefined();
+  });
+
+  it("keeps the saved node's plan ids on its card, and gives an added node its own id", () => {
+    const staged = stage(BASE, [{ addNode: { type: "Waveform", id: "extra", values: "", settings: [] } }], new Map());
+    expect(staged.nodes.map((n) => n.planNodes)).toEqual([["wave"], ["sink"], ["extra"]]);
+  });
+});
+
+/** A saved node as the API gives it. */
+const configNode = (id: string, type: string, extra: Partial<ConfigNode> = {}): ConfigNode => ({
+  id,
+  type,
+  place: { path: "rasl.conf", line: 1 },
+  locked: null,
+  values: "",
+  use: null,
+  settings: [],
+  inputs: [port("in")],
+  outputs: [port("out")],
+  error: null,
+  planNodes: [id],
+  frame: null,
+  within: null,
+  inner: null,
+  ...extra,
+});
+
+const configEdge = (source: string, sourcePort: string, target: string, targetPort: string): ConfigEdge => ({
+  target,
+  source,
+  port: null,
+  sourceNode: source,
+  sourcePort,
+  targetPort,
+  repeat: null,
+  repeatUntil: null,
+  place: { path: "rasl.conf", line: 1 },
+  locked: null,
+});
+
+/** The inner graph of a node `id` of a type `Fade { input level; node Smooth smooth; output out smooth.output; }`. */
+const fadeInner = (id: string): InnerGraph => ({
+  nodes: [
+    configNode(`${id}/level`, "input", { within: id }),
+    configNode(`${id}/smooth`, "Smooth", {
+      within: id,
+      inputs: [port("input")],
+      outputs: [port("output")],
+      locked: `is inside ${id} (graph type Fade): edit the type's graph`,
+    }),
+  ],
+  edges: [configEdge(`${id}/level`, "out", `${id}/smooth`, "input")],
+  ports: [
+    { within: id, kind: "INPUT", name: "level", node: `${id}/level`, port: "in" },
+    { within: id, kind: "OUTPUT", name: "out", node: `${id}/smooth`, port: "output" },
+  ],
+});
+
+const TYPED: ConfigGraph = {
+  ...BASE,
+  nodes: [
+    configNode("wave", "Waveform"),
+    configNode("near", "Fade", {
+      inputs: [port("level")],
+      planNodes: ["near/level", "near/smooth"],
+      frame: "room",
+      inner: fadeInner("near"),
+    }),
+    configNode("far", "Fade", { inputs: [port("level")], inner: fadeInner("far") }),
+    configNode("sink", "ConsoleSink"),
+  ],
+  edges: [
+    configEdge("wave", "out", "near", "level"),
+    configEdge("wave", "out", "far", "level"),
+    configEdge("near", "out", "sink", "in"),
+  ],
+};
+
+group("expandInPlace", () => {
+  it("re-ends an outer edge read through output out on the inner node out goes through", () => {
+    const staged = stage(TYPED, [], new Map());
+    const { graph, groups } = expandInPlace(staged, TYPED, new Set(["near"]));
+    const intoSink = graph.edges.find((e) => e.target === "sink");
+    expect(intoSink).toMatchObject({ sourceNode: "near/smooth", sourcePort: "output", target: "sink" });
+    // And one into it, on the inner node its input goes through
+    const intoNear = graph.edges.find((e) => e.target.startsWith("near"));
+    expect(intoNear).toMatchObject({ sourceNode: "wave", target: "near/level", targetPort: "in" });
+    expect(graph.edges.find((e) => e.target === "near/smooth")).toMatchObject({
+      sourceNode: "near/level",
+      sourcePort: "out",
+      targetPort: "input",
+    });
+    // The node's card becomes a group, in its frame, around its own inner cards
+    expect(groups).toEqual([
+      { id: "near", label: "near", parent: "room", folded: false, members: ["near/level", "near/smooth"] },
+    ]);
+    expect(graph.nodes.map((n) => n.id)).toEqual(["wave", "near/level", "near/smooth", "far", "sink"]);
+    expect(graph.nodes.find((n) => n.id === "near/smooth")).toMatchObject({ within: "near", planNodes: ["near/smooth"] });
+  });
+
+  it("expands one node, not every node of its type", () => {
+    const { graph } = expandInPlace(stage(TYPED, [], new Map()), TYPED, new Set(["far"]));
+    expect(graph.nodes.map((n) => n.id)).toEqual(["wave", "near", "far/level", "far/smooth", "sink"]);
+    expect(graph.edges.find((e) => e.target === "sink")?.sourceNode).toBe("near");
+    expect(graph.nodes.find((n) => n.id === "near")?.expandable).toBe(true);
+  });
+
+  it("expands an inner node of a graph type by the same set, following a port further in", () => {
+    const pair: InnerGraph = {
+      nodes: [
+        configNode("pair/first", "Fade", { within: "pair", inputs: [port("level")] }),
+        ...fadeInner("pair/first").nodes,
+      ],
+      edges: fadeInner("pair/first").edges,
+      ports: [
+        ...fadeInner("pair/first").ports,
+        { within: "pair", kind: "OUTPUT", name: "out", node: "pair/first", port: "out" },
+      ],
+    };
+    const base: ConfigGraph = {
+      ...BASE,
+      nodes: [configNode("pair", "Pair", { inner: pair }), configNode("sink", "ConsoleSink")],
+      edges: [configEdge("pair", "out", "sink", "in")],
+    };
+    const staged = stage(base, [], new Map());
+    const folded = expandInPlace(staged, base, new Set(["pair"]));
+    expect(folded.graph.nodes.map((n) => [n.id, n.expandable])).toEqual([
+      ["pair/first", true],
+      ["sink", false],
+    ]);
+    expect(folded.graph.edges).toHaveLength(1);
+    expect(folded.graph.edges[0]).toMatchObject({ sourceNode: "pair/first", sourcePort: "out" });
+
+    const open = expandInPlace(staged, base, new Set(["pair", "pair/first"]));
+    expect(open.groups.map((g) => [g.id, g.parent, g.members])).toEqual([
+      ["pair", null, []],
+      ["pair/first", "pair", ["pair/first/level", "pair/first/smooth"]],
+    ]);
+    expect(open.graph.edges.find((e) => e.target === "sink")).toMatchObject({
+      sourceNode: "pair/first/smooth",
+      sourcePort: "output",
+    });
+  });
+});
+
+group("required settings (rasl-e1a.13)", () => {
+  it("reads a built-in type's schema and a graph type's params by one rule", () => {
+    expect([...requiredSettings({ properties: { level: {}, measure: {} }, required: ["id", "level"] })]).toEqual([
+      "id",
+      "level",
+    ]);
+    expect(requiredSettings(null).size).toBe(0);
+    const place = { path: "rasl.conf", line: 2 };
+    const gate = graphTypeSchema({
+      name: "Gate",
+      place,
+      locked: null,
+      params: [
+        { name: "lvl", node: "th", key: "level", place, locked: null, required: true },
+        { name: "how", node: "th", key: "measure", place, locked: null, required: false },
+      ],
+      inputs: [],
+      outputs: [],
+      nodes: [],
+      edges: [],
+      usedBy: [],
+      error: null,
+    });
+    expect(Object.keys(gate.properties ?? {})).toEqual(["lvl", "how"]);
+    expect(gate.properties?.lvl?.description).toBe("Gives its value to th.level");
+    expect([...requiredSettings(gate)]).toEqual(["lvl"]);
   });
 });

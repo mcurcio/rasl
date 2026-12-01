@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import types
 import typing
+from collections.abc import Collection, Sequence
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
 from rasl.config.document import (
-    ConfigError,
     Directive,
     Rendered,
     arg_texts,
@@ -21,12 +21,55 @@ from rasl.config.document import (
     config_error,
     scalar,
 )
-from rasl.graph.node import get_node_class
+from rasl.config.structure import ROUTING_KEYWORDS, ParamValue
+from rasl.graph.node import BaseNode, get_node_class
+
+
+class SuppliedSettingsMissing(Exception):
+    """A node's Config fails only for missing settings it was told are ``supplied``: in the
+    editor's view of a graph type, those a ``param`` line feeds (``ExpandedNode.supplied``).
+    Not an error of the node; there is no node object to show either."""
+
+
+def _accumulated(existing: Any, value: Any) -> Any:
+    """A repeated setting's values once ``value`` is added to what earlier lines gave."""
+    if isinstance(existing, list) and existing and isinstance(existing[0], list):
+        existing.append(value)
+        return existing
+    return [existing, value]
+
+
+def _put_setting(result: dict[str, Any], child: Directive, key: str | None = None) -> None:
+    """Add one setting line's value to ``result``, under ``key`` (default: its keyword).
+
+    A nested block becomes a map (its own values, if any, as ``id``: one, or ``_args``:
+    several) and repeated blocks a list of maps; a line with no value is a flag
+    (``True``); one value is a scalar and several a list. A repeated key accumulates.
+    """
+    keyword = child.name if key is None else key
+    values = [scalar(value) for value in child.values]
+    if child.block:
+        child_dict = _extract_config_dict(child)
+        if len(values) == 1:
+            child_dict.setdefault("id", values[0])
+        elif values:
+            child_dict.setdefault("_args", values)
+        if keyword not in result:
+            result[keyword] = child_dict
+        elif isinstance(result[keyword], list):
+            result[keyword].append(child_dict)
+        else:
+            result[keyword] = [result[keyword], child_dict]
+    elif not values:
+        result[keyword] = True
+    else:
+        value = values[0] if len(values) == 1 else values
+        result[keyword] = _accumulated(result[keyword], value) if keyword in result else value
 
 
 def _extract_config_dict(
     directive: Directive,
-    exclude: set[str] | None = None,
+    exclude: Collection[str] = (),
     placed: dict[str, Directive] | None = None,
 ) -> dict[str, Any]:
     """Extract config dict from directive block.
@@ -43,70 +86,13 @@ def _extract_config_dict(
     Returns:
         Dict suitable for Pydantic model_validate().
     """
-    exclude = exclude or set()
     result: dict[str, Any] = {}
-
-    def _accumulate(key: str, value: Any, at: Directive) -> None:
-        """Add value to result, accumulating repeated keys."""
-        if key not in result:
-            result[key] = value
-            if placed is not None:
-                placed[key] = at
-        else:
-            existing = result[key]
-            if not isinstance(existing, list):
-                result[key] = [existing, value]
-            elif existing and isinstance(existing[0], list):
-                existing.append(value)
-            else:
-                result[key] = [existing, value]
-            if placed is not None:
-                placed[key] = at
-
-    def _accumulate_block(key: str, value: Any, at: Directive) -> None:
-        """Add nested block value to result, preserving repeats."""
-        if key not in result:
-            result[key] = value
-            if placed is not None:
-                placed[key] = at
-            return
-
-        existing = result[key]
-        if not isinstance(existing, list):
-            result[key] = [existing, value]
-        else:
-            result[key].append(value)
-        if placed is not None:
-            placed[key] = at
-
     for child in children(directive):
-        keyword = child.name
-        if keyword in exclude:
+        if child.name in exclude:
             continue
-        values = [scalar(value) for value in child.values]
-
-        if child.block:
-            # Nested block
-            child_dict = _extract_config_dict(child)
-            if values:
-                arg_values = values
-                child_dict = dict(child_dict)
-                if len(arg_values) == 1:
-                    child_dict.setdefault("id", arg_values[0])
-                else:
-                    child_dict.setdefault("_args", arg_values)
-            _accumulate_block(keyword, child_dict, child)
-        elif len(values) == 0:
-            # Flag directive
-            result[keyword] = True
-            if placed is not None:
-                placed[keyword] = child
-        elif len(values) == 1:
-            _accumulate(keyword, values[0], child)
-        else:
-            # Multiple args -> list
-            _accumulate(keyword, values, child)
-
+        _put_setting(result, child)
+        if placed is not None:
+            placed[child.name] = child
     return result
 
 
@@ -190,25 +176,50 @@ def _wrap_single_blocks(config_class: Any, raw_config: dict[str, Any]) -> None:
                 raw_config[key] = [raw_config[key]]
 
 
-def _node_config(
+def _apply_params(raw: dict[str, Any], placed: dict[str, Directive], params: Sequence[ParamValue]) -> None:
+    """Replace ``raw``'s settings with what a node of a graph type gives them.
+
+    Each key a param names loses the inner line's own value; the params' setting lines
+    then give it their values as if written on the inner node under that key (a block
+    included), accumulating like a repeated key, and ``placed`` points each key at the
+    setting line that gave it.
+    """
+    for key in {param.key for param in params}:
+        raw.pop(key, None)
+    for param in params:
+        _put_setting(raw, param.directive, param.key)
+        placed[param.key] = param.directive
+
+
+def node_config(
     node_type: str,
     node_id: str,
     directive: Directive,
     tree: Rendered,
-) -> tuple[Any, Any]:
+    params: Sequence[ParamValue] = (),
+    supplied: Collection[str] = (),
+) -> tuple[type[BaseNode], BaseModel]:
     """A node's class and its validated config, from its directive.
 
     Args:
         node_type: Node type name.
-        node_id: Unique node identifier.
+        node_id: Unique node identifier (a plan id: ``left/smooth`` for an inner node).
         directive: Directive containing node config.
         tree: The rendered config the directive belongs to.
+        params: Values a node of a graph type gives this inner node: each replaces the
+            directive's own setting of its key before validation (several for one key
+            accumulate like a repeated setting), and an invalid one is placed on the
+            setting line that gives it.
+        supplied: Settings a ``param`` line feeds though nothing gives them a value here
+            (``ExpandedNode.supplied``): their being missing is no error.
 
     Returns:
         (node class, validated Config instance).
 
     Raises:
         ConfigError: If node type unknown or config invalid.
+        SuppliedSettingsMissing: If the config is invalid only for missing ``supplied``
+            settings.
     """
     node_class = get_node_class(node_type)
     if node_class is None:
@@ -228,7 +239,8 @@ def _node_config(
     # Extract config, excluding connect directives
     # Track the directive that set each key for better error reporting
     placed: dict[str, Directive] = {}
-    raw_config = _extract_config_dict(directive, exclude={"connect", "edge"}, placed=placed)
+    raw_config = _extract_config_dict(directive, exclude=ROUTING_KEYWORDS, placed=placed)
+    _apply_params(raw_config, placed, params)
     raw_config["id"] = node_id
 
     # Values on the node's own line, after its type and name, are the node type's to read
@@ -255,9 +267,16 @@ def _node_config(
     try:
         validated_config = config_class.model_validate(raw_config)
     except ValidationError as e:
+        failures = [
+            err
+            for err in e.errors()
+            if not (err["type"] == "missing" and err["loc"] and str(err["loc"][0]) in supplied)
+        ]
+        if not failures:
+            raise SuppliedSettingsMissing(node_id) from None
         # Place the error on the directive that set the first failing key
         at = directive
-        for err in e.errors():
+        for err in failures:
             if err['loc']:
                 key = str(err['loc'][0])
                 if key in placed:
@@ -266,7 +285,7 @@ def _node_config(
 
         errors = "; ".join(
             f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}"
-            for err in e.errors()
+            for err in failures
         )
         raise config_error(
             at,
@@ -276,42 +295,3 @@ def _node_config(
         ) from None
 
     return node_class, validated_config
-
-
-def node_id_of(directive: Directive) -> str | None:
-    """The id a ``node`` directive gives its node, or None when it has no values.
-
-    ``node <id> { type <Type>; }`` names it first; every other form
-    (``node <Type> <id> ...``) names it second.
-    """
-    args = arg_texts(directive)
-    if not args:
-        return None
-    return args[0] if len(args) == 1 else args[1]
-
-
-def node_spec(directive: Directive, tree: Rendered) -> tuple[str, str]:
-    """A ``node`` directive's type name and id.
-
-    Two forms: ``node <Type> <id> [values...] { ... }`` and
-    ``node <id> { type <Type>; ... }``. Values after the id belong to the node
-    type (``BaseNodeConfig.from_positional``).
-
-    Raises:
-        ConfigError: If the directive is neither form.
-    """
-
-    def node_error(at: Directive, message: str) -> ConfigError:
-        return config_error(at, message, code="rasl/node-syntax", tree=tree)
-
-    args = arg_texts(directive)
-    if not args:
-        raise node_error(directive, "Node directive requires a name")
-
-    if len(args) == 1:
-        node_id = args[0]
-        type_args = [arg_texts(d) for d in children(directive, "type")[:1]]
-        if not type_args or not type_args[0]:
-            raise node_error(directive, f"Node '{node_id}' requires 'type' directive")
-        return type_args[0][0], node_id
-    return args[0], args[1]

@@ -1,19 +1,23 @@
 """Connection types, parsing and resolution for the config system.
 
+The grammar of a port reference (``PortRef``, ``parse_port_ref``) is
+``rasl.config.structure``'s.
+
 This module provides:
 - ConnectionDescriptor: Raw connection info from config (unresolved)
-- parse_port_ref: Parse "node[slice].port" syntax
 - parse_connect_directive: A ``connect`` directive as a ConnectionDescriptor
-- resolve_connections: A node's descriptors as edges of a GraphBuilder
+- resolve_connections: A node line's descriptors as edges of a GraphBuilder, through
+  the names its scope gives (``ConnectScope``; ``rasl.config.expand`` makes each)
 """
 
 from __future__ import annotations
 
-import re
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Protocol
 
 from rasl.config.document import Directive, arg_texts, children
+from rasl.config.structure import PortRef, parse_port_ref
 from rasl.graph import (
     ConnectKeyError,
     ConnectProblem,
@@ -25,19 +29,31 @@ from rasl.graph import (
 from rasl.graph.node import get_inputs, get_outputs
 
 
-@dataclass(frozen=True)
-class PortRef:
-    """Parsed port reference from connect syntax.
+class ConnectScope(Protocol):
+    """The names one node line's ``connect`` lines may use, as plan ids."""
 
-    Attributes:
-        node: Node name (required for source, None for target port-only).
-        port: Port name, or None for default.
-        slice_: Channel slice, or None for full port.
-    """
+    def source(self, ref: PortRef) -> PortRef:
+        """A written source (``ref.node`` set) as the plan node and port it reads; the
+        slice is kept.
 
-    node: str | None
-    port: str | None
-    slice_: Slice | None
+        Raises:
+            ConnectKeyError: ``UNKNOWN_NODE``, when the scope has no node ``ref.node``.
+            ConnectValueError: ``UNKNOWN_PORT``, when a node of a graph type has no
+                output ``ref.port``.
+        """
+        ...
+
+    def target(self, port: str | None) -> tuple[str, str | None]:
+        """The receiving plan node and the input port ``port`` names (None: its default).
+
+        For a node of a graph type: the input's plan node and its port ``in``; None names
+        the first input.
+
+        Raises:
+            ConnectValueError: ``UNKNOWN_PORT``, when a node of a graph type has no input
+                ``port`` (or no input at all).
+        """
+        ...
 
 
 @dataclass(frozen=True)
@@ -59,70 +75,6 @@ class ConnectionDescriptor:
     target: str | None
     repeat: int = 1
     repeat_until: int | None = None
-
-
-# Pattern for parsing port references: node[start:end].port or node.port[start:end]
-_PORT_REF_PATTERN = re.compile(
-    r"^"
-    r"(?P<node>[A-Za-z_][A-Za-z0-9_]*)?"  # Optional node name
-    r"(?:\[(?P<slice1_start>\d*):?(?P<slice1_end>\d*)\])?"  # Optional [start:end] after node
-    r"(?:\.(?P<port>[A-Za-z_][A-Za-z0-9_]*))?"  # Optional .port
-    r"(?:\[(?P<slice2_start>\d*):?(?P<slice2_end>\d*)\])?"  # Optional [start:end] after port
-    r"$"
-)
-
-
-def parse_port_ref(ref: str) -> PortRef:
-    """Parse a port reference string.
-
-    Syntax variations:
-        node           -> PortRef(node="node", port=None, slice_=None)
-        node.port      -> PortRef(node="node", port="port", slice_=None)
-        node[0:100]    -> PortRef(node="node", port=None, slice_=(0,100))
-        node[0:].port  -> PortRef(node="node", port="port", slice_=(0,None))
-        node.port[0:]  -> PortRef(node="node", port="port", slice_=(0,None))
-        port           -> PortRef(node=None, port="port", slice_=None)
-
-    Args:
-        ref: Port reference string.
-
-    Returns:
-        Parsed PortRef.
-
-    Raises:
-        ValueError: If ref doesn't match expected syntax.
-    """
-    if not ref:
-        return PortRef(node=None, port=None, slice_=None)
-
-    match = _PORT_REF_PATTERN.match(ref)
-    if not match:
-        raise ValueError(f"Invalid port reference: {ref!r}")
-
-    node = match.group("node")
-    port = match.group("port")
-
-    # Check both slice positions (after node or after port)
-    slice1_start = match.group("slice1_start")
-    slice1_end = match.group("slice1_end")
-    slice2_start = match.group("slice2_start")
-    slice2_end = match.group("slice2_end")
-
-    # Determine which slice is present (prefer slice after port if both somehow exist)
-    slice_val: Slice | None = None
-
-    if slice2_start is not None or slice2_end is not None:
-        # Slice after port: node.port[start:end]
-        start = int(slice2_start) if slice2_start else 0
-        end = int(slice2_end) if slice2_end else None
-        slice_val = Slice(start=start, end=end)
-    elif slice1_start is not None or slice1_end is not None:
-        # Slice after node: node[start:end] or node[start:end].port
-        start = int(slice1_start) if slice1_start else 0
-        end = int(slice1_end) if slice1_end else None
-        slice_val = Slice(start=start, end=end)
-
-    return PortRef(node=node, port=port, slice_=slice_val)
 
 
 def parse_connect_directive(directive: Directive) -> ConnectionDescriptor:
@@ -175,14 +127,16 @@ def parse_connect_directive(directive: Directive) -> ConnectionDescriptor:
 
 def resolve_connections(
     builder: GraphBuilder,
-    target_node_id: str,
     descriptors: Sequence[ConnectionDescriptor],
+    scope: ConnectScope,
 ) -> None:
-    """Turn one node's connect descriptors into edges of the graph.
+    """Turn one node line's connect descriptors into edges of the graph.
 
     Called once every node has been added. The node owns its ports; the
     loader owns its connections: port names left out are the node's default
-    ports, and a repeat becomes one edge per copy.
+    ports, and a repeat becomes one edge per copy. ``scope`` turns the names the
+    lines write into plan ids (``rasl.config.expand``): connect never learns about
+    graph types.
 
     For repeat connections:
     - If source has no slice, uses source port's channel count as slice length
@@ -190,8 +144,9 @@ def resolve_connections(
 
     Args:
         builder: The graph being assembled, with every node already added.
-        target_node_id: ID of the node the descriptors were written on.
-        descriptors: What its ``connect`` directives said.
+        descriptors: What the node line's ``connect`` directives said.
+        scope: The names those lines may use, and the plan node and port each line's
+            target names.
 
     Raises:
         KeyError: If target or source node not found.
@@ -199,17 +154,27 @@ def resolve_connections(
         TypeError: If the graph refuses the connection's types.
     """
     nodes = builder.nodes
-    if target_node_id not in nodes:
-        raise ConnectKeyError(
-            ConnectProblem.UNKNOWN_NODE,
-            f"Unknown target node '{target_node_id}'",
-            source=Endpoint(""),
-            target=Endpoint(target_node_id),
-        )
-
-    tgt_inputs = get_inputs(nodes[target_node_id])
 
     for desc in descriptors:
+        # The receiving plan node and port: a node of a graph type receives on the plan
+        # node of the input the line names (its first input by default)
+        written_port: str | None = None
+        target_slice_base = None
+        if desc.target:
+            target_ref = parse_port_ref(desc.target)
+            # Could be port name (no dot) parsed as node
+            written_port = target_ref.node
+            target_slice_base = target_ref.slice_
+        target_node_id, resolved_port = scope.target(written_port)
+        if target_node_id not in nodes:
+            raise ConnectKeyError(
+                ConnectProblem.UNKNOWN_NODE,
+                f"Unknown target node '{target_node_id}'",
+                source=Endpoint(""),
+                target=Endpoint(target_node_id),
+            )
+        tgt_inputs = get_inputs(nodes[target_node_id])
+
         # Parse source reference
         target_end = Endpoint(target_node_id)
         try:
@@ -226,7 +191,10 @@ def resolve_connections(
                 target=target_end,
             )
 
+        # The written source as the plan node and port it reads
+        source_ref = scope.source(source_ref)
         source_node_id = source_ref.node
+        assert source_node_id is not None  # a scope keeps the node set
         source_end = Endpoint(source_node_id, source_ref.port, source_ref.slice_)
         if source_node_id not in nodes:
             raise ConnectKeyError(
@@ -260,17 +228,10 @@ def resolve_connections(
             )
 
         # Resolve target port (use default if not specified)
-        if desc.target:
-            target_ref = parse_port_ref(desc.target)
-            if target_ref.node:
-                # Could be port name (no dot) parsed as node
-                target_port = target_ref.node
-            else:
-                target_port, _ = tgt_inputs.get_default()
-            target_slice_base = target_ref.slice_
-        else:
+        if resolved_port is None:
             target_port, _ = tgt_inputs.get_default()
-            target_slice_base = None
+        else:
+            target_port = resolved_port
 
         # If repeat is specified without explicit source/target slicing, treat it as
         # an implicit repeat of the entire upstream frame. The runtime will expand

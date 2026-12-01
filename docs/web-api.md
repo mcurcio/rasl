@@ -184,8 +184,8 @@ type Query {
 }
 
 type Mutation {
-  previewEdits(baseVersion: String!, edits: [EditInput!]!): EditOutcome!
-  applyEdits(baseVersion: String!, edits: [EditInput!]!): EditOutcome!
+  previewEdits(baseVersion: String!, edits: [EditInput!]!, graphType: String = null): EditOutcome!
+  applyEdits(baseVersion: String!, edits: [EditInput!]!, graphType: String = null): EditOutcome!
 }
 
 type Subscription {
@@ -473,15 +473,15 @@ a text editor does. Without a watched config (`--no-watch`), `configGraph` is nu
 
 | Field | What it does |
 |---|---|
-| `configGraph` | The graph as the files write it: each node (type, file and line, settings, ports, `locked` reason) and each `connect` line (source and port as written, resolved ports, `repeat`, file and line, `locked`), the files' `version`, and `error` when the config does not build. A node is built on its own to show its ports, so one broken node does not hide the others. |
+| `configGraph` | The graph as the files write it: each node (type, file and line, settings, ports, `locked` reason) and each `connect` line (source and port as written, resolved ports, `repeat`, file and line, `locked`), the files' `version`, and `error` when the config does not build. A node is built on its own to show its ports, so one broken node does not hide the others. Also `graphTypes` (the node types written as named graphs) and `frames` (see below). |
 | `payloadTypes` | Every payload type, its fixed width, and the types a port of it takes, as they are or retyped: what the editor's connection hints use. |
 | `nodeTypes` | Every node type, by the name a `node` line uses, with its aliases, a one-line summary and the JSON Schema of its settings. |
 | `previewNode(type, values, settings)` | A node not in the config yet, built (never started) to show its ports, which can depend on its settings. |
-| `previewEdits(baseVersion, edits)` | What a batch would change (a unified diff per file) and whether the result builds. Writes nothing. |
-| `applyEdits(baseVersion, edits)` | The same, then saves the files when the result builds. |
+| `previewEdits(baseVersion, edits, graphType)` | What a batch would change (a unified diff per file) and whether the result builds. Writes nothing. |
+| `applyEdits(baseVersion, edits, graphType)` | The same, then saves the files when the result builds. |
 | `configChanged(intervalMs)` | The files' version, then each new version or reload outcome. |
 
-An edit is one of `addNode {type, id, values, settings}`, `removeNode {id}` (its `connect` lines go with it),
+An edit is one of `addNode {type, id, values, settings, frame}`, `removeNode {id}` (its `connect` lines go with it),
 `renameNode {id, newId}` (every `connect` line that reads it follows), `connect {source, target, port, repeat,
 repeatUntil}`, `disconnect {source, target, port}`, `setSetting {node, key, values, index, scope}`,
 `removeSetting {node, key, index}`, `setNodeValues {node, values}` and `detach {id}`; sources and ports are written
@@ -490,7 +490,73 @@ in config notation (`hue.out[0~3]`). A setting line is known by its key and, for
 `connect` lines. Its `scope` is `line` (write the values on the line, replacing any `$variable` it reads) or
 `definition` (write them where its one value comes from: the `@set` line, or the `@use` argument of a snippet
 parameter). `detach` replaces a `@use` line with the nodes it makes, written out. A new node goes after the last node the batch connects it from, else before the first node it
-feeds, else at the end of the `graph` block. Comments and layout are kept.
+feeds. A node with no connection goes at the end of the last unnamed `graph` block in the file of its `frame` (a
+`Frame.id`: the frame the node is added in), or of the root file when `frame` is null; when that file has no such
+block (or `frame` names no file), at the end of the root file's last one; when the root file has none either, at the
+end of the first one the config reads. In a type's graph it goes at the end of the type's block, and
+`frame` is not used. Comments and layout are kept.
+
+### Node types written as graphs
+
+A named `graph Name { }` defines a node type ([README](../README.md#node-types-written-as-graphs)); a `node Name id { }`
+line is an ordinary node of it. These fields and types describe them.
+
+`ConfigGraph.graphTypes: [GraphType!]!` lists the types, and `ConfigGraph.frames: [Frame!]!` the included files
+that hold nodes of the running graph, each after the frame it sits in.
+
+| Type | Fields |
+|---|---|
+| `GraphType` | `name`, `place` (file and line), `locked` (why its `graph` line may not change), `params: [GraphParam!]!`, `inputs`, `outputs` (ports), `nodes` and `edges` (its graph, by local id), `usedBy: [String!]!` (ids of the running graph's nodes of this type, and of types whose graph holds one), `error` |
+| `GraphParam` | `name` (what a node of the type writes), `node` and `key` (the inner node setting it feeds), `place`, `locked`, `required: Boolean!` (a node of the type must write it: the setting it feeds is required by its inner node's type and the type's graph gives none) |
+| `Frame` | `id` (the chain of included files that reaches it, joined by `\|`; stable when lines move inside a file), `label` (the file's name), `path`, `parent` (id of the frame it sits in, or null) |
+| `InnerGraph` | `nodes: [ConfigNode!]!` (every inner node at every depth, by path id), `edges`, `ports: [InnerPort!]!`; flat lists, so one query reaches every depth |
+| `InnerPort` | `within` (path id of the node), `kind: PortKind!`, `name`, `node` (the inner path id it goes through), `port` |
+| `PortKind` | enum `INPUT`, `OUTPUT` |
+
+`ConfigNode` gains four fields. `planNodes: [String!]!` are the plan ids it runs as: its own id, or for a node
+of a graph type its inner nodes' path ids (`left/mix`); its live values roll up from them. `frame` is the id of
+the frame its line is read in, or null. `within` is, for an inner node, the path id of the node it sits in.
+`inner: InnerGraph` is, for a node of a graph type in the running graph, what the editor shows when it expands
+that node in place. An inner node, with its settings as that node gives them, is locked: edit the type's graph
+to change it. Whether a node's `type` is a graph type is told by that name being in `graphTypes`.
+
+`previewEdits` and `applyEdits` take `graphType: String`. Null edits the running graph. A type's name edits
+that type's graph, by its local node ids; one batch edits one graph. These edits change the type itself and
+need `graphType`; without it they are refused:
+
+| Edit | What it does |
+|---|---|
+| `addPort {kind, name, source}` | Adds `input <name>;` or `output <name> <source>;` (`source` is `node` or `node.port`, for an output only). |
+| `removePort {name}` | Removes the port and every `connect` line through it, outside and inside. |
+| `renamePort {name, newName}` | Renames a port and every line naming it explicitly. |
+| `setParam {name, node, key}` | Adds or retargets a setting of the type (`param <name> <node>.<key>;`). |
+| `removeParam {name}` | Removes the setting and the line of every node of the type that sets it. |
+| `renameGraphType {newName}` | Renames the type and every `node` line of it. |
+| `removeGraphType: true` | Removes the type; refused while any node is of it, and the only edit of its batch. |
+
+The ordinary edits (`addNode`, `connect`, ...) work in either graph. A refusal reads the same as any other
+(`refused` with the edit's position and a message): a node line, setting or type that is locked, an unknown
+`graphType`, a new type name already used or named like a built-in node type, a port name that is already taken
+(or, for an input, an inner node id), or a node id the batch's graph has an input of.
+
+`EditOutcome.nodesOfType: [String!]!`: for a batch sent with `graphType`, the ids of the running graph's nodes
+of that type the batch changes (empty for a batch on the running graph).
+
+#### Config error codes
+
+A config that does not build reports a `ConfigProblem` with a `code`. The ones the graph language adds:
+
+| Code | Meaning |
+|---|---|
+| `rasl/unknown-directive` | A directive a graph block may not hold: only `node` in a running graph; only `node`, `param`, `input` and `output` in a named one. |
+| `rasl/duplicate-id` | A node id written twice in the running graph (one block or several) or in one type's graph; placed on the second, naming the first's file and line. |
+| `rasl/graph-syntax` | A top-level `graph` line with no block, or with more than one value. |
+| `rasl/graph-type-line` | A `param`, `input` or `output` line that does not read, or names a setting or output port a node of a graph type in the type's graph does not have. |
+| `rasl/graph-type-scope` | A `connect` line in a named graph whose source is not one of that graph's nodes or inputs. |
+| `rasl/graph-type-place` | A named graph that is not at the top level of the root file or of a file included once. |
+| `rasl/graph-type-cycle` | A type that uses itself, directly or through other types. |
+| `rasl/type-name-clash` | Two named graphs with one name, or a named graph named like a built-in node type. |
+| `rasl/node-id` | A written node id holding `/`, which joins path ids. |
 
 An `EditOutcome` is exactly one of: `ok` (`saved` lists the files written; empty for a preview), `error` (the
 edited config does not build: placed in the edited text, with `connection` naming both ports for a refused

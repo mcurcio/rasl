@@ -3,8 +3,8 @@
 import pytest
 
 from rasl.config.build import parse_config
-from rasl.config.connect import parse_port_ref
 from rasl.config.document import ConfigError
+from rasl.config.structure import parse_port_ref
 from rasl.graph import ConnectProblem, Edge, Endpoint, Slice
 from rasl.graph.node import BaseNode, SinkNodeConfig, SourceNodeConfig, TickContext, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup

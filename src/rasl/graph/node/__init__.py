@@ -8,11 +8,14 @@
 - ``TickContext`` and ``pull_rate``: what ``pull`` is told, and how a sink
   declares the rate it drives; ``Wiring``: which of a node's ports the plan connects
 - the node registry: ``@node("Name")`` and lookups by type name
+- ``GraphInputNode``: the plan node an input port of a node of a graph type runs as
+  (not registered: no config names it)
 """
 
 from rasl.graph.node.base import BaseNode, PlanWarning, has_own_pull
 from rasl.graph.node.config import BaseNodeConfig, SinkNodeConfig, SourceNodeConfig, TransformNodeConfig
 from rasl.graph.node.context import NodeContext, StartTaskCallable
+from rasl.graph.node.graph_input import GraphInputNode
 from rasl.graph.node.protocol import Node, get_inputs, get_outputs
 from rasl.graph.node.registry import (
     NodeRegistryError,
@@ -32,6 +35,7 @@ __all__ = [
     "BaseNode",
     "BaseNodeConfig",
     "EndOfTick",
+    "GraphInputNode",
     "Lease",
     "Node",
     "NodeContext",

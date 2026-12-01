@@ -11,6 +11,10 @@ cluster's Keycloak sign-in, rasl-6sr.8): this server has no sign-in of its own.
 
 A refused edit, a conflict and a config that does not build are answers, not GraphQL
 errors: the editor shows them next to the edits that caused them.
+
+A batch edits one graph: the running graph, or, sent with ``graphType``, the graph of a
+node type written as a graph (``configGraph.graphTypes``), by its local ids; the type's own
+edits (ports, settings, its name, removing it) need ``graphType`` (rasl-e1a.6).
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ from strawberry.types import Info
 from rasl.config.document import ConfigError
 from rasl.config.edit import (
     AddNode,
+    AddPort,
     ConfigEditor,
     Connect,
     Detach,
@@ -36,14 +41,23 @@ from rasl.config.edit import (
     EditConflict,
     EditRefused,
     EditResult,
+    RemoveGraphType,
     RemoveNode,
+    RemoveParam,
+    RemovePort,
     RemoveSetting,
+    RenameGraphType,
     RenameNode,
+    RenamePort,
     SetNodeValues,
+    SetParam,
     SetSetting,
 )
 from rasl.config.view import (
     ConfigView,
+    EdgeView,
+    GraphTypeView,
+    InnerView,
     NodeView,
     PortView,
     SettingView,
@@ -83,6 +97,12 @@ class ConfigNode:
     """A node as written (``rasl.config.view.NodeView``).
 
     ``settings`` are its block's lines other than ``connect``, as key and values text.
+    ``plan_nodes`` are the plan ids it runs as: its own id, or for a node of a graph type
+    its inner nodes' path ids (``left/smooth``); its live values roll up from them.
+    ``frame`` is the id of the frame (``ConfigGraph.frames``) its line is read in, or null.
+    ``within`` is, for an inner node (``InnerGraph.nodes``), the path id of the node of a
+    graph type it sits in directly. ``inner`` is, for a node of a graph type in the running
+    graph, its own inner graph: what the editor shows when it expands that node in place.
     """
 
     id: str
@@ -95,6 +115,35 @@ class ConfigNode:
     inputs: list[Port]
     outputs: list[Port]
     error: Optional[str]
+    plan_nodes: list[str]
+    frame: Optional[str] = None
+    within: Optional[str] = None
+    inner: Optional["InnerGraph"] = None
+
+
+@strawberry.type
+class InnerPort:
+    """A port of a node of a graph type and the inner node it goes through
+    (``rasl.config.view.InnerPortView``): ``within`` is that node's path id, ``node`` the
+    inner path id (an input's own plan node), ``port`` that inner node's port."""
+
+    within: str
+    kind: "PortKind"
+    name: str
+    node: str
+    port: Optional[str]
+
+
+@strawberry.type
+class InnerGraph:
+    """The inner graph of one node of a graph type (``rasl.config.view.InnerView``), as
+    that node runs it: every inner node at every depth by path id, with this node's settings
+    applied and locked (edit the type's graph to change them), the inner ``connect`` lines,
+    and the ports. Flat lists, so one query reaches every depth."""
+
+    nodes: list[ConfigNode]
+    edges: list["ConfigEdge"]
+    ports: list[InnerPort]
 
 
 @strawberry.type
@@ -206,10 +255,56 @@ class ConfigProblem:
 
 
 @strawberry.type
+class GraphParam:
+    """A setting of a graph type: its ``param`` line (``rasl.config.view.ParamView``).
+    ``required``: a node of the type must write it."""
+
+    name: str
+    node: str
+    key: str
+    place: SourcePlace
+    locked: Optional[str]
+    required: bool
+
+
+@strawberry.type
+class GraphType:
+    """A node type written as a graph (``rasl.config.view.GraphTypeView``): its settings,
+    ports, and its graph's nodes and edges by local id. ``usedBy`` lists the running
+    graph's nodes of this type (and of types whose graph holds one). Edit it with
+    ``previewEdits``/``applyEdits`` sent with ``graphType``."""
+
+    name: str
+    place: SourcePlace
+    locked: Optional[str]
+    params: list[GraphParam]
+    inputs: list[Port]
+    outputs: list[Port]
+    nodes: list[ConfigNode]
+    edges: list[ConfigEdge]
+    used_by: list[str]
+    error: Optional[str]
+
+
+@strawberry.type
+class Frame:
+    """An included file that holds the running graph's nodes, drawn as a box around them
+    (``rasl.config.frames.Frame``): ``id`` is its chain of included files, ``label`` its
+    file name, ``parent`` the id of the frame it sits in, or null."""
+
+    id: str
+    label: str
+    path: str
+    parent: Optional[str]
+
+
+@strawberry.type
 class ConfigGraph:
     """The graph as the config files write it (``rasl.config.view.ConfigView``).
 
     ``editable`` is false when the server cannot save edits (the config is not watched).
+    ``graphTypes`` are the node types written as graphs. ``frames`` are the included
+    files that hold nodes, each after the frame it sits in.
     """
 
     path: str
@@ -218,6 +313,8 @@ class ConfigGraph:
     nodes: list[ConfigNode]
     edges: list[ConfigEdge]
     error: Optional[ConfigProblem]
+    graph_types: list[GraphType]
+    frames: list[Frame]
 
 
 @strawberry.type
@@ -256,6 +353,9 @@ class EditOutcome:
     preview), ``error`` (the edited config does not build; nothing written),
     ``refused`` (an edit cannot be made), ``conflict`` (the files changed since
     ``baseVersion``: reload the graph and make the edits again).
+
+    ``nodesOfType``: for a batch sent with ``graphType``, the running graph's nodes of
+    that type the batch changes (``rasl.config.edit.EditResult.nodes_of_type``).
     """
 
     ok: bool
@@ -265,6 +365,7 @@ class EditOutcome:
     error: Optional[ConfigProblem]
     refused: Optional[Refusal]
     conflict: Optional[str]
+    nodes_of_type: list[str]
 
 
 @strawberry.type
@@ -295,6 +396,7 @@ class AddNodeInput:
     id: str
     values: str = ""
     settings: list[SettingInput] = strawberry.field(default_factory=list)
+    frame: Optional[str] = None
 
 
 @strawberry.input
@@ -360,6 +462,61 @@ class SetNodeValuesInput:
     values: str
 
 
+@strawberry.enum
+class PortKind(Enum):
+    """Which side of a graph type a port is on."""
+
+    INPUT = "input"
+    OUTPUT = "output"
+
+
+@strawberry.input
+class AddPortInput:
+    """``rasl.config.edit.AddPort``: ``source`` (``node`` or ``node.port``) for an output."""
+
+    kind: PortKind
+    name: str
+    source: Optional[str] = None
+
+
+@strawberry.input
+class PortNameInput:
+    """``rasl.config.edit.RemovePort``."""
+
+    name: str
+
+
+@strawberry.input
+class RenamePortInput:
+    """``rasl.config.edit.RenamePort``."""
+
+    name: str
+    new_name: str
+
+
+@strawberry.input
+class SetParamInput:
+    """``rasl.config.edit.SetParam``."""
+
+    name: str
+    node: str
+    key: str
+
+
+@strawberry.input
+class ParamNameInput:
+    """``rasl.config.edit.RemoveParam``."""
+
+    name: str
+
+
+@strawberry.input
+class RenameGraphTypeInput:
+    """``rasl.config.edit.RenameGraphType``."""
+
+    new_name: str
+
+
 @strawberry.input(one_of=True)
 class EditInput:
     """One edit of a batch: exactly one field is set."""
@@ -373,15 +530,22 @@ class EditInput:
     remove_setting: Optional[RemoveSettingInput] = strawberry.UNSET
     set_node_values: Optional[SetNodeValuesInput] = strawberry.UNSET
     detach: Optional[NodeRefInput] = strawberry.UNSET
+    add_port: Optional[AddPortInput] = strawberry.UNSET
+    remove_port: Optional[PortNameInput] = strawberry.UNSET
+    rename_port: Optional[RenamePortInput] = strawberry.UNSET
+    set_param: Optional[SetParamInput] = strawberry.UNSET
+    remove_param: Optional[ParamNameInput] = strawberry.UNSET
+    rename_graph_type: Optional[RenameGraphTypeInput] = strawberry.UNSET
+    remove_graph_type: Optional[bool] = strawberry.UNSET
 
 
 # -- conversions -----------------------------------------------------------------------
 
 
-def _edit(edit: EditInput) -> Edit:
+def _edit(edit: EditInput, index: int) -> Edit:
     if edit.add_node:
         a = edit.add_node
-        return AddNode(a.type, a.id, a.values, tuple((s.key, s.values) for s in a.settings))
+        return AddNode(a.type, a.id, a.values, tuple((s.key, s.values) for s in a.settings), a.frame)
     if edit.remove_node:
         return RemoveNode(edit.remove_node.id)
     if edit.rename_node:
@@ -400,8 +564,25 @@ def _edit(edit: EditInput) -> Edit:
         return RemoveSetting(r.node, r.key, r.index)
     if edit.set_node_values:
         return SetNodeValues(edit.set_node_values.node, edit.set_node_values.values)
-    assert edit.detach  # one_of: exactly one is set
-    return Detach(edit.detach.id)
+    if edit.detach:
+        return Detach(edit.detach.id)
+    if edit.add_port:
+        p = edit.add_port
+        return AddPort(p.kind.value, p.name, p.source)
+    if edit.remove_port:
+        return RemovePort(edit.remove_port.name)
+    if edit.rename_port:
+        return RenamePort(edit.rename_port.name, edit.rename_port.new_name)
+    if edit.set_param:
+        sp = edit.set_param
+        return SetParam(sp.name, sp.node, sp.key)
+    if edit.remove_param:
+        return RemoveParam(edit.remove_param.name)
+    if edit.rename_graph_type:
+        return RenameGraphType(edit.rename_graph_type.new_name)
+    if edit.remove_graph_type is True:  # one_of: exactly one is set
+        return RemoveGraphType()
+    raise EditRefused(index, "removeGraphType takes true")
 
 
 def _endpoint(end: GraphEndpoint) -> Endpoint:
@@ -476,6 +657,61 @@ def _node(node: NodeView) -> ConfigNode:
         inputs=[_port(p) for p in node.inputs],
         outputs=[_port(p) for p in node.outputs],
         error=node.error,
+        plan_nodes=list(node.plan_nodes),
+        frame=node.frame,
+        within=node.within,
+        inner=None if node.inner is None else _inner(node.inner),
+    )
+
+
+def _inner(view: InnerView) -> InnerGraph:
+    return InnerGraph(
+        nodes=[_node(n) for n in view.nodes],
+        edges=[_edge(e) for e in view.edges],
+        ports=[
+            InnerPort(within=p.within, kind=PortKind(p.kind), name=p.name, node=p.node, port=p.port)
+            for p in view.ports
+        ],
+    )
+
+
+def _edge(e: EdgeView) -> ConfigEdge:
+    return ConfigEdge(
+        target=e.target,
+        source=e.source,
+        port=e.port,
+        source_node=e.source_node,
+        source_port=e.source_port,
+        target_port=e.target_port,
+        repeat=e.repeat,
+        repeat_until=e.repeat_until,
+        place=SourcePlace(path=e.place.path, line=e.place.line),
+        locked=e.locked,
+    )
+
+
+def _graph_type(t: GraphTypeView) -> GraphType:
+    return GraphType(
+        name=t.name,
+        place=SourcePlace(path=t.place.path, line=t.place.line),
+        locked=t.locked,
+        params=[
+            GraphParam(
+                name=p.name,
+                node=p.node,
+                key=p.key,
+                place=SourcePlace(path=p.place.path, line=p.place.line),
+                locked=p.locked,
+                required=p.required,
+            )
+            for p in t.params
+        ],
+        inputs=[_port(p) for p in t.inputs],
+        outputs=[_port(p) for p in t.outputs],
+        nodes=[_node(n) for n in t.nodes],
+        edges=[_edge(e) for e in t.edges],
+        used_by=list(t.used_by),
+        error=t.error,
     )
 
 
@@ -485,22 +721,10 @@ def _graph(view: ConfigView, editable: bool) -> ConfigGraph:
         version=view.version,
         editable=editable,
         nodes=[_node(n) for n in view.nodes],
-        edges=[
-            ConfigEdge(
-                target=e.target,
-                source=e.source,
-                port=e.port,
-                source_node=e.source_node,
-                source_port=e.source_port,
-                target_port=e.target_port,
-                repeat=e.repeat,
-                repeat_until=e.repeat_until,
-                place=SourcePlace(path=e.place.path, line=e.place.line),
-                locked=e.locked,
-            )
-            for e in view.edges
-        ],
+        edges=[_edge(e) for e in view.edges],
         error=None if view.error is None else _problem(view.error),
+        graph_types=[_graph_type(t) for t in view.graph_types],
+        frames=[Frame(id=f.id, label=f.label, path=f.path, parent=f.parent) for f in view.frames],
     )
 
 
@@ -516,6 +740,7 @@ def _outcome(result: EditResult) -> EditOutcome:
         error=None if result.error is None else _problem(result.error),
         refused=None,
         conflict=None,
+        nodes_of_type=list(result.nodes_of_type),
     )
 
 
@@ -528,6 +753,7 @@ def _not_done(base_version: str, *, refused: Refusal | None = None, conflict: st
         error=None,
         refused=refused,
         conflict=conflict,
+        nodes_of_type=[],
     )
 
 
@@ -536,7 +762,9 @@ def _config_path(info: Info) -> Path | None:
     return None if session is None else Path(session.path)
 
 
-async def _run_edits(info: Info, base_version: str, edits: list[EditInput], save: bool) -> EditOutcome:
+async def _run_edits(
+    info: Info, base_version: str, edits: list[EditInput], save: bool, graph_type: Optional[str]
+) -> EditOutcome:
     path = _config_path(info)
     if path is None:
         return _not_done(
@@ -544,10 +772,10 @@ async def _run_edits(info: Info, base_version: str, edits: list[EditInput], save
             refused=Refusal(index=0, message="Editing needs a watched config: rasl runs with --no-watch"),
         )
     editor = ConfigEditor(path)
-    batch = [_edit(e) for e in edits]
     try:
+        batch = [_edit(e, index) for index, e in enumerate(edits)]
         result = await anyio.to_thread.run_sync(
-            editor.apply if save else editor.preview, batch, base_version
+            editor.apply if save else editor.preview, batch, base_version, graph_type
         )
     except EditRefused as refused:
         return _not_done(base_version, refused=Refusal(index=refused.index, message=refused.message))
@@ -555,7 +783,14 @@ async def _run_edits(info: Info, base_version: str, edits: list[EditInput], save
         return _not_done(base_version, conflict=str(conflict))
     except ConfigError as error:
         return EditOutcome(
-            ok=False, version=base_version, changes=[], saved=[], error=_problem(error), refused=None, conflict=None
+            ok=False,
+            version=base_version,
+            changes=[],
+            saved=[],
+            error=_problem(error),
+            refused=None,
+            conflict=None,
+            nodes_of_type=[],
         )
     return _outcome(result)
 
@@ -601,7 +836,7 @@ class EditorQuery:
         except ConfigError as error:
             return ConfigNode(
                 id="preview", type=type, place=SourcePlace(path="", line=0), locked=None, values=values,
-                use=None, settings=[], inputs=[], outputs=[], error=error.message,
+                use=None, settings=[], inputs=[], outputs=[], error=error.message, plan_nodes=["preview"],
             )
         return _node(view)
 
@@ -611,15 +846,24 @@ class EditorMutation:
     """Editor mutations: check a batch of edits, or save it."""
 
     @strawberry.mutation
-    async def preview_edits(self, info: Info, base_version: str, edits: list[EditInput]) -> EditOutcome:
-        """What ``edits`` would change, and whether the result builds; writes nothing."""
-        return await _run_edits(info, base_version, edits, save=False)
+    async def preview_edits(
+        self, info: Info, base_version: str, edits: list[EditInput], graph_type: Optional[str] = None
+    ) -> EditOutcome:
+        """What ``edits`` would change, and whether the result builds; writes nothing.
+
+        ``graphType`` names the graph the batch edits: null for the running graph, else
+        that graph type's graph (node ids are its local ids; the type's own edits,
+        ``addPort`` to ``removeGraphType``, need it)."""
+        return await _run_edits(info, base_version, edits, save=False, graph_type=graph_type)
 
     @strawberry.mutation
-    async def apply_edits(self, info: Info, base_version: str, edits: list[EditInput]) -> EditOutcome:
+    async def apply_edits(
+        self, info: Info, base_version: str, edits: list[EditInput], graph_type: Optional[str] = None
+    ) -> EditOutcome:
         """Apply ``edits`` and save the files when the result builds. The watcher then
-        reloads them; ``configChanged`` reports how that went."""
-        return await _run_edits(info, base_version, edits, save=True)
+        reloads them; ``configChanged`` reports how that went. ``graphType`` as for
+        ``previewEdits``."""
+        return await _run_edits(info, base_version, edits, save=True, graph_type=graph_type)
 
 
 @strawberry.type

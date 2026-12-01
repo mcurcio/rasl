@@ -42,6 +42,69 @@ export type ConfigNode = {
   readonly inputs: readonly Port[];
   readonly outputs: readonly Port[];
   readonly error: string | null;
+  /** The plan ids it runs as: its own id, or a node of a graph type's inner path ids (`left/smooth`). */
+  readonly planNodes: readonly string[];
+  /** The id of the frame (an included file) its line is read in; null in the root file. */
+  readonly frame: string | null;
+  /** An inner node's: the path id of the node of a graph type it sits in directly; else null. */
+  readonly within: string | null;
+  /** A node of a graph type's (running graph only): its own inner graph, what expanding it shows; else null. */
+  readonly inner: InnerGraph | null;
+};
+
+/** A port of a node of a graph type, and the inner node (path id) it goes through, with that node's port. */
+export type InnerPort = {
+  readonly within: string;
+  readonly kind: "INPUT" | "OUTPUT";
+  readonly name: string;
+  readonly node: string;
+  readonly port: string | null;
+};
+
+/**
+ * The inner graph of one node of a graph type, as that node runs it: every inner node at every depth by path id (each
+ * says the node it sits in by `within`), locked, with this node's settings applied; the inner connections; the ports.
+ */
+export type InnerGraph = {
+  readonly nodes: readonly ConfigNode[];
+  readonly edges: readonly ConfigEdge[];
+  readonly ports: readonly InnerPort[];
+};
+
+/** A setting of a graph type: its `param <name> <node>.<key>;` line. */
+export type GraphParam = {
+  readonly name: string;
+  readonly node: string;
+  readonly key: string;
+  readonly place: SourcePlace;
+  readonly locked: string | null;
+  /** A node of the type must write it: the inner setting it feeds is required, and the type's graph gives none. */
+  readonly required: boolean;
+};
+
+/** A node type written as a graph (`graph Name { ... }`): its settings, ports, and its graph by local id. */
+export type GraphType = {
+  readonly name: string;
+  readonly place: SourcePlace;
+  readonly locked: string | null;
+  readonly params: readonly GraphParam[];
+  readonly inputs: readonly Port[];
+  readonly outputs: readonly Port[];
+  readonly nodes: readonly ConfigNode[];
+  readonly edges: readonly ConfigEdge[];
+  /** The running graph's nodes of this type (and of types whose graph holds one). */
+  readonly usedBy: readonly string[];
+  readonly error: string | null;
+};
+
+/** An included file that holds nodes, drawn as a box around them: `id` is its chain of included files. */
+export type Frame = {
+  readonly id: string;
+  /** The file's name (`kitchen.conf`). */
+  readonly label: string;
+  readonly path: string;
+  /** The id of the frame it sits in, or null. */
+  readonly parent: string | null;
 };
 
 export type ConfigEdge = {
@@ -87,6 +150,10 @@ export type ConfigGraph = {
   readonly nodes: readonly ConfigNode[];
   readonly edges: readonly ConfigEdge[];
   readonly error: ConfigProblem | null;
+  /** Each frame after the frame it sits in. */
+  readonly frames: readonly Frame[];
+  /** The node types written as graphs, in reading order. */
+  readonly graphTypes: readonly GraphType[];
 };
 
 export type NodeType = {
@@ -126,6 +193,8 @@ export type Edit =
         readonly id: string;
         readonly values: string;
         readonly settings: readonly Setting[];
+        /** The frame (`Frame.id`) it is added in, where it goes when it has no connection; null or absent: the root file. */
+        readonly frame?: string | null;
       };
     }
   | { readonly removeNode: { readonly id: string } }
@@ -151,7 +220,15 @@ export type Edit =
     }
   | { readonly removeSetting: { readonly node: string; readonly key: string; readonly index: number } }
   | { readonly setNodeValues: { readonly node: string; readonly values: string } }
-  | { readonly detach: { readonly id: string } };
+  | { readonly detach: { readonly id: string } }
+  // A graph type's own edits: sent with the type's name (graphType)
+  | { readonly addPort: { readonly kind: "INPUT" | "OUTPUT"; readonly name: string; readonly source: string | null } }
+  | { readonly removePort: { readonly name: string } }
+  | { readonly renamePort: { readonly name: string; readonly newName: string } }
+  | { readonly setParam: { readonly name: string; readonly node: string; readonly key: string } }
+  | { readonly removeParam: { readonly name: string } }
+  | { readonly renameGraphType: { readonly newName: string } }
+  | { readonly removeGraphType: true };
 
 export type EditOutcome = {
   readonly ok: boolean;
@@ -161,6 +238,8 @@ export type EditOutcome = {
   readonly error: ConfigProblem | null;
   readonly refused: { readonly index: number; readonly message: string } | null;
   readonly conflict: string | null;
+  /** For a batch sent with a graph type: the running graph's nodes of that type the batch changes. */
+  readonly nodesOfType: readonly string[];
 };
 
 export type NodeMetrics = {
@@ -193,13 +272,24 @@ const PROBLEM = `message formatted path line column connection {
   problem supplied takes
   source { node port sliceStart sliceEnd } target { node port sliceStart sliceEnd } other { node port sliceStart sliceEnd } }`;
 const SETTING = "key index values written locked hasBlock definition { kind name values uses locked }";
-const NODE = `id type place { path line } locked values use settings { ${SETTING} } inputs { ${PORT} } outputs { ${PORT} } error`;
+const NODE = `id type place { path line } locked values use settings { ${SETTING} } inputs { ${PORT} } outputs { ${PORT} } error planNodes frame within`;
+/** Asked of nodes whose `inner` is always null (inner nodes, a type's nodes, a preview), so it is null, not missing. */
+const NO_INNER = "inner { ports { name } }";
+const EDGE = "target source port sourceNode sourcePort targetPort repeat repeatUntil place { path line } locked";
 
 export async function fetchConfigGraph(): Promise<ConfigGraph | null> {
   const data = await request<{ configGraph: ConfigGraph | null }>(`{ configGraph {
     path version editable error { ${PROBLEM} }
-    nodes { ${NODE} }
-    edges { target source port sourceNode sourcePort targetPort repeat repeatUntil place { path line } locked }
+    nodes { ${NODE} inner { nodes { ${NODE} ${NO_INNER} } edges { ${EDGE} } ports { within kind name node port } } }
+    frames { id label path parent }
+    edges { ${EDGE} }
+    graphTypes {
+      name place { path line } locked usedBy error
+      params { name node key place { path line } locked required }
+      inputs { ${PORT} } outputs { ${PORT} }
+      nodes { ${NODE} ${NO_INNER} }
+      edges { ${EDGE} }
+    }
   } }`);
   return data.configGraph;
 }
@@ -217,7 +307,7 @@ export async function fetchPayloadTypes(): Promise<readonly PayloadType[]> {
 export async function previewNode(type: string, values: string, settings: readonly Setting[]): Promise<ConfigNode> {
   const data = await request<{ previewNode: ConfigNode }>(
     `query($type: String!, $values: String!, $settings: [SettingInput!]) {
-      previewNode(type: $type, values: $values, settings: $settings) { ${NODE} } }`,
+      previewNode(type: $type, values: $values, settings: $settings) { ${NODE} ${NO_INNER} } }`,
     { type, values, settings },
   );
   return data.previewNode;
@@ -227,23 +317,33 @@ async function runEdits(
   mutation: "previewEdits" | "applyEdits",
   baseVersion: string,
   edits: readonly Edit[],
+  graphType: string | null,
 ): Promise<EditOutcome> {
   const data = await request<Record<string, EditOutcome>>(
-    `mutation($v: String!, $edits: [EditInput!]!) { ${mutation}(baseVersion: $v, edits: $edits) {
-      ok version saved conflict refused { index message } changes { path diff } error { ${PROBLEM} } } }`,
-    { v: baseVersion, edits },
+    `mutation($v: String!, $edits: [EditInput!]!, $t: String) { ${mutation}(baseVersion: $v, edits: $edits, graphType: $t) {
+      ok version saved conflict nodesOfType refused { index message } changes { path diff } error { ${PROBLEM} } } }`,
+    { v: baseVersion, edits, t: graphType },
   );
   const outcome = data[mutation];
   if (outcome === undefined) throw new ApiError(`No ${mutation} in the answer`);
   return outcome;
 }
 
-export function previewEdits(baseVersion: string, edits: readonly Edit[]): Promise<EditOutcome> {
-  return runEdits("previewEdits", baseVersion, edits);
+/** `graphType` names the graph the batch edits: null for the running graph, else that graph type's graph. */
+export function previewEdits(
+  baseVersion: string,
+  edits: readonly Edit[],
+  graphType: string | null = null,
+): Promise<EditOutcome> {
+  return runEdits("previewEdits", baseVersion, edits, graphType);
 }
 
-export function applyEdits(baseVersion: string, edits: readonly Edit[]): Promise<EditOutcome> {
-  return runEdits("applyEdits", baseVersion, edits);
+export function applyEdits(
+  baseVersion: string,
+  edits: readonly Edit[],
+  graphType: string | null = null,
+): Promise<EditOutcome> {
+  return runEdits("applyEdits", baseVersion, edits, graphType);
 }
 
 export type Subscriptions = {

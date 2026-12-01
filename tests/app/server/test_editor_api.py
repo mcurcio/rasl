@@ -111,6 +111,25 @@ def test_an_applied_batch_is_saved(client: Client, config: Path) -> None:
     assert outcome["version"] == _gql(client, GRAPH)["configGraph"]["version"]
 
 
+def test_a_new_node_goes_in_the_frame_it_is_added_in(tmp_path: Path) -> None:
+    """rasl-e1a.14: ``addNode.frame`` takes a ``Frame.id`` the graph lists."""
+    room = tmp_path / "room.conf"
+    room.write_text("graph {\n    node cron tick * * * * *;\n}\n")
+    root = tmp_path / "rasl.conf"
+    root.write_text('@include "room.conf";\n' + CONFIG)
+    client = Client(ConfigSession(root))
+    graph = _gql(client, "{ configGraph { version frames { id } } }")["configGraph"]
+    [frame] = [f["id"] for f in graph["frames"]]
+    outcome = _gql(
+        client,
+        APPLY,
+        v=graph["version"],
+        edits=[{"addNode": {"type": "cron", "id": "hour", "values": "0 * * * *", "frame": frame}}],
+    )["applyEdits"]
+    assert outcome["ok"] and outcome["saved"] == [str(room)]
+    assert room.read_text().endswith("    node cron hour 0 * * * *;\n}\n")
+
+
 def test_a_batch_that_does_not_build_names_the_connection(client: Client, config: Path) -> None:
     version = _gql(client, GRAPH)["configGraph"]["version"]
     outcome = _gql(client, APPLY, v=version, edits=[{"connect": {"source": "minute", "target": "sink"}}])["applyEdits"]
@@ -189,3 +208,289 @@ def test_a_reshape_preview_shows_its_ports(client: Client) -> None:
         "outputs": [{"name": "output", "components": 3}],
         "error": None,
     }
+
+
+TYPED = """\
+graph VideoView {
+    param universe receive.universe;
+    param smoothing smooth.smooth_period;
+    node SacnUniverse receive { universe 1; channels 3; }
+    node Smooth smooth { smooth_period 1s; connect receive input; }
+    output out smooth;
+    output raw receive;
+}
+graph {
+    node VideoView left { universe 7; smoothing 250ms; }
+    node ConsoleSink sink { connect left dmx[0~3]; connect left.raw dmx[3~6]; }
+}
+"""
+
+TYPED_GRAPH = """
+{ configGraph {
+    nodes { id type planNodes settings { key values } inputs { name } outputs { name default } error }
+    edges { target source sourceNode sourcePort }
+    error { message } } }
+"""
+
+
+def test_a_node_of_a_graph_type_is_one_ordinary_node(tmp_path: Path) -> None:
+    path = tmp_path / "rasl.conf"
+    path.write_text(TYPED)
+    graph = _gql(Client(ConfigSession(path)), TYPED_GRAPH)["configGraph"]
+
+    assert graph["error"] is None
+    left, sink = graph["nodes"]
+    assert left == {
+        "id": "left",
+        "type": "VideoView",
+        "planNodes": ["left/receive", "left/smooth"],
+        "settings": [{"key": "universe", "values": "7"}, {"key": "smoothing", "values": "250ms"}],
+        "inputs": [],
+        "outputs": [{"name": "out", "default": True}, {"name": "raw", "default": False}],
+        "error": None,
+    }
+    assert sink["planNodes"] == ["sink"]
+    assert graph["edges"] == [  # from `left` as written
+        {"target": "sink", "source": "left", "sourceNode": "left", "sourcePort": "out"},
+        {"target": "sink", "source": "left.raw", "sourceNode": "left", "sourcePort": "raw"},
+    ]
+
+
+def test_an_inner_nodes_error_rolls_up_to_its_node(tmp_path: Path) -> None:
+    path = tmp_path / "rasl.conf"
+    path.write_text(TYPED)
+    session = ConfigSession(path)
+    path.write_text(TYPED.replace("universe 7;", "universe lots;"))
+
+    graph = _gql(Client(session), TYPED_GRAPH)["configGraph"]
+
+    left = graph["nodes"][0]
+    assert left["error"].startswith("left/receive: Invalid config for node 'left/receive'")
+    assert graph["error"] is not None
+
+
+GRAPH_TYPES = """
+{ configGraph { version graphTypes {
+    name place { line } locked usedBy error
+    params { name node key place { line } locked required }
+    inputs { name default } outputs { name default types }
+    nodes { id type planNodes }
+    edges { target source sourceNode }
+} } }
+"""
+
+def test_a_param_feeding_a_required_inner_setting_is_required(tmp_path: Path) -> None:
+    """rasl-e1a.13: SacnUniverse requires universe; with the inner line's own value gone,
+    the param feeding it is required, and the type reports no error for it."""
+    path = tmp_path / "rasl.conf"
+    path.write_text(TYPED.replace("node SacnUniverse receive { universe 1; channels 3; }", "node SacnUniverse receive { channels 3; }"))
+    (video,) = _gql(Client(ConfigSession(path)), GRAPH_TYPES)["configGraph"]["graphTypes"]
+    assert [(p["name"], p["required"]) for p in video["params"]] == [("universe", True), ("smoothing", False)]
+    assert video["error"] is None
+
+
+TYPE_EDITS = """
+mutation($v: String!, $edits: [EditInput!]!, $t: String) {
+  previewEdits(baseVersion: $v, edits: $edits, graphType: $t) {
+    ok nodesOfType refused { index message } changes { path diff }
+  }
+}
+"""
+
+
+def test_graph_types_are_listed_and_edited_through_their_graph(tmp_path: Path) -> None:
+    """rasl-e1a.6, acceptance 7: graphTypes; a batch sent with graphType edits that graph."""
+    path = tmp_path / "rasl.conf"
+    path.write_text(TYPED.replace("graph {\n", 'graph {\n    @include "room.conf";\n'))
+    (tmp_path / "room.conf").write_text("node VideoView right { universe 8; }\nnode ConsoleSink sink2 { connect right.raw; }\n")
+    client = Client(ConfigSession(path))
+
+    graph = _gql(client, GRAPH_TYPES)["configGraph"]
+    (video,) = graph["graphTypes"]
+    assert {k: video[k] for k in ("name", "place", "locked", "usedBy", "error")} == {
+        "name": "VideoView",
+        "place": {"line": 1},
+        "locked": None,
+        "usedBy": ["right", "left"],
+        "error": None,
+    }
+    assert video["params"] == [
+        {"name": "universe", "node": "receive", "key": "universe", "place": {"line": 2}, "locked": None, "required": False},
+        {"name": "smoothing", "node": "smooth", "key": "smooth_period", "place": {"line": 3}, "locked": None, "required": False},
+    ]
+    assert video["inputs"] == []
+    assert video["outputs"] == [
+        {"name": "out", "default": True, "types": ["matrix"]},
+        {"name": "raw", "default": False, "types": ["matrix"]},
+    ]
+    assert video["nodes"] == [
+        {"id": "receive", "type": "SacnUniverse", "planNodes": []},
+        {"id": "smooth", "type": "Smooth", "planNodes": []},
+    ]
+    assert video["edges"] == [{"target": "smooth", "source": "receive", "sourceNode": "receive"}]
+
+    outcome = _gql(
+        client, TYPE_EDITS, v=graph["version"], t="VideoView", edits=[{"renamePort": {"name": "raw", "newName": "direct"}}]
+    )["previewEdits"]
+    assert outcome["ok"] and outcome["refused"] is None
+    assert outcome["nodesOfType"] == ["right", "left"]
+    assert [Path(c["path"]).name for c in outcome["changes"]] == ["rasl.conf", "room.conf"]
+    assert "+    output direct receive;" in outcome["changes"][0]["diff"]
+    assert "+node ConsoleSink sink2 { connect right.direct; }" in outcome["changes"][1]["diff"]
+
+
+def test_a_type_edit_needs_graph_type_and_removing_a_used_type_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "rasl.conf"
+    path.write_text(TYPED)
+    client = Client(ConfigSession(path))
+    version = _gql(client, "{ configGraph { version } }")["configGraph"]["version"]
+
+    unscoped = _gql(client, TYPE_EDITS, v=version, t=None, edits=[{"removeParam": {"name": "smoothing"}}])
+    assert unscoped["previewEdits"]["refused"] == {
+        "index": 0,
+        "message": "RemoveParam works on a graph type: send it with graphType",
+    }
+    used = _gql(client, TYPE_EDITS, v=version, t="VideoView", edits=[{"removeGraphType": True}])
+    assert "graph VideoView is the type of 'left'" in used["previewEdits"]["refused"]["message"]
+    added = _gql(
+        client,
+        TYPE_EDITS,
+        v=version,
+        t="VideoView",
+        edits=[
+            {"addPort": {"kind": "OUTPUT", "name": "calm", "source": "smooth"}},
+            {"setParam": {"name": "channels", "node": "receive", "key": "channels"}},
+            {"renameGraphType": {"newName": "CameraView"}},
+        ],
+    )["previewEdits"]
+    assert added["ok"] and added["nodesOfType"] == ["left"]
+    assert "+    output calm smooth;" in added["changes"][0]["diff"]
+    assert "+    param channels receive.channels;" in added["changes"][0]["diff"]
+    assert "+    node CameraView left { universe 7; smoothing 250ms; }" in added["changes"][0]["diff"]
+
+
+FRAMES = "{ configGraph { nodes { id frame } frames { id label path parent } } }"
+
+
+def test_frames_are_the_included_files_that_hold_nodes(tmp_path: Path) -> None:
+    """rasl-e1a.3: configGraph.frames, and each node's frame; a file of snippets only is none."""
+    path = tmp_path / "rasl.conf"
+    path.write_text('@include "lib.conf";\n' + CONFIG + '@include "floor/hall.conf";\n')
+    (tmp_path / "lib.conf").write_text("@snippet tap $name { node ConsoleSink $name { fps 1; connect minute; } }\n")
+    (tmp_path / "floor").mkdir()
+    (tmp_path / "floor/hall.conf").write_text('@include "lamp.conf";\ngraph { @use tap hall; }\n')
+    (tmp_path / "floor/lamp.conf").write_text("graph { node ConsoleSink lamp { fps 1; connect minute; } }\n")
+    hall = str((tmp_path / "floor/hall.conf").resolve())
+    lamp = str((tmp_path / "floor/lamp.conf").resolve())
+
+    graph = _gql(Client(ConfigSession(path)), FRAMES)["configGraph"]
+
+    assert graph["frames"] == [
+        {"id": hall, "label": "hall.conf", "path": hall, "parent": None},
+        {"id": f"{hall}|{lamp}", "label": "lamp.conf", "path": lamp, "parent": hall},
+    ]
+    assert graph["nodes"] == [
+        {"id": "minute", "frame": None},
+        {"id": "sink", "frame": None},
+        {"id": "lamp", "frame": f"{hall}|{lamp}"},
+        {"id": "hall", "frame": hall},
+    ]
+
+
+NESTED = """\
+graph Fade {
+    param period smooth.smooth_period;
+    input level;
+    node Smooth smooth { smooth_period 1s; connect level input; }
+    output out smooth;
+}
+graph Pair {
+    input level;
+    node Fade first { connect level; }
+    output out first;
+}
+graph {
+    node Waveform wave { output_channels 3; fps 2; }
+    node Fade near { period 250ms; connect wave; }
+    node Fade far { connect wave; }
+    node Pair pair { connect wave; }
+    node ConsoleSink sink { connect near; }
+}
+"""
+
+INNER = """
+{ configGraph { nodes { id within inner {
+    nodes { id type within locked planNodes settings { key values locked } inputs { name } outputs { name } }
+    edges { target sourceNode sourcePort targetPort locked }
+    ports { within kind name node port }
+} } } }
+"""
+
+
+def test_each_node_of_a_graph_type_has_its_own_inner_graph(tmp_path: Path) -> None:
+    """rasl-e1a.7: what the editor expands in place, per node, every depth in flat lists."""
+    path = tmp_path / "rasl.conf"
+    path.write_text(NESTED)
+    nodes = {n["id"]: n for n in _gql(Client(ConfigSession(path)), INNER)["configGraph"]["nodes"]}
+
+    assert nodes["wave"]["inner"] is None and nodes["sink"]["inner"] is None
+    assert nodes["near"]["within"] is None
+    near = nodes["near"]["inner"]
+    lock = "is inside near (graph type Fade): edit the type's graph"
+    assert near["nodes"] == [
+        {
+            "id": "near/level",
+            "type": "input",
+            "within": "near",
+            "locked": lock,
+            "planNodes": ["near/level"],
+            "settings": [],
+            "inputs": [{"name": "in"}],
+            "outputs": [{"name": "out"}],
+        },
+        {
+            "id": "near/smooth",
+            "type": "Smooth",
+            "within": "near",
+            "locked": lock,
+            "planNodes": ["near/smooth"],
+            # this node's own setting, applied through the type's param line
+            "settings": [{"key": "smooth_period", "values": "250ms", "locked": lock}],
+            "inputs": [{"name": "input"}, {"name": "reset"}],
+            "outputs": [{"name": "output"}],
+        },
+    ]
+    assert near["edges"] == [
+        {
+            "target": "near/smooth",
+            "sourceNode": "near/level",
+            "sourcePort": "out",
+            "targetPort": "input",
+            "locked": lock,
+        }
+    ]
+    assert near["ports"] == [
+        {"within": "near", "kind": "INPUT", "name": "level", "node": "near/level", "port": "in"},
+        {"within": "near", "kind": "OUTPUT", "name": "out", "node": "near/smooth", "port": "output"},
+    ]
+    # Another node of the same type: its own ids and its own values
+    far = nodes["far"]["inner"]
+    assert [n["id"] for n in far["nodes"]] == ["far/level", "far/smooth"]
+    assert far["nodes"][1]["settings"] == [
+        {"key": "smooth_period", "values": "1s", "locked": "is inside far (graph type Fade): edit the type's graph"}
+    ]
+
+    pair = nodes["pair"]["inner"]
+    assert [(n["id"], n["within"]) for n in pair["nodes"]] == [
+        ("pair/level", "pair"),
+        ("pair/first", "pair"),
+        ("pair/first/level", "pair/first"),
+        ("pair/first/smooth", "pair/first"),
+    ]
+    assert pair["nodes"][1]["planNodes"] == ["pair/first/level", "pair/first/smooth"]
+    assert [(e["sourceNode"], e["target"], e["targetPort"]) for e in pair["edges"]] == [
+        ("pair/first/level", "pair/first/smooth", "input"),
+        ("pair/level", "pair/first", "level"),
+    ]
+    # An output reads an inner node of a graph type: its port leads one level further in
+    assert {"within": "pair", "kind": "OUTPUT", "name": "out", "node": "pair/first", "port": "out"} in pair["ports"]

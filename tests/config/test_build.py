@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from rasl.config.build import parse_config
 from rasl.config.document import ConfigError
+from rasl.graph import ConnectProblem
 from rasl.graph.node import (
     BaseNode,
     SinkNodeConfig,
@@ -371,3 +372,246 @@ class TestMetadata:
         with pytest.raises(ConfigError, match=message) as caught:
             self._md(body)
         assert caught.value.line == 2
+
+
+class TestRunningGraph:
+    """rasl-e1a.1: every unnamed top-level graph block is part of the one running graph."""
+
+    def test_two_graph_blocks_run_as_one_graph(self) -> None:
+        plan = parse_config("graph { node Waveform a; }\ngraph { node ConsoleSink s { connect a; } }\n")
+        assert set(plan.nodes) == {"a", "s"}
+        assert [edge.target for edge in plan.adjacency["a"]] == ["s"]
+
+    def test_a_graph_block_in_an_included_file_joins_the_running_graph(self, tmp_path) -> None:
+        from rasl.config.build import load_config
+
+        (tmp_path / "more.conf").write_text("graph { node ConsoleSink s { connect a; } }\n")
+        root = tmp_path / "rasl.conf"
+        root.write_text('graph { node Waveform a; }\n@include "more.conf";\n')
+        plan = load_config(root)
+        assert set(plan.nodes) == {"a", "s"}
+        assert [edge.target for edge in plan.adjacency["a"]] == ["s"]
+
+    def test_an_id_in_two_blocks_is_an_error_naming_both_places(self, tmp_path) -> None:
+        from rasl.config.build import load_config
+
+        (tmp_path / "more.conf").write_text("# more\ngraph {\n    node Waveform a;\n}\n")
+        root = tmp_path / "rasl.conf"
+        root.write_text('graph {\n    node Waveform a;\n}\n@include "more.conf";\n')
+        with pytest.raises(ConfigError) as caught:
+            load_config(root)
+        error = caught.value
+        assert [d.code for d in error.diagnostics] == ["rasl/duplicate-id"]
+        assert error.message == f"Node id 'a' is also written at {root}:2"
+        assert str(error).startswith(f"{tmp_path / 'more.conf'}:3:")
+
+    def test_an_id_written_twice_in_one_block_is_placed_on_the_second(self) -> None:
+        with pytest.raises(ConfigError) as caught:
+            parse_config("graph {\n    node Waveform a;\n    node ConsoleSink a;\n}\n")
+        error = caught.value
+        assert [d.code for d in error.diagnostics] == ["rasl/duplicate-id"]
+        assert (error.line, error.message) == (3, "Node id 'a' is also written at config:2")
+
+    def test_an_unknown_directive_in_a_graph_block_is_an_error(self) -> None:
+        with pytest.raises(ConfigError) as caught:
+            parse_config("graph {\n    node Waveform a;\n    subgrph g { node Waveform w; }\n}\n")
+        error = caught.value
+        assert [d.code for d in error.diagnostics] == ["rasl/unknown-directive"]
+        assert error.line == 3
+        assert "'subgrph'" in error.message
+
+    def test_a_named_graph_is_a_node_type_not_a_running_graph(self) -> None:
+        plan = parse_config(
+            "graph Video {\n    node Waveform w;\n    output out w;\n}\ngraph {\n    node Waveform a;\n}\n"
+        )
+        assert list(plan.nodes) == ["a"]  # a type with no node of it runs nothing
+
+
+VIDEO_VIEW = """\
+graph VideoView {
+    param universe receive.universe;
+    param smoothing smooth.smooth_period;
+    node SacnUniverse receive { universe 1; channels 3; }
+    node Smooth smooth { smooth_period 1s; connect receive input; }
+    output out smooth;
+    output raw receive;
+}
+graph {
+    node VideoView left { universe 7; smoothing 250ms; }
+    node ConsoleSink sink { connect left dmx[0~3]; connect left.raw dmx[3~6]; }
+}
+"""
+
+
+class TestGraphTypes:
+    """A node of a graph type runs as its type's nodes, under path ids (rasl-e1a.2)."""
+
+    def test_the_inner_nodes_run_under_path_ids_and_outputs_read_them(self) -> None:
+        plan = parse_config(VIDEO_VIEW)
+
+        assert list(plan.nodes) == ["left/receive", "left/smooth", "sink"]
+        edges = [edge for found in plan.adjacency.values() for edge in found]
+        into_sink = sorted((edge.source, edge.source_port) for edge in edges if edge.target == "sink")
+        assert into_sink == [("left/receive", "dmx"), ("left/smooth", "output")]
+        assert [edge.source for edge in edges if edge.target == "left/smooth"] == ["left/receive"]
+
+    def test_settings_replace_the_inner_settings_their_params_name(self) -> None:
+        plan = parse_config(VIDEO_VIEW)
+        assert plan.nodes["left/receive"]._universe == 7
+        assert plan.nodes["left/smooth"]._tau_seconds == pytest.approx(0.25)
+        assert plan.nodes["left/smooth"].id == "left/smooth"
+
+    def test_a_node_that_sets_no_param_keeps_the_types_value(self) -> None:
+        plan = parse_config(VIDEO_VIEW.replace("{ universe 7; smoothing 250ms; }", "{ universe 7; }"))
+        assert plan.nodes["left/smooth"]._tau_seconds == pytest.approx(1.0)
+
+    def test_a_block_setting_given_through_a_param_keeps_its_block(self) -> None:
+        """The same block that builds on a plain node builds when a param hands it on."""
+        plan = parse_config(
+            "graph Split {\n    param ports c.ports;\n    input a;\n"
+            "    node Compose c { ports { h; s; l; } connect a h; connect a s; connect a l; }\n    output out c;\n}\n"
+            "graph {\n    node Waveform w;\n    node Split s { ports { l; s; h; } connect w; }\n}\n"
+        )
+        assert plan.nodes["s/c"]._port_names == ["l", "s", "h"]
+
+    def test_a_bad_param_value_is_placed_on_the_nodes_setting_line(self) -> None:
+        # Mutation probe (d): applying params after validation would place it elsewhere
+        text = VIDEO_VIEW.replace(
+            "node VideoView left { universe 7; smoothing 250ms; }",
+            "node VideoView left {\n        universe lots;\n        smoothing 250ms;\n    }",
+        )
+        with pytest.raises(ConfigError) as caught:
+            parse_config(text)
+        error = caught.value
+        assert [d.code for d in error.diagnostics] == ["rasl/invalid-node"]
+        assert error.line == 11
+        assert "left/receive" in error.message
+
+    def test_an_unknown_output_port_is_placed_on_the_connect_line(self) -> None:
+        with pytest.raises(ConfigError) as caught:
+            parse_config(VIDEO_VIEW.replace("connect left.raw dmx[3~6];", "connect left.nope dmx[3~6];"))
+        error = caught.value
+        assert [d.code for d in error.diagnostics] == ["rasl/connect"]
+        assert error.line == 11
+        assert error.connection is not None and error.connection.problem is ConnectProblem.UNKNOWN_PORT
+        assert "has no output port 'nope'" in error.message
+
+    def test_an_inner_connect_problem_is_placed_on_the_owners_line(self) -> None:
+        with pytest.raises(ConfigError) as caught:
+            parse_config(VIDEO_VIEW.replace("connect receive input;", "connect receive.nope input;"))
+        error = caught.value
+        assert [d.code for d in error.diagnostics] == ["rasl/connect"]
+        assert error.line == 10  # the owner's node line
+        assert error.message.startswith("Node 'left/smooth': ")
+        assert error.message.endswith("(at config:5)")  # the inner line
+
+
+BLEND = """\
+graph Blend {
+    input a;
+    input b;
+    param amount mix.mix;
+    node Math mix { operation lerp; connect a a; connect b b; }
+    output out mix;
+}
+graph Room {
+    node Blend left { amount 0.5; }
+    output out left;
+}
+graph {
+    node Waveform wave { output_channels 8; }
+    node Waveform colour { output_channels 3; }
+    node Room room;
+    node Blend tint { connect wave[0~6] a; connect colour b { repeat 2; } }
+}
+"""
+
+
+def _edges(plan, target: str) -> list[tuple[str, str, str, str | None, str | None, int]]:
+    """The edges into ``target``: (source, source port, target port, source rows, target rows, repeat)."""
+
+    def rows(found) -> str | None:
+        return None if found is None else f"{found.start}~{'' if found.end is None else found.end}"
+
+    return sorted(
+        (edge.source, edge.source_port, edge.target_port, rows(edge.source_slice), rows(edge.target_slice), edge.repeat)
+        for edges in plan.adjacency.values()
+        for edge in edges
+        if edge.target == target
+    )
+
+
+def _error(text: str) -> ConfigError:
+    with pytest.raises(ConfigError) as caught:
+        parse_config(text)
+    return caught.value
+
+
+class TestTheFullLanguage:
+    """Inputs, types inside types, and the checks made per type and per node (rasl-e1a.4)."""
+
+    def test_outside_connects_fill_inputs_with_their_rows_and_the_inner_lines_read_them(self) -> None:
+        # Mutation probe (a): without same_as on GraphInputNode's output, tint/a has no count
+        plan = parse_config(BLEND)
+
+        assert _edges(plan, "tint/a") == [("wave", "out", "in", "0~6", None, 1)]
+        assert _edges(plan, "tint/b") == [("colour", "out", "in", None, None, 2)]
+        assert _edges(plan, "tint/mix") == [("tint/a", "out", "a", None, None, 1), ("tint/b", "out", "b", None, None, 1)]
+        assert plan.input_counts[("tint/a", "in")] == 6
+        assert plan.input_counts[("tint/b", "in")] == 6
+        assert plan.output_counts[("tint/a", "out")] == 6
+
+    def test_a_connect_that_names_no_input_fills_the_first(self) -> None:
+        plan = parse_config(BLEND.replace("{ connect wave[0~6] a; connect colour b { repeat 2; } }", "{ connect wave; }"))
+        assert _edges(plan, "tint/a") == [("wave", "out", "in", None, None, 1)]
+        assert _edges(plan, "tint/b") == []
+
+    def test_path_ids_reach_three_levels(self) -> None:
+        plan = parse_config(BLEND)
+        assert {"room/left/a", "room/left/b", "room/left/mix"} <= set(plan.nodes)
+        assert plan.nodes["room/left/mix"]._mix == 0.5
+        # Room fills no input of left: the lines that read them stay unconnected
+        assert _edges(plan, "room/left/mix") == []
+
+    def test_an_unknown_input_is_placed_on_the_outside_connect_line(self) -> None:
+        error = _error(BLEND.replace("connect colour b {", "connect colour c {"))
+        assert [d.code for d in error.diagnostics] == ["rasl/connect"]
+        assert error.line == 16
+        assert error.connection is not None and error.connection.problem is ConnectProblem.UNKNOWN_PORT
+        assert error.message == "Node 'tint': Blend has no input port 'c'. Available: ['a', 'b']"
+
+    def test_a_slice_out_of_range_through_an_input_is_placed_on_the_outside_connect_line(self) -> None:
+        error = _error(BLEND.replace("connect wave[0~6] a;", "connect wave[9~12] a;"))
+        assert [d.code for d in error.diagnostics] == ["rasl/connect"]
+        assert error.line == 16
+        assert error.connection is not None and error.connection.problem is ConnectProblem.SLICE_RANGE
+
+    def test_rows_that_do_not_fit_inside_are_placed_on_the_nodes_line_naming_the_inner_node(self) -> None:
+        error = _error(BLEND.replace("connect wave[0~6] a;", "connect wave[0~5] a;"))
+        assert [d.code for d in error.diagnostics] == ["rasl/connect"]
+        assert error.line == 16  # tint's line: the inner node's problem depends on what tint is given
+        assert error.message.startswith("Node 'tint/mix': ")
+        assert error.message.endswith("(at config:5)")
+
+    def test_reading_a_node_of_a_type_with_no_outputs_says_so(self) -> None:
+        error = _error("graph Dark {\n    node Waveform w;\n}\ngraph {\n    node Dark d;\n    node ConsoleSink s { connect d; }\n}\n")
+        assert [d.code for d in error.diagnostics] == ["rasl/connect"]
+        assert error.line == 6
+        assert error.message == "Node 's': Node 'd' has no output ports: Dark has no 'output' line"
+
+    def test_a_type_that_uses_itself_is_an_error_not_a_recursion(self) -> None:
+        # Mutation probe (b): without the cycle check expansion would recurse forever
+        error = _error("graph Loop {\n    node Loop inner;\n}\ngraph {\n    node Loop l;\n}\n")
+        assert [d.code for d in error.diagnostics] == ["rasl/graph-type-cycle"]
+        assert (error.line, error.message) == (1, "graph Loop uses itself: Loop -> Loop")
+
+    def test_a_slash_in_a_written_id_is_an_error(self) -> None:
+        error = _error("graph {\n    node Smooth a/b;\n}\n")
+        assert [d.code for d in error.diagnostics] == ["rasl/node-id"]
+        assert error.line == 2
+
+    def test_a_type_named_like_a_built_in_node_type_names_its_class(self) -> None:
+        error = _error("graph Smooth {\n    node Waveform w;\n    output out w;\n}\ngraph {\n    node Smooth s;\n}\n")
+        assert [d.code for d in error.diagnostics] == ["rasl/type-name-clash"]
+        assert error.line == 1
+        assert "rasl.nodes.effects.smooth.SmoothNode" in error.message

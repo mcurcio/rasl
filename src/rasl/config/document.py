@@ -14,16 +14,21 @@ adds when it reads one:
 - ``load_written`` / ``render_written`` / ``save_written`` / ``config_text``: the config as
   written, for a program that edits the files (``rasl.config.edit``): load it, edit its
   statements, render it to check, and save it back with comments and layout kept.
+- ``print_directive``: a rendered directive written out as canonical config text.
+- ``use_origin``: the written ``@use`` line that made a line, if one did.
+- ``include_chain``: the included files a line was read through (the editor's frames).
 
 Example:
-    >>> tree = parse_document("graph { node Waveform wave { fps 30; } }")
-    >>> node = tree.block.directives("graph")[0].block[0]
+    >>> tree = parse_document("node Waveform wave { fps 30; }")
+    >>> node = tree.block[0]
     >>> node.name, arg_texts(node)
     ('node', ('Waveform', 'wave'))
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -35,6 +40,8 @@ from knobly import (
     Diagnostics,
     LocatedDiagnostic,
     LostUpdateError,
+    Step,
+    StepKind,
     memory_source,
     rendered,
     text,
@@ -62,6 +69,10 @@ Statement = written.WrittenDirective
 
 Value = written.ExpandedValue
 """One value of a directive: a word, a string, a list, a slice or an index."""
+
+OriginStep = Step
+"""One step on the way to a line (``Directive.origin.via``, innermost first): a variable
+replaced, a ``@use`` of a snippet, or an ``@include`` of a file."""
 
 _TEXT_PATH = "config"
 """The name a config given as text has in error messages."""
@@ -330,3 +341,73 @@ def scalar(value: Value) -> Any:
             return [scalar(item) for item in items]
         case _:
             return arg_text(value)
+
+
+def print_directive(directive: Directive, indent: str = "") -> str:
+    """A rendered directive written out as config text (values in canonical form).
+
+    The one printer of rendered lines: ``Detach`` writes a snippet's nodes out with it,
+    and a reload compares nodes by what it prints.
+    """
+    head = " ".join([directive.name, *(value.text for value in directive.values)])
+    if directive.block is None:
+        return f"{indent}{head};"
+    inner = [print_directive(child, indent + "    ") for child in directive.block]
+    if not inner:
+        return f"{indent}{head} {{}}"
+    return f"{indent}{head} {{\n" + "\n".join(inner) + f"\n{indent}}}"
+
+
+@dataclass(frozen=True)
+class UseOrigin:
+    """The written ``@use`` line that made a line.
+
+    For a snippet used inside a snippet it is the outermost ``@use``: the line written in
+    the graph, which ``Detach`` replaces. Two lines made by one ``@use`` line have equal
+    ``UseOrigin`` values, wherever that line is (the root file or an included one).
+
+    Attributes:
+        snippet: The snippet's name, as the ``@use`` line names it.
+        path: The resolved path of the file the ``@use`` line is written in.
+        offset: Where the ``@use`` line starts in that file (characters from its start).
+    """
+
+    snippet: str
+    path: str
+    offset: int
+
+
+def use_origin(via: Sequence[OriginStep]) -> UseOrigin | None:
+    """The outermost ``@use`` step of ``via`` (a directive's ``origin.via`` or a value
+    resolution's), or None when no ``@use`` made the line.
+
+    ``via`` lists steps innermost first, ``@include`` steps among them: the last
+    ``@use`` step is the outermost.
+    """
+    uses = [step for step in via if step.kind is StepKind.USE]
+    if not uses:
+        return None
+    place = uses[-1].place
+    return UseOrigin(uses[-1].name, str(place.resolved_path), place.span.start.offset)
+
+
+def _is_include(step: OriginStep) -> bool:
+    return step.kind is StepKind.EXTENSION and step.name == "include"
+
+
+def include_chain(directive: Directive) -> tuple[str, ...]:
+    """The resolved paths of the files the ``@include`` steps to ``directive`` entered,
+    outermost first; empty for a line the root file reads itself.
+
+    ``directive.origin.via`` lists steps innermost first, each placed where it is written:
+    the file an ``@include`` step entered is where the next inner step is written, or the
+    directive's own file for the innermost step. So a line a ``@use`` makes ends its chain
+    at the file the ``@use`` is read in, not at the snippet's file.
+    """
+    via = directive.origin.via
+    entered = [
+        str((via[index - 1].place if index else directive.origin.place).resolved_path)
+        for index, step in enumerate(via)
+        if _is_include(step)
+    ]
+    return tuple(reversed(entered))

@@ -6,6 +6,8 @@
 // draws from inspectorTitle(): a Panel's on a wide window, the sheet's own on a narrow one. On a read-only graph
 // (editable false) it offers no edit at all and shows the facts as plain KeyValue rows (patchbay's U60 and its
 // read-only pattern), rather than controls that look disabled.
+// A node of a graph type, or a node inside one, offers "Edit graph type <Name>": the canvas then shows that type's graph,
+// whose edits change every node of the type (app.tsx); a node is never edited inside another one.
 import { Button, KeyValue, type KeyValueRow, SectionTitle, Select, TextInput } from "@mcurcio/patchbay/primitives";
 import { type ReactElement, useEffect, useState } from "react";
 
@@ -30,6 +32,10 @@ export type InspectorProps = {
   readonly onRemoveSetting: (key: string, index: number) => void;
   readonly onSetValues: (values: string) => void;
   readonly onDetach: () => void;
+  /** The graph type this node is of, or sits inside, whose graph "Edit graph type" opens; null for none. */
+  readonly editType: string | null;
+  /** Open the type's graph; null while it cannot be opened (changes are queued). */
+  readonly onEditType: ((name: string) => void) | null;
 };
 
 export type PortSide = "input" | "output";
@@ -189,6 +195,8 @@ export function Inspector({
   onRemoveSetting,
   onSetValues,
   onDetach,
+  editType,
+  onEditType,
 }: InspectorProps): ReactElement {
   const [newId, setNewId] = useState(node?.id ?? "");
   useEffect(() => setNewId(node?.id ?? ""), [node?.id]);
@@ -261,6 +269,16 @@ export function Inspector({
       />
       {node.locked ? <p className="muted">Locked: {node.locked}.</p> : null}
       {node.error ? <p className="field-error">{node.error}</p> : null}
+      {editType !== null ? (
+        <Button
+          className="inspector-action"
+          disabled={onEditType === null}
+          title={onEditType === null ? "Save or discard the queued changes first" : undefined}
+          onClick={() => onEditType?.(editType)}
+        >
+          Edit graph type {editType}
+        </Button>
+      ) : null}
       {node.use ? (
         <div className="use-note" role="note">
           <span className="muted small">

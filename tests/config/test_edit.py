@@ -18,6 +18,7 @@ from rasl.config.edit import (
     RemoveNode,
     RemoveSetting,
     RenameNode,
+    RenamePort,
     SetNodeValues,
     SetSetting,
 )
@@ -174,6 +175,19 @@ class TestLocked:
             _apply(path, RemoveNode("minute"))
 
 
+class TestGraphTypeEdits:
+    """rasl-e1a.6: a type's own edits name no node of the running graph."""
+
+    def test_a_type_edit_in_a_running_graph_batch_is_refused(self, config: Path) -> None:
+        with pytest.raises(EditRefused, match="RenamePort works on a graph type: send it with graphType") as caught:
+            _apply(config, RemoveNode("hue"), RenamePort("out", "main"))
+        assert caught.value.index == 1
+        assert config.read_text() == BASE
+
+    def test_a_running_graph_batch_lists_no_nodes_of_a_type(self, config: Path) -> None:
+        assert _apply(config, RemoveNode("hue")).nodes_of_type == ()
+
+
 class TestVersions:
     def test_an_edit_against_an_old_version_is_a_conflict(self, config: Path) -> None:
         editor = ConfigEditor(config)
@@ -304,3 +318,177 @@ class TestVariablesAndUse:
         assert "@use sink" not in text
         assert "    node ConsoleSink out {\n        fps 9;\n        connect wave;\n    }\n" in text
         assert "@snippet sink" in text
+
+    def test_detach_of_a_use_in_an_included_file_writes_the_nodes_in_that_file(self, tmp_path: Path) -> None:
+        """rasl-e1a.5: the ``@use`` line is in an included file, so the last step of the
+        nodes' origin is the ``@include``, not the ``@use``."""
+        root = tmp_path / "rasl.conf"
+        root.write_text(
+            "@snippet pair $name $echo {\n"
+            "    node ConsoleSink $name { connect wave; }\n"
+            "    node ConsoleSink $echo { connect wave; }\n"
+            "}\n"
+            "graph {\n"
+            "    node Waveform wave { output_channels 3; }\n"
+            '    @include "room.conf";\n'
+            "}\n"
+        )
+        room = tmp_path / "room.conf"
+        room.write_text("# the room\n@use pair left echo;\nnode ConsoleSink other { connect wave; }\n")
+        result = _apply(root, Detach("left"))
+        assert result.ok, result.error
+        text = room.read_text()
+        assert "@use pair" not in text
+        assert "node ConsoleSink left {\n    connect wave;\n}\n" in text
+        assert "node ConsoleSink echo {\n    connect wave;\n}\n" in text
+        assert text.endswith("node ConsoleSink other { connect wave; }\n")
+        assert set(load_config(root).nodes) == {"wave", "left", "echo", "other"}
+
+
+class TestSeveralGraphBlocks:
+    """rasl-e1a.1: the editor reads every unnamed graph block as the one running graph."""
+
+    TEXT = "graph {\n    node Waveform a;\n}\ngraph {\n    node ConsoleSink s { connect a; }\n}\n"
+
+    def test_a_node_in_the_second_block_is_edited(self, tmp_path: Path) -> None:
+        path = tmp_path / "rasl.conf"
+        path.write_text(self.TEXT)
+        result = _apply(path, RenameNode("a", "wave"))
+        assert result.ok, result.error
+        assert path.read_text() == self.TEXT.replace("Waveform a;", "Waveform wave;").replace(
+            "connect a;", "connect wave;"
+        )
+
+    def test_a_new_node_with_no_neighbour_goes_at_the_end_of_the_last_block(self, tmp_path: Path) -> None:
+        path = tmp_path / "rasl.conf"
+        path.write_text(self.TEXT)
+        result = _apply(path, AddNode("Waveform", "b"))
+        assert result.ok, result.error
+        assert path.read_text() == self.TEXT.replace(
+            "connect a; }\n}\n", "connect a; }\n    node Waveform b;\n}\n"
+        )
+
+
+class TestWhereANewNodeGoes:
+    """rasl-e1a.14: a new node with no connection goes where the user is working (the
+    frame it is added in), else in the root file's graph block."""
+
+    ROOM = "graph {\n    node Waveform r;\n}\n"
+
+    @pytest.fixture
+    def root(self, tmp_path: Path) -> Path:
+        (tmp_path / "room.conf").write_text(self.ROOM)
+        path = tmp_path / "rasl.conf"
+        path.write_text('@include "room.conf";\ngraph {\n    node Waveform a;\n}\ngraph {\n    node Waveform c;\n}\n')
+        return path
+
+    def test_with_no_frame_it_goes_in_the_root_files_last_block_not_an_included_first_one(self, root: Path) -> None:
+        result = _apply(root, AddNode("Waveform", "b"))
+        assert result.ok, result.error
+        assert root.read_text().endswith("graph {\n    node Waveform c;\n    node Waveform b;\n}\n")
+        assert (root.parent / "room.conf").read_text() == self.ROOM
+
+    def test_with_a_frame_it_goes_in_that_frames_file(self, root: Path) -> None:
+        room = root.parent / "room.conf"
+        before = root.read_text()
+        result = _apply(root, AddNode("Waveform", "b", frame=str(room.resolve())))
+        assert result.ok, result.error
+        assert room.read_text() == "graph {\n    node Waveform r;\n    node Waveform b;\n}\n"
+        assert root.read_text() == before
+
+    def test_a_frame_whose_file_is_read_twice_is_refused_as_locked(self, tmp_path: Path) -> None:
+        (tmp_path / "room.conf").write_text("graph {\n}\n")
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "room.conf";\n@include "room.conf";\ngraph {\n    node Waveform a;\n}\n')
+        frame = str((tmp_path / "room.conf").resolve())
+        with pytest.raises(EditRefused, match="The graph block is in a file read 2 times; it is locked"):
+            _apply(root, AddNode("Waveform", "b", frame=frame))
+
+    def test_a_file_with_no_graph_block_falls_back_to_the_first_block(self, tmp_path: Path) -> None:
+        (tmp_path / "room.conf").write_text(self.ROOM)
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "room.conf";\n')
+        result = _apply(root, AddNode("Waveform", "b"))
+        assert result.ok, result.error
+        assert (tmp_path / "room.conf").read_text() == "graph {\n    node Waveform r;\n    node Waveform b;\n}\n"
+
+    def test_a_connected_node_follows_its_neighbour_whatever_the_frame(self, root: Path) -> None:
+        room = root.parent / "room.conf"
+        result = _apply(
+            root,
+            AddNode("ConsoleSink", "debug", settings=(("fps", "1"),)),
+            Connect("a", "debug"),
+        )
+        assert result.ok, result.error
+        assert "    node Waveform a;\n    node ConsoleSink debug {\n" in root.read_text()
+        result = _apply(root, AddNode("ConsoleSink", "echo", frame=None), Connect("r", "echo"))
+        assert result.ok, result.error
+        assert "    node Waveform r;\n    node ConsoleSink echo {\n" in room.read_text()
+        before = room.read_text()
+        result = _apply(root, AddNode("ConsoleSink", "more", frame=str(room.resolve())), Connect("c", "more"))
+        assert result.ok, result.error
+        assert "    node Waveform c;\n    node ConsoleSink more {\n" in root.read_text()
+        assert room.read_text() == before
+
+    def test_with_no_block_in_the_root_file_it_goes_in_the_first_block_read(self, tmp_path: Path) -> None:
+        (tmp_path / "a.conf").write_text(self.ROOM)
+        other = "graph {\n    node Waveform s;\n}\n"
+        (tmp_path / "b.conf").write_text(other)
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "a.conf";\n@include "b.conf";\n')
+        result = _apply(root, AddNode("Waveform", "n"))
+        assert result.ok, result.error
+        assert (tmp_path / "a.conf").read_text() == "graph {\n    node Waveform r;\n    node Waveform n;\n}\n"
+        assert (tmp_path / "b.conf").read_text() == other
+
+    def test_a_frame_that_names_no_file_with_a_block_goes_in_the_root_files_block(self, root: Path) -> None:
+        room = root.parent / "room.conf"
+        result = _apply(root, AddNode("Waveform", "b", frame=str(root.parent / "nope.conf")))
+        assert result.ok, result.error
+        assert root.read_text().endswith("graph {\n    node Waveform c;\n    node Waveform b;\n}\n")
+        assert room.read_text() == self.ROOM
+
+    def test_a_frame_whose_file_only_includes_goes_in_the_root_files_block(self, tmp_path: Path) -> None:
+        (tmp_path / "inner.conf").write_text(self.ROOM)
+        (tmp_path / "outer.conf").write_text('@include "inner.conf";\n')
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "outer.conf";\ngraph {\n    node Waveform a;\n}\n')
+        result = _apply(root, AddNode("Waveform", "b", frame=str((tmp_path / "outer.conf").resolve())))
+        assert result.ok, result.error
+        assert root.read_text().endswith("graph {\n    node Waveform a;\n    node Waveform b;\n}\n")
+        assert (tmp_path / "inner.conf").read_text() == self.ROOM
+
+    def test_a_node_that_feeds_another_goes_before_it_whatever_the_frame(self, tmp_path: Path) -> None:
+        room = tmp_path / "room.conf"
+        room.write_text(self.ROOM)
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "room.conf";\ngraph {\n    node Waveform a;\n    node ConsoleSink s { fps 1; }\n}\n')
+        result = _apply(root, AddNode("Waveform", "n", frame=str(room.resolve())), Connect("n", "s"))
+        assert result.ok, result.error
+        assert "    node Waveform a;\n    node Waveform n;\n    node ConsoleSink s {" in root.read_text()
+        assert room.read_text() == self.ROOM
+
+
+class TestDescribeConfig:
+    def test_wrong_graph_lines_are_described_with_the_error_and_no_nodes(self, tmp_path: Path) -> None:
+        from rasl.config.view import describe_config
+
+        path = tmp_path / "rasl.conf"
+        path.write_text("graph {\n    node Waveform a;\n    subgrph g { node Waveform w; }\n}\n")
+        view = describe_config(path)
+        assert (view.nodes, view.edges) == ((), ())
+        assert view.error is not None
+        assert [d.code for d in view.error.diagnostics] == ["rasl/unknown-directive"]
+
+    def test_nodes_of_every_block_are_described_with_their_use_and_edges(self, tmp_path: Path) -> None:
+        from rasl.config.view import describe_config
+
+        path = tmp_path / "rasl.conf"
+        path.write_text(
+            "@snippet sink $name { node ConsoleSink $name { connect a; } }\n"
+            "graph {\n    node Waveform a;\n}\ngraph {\n    @use sink s;\n}\n"
+        )
+        view = describe_config(path)
+        assert view.error is None
+        assert [(node.id, node.use) for node in view.nodes] == [("a", None), ("s", "sink")]
+        assert [(edge.source_node, edge.target) for edge in view.edges] == [("a", "s")]

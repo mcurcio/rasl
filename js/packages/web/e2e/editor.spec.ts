@@ -36,9 +36,15 @@ async function settle(page: Page): Promise<void> {
     .toBe(true);
 }
 
+/**
+ * The fixture's eight cards in the root file (three of them nodes of the graph type Fade), and the folded frame of the
+ * file it includes (fixture-room.conf).
+ */
+const OPENED = 9;
+
 async function open(page: Page): Promise<void> {
   await page.goto("/");
-  await expect(page.locator(".react-flow__node")).toHaveCount(5);
+  await expect(page.locator(".react-flow__node")).toHaveCount(OPENED);
   await expect(page.getByText("live", { exact: true })).toBeVisible();
   await settle(page);
 }
@@ -97,7 +103,20 @@ test.beforeEach(async ({ page }) => {
     // The watcher reloads the restored file before the next test looks at the graph
     await expect
       .poll(async () => (await runningNodes(page)).sort(), { timeout: 10_000 })
-      .toEqual(["console", "hsl", "hue", "probe", "rgb"]);
+      .toEqual([
+        "console",
+        "fade_a/level",
+        "fade_a/smooth",
+        "fade_b/level",
+        "fade_b/smooth",
+        "fade_c/level",
+        "fade_c/smooth",
+        "hsl",
+        "hue",
+        "probe",
+        "rgb",
+        "shelf",
+      ]);
   }
 });
 
@@ -280,9 +299,10 @@ test("ports on a node queued for removal, and every port of a read-only graph, s
   });
   await open(page);
   await expect(page.getByRole("button", { name: /^Add node/ })).toHaveCount(0);
+  // The cards' 17 ports, and the folded frame's two ends, which take its wires and start none
   const handles = page.locator(".react-flow__handle");
-  await expect(handles).toHaveCount(11);
-  for (let i = 0; i < 11; i++) expect(await dragsWire(page, handles.nth(i)), `port ${i}`).toBe(false);
+  await expect(handles).toHaveCount(19);
+  for (let i = 0; i < 19; i++) expect(await dragsWire(page, handles.nth(i)), `port ${i}`).toBe(false);
   await expect(palette).toHaveCount(0);
 });
 
@@ -414,7 +434,7 @@ test("the side panel is resized from its splitter, hidden from the top bar, and 
   await expect(side).toHaveCount(0);
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await page.reload();
-  await expect(page.locator(".react-flow__node")).toHaveCount(5);
+  await expect(page.locator(".react-flow__node")).toHaveCount(OPENED);
   await expect(side).toHaveCount(0);
   await node(page, "console").click();
   await expect(side.getByRole("heading", { name: "ConsoleSink" })).toBeVisible();
@@ -516,6 +536,8 @@ test("an empty graph says so on the canvas, with the add gestures only while it 
   await page.reload();
   await expect(hint).toBeVisible();
   await expect(page.getByText(/^Double-click to add a node/)).toHaveCount(0);
+  // A configGraph request still on its way must not outlive this test and fail the next one
+  await page.unrouteAll({ behavior: "ignoreErrors" });
 });
 
 test("a click on empty canvas keeps the view following: the next layout is fitted", async ({ page }) => {
@@ -524,13 +546,10 @@ test("a click on empty canvas keeps the view following: the next layout is fitte
   const before = await viewport.getAttribute("style");
   // A click that deselects does not move the view, so the view still follows the layout
   await page.locator(".react-flow__pane").click({ position: { x: 10, y: 10 } });
-  await page.getByRole("button", { name: /Add node/ }).click();
-  await page.getByRole("dialog", { name: "Add a node" }).getByRole("combobox", { name: "Add a node" }).fill("console");
-  await typeOption(page, "ConsoleSink").click();
-  const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("fps", { exact: true }).fill("1");
-  await dialog.getByRole("button", { name: "Queue" }).click();
-  await expect(card(page, "console_sink_1")).toHaveAttribute("data-change", "added");
+  // A new layout whose bounds differ: expanding a node in place grows it into a box around its inner nodes (a node
+  // added with no wires can land inside the old bounds, where the fitted view is the same)
+  await card(page, "fade_b").getByRole("button", { name: "Expand fade_b" }).click();
+  await expect(card(page, "fade_b/smooth")).toBeVisible();
   await settle(page);
   // The new layout was fitted: the view moved, and the fit tool leaves it where it is
   const followed = await viewport.getAttribute("style");
@@ -886,4 +905,256 @@ test("in a narrow window the side panel is a sheet that a selection opens, from 
   // A press on the canvas closes it
   await page.locator(".react-flow__pane").click({ position: { x: 10, y: 10 } });
   await expect(sheet).toHaveCount(0);
+});
+
+test("include files are frames, folded when the editor opens; an unfolded one stays open in this browser", async ({
+  page,
+  browser,
+}, testInfo) => {
+  const response = await page.request.post("/graphql", { data: { query: "{ configGraph { frames { id label } } }" } });
+  const body = (await response.json()) as { data: { configGraph: { frames: { id: string; label: string }[] } } };
+  const [room] = body.data.configGraph.frames;
+  expect(body.data.configGraph.frames).toEqual([{ id: room?.id, label: "fixture-room.conf" }]);
+  const roomId = room?.id ?? "";
+
+  await open(page);
+  const frame = node(page, roomId);
+  const unfold = frame.getByRole("button", { name: "Unfold fixture-room.conf" });
+  await expect(unfold).toHaveAttribute("aria-expanded", "false");
+  await expect(frame).toContainText("1 node");
+  await expect(node(page, "shelf")).toHaveCount(0);
+  // rgb's wire into the folded frame ends on its box
+  const wire = page.locator(`[data-testid^="rf__edge-frame:rgb."]`);
+  await expect(wire).toHaveCount(1);
+  const end = await frame.locator(".react-flow__handle.target").boundingBox();
+  const path = await wire.locator(".react-flow__edge-path").boundingBox();
+  if (!end || !path) throw new Error("no frame end or wire");
+  // The wire's right end (its top or bottom, rising or falling) is the box's target end
+  const middle = end.y + end.height / 2;
+  expect(Math.abs(path.x + path.width - (end.x + end.width / 2))).toBeLessThan(3);
+  expect(Math.min(Math.abs(path.y - middle), Math.abs(path.y + path.height - middle))).toBeLessThan(3);
+
+  await unfold.click();
+  await settle(page);
+  await expect(card(page, "shelf")).toBeVisible();
+  await expect(frame.getByRole("button", { name: "Fold fixture-room.conf" })).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator(`[data-testid^="rf__edge-frame:"]`)).toHaveCount(0);
+
+  // Kept across a reload, in this browser only
+  await page.reload();
+  await settle(page);
+  await expect(card(page, "shelf")).toBeVisible();
+  const other = await browser.newContext({
+    baseURL: testInfo.project.use.baseURL,
+    viewport: { width: 1400, height: 860 },
+  });
+  try {
+    const elsewhere = await other.newPage();
+    await open(elsewhere);
+    await expect(node(elsewhere, roomId).getByRole("button", { name: "Unfold fixture-room.conf" })).toBeVisible();
+    await expect(node(elsewhere, "shelf")).toHaveCount(0);
+  } finally {
+    await other.close();
+  }
+});
+
+/** The settings each running node of a graph type gives its inner node `inner`, by node id (`configGraph`). */
+async function innerValues(page: Page, inner: string, key: string): Promise<Record<string, string | undefined>> {
+  const response = await page.request.post("/graphql", {
+    data: { query: "{ configGraph { nodes { id inner { nodes { id settings { key values } } } } } }" },
+  });
+  type Node = { id: string; inner: { nodes: { id: string; settings: { key: string; values: string }[] }[] } | null };
+  const body = (await response.json()) as { data: { configGraph: { nodes: Node[] } } };
+  return Object.fromEntries(
+    body.data.configGraph.nodes
+      .filter((n) => n.inner !== null)
+      .map((n) => [
+        n.id,
+        n.inner?.nodes.find((m) => m.id === `${n.id}/${inner}`)?.settings.find((s) => s.key === key)?.values,
+      ]),
+  );
+}
+
+test("each node of a graph type is its own card; expanding one shows its own inner nodes and wires in place", async ({
+  page,
+}) => {
+  await open(page);
+  for (const id of ["fade_a", "fade_b", "fade_c"]) {
+    await expect(card(page, id)).toBeVisible();
+    await expect(page.getByRole("group", { name: `Edge from hue to ${id}` })).toHaveCount(1);
+  }
+
+  await card(page, "fade_b").getByRole("button", { name: "Expand fade_b" }).click();
+  await settle(page);
+  // Its own inner nodes, by path id, in a box that stands where its card was
+  await expect(card(page, "fade_b/level")).toBeVisible();
+  await expect(card(page, "fade_b/smooth")).toBeVisible();
+  await expect(page.locator('.react-flow__node-card[data-id="fade_b"]')).toHaveCount(0);
+  await expect(page.locator('.react-flow__node-frame[data-id="fade_b"]')).toBeVisible();
+  // hue's wire into it now ends on the inner node its input goes through, and its inner wire is drawn
+  await expect(page.getByRole("group", { name: "Edge from hue to fade_b/level" })).toHaveCount(1);
+  await expect(page.getByRole("group", { name: "Edge from fade_b/level to fade_b/smooth" })).toHaveCount(1);
+  // The other two nodes of the type stay cards with their own wires
+  for (const id of ["fade_a", "fade_c"]) {
+    await expect(card(page, id)).toBeVisible();
+    await expect(node(page, `${id}/smooth`)).toHaveCount(0);
+    await expect(page.getByRole("group", { name: `Edge from hue to ${id}` })).toHaveCount(1);
+  }
+  // An inner node shows its values and is changed only through its type's graph
+  await node(page, "fade_b/smooth").click();
+  const inspector = page.getByRole("complementary", { name: "Side panel" }).locator(".inspector");
+  await expect(inspector).toContainText("is inside fade_b (graph type Fade): edit the type's graph");
+  await expect(
+    page.getByRole("group", { name: "smooth_period", exact: true }).getByLabel("smooth_period", { exact: true }),
+  ).toHaveValue("1s");
+  await expect(inspector.getByRole("button", { name: "Edit graph type Fade" })).toBeVisible();
+
+  await node(page, "fade_b").getByRole("button", { name: "Collapse fade_b" }).click();
+  await settle(page);
+  await expect(card(page, "fade_b")).toBeVisible();
+  await expect(node(page, "fade_b/smooth")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Edge from hue to fade_b" })).toHaveCount(1);
+  await expect(page.locator(".react-flow__node")).toHaveCount(OPENED);
+});
+
+test("the node list offers a graph type; placing it saves one ordinary node line of that type", async ({ page }) => {
+  await open(page);
+  await page.keyboard.press("a");
+  const palette = page.getByRole("dialog", { name: "Add a node" });
+  await palette.getByRole("combobox", { name: "Add a node" }).fill("fade");
+  const option = typeOption(page, "Fade");
+  await expect(option).toContainText("graph type");
+  await option.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toHaveAccessibleName("New Fade (graph type)");
+  await expect(dialog.getByRole("status")).toContainText("in: level · out: out");
+  await dialog.getByLabel("period", { exact: true }).fill("2s");
+  await dialog.getByRole("button", { name: "Queue" }).click();
+  await expect(dialog).toHaveCount(0);
+  await settle(page);
+  const added = card(page, "fade_1");
+  await expect(added).toHaveAttribute("data-change", "added");
+  await expect(added).toContainText("level");
+  await expect(added).toContainText("out");
+
+  await save(page);
+  const text = readFileSync(CONFIG, "utf8");
+  expect(text).toContain("    node Fade fade_1 {\n        period 2s;\n    }");
+  // One node line: the type's inner lines are written once, in the type
+  expect(text.match(/node Smooth /g)).toHaveLength(1);
+  await expect.poll(() => runningNodes(page)).toContain("fade_1/smooth");
+  await expect(card(page, "fade_1")).toContainText("level");
+  await expect.poll(async () => (await innerValues(page, "smooth", "smooth_period")).fade_1).toBe("2s");
+});
+
+test("Edit graph type opens the type's graph; a setting changed there reaches every node of the type", async ({
+  page,
+}) => {
+  await open(page);
+  await node(page, "fade_a").click();
+  const inspector = page.getByRole("complementary", { name: "Side panel" }).locator(".inspector");
+  await inspector.getByRole("button", { name: "Edit graph type Fade" }).click();
+  await settle(page);
+  await expect(page.locator(".banners")).toContainText("Editing graph type Fade");
+  // The type's graph by local id: its input and its inner node, not the running graph
+  await expect(card(page, "smooth")).toBeVisible();
+  await expect(card(page, "level")).toBeVisible();
+  await expect(node(page, "hue")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Edge from level to smooth" })).toHaveCount(1);
+
+  await node(page, "smooth").click();
+  const period = page.getByRole("group", { name: "smooth_period", exact: true });
+  await period.getByLabel("smooth_period", { exact: true }).fill("2s");
+  await period.getByRole("button", { name: "Set" }).click();
+  const diff = page.getByRole("region", { name: "What Save writes" });
+  await expect(diff.getByRole("button", { name: "rasl.conf" })).toBeVisible();
+  await expect(diff).toContainText("+        smooth_period 2s;");
+  await expect(page.getByRole("note", { name: "Nodes of the type" })).toContainText("fade_a, fade_b, fade_c");
+  await expect(page.getByRole("button", { name: "Back to the graph" })).toBeDisabled();
+
+  await save(page);
+  expect(readFileSync(CONFIG, "utf8")).toContain("    node Smooth smooth {\n        smooth_period 2s;");
+  await expect
+    .poll(() => innerValues(page, "smooth", "smooth_period"))
+    .toEqual({ fade_a: "2s", fade_b: "2s", fade_c: "2s" });
+
+  await page.getByRole("button", { name: "Back to the graph" }).click();
+  await settle(page);
+  await expect(card(page, "fade_c")).toBeVisible();
+  await card(page, "fade_c").getByRole("button", { name: "Expand fade_c" }).click();
+  await settle(page);
+  await node(page, "fade_c/smooth").click();
+  await expect(
+    page.getByRole("group", { name: "smooth_period", exact: true }).getByLabel("smooth_period", { exact: true }),
+  ).toHaveValue("2s");
+});
+
+test("a node added with no wire goes in the frame it is added in, and is saved in that frame's file", async ({
+  page,
+}) => {
+  await open(page);
+  const response = await page.request.post("/graphql", { data: { query: "{ configGraph { frames { id } } }" } });
+  const body = (await response.json()) as { data: { configGraph: { frames: { id: string }[] } } };
+  const roomId = body.data.configGraph.frames[0]?.id ?? "";
+  const frame = node(page, roomId);
+  await frame.getByRole("button", { name: "Unfold fixture-room.conf" }).click();
+  await settle(page);
+  const palette = page.getByRole("dialog", { name: "Add a node" });
+  const dialog = page.getByRole("dialog");
+
+  // The A key with a node of the frame selected
+  await node(page, "shelf").click();
+  await page.keyboard.press("a");
+  await palette.getByRole("combobox", { name: "Add a node" }).fill("console");
+  await typeOption(page, "ConsoleSink").click();
+  await dialog.getByLabel("fps", { exact: true }).fill("1");
+  await dialog.getByRole("button", { name: "Queue" }).click();
+  await expect(card(page, "console_sink_1")).toHaveAttribute("data-change", "added");
+  await settle(page);
+
+  // A double-click on empty canvas inside the open frame's box
+  const box = await frame.boundingBox();
+  if (!box) throw new Error("no frame box");
+  await page.mouse.dblclick(box.x + 6, box.y + box.height - 6);
+  await palette.getByRole("combobox", { name: "Add a node" }).fill("waveform");
+  await typeOption(page, "Waveform").click();
+  await dialog.getByRole("button", { name: "Queue" }).click();
+  await expect(card(page, "waveform_1")).toHaveAttribute("data-change", "added");
+
+  await page.getByRole("button", { name: "Save" }).click();
+  // Both lines are written in the frame's file, and only there
+  await expect(page.getByRole("status").filter({ hasText: "Saved fixture-room.conf;" })).toBeVisible();
+  const room = readFileSync("e2e/.run/fixture-room.conf", "utf8");
+  expect(room).toContain("    node ConsoleSink console_sink_1 {\n        fps 1;\n    }\n");
+  expect(room).toContain("    node Waveform waveform_1;\n");
+  const root = readFileSync(CONFIG, "utf8");
+  expect(root).not.toContain("console_sink_1");
+  expect(root).not.toContain("waveform_1");
+  await expect.poll(() => runningNodes(page)).toEqual(expect.arrayContaining(["console_sink_1", "waveform_1"]));
+});
+
+test("the add-node dialog marks each setting the new node must write, of a built-in type and of a graph type", async ({
+  page,
+}) => {
+  await open(page);
+  const palette = page.getByRole("dialog", { name: "Add a node" });
+  const search = palette.getByRole("combobox", { name: "Add a node" });
+  const dialog = page.getByRole("dialog");
+  /** The names of the dialog's fields that carry the required mark. */
+  const marked = async (): Promise<string[]> =>
+    (await dialog.locator(".required-mark").evaluateAll((marks) => marks.map((m) => m.parentElement?.textContent)))
+      .map((text) => (text ?? "").replace(/required$/, ""));
+
+  await page.keyboard.press("a");
+  await search.fill("threshold");
+  await typeOption(page, "Threshold").click();
+  await expect(dialog).toHaveAccessibleName("New Threshold");
+  expect(await marked()).toEqual(["level"]);
+  await dialog.getByRole("button", { name: "Back" }).click();
+
+  // A graph type's setting is required when it feeds a required inner setting its graph leaves empty
+  await search.fill("gate");
+  await typeOption(page, "Gate").click();
+  await expect(dialog).toHaveAccessibleName("New Gate (graph type)");
+  expect(await marked()).toEqual(["level"]);
 });

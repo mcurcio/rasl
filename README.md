@@ -171,7 +171,11 @@ Config files are written in [knobly](https://github.com/mcurcio/knobly): directi
 `{ }`, `#` comments. Its [language reference](https://mcurcio.github.io/knobly/language/) has the whole
 syntax. rasl reads these directives:
 
-- **`graph { ... }`** holds the nodes. It is required. Other top-level blocks are ignored, except `ui`.
+- **`graph { ... }`** holds the nodes. At least one is required. Several unnamed `graph { }` blocks (in one
+  file or in included files) run together as one graph; a node id written in two of them is an error that
+  names both places. Other top-level blocks are ignored, except `ui`, `runtime` and a named `graph Name { }`
+  (see [Node types written as graphs](#node-types-written-as-graphs)). Inside a `graph { }` only `node` lines
+  are allowed; any other directive is an error on its line.
 - **`node <Type> <id> { ... }`** declares a node. Each directive in its block sets one field of the node's
   settings: a repeated directive becomes a list, a bare directive means `true`, and a nested block becomes a
   map. An unknown field is an error. `node <id> { type <Type>; ... }` also works.
@@ -223,6 +227,70 @@ duration needs a unit, such as `50ms`, `2s` or `1.5min`. Settings whose name end
 
 **Only nodes that feed a sink run.** The sinks set the tick rate. A node that no sink pulls from never runs,
 and `--validate` warns about it.
+
+### Node types written as graphs
+
+A named graph, `graph Name { ... }` at the top level of a file, defines a new node type out of several
+nodes. A line `node Name id { ... }` then makes an ordinary node of that type: it has its own id, its own
+settings and its own ports, and it runs on its own, independent of every other node of the type.
+
+```nginx
+graph Blend {                       # the node type: written once
+    param amount mix.mix;           # a setting of the type: `amount` goes to mix's `mix`
+    input a;                        # the first input is the default one
+    input b;
+    node Math mix { operation lerp; connect a a; connect b b; }
+    output out mix;                 # the first output is the default one
+}
+
+graph {
+    node Waveform warm { shape sawtooth; output_channels 3; }
+    node Waveform cool { shape sine; output_channels 3; }
+    node Blend left  { amount 0.25; connect warm a; connect cool b; }
+    node Blend right { amount 0.75; connect warm a; connect cool b; }
+    node ConsoleSink sink {
+        connect left  dmx[0~3];
+        connect right dmx[3~6];
+    }
+}
+```
+
+The lines of a named graph:
+
+- **`node ...`** lines are the type's graph. They are written like the nodes of a running graph, and may use
+  other node types written as graphs, but a type may not use itself, directly or through others.
+- **`param <name> <node>.<key>;`** makes a setting of the type: a node of the type writes `<name> <value>;`,
+  and that value goes to the inner node's `<key>` setting. A node of the type may write no other setting.
+  The setting is required when the inner node's type requires `<key>` and the type's graph gives it no
+  value there (`param level th.level;` over `node Threshold th;`): a node of the type that leaves it out
+  is refused on its own line, naming the setting (`rasl/invalid-node`). The editor marks it "required".
+- **`input <name>;`** adds an input port. Inner nodes read it by its name in their `connect` lines
+  (`connect a a;`), and a `connect` line outside fills it (`connect warm a;`). With no port named, a
+  `connect` line fills the first input.
+- **`output <name> <node>[.<port>];`** adds an output port that reads an inner node's output. A `connect`
+  line outside reads it as `connect left.out`; with no port named it reads the first output.
+
+Inner nodes run under path ids, `<node id>/<inner id>`: `left/mix` above (an input runs as one more plan node,
+`left/a`). The path ids are what the log, `--describe` and the metrics show. Because `/` joins them, a
+`/` in a written node id is an error (`rasl/node-id`).
+
+Where a named graph may be written, and what is refused:
+
+- At the top level of the root file, or of a file included once. Written inside another graph, in a snippet,
+  or in a file included twice, it is `rasl/graph-type-place`.
+- A type named like a built-in node type (`Math`, `Waveform`) is `rasl/type-name-clash`, and so are two
+  named graphs with one name.
+- Inside a named graph, only `node`, `param`, `input` and `output` lines are allowed, and a `connect` line
+  there reads only that graph's own nodes and inputs (`rasl/graph-type-scope`).
+
+A [snippet](https://mcurcio.github.io/knobly/language/) and a graph type differ in what they make. A snippet
+fills in the lines of one node (`@use` inside a node block). A graph type makes a new node type out of
+several nodes, with settings and ports of its own, and each node of it runs as those nodes.
+
+In the editor, each node of a graph type is its own card with its own wires. Expand a card to see that node's
+inner nodes, their live values and their wires in place; the inner nodes are read-only there, since changing
+the type means editing its graph, a separate action. A file that holds nodes of the running graph and is
+included from another file is drawn as a frame around its nodes, folded when the editor opens.
 
 A problem in a config is reported with its file, line and column, the source line and a caret:
 
