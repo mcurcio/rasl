@@ -7,6 +7,8 @@ import { expect, type Page, test } from "@playwright/test";
 import { CONFIG } from "../playwright.config";
 
 const FIXTURE = readFileSync("e2e/fixture.conf", "utf8");
+const ROOM = readFileSync("e2e/fixture-room.conf", "utf8");
+const ROOM_FILE = "e2e/.run/fixture-room.conf";
 
 /** The ids of the nodes the running graph has now (GraphQL `graph`). */
 async function runningNodes(page: Page): Promise<string[]> {
@@ -37,10 +39,10 @@ async function settle(page: Page): Promise<void> {
 }
 
 /**
- * The fixture's eight cards in the root file (three of them nodes of the graph type Fade), and the folded frame of the
+ * The fixture's eight cards in the root file (three of them nodes of the graph type Fade), and the open frame of the
  * file it includes (fixture-room.conf).
  */
-const OPENED = 9;
+const OPENED = 10;
 
 async function open(page: Page): Promise<void> {
   await page.goto("/");
@@ -98,7 +100,9 @@ async function watchSaves(page: Page): Promise<{ prevented: () => Promise<boolea
 }
 
 test.beforeEach(async ({ page }) => {
-  if (readFileSync(CONFIG, "utf8") !== FIXTURE) {
+  // The included file too: its nodes are drawn, since its frame opens expanded
+  if (readFileSync(CONFIG, "utf8") !== FIXTURE || readFileSync(ROOM_FILE, "utf8") !== ROOM) {
+    writeFileSync(ROOM_FILE, ROOM);
     writeFileSync(CONFIG, FIXTURE);
     // The watcher reloads the restored file before the next test looks at the graph
     await expect
@@ -299,10 +303,10 @@ test("ports on a node queued for removal, and every port of a read-only graph, s
   });
   await open(page);
   await expect(page.getByRole("button", { name: /^Add node/ })).toHaveCount(0);
-  // The cards' 17 ports, and the folded frame's two ends, which take its wires and start none
+  // The cards' 17 ports and the frame's one node's port: a frame has no ports of its own while open
   const handles = page.locator(".react-flow__handle");
-  await expect(handles).toHaveCount(19);
-  for (let i = 0; i < 19; i++) expect(await dragsWire(page, handles.nth(i)), `port ${i}`).toBe(false);
+  await expect(handles).toHaveCount(18);
+  for (let i = 0; i < 18; i++) expect(await dragsWire(page, handles.nth(i)), `port ${i}`).toBe(false);
   await expect(palette).toHaveCount(0);
 });
 
@@ -907,7 +911,7 @@ test("in a narrow window the side panel is a sheet that a selection opens, from 
   await expect(sheet).toHaveCount(0);
 });
 
-test("include files are frames, folded when the editor opens; an unfolded one stays open in this browser", async ({
+test("include files are frames, open when the editor opens; a folded one stays folded in this browser", async ({
   page,
   browser,
 }, testInfo) => {
@@ -919,6 +923,13 @@ test("include files are frames, folded when the editor opens; an unfolded one st
 
   await open(page);
   const frame = node(page, roomId);
+  const fold = frame.getByRole("button", { name: "Fold fixture-room.conf" });
+  await expect(fold).toHaveAttribute("aria-expanded", "true");
+  await expect(card(page, "shelf")).toBeVisible();
+  await expect(page.locator(`[data-testid^="rf__edge-frame:"]`)).toHaveCount(0);
+
+  await fold.click();
+  await settle(page);
   const unfold = frame.getByRole("button", { name: "Unfold fixture-room.conf" });
   await expect(unfold).toHaveAttribute("aria-expanded", "false");
   await expect(frame).toContainText("1 node");
@@ -934,16 +945,11 @@ test("include files are frames, folded when the editor opens; an unfolded one st
   expect(Math.abs(path.x + path.width - (end.x + end.width / 2))).toBeLessThan(3);
   expect(Math.min(Math.abs(path.y - middle), Math.abs(path.y + path.height - middle))).toBeLessThan(3);
 
-  await unfold.click();
-  await settle(page);
-  await expect(card(page, "shelf")).toBeVisible();
-  await expect(frame.getByRole("button", { name: "Fold fixture-room.conf" })).toHaveAttribute("aria-expanded", "true");
-  await expect(page.locator(`[data-testid^="rf__edge-frame:"]`)).toHaveCount(0);
-
   // Kept across a reload, in this browser only
   await page.reload();
   await settle(page);
-  await expect(card(page, "shelf")).toBeVisible();
+  await expect(node(page, roomId).getByRole("button", { name: "Unfold fixture-room.conf" })).toBeVisible();
+  await expect(node(page, "shelf")).toHaveCount(0);
   const other = await browser.newContext({
     baseURL: testInfo.project.use.baseURL,
     viewport: { width: 1400, height: 860 },
@@ -951,8 +957,8 @@ test("include files are frames, folded when the editor opens; an unfolded one st
   try {
     const elsewhere = await other.newPage();
     await open(elsewhere);
-    await expect(node(elsewhere, roomId).getByRole("button", { name: "Unfold fixture-room.conf" })).toBeVisible();
-    await expect(node(elsewhere, "shelf")).toHaveCount(0);
+    await expect(node(elsewhere, roomId).getByRole("button", { name: "Fold fixture-room.conf" })).toBeVisible();
+    await expect(card(elsewhere, "shelf")).toBeVisible();
   } finally {
     await other.close();
   }
@@ -1097,8 +1103,7 @@ test("a node added with no wire goes in the frame it is added in, and is saved i
   const body = (await response.json()) as { data: { configGraph: { frames: { id: string }[] } } };
   const roomId = body.data.configGraph.frames[0]?.id ?? "";
   const frame = node(page, roomId);
-  await frame.getByRole("button", { name: "Unfold fixture-room.conf" }).click();
-  await settle(page);
+  await expect(frame.getByRole("button", { name: "Fold fixture-room.conf" })).toBeVisible();
   const palette = page.getByRole("dialog", { name: "Add a node" });
   const dialog = page.getByRole("dialog");
 
@@ -1124,7 +1129,7 @@ test("a node added with no wire goes in the frame it is added in, and is saved i
   await page.getByRole("button", { name: "Save" }).click();
   // Both lines are written in the frame's file, and only there
   await expect(page.getByRole("status").filter({ hasText: "Saved fixture-room.conf;" })).toBeVisible();
-  const room = readFileSync("e2e/.run/fixture-room.conf", "utf8");
+  const room = readFileSync(ROOM_FILE, "utf8");
   expect(room).toContain("    node ConsoleSink console_sink_1 {\n        fps 1;\n    }\n");
   expect(room).toContain("    node Waveform waveform_1;\n");
   const root = readFileSync(CONFIG, "utf8");

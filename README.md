@@ -290,7 +290,7 @@ several nodes, with settings and ports of its own, and each node of it runs as t
 In the editor, each node of a graph type is its own card with its own wires. Expand a card to see that node's
 inner nodes, their live values and their wires in place; the inner nodes are read-only there, since changing
 the type means editing its graph, a separate action. A file that holds nodes of the running graph and is
-included from another file is drawn as a frame around its nodes, folded when the editor opens.
+included from another file is drawn as a frame around its nodes, open when the editor opens, and a person can fold one.
 
 A problem in a config is reported with its file, line and column, the source line and a caret:
 

@@ -1,16 +1,16 @@
-// Frames (rasl-e1a.3): the included files that hold nodes, drawn as boxes around their nodes. A frame starts folded,
-// one box that stands for its nodes; which frames a person opened is kept per browser and config file. Frames are only
-// drawn: they change no node id and nothing that runs.
+// Frames (rasl-e1a.3): the included files that hold nodes, drawn as boxes around their nodes. A frame starts open,
+// around its nodes; a person can fold one into a single box that stands for them, and which frames are folded is
+// kept per browser and config file. Frames are only drawn: they change no node id and nothing that runs.
 import type { Frame } from "./api";
 import type { Positions } from "./layout";
 import { PATH_SEPARATOR, type StagedGraph, type ViewEdge } from "./model";
 
-/** The ids of the frames that are open; a frame not in it is folded, so every frame starts folded. */
+/** The ids of the frames that are folded; a frame not in it is open, so every frame starts open. */
 export type FoldState = ReadonlySet<string>;
 
-const FOLD_KEY = "rasl.frames.open:";
+const FOLD_KEY = "rasl.frames.folded:";
 
-/** The frames open in this browser for the config file at `configPath`; none when nothing (readable) is kept. */
+/** The frames folded in this browser for the config file at `configPath`; none when nothing (readable) is kept. */
 export function loadFoldState(configPath: string, storage: Pick<Storage, "getItem">): FoldState {
   try {
     const kept: unknown = JSON.parse(storage.getItem(FOLD_KEY + configPath) ?? "[]");
@@ -20,9 +20,9 @@ export function loadFoldState(configPath: string, storage: Pick<Storage, "getIte
   }
 }
 
-/** Keep the frames open for the config file at `configPath` in this browser. */
-export function saveFoldState(configPath: string, open: FoldState, storage: Pick<Storage, "setItem">): void {
-  storage.setItem(FOLD_KEY + configPath, JSON.stringify([...open]));
+/** Keep the frames folded for the config file at `configPath` in this browser. */
+export function saveFoldState(configPath: string, folded: FoldState, storage: Pick<Storage, "setItem">): void {
+  storage.setItem(FOLD_KEY + configPath, JSON.stringify([...folded]));
 }
 
 /** A frame as the canvas draws it: `members` are the ids of the nodes read directly in its file. */
@@ -35,15 +35,15 @@ export type Group = {
 };
 
 /**
- * One group per frame, in the API's order (each after its parent), folded unless `open` holds it. A frame with no node
+ * One group per frame, in the API's order (each after its parent), open unless `folded` holds it. A frame with no node
  * of `graph` in it, nor in the frames inside it, is left out: there is nothing to draw it around.
  */
-export function frameGroups(graph: StagedGraph, frames: readonly Frame[], open: FoldState): readonly Group[] {
+export function frameGroups(graph: StagedGraph, frames: readonly Frame[], folded: FoldState): readonly Group[] {
   const groups = frames.map((frame) => ({
     id: frame.id,
     label: frame.label,
     parent: frame.parent,
-    folded: !open.has(frame.id),
+    folded: folded.has(frame.id),
     members: graph.nodes.filter((n) => n.frame === frame.id).map((n) => n.id),
   }));
   return groups.filter((g) => nodeCount(groups, g.id) > 0);
