@@ -481,7 +481,7 @@ a text editor does. Without a watched config (`--no-watch`), `configGraph` is nu
 | `applyEdits(baseVersion, edits, graphType)` | The same, then saves the files when the result builds. |
 | `configChanged(intervalMs)` | The files' version, then each new version or reload outcome. |
 
-An edit is one of `addNode {type, id, values, settings}`, `removeNode {id}` (its `connect` lines go with it),
+An edit is one of `addNode {type, id, values, settings, frame}`, `removeNode {id}` (its `connect` lines go with it),
 `renameNode {id, newId}` (every `connect` line that reads it follows), `connect {source, target, port, repeat,
 repeatUntil}`, `disconnect {source, target, port}`, `setSetting {node, key, values, index, scope}`,
 `removeSetting {node, key, index}`, `setNodeValues {node, values}` and `detach {id}`; sources and ports are written
@@ -490,7 +490,10 @@ in config notation (`hue.out[0~3]`). A setting line is known by its key and, for
 `connect` lines. Its `scope` is `line` (write the values on the line, replacing any `$variable` it reads) or
 `definition` (write them where its one value comes from: the `@set` line, or the `@use` argument of a snippet
 parameter). `detach` replaces a `@use` line with the nodes it makes, written out. A new node goes after the last node the batch connects it from, else before the first node it
-feeds, else at the end of the `graph` block. Comments and layout are kept.
+feeds. A node with no connection goes at the end of the last unnamed `graph` block in the file of its `frame` (a
+`Frame.id`: the frame the node is added in), or of the root file when `frame` is null; when that file has no such
+block, at the end of the first one the config reads. In a type's graph it goes at the end of the type's block, and
+`frame` is not used. Comments and layout are kept.
 
 ### Node types written as graphs
 

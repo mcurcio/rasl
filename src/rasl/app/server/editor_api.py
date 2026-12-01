@@ -396,6 +396,7 @@ class AddNodeInput:
     id: str
     values: str = ""
     settings: list[SettingInput] = strawberry.field(default_factory=list)
+    frame: Optional[str] = None
 
 
 @strawberry.input
@@ -544,7 +545,7 @@ class EditInput:
 def _edit(edit: EditInput, index: int) -> Edit:
     if edit.add_node:
         a = edit.add_node
-        return AddNode(a.type, a.id, a.values, tuple((s.key, s.values) for s in a.settings))
+        return AddNode(a.type, a.id, a.values, tuple((s.key, s.values) for s in a.settings), a.frame)
     if edit.remove_node:
         return RemoveNode(edit.remove_node.id)
     if edit.rename_node:

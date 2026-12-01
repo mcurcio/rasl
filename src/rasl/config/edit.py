@@ -8,7 +8,8 @@ editor.
 
 Edits name what to do, not text:
 
-- ``AddNode``: a ``node`` line, placed next to the nodes it connects to (below);
+- ``AddNode``: a ``node`` line, placed next to the nodes it connects to, else in the frame
+  it is added in (below);
 - ``RemoveNode``: the node's line and every ``connect`` line that reads it
   (owner, 2026-11-16: "remove the connections with it");
 - ``RenameNode``: the node's id and every ``connect`` line that reads it;
@@ -40,9 +41,13 @@ in other files.
 
 Where a new node goes (owner, 2026-11-16, approved): in the block of the nodes the batch
 connects it to; after the last node it reads from, in the order the graph lists them;
-else before the first node that reads from it; else at the end of the first ``graph``
-block the config reads (of the type's block, in a type's graph). A node added from an output thus lands right below that node, and the
-file reads in the order the signal flows.
+else before the first node that reads from it; else at the end of the root file's
+``graph`` block (of the type's block, in a type's graph). A node added from an output thus
+lands right below that node, and the file reads in the order the signal flows. A node with
+no connection goes where the user is working (rasl-e1a.14, owner 2026-11-30: "placed
+\"intelligently\" based on the context"): sent with a ``frame``, at the end of the last
+unnamed ``graph`` block in that frame's file; with none, the root file's last one; when
+that file has none, the first the config reads.
 
 A line read more than once (a file included twice) or written in a ``@snippet`` is
 locked: an edit to it would change every place that reads it. Such edits are refused with the reason
@@ -83,12 +88,14 @@ from rasl.config.document import (
     children,
     config_text,
     edit_error,
+    include_chain,
     load_written,
     print_directive,
     render_written,
     save_written,
     use_origin,
 )
+from rasl.config.frames import frame_id
 from rasl.config.locks import lock_reason, statement_lock, version_of
 from rasl.config.structure import (
     ROUTING_KEYWORDS,
@@ -114,12 +121,16 @@ class AddNode:
             empty for none.
         settings: The node's block, as ``(key, values)`` pairs of config text, in order
             (``("fps", "30")`` writes ``fps 30;``).
+        frame: The frame (``rasl.config.frames.Frame.id``) the node is added in, for
+            placing a node with no connection; None for the root file. Unused in a
+            type's graph.
     """
 
     type: str
     id: str
     values: str = ""
     settings: tuple[tuple[str, str], ...] = ()
+    frame: str | None = None
 
 
 @dataclass(frozen=True)
@@ -671,11 +682,11 @@ class _Batch:
         else:
             line = f"{head};"
         try:
-            self.place(edit.id, line)
+            self.place(edit.id, line, edit.frame)
         except BadText as error:
             raise self.refuse(edit_error(error, line).message) from error
 
-    def place(self, node_id: str, line: str) -> None:
+    def place(self, node_id: str, line: str, frame: str | None) -> None:
         """Insert ``line`` by the placement rule (module docstring)."""
         upstream: set[str] = set()
         downstream: set[str] = set()
@@ -694,13 +705,16 @@ class _Batch:
         elif after:
             self.editable(self.nodes[after[0]], f"Node '{after[0]}'").insert_before(config_text(line))
         else:
-            self.add_to_block(line)
+            self.add_to_block(line, frame)
 
-    def add_to_block(self, line: str) -> None:
-        """Add ``line`` at the end of the block of the graph the batch edits (for the
-        running graph, its first block)."""
+    def add_to_block(self, line: str, frame: str | None = None) -> None:
+        """Add ``line`` at the end of the block of the graph the batch edits: the type's
+        block, or for the running graph the last unnamed ``graph`` block in ``frame``'s file
+        (the root file's for None), else the first block the config reads."""
         if self.graph_type is None:
-            graph_line = self.editable(self.lines.blocks[0], "The graph block")
+            in_file = [block for block in self.lines.blocks if frame_id(include_chain(block)) == frame]
+            block = in_file[-1] if in_file else self.lines.blocks[0]
+            graph_line = self.editable(block, "The graph block")
         else:
             graph_line = self.editable(self.graph_type.directive, f"The line 'graph {self.graph_type.name}'")
         assert graph_line.block is not None  # a rendered graph block has one

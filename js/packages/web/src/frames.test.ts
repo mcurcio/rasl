@@ -1,7 +1,7 @@
 import { describe as group, expect, it } from "vitest";
 
 import type { Frame } from "./api";
-import { frameGroups, loadFoldState, nodeCount, saveFoldState, shownGroups, visible } from "./frames";
+import { frameAt, frameGroups, loadFoldState, nodeCount, saveFoldState, shownGroups, visible } from "./frames";
 import { layout } from "./layout";
 import { type StagedGraph, Statuses, type ViewEdge, type ViewNode } from "./model";
 
@@ -148,5 +148,25 @@ group("layout", () => {
     }
     expect(at.has("lamp")).toBe(false);
     expect(at.get("wave")?.width).toBeUndefined();
+  });
+});
+
+group("frameAt", () => {
+  it("is the innermost open frame drawn around a point, or null outside every open frame", async () => {
+    const open = frameGroups(GRAPH, FRAMES, new Set([HOUSE, KITCHEN]));
+    const at = await layout(visible(GRAPH, open), open);
+    const house = at.get(HOUSE)!;
+    const kitchen = at.get(KITCHEN)!;
+    const middle = (box: typeof house) => ({ x: box.x + box.width! / 2, y: box.y + box.height! / 2 });
+    expect(frameAt(GRAPH, open, at, middle(kitchen))).toBe(KITCHEN);
+    expect(frameAt(GRAPH, open, at, { x: house.x + 1, y: house.y + 1 })).toBe(HOUSE);
+    expect(frameAt(GRAPH, open, at, { x: house.x - 1, y: house.y - 1 })).toBeNull();
+  });
+
+  it("passes over a folded frame to the open one around it", async () => {
+    const groups = frameGroups(GRAPH, FRAMES, new Set([HOUSE]));
+    const at = await layout(visible(GRAPH, groups), groups);
+    const kitchen = at.get(KITCHEN)!;
+    expect(frameAt(GRAPH, groups, at, { x: kitchen.x + 1, y: kitchen.y + 1 })).toBe(HOUSE);
   });
 });

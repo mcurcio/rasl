@@ -193,6 +193,8 @@ export type Edit =
         readonly id: string;
         readonly values: string;
         readonly settings: readonly Setting[];
+        /** The frame (`Frame.id`) it is added in, where it goes when it has no connection; null or absent: the root file. */
+        readonly frame?: string | null;
       };
     }
   | { readonly removeNode: { readonly id: string } }

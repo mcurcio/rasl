@@ -359,12 +359,76 @@ class TestSeveralGraphBlocks:
             "connect a;", "connect wave;"
         )
 
-    def test_a_new_node_with_no_neighbour_goes_at_the_end_of_the_first_block(self, tmp_path: Path) -> None:
+    def test_a_new_node_with_no_neighbour_goes_at_the_end_of_the_last_block(self, tmp_path: Path) -> None:
         path = tmp_path / "rasl.conf"
         path.write_text(self.TEXT)
         result = _apply(path, AddNode("Waveform", "b"))
         assert result.ok, result.error
-        assert path.read_text().startswith("graph {\n    node Waveform a;\n    node Waveform b;\n}\ngraph {\n")
+        assert path.read_text() == self.TEXT.replace(
+            "connect a; }\n}\n", "connect a; }\n    node Waveform b;\n}\n"
+        )
+
+
+class TestWhereANewNodeGoes:
+    """rasl-e1a.14: a new node with no connection goes where the user is working (the
+    frame it is added in), else in the root file's graph block."""
+
+    ROOM = "graph {\n    node Waveform r;\n}\n"
+
+    @pytest.fixture
+    def root(self, tmp_path: Path) -> Path:
+        (tmp_path / "room.conf").write_text(self.ROOM)
+        path = tmp_path / "rasl.conf"
+        path.write_text('@include "room.conf";\ngraph {\n    node Waveform a;\n}\ngraph {\n    node Waveform c;\n}\n')
+        return path
+
+    def test_with_no_frame_it_goes_in_the_root_files_last_block_not_an_included_first_one(self, root: Path) -> None:
+        result = _apply(root, AddNode("Waveform", "b"))
+        assert result.ok, result.error
+        assert root.read_text().endswith("graph {\n    node Waveform c;\n    node Waveform b;\n}\n")
+        assert (root.parent / "room.conf").read_text() == self.ROOM
+
+    def test_with_a_frame_it_goes_in_that_frames_file(self, root: Path) -> None:
+        room = root.parent / "room.conf"
+        before = root.read_text()
+        result = _apply(root, AddNode("Waveform", "b", frame=str(room.resolve())))
+        assert result.ok, result.error
+        assert room.read_text() == "graph {\n    node Waveform r;\n    node Waveform b;\n}\n"
+        assert root.read_text() == before
+
+    def test_a_frame_whose_file_is_read_twice_is_refused_as_locked(self, tmp_path: Path) -> None:
+        (tmp_path / "room.conf").write_text("graph {\n}\n")
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "room.conf";\n@include "room.conf";\ngraph {\n    node Waveform a;\n}\n')
+        frame = str((tmp_path / "room.conf").resolve())
+        with pytest.raises(EditRefused, match="The graph block is in a file read 2 times; it is locked"):
+            _apply(root, AddNode("Waveform", "b", frame=frame))
+
+    def test_a_file_with_no_graph_block_falls_back_to_the_first_block(self, tmp_path: Path) -> None:
+        (tmp_path / "room.conf").write_text(self.ROOM)
+        root = tmp_path / "rasl.conf"
+        root.write_text('@include "room.conf";\n')
+        result = _apply(root, AddNode("Waveform", "b"))
+        assert result.ok, result.error
+        assert (tmp_path / "room.conf").read_text() == "graph {\n    node Waveform r;\n    node Waveform b;\n}\n"
+
+    def test_a_connected_node_follows_its_neighbour_whatever_the_frame(self, root: Path) -> None:
+        room = root.parent / "room.conf"
+        result = _apply(
+            root,
+            AddNode("ConsoleSink", "debug", settings=(("fps", "1"),)),
+            Connect("a", "debug"),
+        )
+        assert result.ok, result.error
+        assert "    node Waveform a;\n    node ConsoleSink debug {\n" in root.read_text()
+        result = _apply(root, AddNode("ConsoleSink", "echo", frame=None), Connect("r", "echo"))
+        assert result.ok, result.error
+        assert "    node Waveform r;\n    node ConsoleSink echo {\n" in room.read_text()
+        before = room.read_text()
+        result = _apply(root, AddNode("ConsoleSink", "more", frame=str(room.resolve())), Connect("c", "more"))
+        assert result.ok, result.error
+        assert "    node Waveform c;\n    node ConsoleSink more {\n" in root.read_text()
+        assert room.read_text() == before
 
 
 class TestDescribeConfig:

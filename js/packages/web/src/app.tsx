@@ -70,7 +70,16 @@ import { FrameBox, type FrameBoxData } from "./components/frame-box";
 import { Inspector, inspectorTitle } from "./components/inspector";
 import { NodeCard, type NodeCardData } from "./components/node-card";
 import { QueuedChanges } from "./components/queued-changes";
-import { type FoldState, frameGroups, loadFoldState, nodeCount, saveFoldState, shownGroups, visible } from "./frames";
+import {
+  type FoldState,
+  frameAt,
+  frameGroups,
+  loadFoldState,
+  nodeCount,
+  saveFoldState,
+  shownGroups,
+  visible,
+} from "./frames";
 import { FOLDED_SIZE, layout, type Positions } from "./layout";
 import {
   accepts,
@@ -130,6 +139,11 @@ type Adding = {
   readonly all?: boolean;
   /** Set when a dropped wire opened it: the new node is connected to it. */
   readonly from: { readonly node: string; readonly port: string } | null;
+  /**
+   * The frame (`Frame.id`) the node is added in, where the server writes it when it has no connection (null: the root
+   * file): the open frame double-clicked in, the frame of the node a dropped wire comes from, else the selected node's.
+   */
+  readonly frame: string | null;
   readonly at?: PalettePoint;
   /** The type picked (a node type or a graph type); null while the palette is open. */
   readonly type: Choice | null;
@@ -432,7 +446,15 @@ function Editor(): ReactElement {
     (request: AddNodeRequest): void => {
       const from = dialog?.from ?? null;
       setPreviews((current) => new Map(current).set(request.id, request.preview));
-      push({ addNode: { type: request.type, id: request.id, values: request.values, settings: request.settings } });
+      push({
+        addNode: {
+          type: request.type,
+          id: request.id,
+          values: request.values,
+          settings: request.settings,
+          frame: dialog?.frame ?? null,
+        },
+      });
       if (from && staged) {
         const source = staged.nodes.find((n) => n.id === from.node);
         const input = request.preview.inputs.find((p) => p.default) ?? request.preview.inputs[0];
@@ -470,12 +492,17 @@ function Editor(): ReactElement {
     [staged, push],
   );
 
+  // The frame a node (or an inner node, by its path id) is drawn in; null for none or the root file
+  const frameOf = (id: string | undefined): string | null =>
+    id === undefined ? null : (staged?.nodes.find((n) => n.id === id.split("/")[0])?.frame ?? null);
+
   // A double-click on empty canvas, or a wire from an output dropped there, opens the palette at that point; the wire's
   // output is then joined to the new node. A wire from an input dropped there adds nothing.
   const onAddAt: OnAddAt = (point, from) => {
     if (from !== undefined && (from.side !== "output" || from.handleId === null)) return;
     setDialog({
       from: from ? { node: from.nodeId, port: (from.handleId ?? "").replace(/^out:/, "") } : null,
+      frame: from ? frameOf(from.nodeId) : staged ? frameAt(staged, frames, positions, point) : null,
       at: flow.flowToScreenPosition(point),
       type: null,
     });
@@ -519,7 +546,7 @@ function Editor(): ReactElement {
   const saveQueued = (): void => {
     if (savable) void save();
   };
-  const openCommands = (): void => setDialog({ all: true, from: null, type: null });
+  const openCommands = (): void => setDialog({ all: true, from: null, frame: frameOf(selection.node), type: null });
 
   // The editor's keys (palette.ts KEYS, patchbay U18), on patchbay's useShortcuts: idle while the palette, the
   // add-node dialog or the shortcut sheet is open. Single keys never act while a text field has the focus; Mod is
@@ -531,7 +558,11 @@ function Editor(): ReactElement {
     // The chords act in a text field too
     { keys: KEYS.palette, run: openCommands, inTextFields: true },
     { keys: KEYS.save, run: saveQueued, inTextFields: true },
-    { keys: KEYS.add, run: () => setDialog({ from: null, type: null }), enabled: editable },
+    {
+      keys: KEYS.add,
+      run: () => setDialog({ from: null, frame: frameOf(selection.node), type: null }),
+      enabled: editable,
+    },
     { keys: KEYS.fit, run: follow.fit },
     { keys: KEYS.shortcuts, run: () => setKeysShown(true) },
   ];
@@ -803,7 +834,7 @@ function Editor(): ReactElement {
               {editable ? (
                 <Button
                   aria-keyshortcuts={ariaKeyShortcuts(KEYS.add)}
-                  onClick={() => setDialog({ from: null, type: null })}
+                  onClick={() => setDialog({ from: null, frame: frameOf(selection.node), type: null })}
                 >
                   Add node ({keyLabel(KEYS.add)})
                 </Button>

@@ -2,6 +2,7 @@
 // one box that stands for its nodes; which frames a person opened is kept per browser and config file. Frames are only
 // drawn: they change no node id and nothing that runs.
 import type { Frame } from "./api";
+import type { Positions } from "./layout";
 import type { StagedGraph, ViewEdge } from "./model";
 
 /** The ids of the frames that are open; a frame not in it is folded, so every frame starts folded. */
@@ -77,6 +78,32 @@ function standIns(graph: StagedGraph, groups: readonly Group[]): ReadonlyMap<str
 export function shownGroups(graph: StagedGraph, groups: readonly Group[]): readonly Group[] {
   const stand = standIns(graph, groups);
   return groups.filter((g) => stand.get(g.id) === g.id);
+}
+
+/**
+ * The frame a point of the canvas (flow coordinates) is in: the innermost open frame drawn around it, as `at` lays the
+ * shown groups out; null outside every open frame (the root file). A folded frame's box is one node, not room to add in.
+ */
+export function frameAt(
+  graph: StagedGraph,
+  groups: readonly Group[],
+  at: Positions,
+  point: { readonly x: number; readonly y: number },
+): string | null {
+  const around = shownGroups(graph, groups).filter((g) => {
+    const box = at.get(g.id);
+    return (
+      !g.folded &&
+      box?.width !== undefined &&
+      box.height !== undefined &&
+      point.x >= box.x &&
+      point.x <= box.x + box.width &&
+      point.y >= box.y &&
+      point.y <= box.y + box.height
+    );
+  });
+  // Each group comes after the group it sits in, so the last one around the point is the innermost
+  return around.at(-1)?.id ?? null;
 }
 
 /** How many nodes a group holds, in its own file and in the files it includes. */

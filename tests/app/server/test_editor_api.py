@@ -111,6 +111,25 @@ def test_an_applied_batch_is_saved(client: Client, config: Path) -> None:
     assert outcome["version"] == _gql(client, GRAPH)["configGraph"]["version"]
 
 
+def test_a_new_node_goes_in_the_frame_it_is_added_in(tmp_path: Path) -> None:
+    """rasl-e1a.14: ``addNode.frame`` takes a ``Frame.id`` the graph lists."""
+    room = tmp_path / "room.conf"
+    room.write_text("graph {\n    node cron tick * * * * *;\n}\n")
+    root = tmp_path / "rasl.conf"
+    root.write_text('@include "room.conf";\n' + CONFIG)
+    client = Client(ConfigSession(root))
+    graph = _gql(client, "{ configGraph { version frames { id } } }")["configGraph"]
+    [frame] = [f["id"] for f in graph["frames"]]
+    outcome = _gql(
+        client,
+        APPLY,
+        v=graph["version"],
+        edits=[{"addNode": {"type": "cron", "id": "hour", "values": "0 * * * *", "frame": frame}}],
+    )["applyEdits"]
+    assert outcome["ok"] and outcome["saved"] == [str(room)]
+    assert room.read_text().endswith("    node cron hour 0 * * * *;\n}\n")
+
+
 def test_a_batch_that_does_not_build_names_the_connection(client: Client, config: Path) -> None:
     version = _gql(client, GRAPH)["configGraph"]["version"]
     outcome = _gql(client, APPLY, v=version, edits=[{"connect": {"source": "minute", "target": "sink"}}])["applyEdits"]

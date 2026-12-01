@@ -103,6 +103,20 @@ group("stage", () => {
     expect(edge).toMatchObject({ status: Statuses.Added, sourcePort: "out", targetPort: "dmx" });
   });
 
+  it("draws an added node in the frame it is added in", () => {
+    const edits: Edit[] = [
+      { addNode: { type: "Waveform", id: "extra", values: "", settings: [], frame: "/c/a.conf" } },
+      { addNode: { type: "Waveform", id: "more", values: "", settings: [] } },
+    ];
+    const staged = stage(BASE, edits, new Map());
+    expect(staged.nodes.map((n) => [n.id, n.frame])).toEqual([
+      ["wave", null],
+      ["sink", null],
+      ["extra", "/c/a.conf"],
+      ["more", null],
+    ]);
+  });
+
   it("marks a removed node and its connections removed", () => {
     const staged = stage(BASE, [{ removeNode: { id: "wave" } }], new Map());
     expect(staged.nodes.find((n) => n.id === "wave")?.status).toBe(Statuses.Removed);

@@ -41,7 +41,7 @@ export type ViewNode = {
   readonly place: ConfigNode["place"] | null;
   /** The plan ids its live values roll up from (`rollUp`): the saved node's, or `[id]` for a node being added. */
   readonly planNodes: readonly string[];
-  /** The frame (`Frame.id`) it is drawn in; null outside every frame, and for a node not saved yet. */
+  /** The frame (`Frame.id`) it is drawn in, for a node being added the one it is added in; null outside every frame. */
   readonly frame: string | null;
   /** An inner node's: the path id of the node of a graph type it sits in directly (`ConfigNode.within`); else null. */
   readonly within: string | null;
@@ -216,7 +216,7 @@ export function stage(
         error: preview?.error ?? null,
         place: null,
         planNodes: [id],
-        frame: null,
+        frame: edit.addNode.frame ?? null,
         within: null,
         expandable: false,
       });
