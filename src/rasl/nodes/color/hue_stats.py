@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
+import numpy as np
+
+from rasl.color import hue_table
 from rasl.color.hue_table import HUE_ROWS, ROWS, HueTablePayload
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import MatrixPayload
+from rasl.signal import Frame, MatrixPayload
+
+_READINGS = {
+    "brightness": hue_table.brightness,
+    "dark": hue_table.dark,
+    "neutral": hue_table.neutral,
+    "dark_depth": hue_table.dark_depth,
+    "saturation": hue_table.saturation,
+}
+"""The 1 x 1 outputs, each with the reading of the table it writes."""
 
 
 @node("HueStatsNode", "HueStats")
@@ -50,6 +62,25 @@ class HueStatsNode(BaseNode):
         hues=OutputPortSpec(MatrixPayload, components=1, count=HUE_ROWS),
     )
 
+    def __init__(self, config: Config) -> None:
+        super().__init__(config)
+        self._topic = f"hue_stats.{self.id}"
+
     async def pull(self, tick: TickContext) -> None:
         """Write every measurement of the input's table; nothing before a table has come."""
-        raise NotImplementedError
+        frame = self.inputs.input.read()
+        if frame is None:
+            return
+        table = frame.payload
+        assert isinstance(table, HueTablePayload)  # the port takes only hue tables
+
+        def write(port: str, values: np.ndarray) -> None:
+            """Write ``values`` (clipped to 0..1) as a column to ``port``, stamped with the table's timestamp."""
+            data = np.clip(values, 0.0, 1.0).astype(np.float32).reshape(-1, 1)
+            getattr(self.outputs, port).write(
+                Frame(topic=self._topic, timestamp=frame.timestamp, payload=MatrixPayload(data), metadata=self._metadata)
+            )
+
+        for port, reading in _READINGS.items():
+            write(port, np.array([reading(table)]))
+        write("hues", hue_table.hues(table))

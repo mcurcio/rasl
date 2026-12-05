@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from rasl.color.hue_table import ROWS, HueTablePayload
+import numpy as np
+
+from rasl.color.hue_table import ROWS, HueTablePayload, distance
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import MatrixPayload
+from rasl.signal import Frame, MatrixPayload
 
 
 @node("HueDistanceNode", "HueDistance")
@@ -39,6 +41,26 @@ class HueDistanceNode(BaseNode):
     )
     outputs = PortGroup.outputs(out=OutputPortSpec(MatrixPayload, components=1, count=1))
 
+    def __init__(self, config: Config) -> None:
+        super().__init__(config)
+        self._topic = f"hue_distance.{self.id}"
+
     async def pull(self, tick: TickContext) -> None:
         """Write the distance from ``input`` to ``shown``; nothing before ``input`` has a frame."""
-        raise NotImplementedError
+        frame = self.inputs.input.read()
+        if frame is None:
+            return
+        shown = self.inputs.shown.read()
+        value = 0.0
+        if shown is not None:
+            x, y = frame.payload, shown.payload
+            assert isinstance(x, HueTablePayload) and isinstance(y, HueTablePayload)  # the ports take only tables
+            value = distance(x, y)
+        self.outputs.out.write(
+            Frame(
+                topic=self._topic,
+                timestamp=frame.timestamp,
+                payload=MatrixPayload(np.array([[value]], dtype=np.float32)),
+                metadata=self._metadata,
+            )
+        )

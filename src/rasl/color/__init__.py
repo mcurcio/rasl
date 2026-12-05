@@ -5,10 +5,13 @@
 - ``rasl.color.base``: ``ColorPayload``, color data tagged with its model
 - ``rasl.color.payloads``: one subclass per model; any of them converts to
   another with ``to_model``
+- ``rasl.color.hue_table``: ``HueTablePayload``, a picture summed by hue, and every
+  rule about it (``measure``, ``distance``, the readings)
 """
 
 from rasl.color.base import ColorPayload
 from rasl.color.convert import convert
+from rasl.color.hue_table import HueTablePayload
 from rasl.color.models import normalize_model
 from rasl.color.payloads import (
     HsbkColorPayload,
@@ -27,6 +30,7 @@ __all__ = [
     "ColorPayload",
     "HsbkColorPayload",
     "HslColorPayload",
+    "HueTablePayload",
     "LinearRgbColorPayload",
     "OkhslColorPayload",
     "OkhsvColorPayload",

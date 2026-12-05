@@ -30,7 +30,8 @@ from typing import ClassVar, Final
 import numpy as np
 from numpy.typing import NDArray
 
-from rasl.signal import MatrixPayload, payload
+from rasl.color.convert import convert
+from rasl.signal import MatrixPayload, PayloadCoercionError, payload
 
 HUE_ROWS: Final = 360
 """Rows of coloured cells: one per degree of OKLCH hue, row i holding hues i to i + 1 degrees."""
@@ -79,6 +80,14 @@ class Col(IntEnum):
 COLUMNS: Final = len(Col)
 """Columns of a hue table."""
 
+_SUM_TOLERANCE = 1e-4
+"""How far the ``n`` column of a valid table may sum from 1 (float32 rounding of averaged tables)."""
+
+_ZERO_CHROMA = 1e-9
+"""OKLCH chroma at or under which a lit cell has no hue: it is neutral at any ``min_saturation``."""
+
+_COLUMN_INDEX = np.arange(COLUMNS, dtype=np.intp)
+
 
 @payload("hue_table")
 class HueTablePayload(MatrixPayload):
@@ -102,7 +111,18 @@ class HueTablePayload(MatrixPayload):
             ValueError: If its shape is not 362 x 7, a value is not finite, an ``n``
                 value is negative, or the ``n`` column does not sum to 1 within 1e-4.
         """
-        super().__init__(data)
+        arr = np.asarray(data, dtype=np.float32)
+        if arr.shape != (ROWS, COLUMNS):
+            raise ValueError(f"a hue table is {ROWS} x {COLUMNS}, got shape {arr.shape!r}")
+        if not np.isfinite(arr).all():
+            raise ValueError("a hue table holds only finite values")
+        cells = arr[:, Col.N]
+        if (cells < 0.0).any():
+            raise ValueError("a hue table's n column holds no negative value")
+        total = float(cells.sum(dtype=np.float64))
+        if abs(total - 1.0) > _SUM_TOLERANCE:
+            raise ValueError(f"a hue table's n column sums to 1, got {total!r}")
+        super().__init__(arr)
 
     @classmethod
     def _from_data(cls, data: NDArray[np.float32]) -> "HueTablePayload":
@@ -112,7 +132,10 @@ class HueTablePayload(MatrixPayload):
             PayloadCoercionError: If the data is not a valid table (the constructor's
                 ``ValueError``, its message kept).
         """
-        raise NotImplementedError
+        try:
+            return cls(data)
+        except ValueError as error:
+            raise PayloadCoercionError(str(error)) from error
 
 
 def is_dark(srgb: NDArray[np.float32]) -> NDArray[np.bool_]:
@@ -124,7 +147,8 @@ def is_dark(srgb: NDArray[np.float32]) -> NDArray[np.bool_]:
     Returns:
         N booleans.
     """
-    raise NotImplementedError
+    cells = np.asarray(srgb, dtype=np.float32).reshape(-1, 3)
+    return np.asarray(cells.max(axis=1, initial=-np.inf) < DARK_PEAK, dtype=np.bool_)
 
 
 def measure(srgb: NDArray[np.float32], min_saturation: float) -> HueTablePayload:
@@ -141,7 +165,26 @@ def measure(srgb: NDArray[np.float32], min_saturation: float) -> HueTablePayload
     Raises:
         ValueError: If ``srgb`` is not N x 3 with N >= 1.
     """
-    raise NotImplementedError
+    cells = np.asarray(srgb, dtype=np.float32)
+    if cells.ndim != 2 or cells.shape[1] != 3 or cells.shape[0] == 0:
+        raise ValueError(f"measure takes N x 3 sRGB rows with N >= 1, got shape {cells.shape!r}")
+    lab = convert(cells, "srgb", "oklab").astype(np.float64)
+    lightness, a, b = lab[:, 0], lab[:, 1], lab[:, 2]
+    chroma = np.hypot(a, b)
+    peak = cells.max(axis=1).astype(np.float64)
+
+    lit = ~is_dark(cells)
+    coloured = lit & (chroma >= min_saturation * lightness) & (chroma > _ZERO_CHROMA)
+    rows = np.full(cells.shape[0], DARK_ROW, dtype=np.intp)
+    rows[lit] = NEUTRAL_ROW
+    rows[coloured] = np.floor(np.degrees(np.arctan2(b[coloured], a[coloured]))).astype(np.intp) % HUE_ROWS
+    satw = np.divide(chroma * chroma, lightness, out=np.zeros_like(chroma), where=lightness > 0.0)
+
+    values = np.column_stack([np.ones_like(peak), peak, lightness, a, b, chroma, satw])
+    table = np.bincount(
+        (rows[:, None] * COLUMNS + _COLUMN_INDEX).ravel(), weights=values.ravel(), minlength=ROWS * COLUMNS
+    ).reshape(ROWS, COLUMNS)
+    return HueTablePayload((table / cells.shape[0]).astype(np.float32))
 
 
 def distance(x: HueTablePayload, y: HueTablePayload) -> float:
@@ -156,46 +199,89 @@ def distance(x: HueTablePayload, y: HueTablePayload) -> float:
     only capture noise, and a cell jittering across a 1-degree row boundary costs about
     1 degree, not a whole row.
     """
-    raise NotImplementedError
+    tx, ty = _rows(x), _rows(y)
+    kinds_x, kinds_y = _kinds(tx), _kinds(ty)
+    total = 0.5 * float(np.abs(kinds_x - kinds_y).sum())
+    coloured_x, coloured_y = float(kinds_x[0]), float(kinds_y[0])
+    if coloured_x > PART_EPS and coloured_y > PART_EPS:
+        gap = np.cumsum(tx[:HUE_ROWS, Col.N] / coloured_x - ty[:HUE_ROWS, Col.N] / coloured_y)
+        total += min(coloured_x, coloured_y) * float(np.abs(gap - np.median(gap)).sum()) / 180.0
+    return total + abs(_brightness(tx) - _brightness(ty))
+
+
+def _rows(table: HueTablePayload) -> NDArray[np.float64]:
+    """The table's values as float64, 362 x 7."""
+    return np.asarray(table.data, dtype=np.float64)
+
+
+def _kinds(values: NDArray[np.float64]) -> NDArray[np.float64]:
+    """The parts of the three kinds of cell: (coloured, neutral, dark)."""
+    return np.array([values[:HUE_ROWS, Col.N].sum(), values[NEUTRAL_ROW, Col.N], values[DARK_ROW, Col.N]])
+
+
+def _part(numerator: float, part: float) -> float:
+    """``numerator / part``, or 0 when ``part`` is under ``PART_EPS``."""
+    return numerator / part if part >= PART_EPS else 0.0
+
+
+def _brightness(values: NDArray[np.float64]) -> float:
+    """``brightness`` of a table's float64 values."""
+    return _part(float(values[: NEUTRAL_ROW + 1, Col.PEAK].sum()), 1.0 - float(values[DARK_ROW, Col.N]))
 
 
 def lit(table: HueTablePayload) -> float:
     """The part of the picture that is lit: 1 minus the dark row's ``n``, 0..1."""
-    raise NotImplementedError
+    return 1.0 - dark(table)
 
 
 def dark(table: HueTablePayload) -> float:
     """The part of the picture that is dark: the dark row's ``n``, 0..1."""
-    raise NotImplementedError
+    return float(table.data[DARK_ROW, Col.N])
 
 
 def neutral(table: HueTablePayload) -> float:
     """The part of the picture that is lit and neutral: the neutral row's ``n``, 0..1."""
-    raise NotImplementedError
+    return float(table.data[NEUTRAL_ROW, Col.N])
 
 
 def brightness(table: HueTablePayload) -> float:
-    """The lit cells' mean largest sRGB channel, 0..1; 0 when ``lit`` is under ``PART_EPS``."""
-    raise NotImplementedError
+    """The lit cells' mean largest sRGB channel, 0..1; 0 when ``lit`` is under ``PART_EPS``.
+
+    The ``peak`` sum over the hue rows and the neutral row, divided by ``lit``.
+    """
+    return _brightness(_rows(table))
 
 
 def dark_depth(table: HueTablePayload) -> float:
     """The dark cells' mean largest sRGB channel, 0..``DARK_PEAK``; 0 when ``dark`` is under ``PART_EPS``."""
-    raise NotImplementedError
+    return _part(float(table.data[DARK_ROW, Col.PEAK]), dark(table))
 
 
 def saturation(table: HueTablePayload) -> float:
-    """The coloured cells' chroma-weighted mean saturation (sum of ``SATW`` / sum of ``CHROMA``
-    over the hue rows), >= 0; 0 when their chroma sums under ``PART_EPS``."""
-    raise NotImplementedError
+    """The coloured cells' chroma-weighted mean saturation, >= 0.
+
+    The sum of ``SATW`` over the sum of ``CHROMA``, over the hue rows; 0 when the coloured
+    part is under ``PART_EPS``.
+    """
+    values = _rows(table)[:HUE_ROWS]
+    chroma = float(values[:, Col.CHROMA].sum())
+    if values[:, Col.N].sum() < PART_EPS or chroma <= 0.0:
+        return 0.0
+    return float(values[:, Col.SATW].sum()) / chroma
 
 
 def hues(table: HueTablePayload) -> NDArray[np.float64]:
     """The coloured cells' chroma share per degree: 360 values, row i for hues i to i + 1.
 
     Each row is its share of the hue rows' chroma, scaled so the rows sum to the coloured
-    part (so ``dark + neutral + hues.sum() == 1``). All 0 when the chroma sums under
-    ``PART_EPS``.
+    part (so ``dark + neutral + hues.sum() == 1``, within ``PART_EPS``). All 0 when the
+    coloured part is under ``PART_EPS``.
     """
-    raise NotImplementedError
+    values = _rows(table)[:HUE_ROWS]
+    coloured = float(values[:, Col.N].sum())
+    chroma = values[:, Col.CHROMA]
+    total = float(chroma.sum())
+    if coloured < PART_EPS or total <= 0.0:
+        return np.zeros(HUE_ROWS, dtype=np.float64)
+    return chroma * (coloured / total)
 

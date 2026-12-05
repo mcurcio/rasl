@@ -48,7 +48,7 @@ Example configuration::
         node Color toRgb rgb { connect toOklch; }         # and back to RGB
         node SacnUniverse sacnOut {
             universe 0;
-            target "10.0.60.30";
+            target "192.0.2.10";
             connect toRgb;
         }
     }
