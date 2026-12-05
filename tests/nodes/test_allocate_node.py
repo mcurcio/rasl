@@ -181,12 +181,61 @@ async def test_odd_inputs() -> None:
     assert np.array_equal(lights, np.zeros((10, 3)))  # every share 0: every light free and black
     lights = await d.pull([RED, (np.nan, 0.0, 0.0), BLUE], [-1.0, 0.5, np.nan, 0.5])
     assert _count(lights, BLACK) == 10  # red's share counts 0, the NaN colour is black, the 4th share has no colour
-    oklch = convert(np.asarray([GREEN], np.float32), "srgb", "oklch")
-    d.node.inputs.colors._write(Frame(topic="c", timestamp=99.0, payload=OklchColorPayload(oklch)))
-    d.node.inputs.shares._write(Frame(topic="s", timestamp=99.0, payload=MatrixPayload(np.ones((1, 1), np.float32))))
-    await d.node.pull(TickContext(tick=9, t=1.0, dt=0.025, wall_time=1.0))
-    out = d.node.outputs.out._publish()
-    assert out is not None and np.allclose(np.asarray(out.payload), GREEN, atol=1e-4)
+
+
+# --- Any type and width, kept --------------------------------------------------------------------
+
+
+async def _allocate(colors: MatrixPayload, shares: list[float], count: int = 10, stamps: tuple[float, float] = (1.0, 1.0)) -> Frame:
+    """One pull of a fresh Allocate node of ``count`` lights; returns the frame written."""
+    node = AllocateNode(AllocateNode.Config(id="lights", count=count, seed=1))
+    node.inputs.colors._write(Frame(topic="c", timestamp=stamps[0], payload=colors))
+    node.inputs.shares._write(
+        Frame(topic="s", timestamp=stamps[1], payload=MatrixPayload(np.asarray(shares, np.float32).reshape(-1, 1)))
+    )
+    await node.pull(TickContext(tick=0, t=0.0, dt=0.0, wall_time=1000.0))
+    out = node.outputs.out._publish()
+    assert out is not None
+    return out
+
+
+@pytest.mark.asyncio
+async def test_colours_of_any_model_come_out_in_that_model() -> None:
+    oklch = convert(np.asarray([GREEN, BLUE], np.float32), "srgb", "oklch")
+    out = await _allocate(OklchColorPayload(oklch), [1.0, 0.0])
+    assert type(out.payload) is OklchColorPayload and np.asarray(out.payload).shape == (10, 3)
+    np.testing.assert_allclose(np.asarray(out.payload), np.tile(oklch[:1], (10, 1)))
+
+
+@pytest.mark.asyncio
+async def test_rows_of_any_width_are_gathered_as_they_are_never_regrouped() -> None:
+    out = await _allocate(MatrixPayload(np.array([[0.25], [0.75]], np.float32)), [1.0, 1.0])
+    assert type(out.payload) is MatrixPayload and np.asarray(out.payload).shape == (10, 1)
+    assert sorted(np.asarray(out.payload)[:, 0].tolist()) == [0.25] * 5 + [0.75] * 5
+    wide = np.arange(12, dtype=np.float32).reshape(2, 6)
+    out = await _allocate(MatrixPayload(wide), [0.0, 1.0])
+    assert np.asarray(out.payload).shape == (10, 6)
+    np.testing.assert_array_equal(np.asarray(out.payload), np.tile(wide[1:], (10, 1)))
+
+
+@pytest.mark.asyncio
+async def test_a_row_holding_nan_or_inf_comes_out_0() -> None:
+    rows = np.array([[np.nan, 0.5, 0.5, 1.0], [np.inf, 1.0, 1.0, 1.0]], np.float32)
+    out = await _allocate(MatrixPayload(rows), [1.0, 1.0])
+    np.testing.assert_array_equal(np.asarray(out.payload), np.zeros((10, 4)))
+
+
+@pytest.mark.asyncio
+async def test_stamped_with_the_later_of_its_two_inputs_never_the_wall_clock() -> None:
+    out = await _allocate(RgbColorPayload(np.array([RED], np.float32)), [1.0], stamps=(3.5, 7.25))
+    assert out.timestamp == 7.25
+    out = await _allocate(RgbColorPayload(np.array([RED], np.float32)), [1.0], stamps=(9.0, 2.0))
+    assert out.timestamp == 9.0
+    d = _Driver()
+    await d.pull([RED], [1.0])  # both inputs stamped 0
+    await d.node.pull(TickContext(tick=9, t=1.0, dt=0.025, wall_time=55.0))  # the same frames read again
+    again = d.node.outputs.out._publish()
+    assert again is not None and again.timestamp == 0.0
 
 
 # --- Reload --------------------------------------------------------------------------------------

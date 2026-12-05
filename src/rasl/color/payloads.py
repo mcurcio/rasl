@@ -1,8 +1,9 @@
 """Color payload types for color signal data.
 
 This module defines the color model-specific subclasses of ColorPayload
-(RGB, HSL, OKLCH, Oklab, OkHSL, OkHSV, Linear RGB, Rec.709 R′G′B′), and
-``picture_cells``, the one reading of any payload as a picture's sRGB cells.
+(RGB, HSL, OKLCH, Oklab, OkHSL, OkHSV, Linear RGB, Rec.709 R′G′B′); ``color_rows``,
+any payload read as colours of one model by the one coercion rule; and ``picture_cells``,
+the one reading of any payload as a picture's sRGB cells.
 """
 
 from __future__ import annotations
@@ -292,21 +293,41 @@ class Rec709RgbPrimeColorPayload(ColorPayload):
         super().__init__(data, model="rec709_rgb_prime", encoding=encoding)
 
 
-def picture_cells(payload: FramePayload) -> NDArray[np.float32]:
-    """A picture's cells as sRGB, shape (N, 3), in 0..1 with NaN read as 0.
+def color_rows(payload: FramePayload, target: type[ColorPayload]) -> NDArray[np.float32]:
+    """The colours of ``payload`` as rows of ``target``'s model, shape (k, target.components).
 
-    A color payload of any model is read as its sRGB; a plain matrix is taken as sRGB.
+    The payload is read as a colour by the one coercion rule (``ColorPayload.coerce``: a
+    plain k x 3 matrix is sRGB). One already of type ``target`` is read as it is, NaN kept
+    value by value; any other is converted (``to_model``), a row holding NaN or inf
+    converted as 0 and given back as NaN, so no conversion sees a NaN or warns.
+
+    Raises:
+        PayloadCoercionError: (a ValueError) if it is not a matrix, or a plain matrix
+            whose columns are not 3.
+    """
+    color = ColorPayload.coerce(payload)
+    assert isinstance(color, ColorPayload)  # coerce returns this type or raises
+    if isinstance(color, target):
+        return np.asarray(color.data, dtype=np.float32)
+    bad = ~np.isfinite(color.data).all(axis=1)
+    if bad.any():
+        clean = color.detached()
+        clean.data[bad] = 0.0
+        color = clean
+    rows = np.array(color.to_model(target).data, dtype=np.float32)
+    rows[bad] = np.nan
+    return rows
+
+
+def picture_cells(payload: FramePayload) -> NDArray[np.float32]:
+    """A picture's cells as sRGB, (N, 3), in 0..1 with NaN read as 0.
+
+    The payload as a colour by the one coercion rule (``ColorPayload.coerce``: a plain
+    N x 3 matrix is sRGB), converted to sRGB unless it is one already (``color_rows``).
     The one reading of a picture as cells (``HueHistogram`` and ``Accent`` read through it).
 
     Raises:
-        ValueError: If a plain matrix is not N x 3.
+        PayloadCoercionError: (a ValueError) if it is not a matrix, or a plain matrix
+            whose columns are not 3.
     """
-    if isinstance(payload, RgbColorPayload):
-        data = np.asarray(payload, dtype=np.float32)
-    elif isinstance(payload, ColorPayload):
-        data = np.asarray(payload.to_model(RgbColorPayload), dtype=np.float32)
-    else:
-        data = np.asarray(payload, dtype=np.float32)
-        if data.ndim != 2 or data.shape[1] != 3:
-            raise ValueError(f"a picture is N x 3 sRGB rows, got shape {data.shape!r}")
-    return np.clip(np.nan_to_num(data, nan=0.0), 0.0, 1.0)
+    return np.clip(np.nan_to_num(color_rows(payload, RgbColorPayload), nan=0.0), 0.0, 1.0)

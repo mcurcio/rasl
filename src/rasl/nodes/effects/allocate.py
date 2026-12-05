@@ -6,9 +6,9 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field
 
-from rasl.color import ColorPayload, RgbColorPayload
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
+from rasl.nodes._payload_utils import clone_payload_like
 from rasl.signal import Frame, MatrixPayload
 
 _UNASSIGNED = -1
@@ -54,13 +54,13 @@ def apportion(quotas: NDArray[np.float64], current: NDArray[np.intp]) -> NDArray
 
 @node("AllocateNode", "Allocate")
 class AllocateNode(BaseNode):
-    """Shares ``count`` lights out among the input colours by their shares; each light keeps its colour.
+    """Shares ``count`` lights out among the input rows by their shares; each light keeps its row.
 
-    ``colors`` holds k colours (a ``ColorPayload`` of k rows, or a plain matrix taken as
-    sRGB) and ``shares`` k non-negative numbers (k x 1), such as ``Palette``'s ``colors``
-    and ``shares``. A row's share, divided by the shares' sum, is the part of the lights
-    it gets; each light shows its row's colour, so a black row (Palette's off row) turns
-    its lights off.
+    ``colors``: k rows of any type and width (colours of any model, scalars, RGBW, ...),
+    and ``shares`` k non-negative numbers (k x 1), such as ``Palette``'s ``colors`` and
+    ``shares``. A row's share, divided by the shares' sum, is the part of the lights it
+    gets; each light shows its row as it is (no conversion, no regrouping), so a black
+    row (Palette's off row) turns its lights off.
 
     Lights are sticky. Each light belongs to one row and keeps it. When a row's share
     shrinks, only as many of its lights as the new count requires leave it, picked at
@@ -83,11 +83,14 @@ class AllocateNode(BaseNode):
     changes either is refused whole (the node keeps its old settings and logs the error);
     restart the node to draw again.
 
-    Shares that are negative or not numbers count as 0, and a colour that is not a
-    number reads as black. If the inputs differ in length, the extra rows of the longer
-    one are ignored, and the lights of a row that is gone become free. With every share
-    0, every light is free and black. With no frame on either input it writes nothing;
-    otherwise it writes an ``RgbColorPayload`` of ``count`` rows (sRGB) on every pull.
+    Shares that are negative or not numbers count as 0, and a row holding a value that
+    is not a finite number reads as 0 (black for a colour). If the inputs differ in
+    length, the extra rows of the longer one are ignored, and the lights of a row that is
+    gone become free. With every share 0, every light is free and 0. With no frame on
+    either input it writes nothing; otherwise it writes ``count`` rows of ``colors``'
+    type and width on every pull (the nearest base type when the rows picked break that
+    type's rule, ``clone_payload_like``), stamped with the later of its inputs'
+    timestamps.
 
     Example config:
         graph {
@@ -178,26 +181,28 @@ class AllocateNode(BaseNode):
         """Share the lights out by ``shares`` and write each light's row colour to ``out``.
 
         Writes nothing when ``colors`` or ``shares`` has no frame. Reading the same shares
-        again moves no light.
+        again moves no light. The frame is stamped with the later of the two inputs'
+        timestamps, so reading the same frames again writes the same stamp.
         """
         colors = self.inputs.colors.read()
         shares = self.inputs.shares.read()
         if colors is None or shares is None:
             return
-        payload = colors.payload
-        if isinstance(payload, ColorPayload):
-            rgb = np.asarray(payload.to_model(RgbColorPayload).data, dtype=np.float32)
-        else:
-            rgb = np.asarray(payload, dtype=np.float32)
-        rgb = np.nan_to_num(rgb.reshape(-1, 3), nan=0.0, posinf=0.0, neginf=0.0)
+        rows = np.asarray(colors.payload.data, dtype=np.float32)
+        rows = np.where(np.isfinite(rows).all(axis=1, keepdims=True), rows, np.float32(0.0))
         weights = np.asarray(shares.payload, dtype=np.float64).reshape(-1)
-        k = min(rgb.shape[0], weights.size)
+        k = min(rows.shape[0], weights.size)
         weights = np.clip(np.nan_to_num(weights[:k], nan=0.0, posinf=0.0, neginf=0.0), 0.0, None)
 
         self._reallocate(weights)
-        out = np.zeros((self._count, 3), dtype=np.float32)
+        out = np.zeros((self._count, rows.shape[1]), dtype=np.float32)
         lit = self._row >= 0
-        out[lit] = rgb[self._row[lit]]
+        out[lit] = rows[self._row[lit]]
         self.outputs.out.write(
-            Frame(topic=self._topic, timestamp=tick.wall_time, payload=RgbColorPayload(out), metadata=self._metadata)
+            Frame(
+                topic=self._topic,
+                timestamp=max(colors.timestamp, shares.timestamp),
+                payload=clone_payload_like(colors.payload, out),
+                metadata=self._metadata,
+            )
         )

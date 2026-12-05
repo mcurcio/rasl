@@ -27,6 +27,11 @@ class TestKinds:
         ):
             parse_config(_graph(WAVE, LIFX.format(source="wave")))
 
+    def test_a_k_x_3_literal_matrix_feeds_a_generic_color_input(self) -> None:
+        # Owner, 2026-12-05: a matrix coerces into the generic ColorPayload, read as sRGB
+        plan = parse_config(_graph("node literal m matrix [[1, 0, 0], [0, 0, 1]];", LIFX.format(source="m")))
+        assert ("bulbs", "color") in plan.input_programs
+
     def test_any_color_model_feeds_a_color_input(self) -> None:
         # Nodes convert colors on arrival, so the model does not have to match
         parse_config(_graph(WAVE, "node Color hsl hsl { connect wave; }", LIFX.format(source="hsl")))

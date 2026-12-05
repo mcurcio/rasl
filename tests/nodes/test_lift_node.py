@@ -8,7 +8,7 @@ import pytest
 from rasl.color import HslColorPayload, OklabColorPayload, RgbColorPayload, convert
 from rasl.graph.node import TickContext
 from rasl.nodes.color.lift import LiftNode
-from rasl.signal import Frame, MatrixPayload
+from rasl.signal import Frame, MatrixPayload, PayloadCoercionError
 
 RED, BLUE = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0)
 
@@ -80,5 +80,16 @@ async def test_black_and_nan_rows_come_out_black_and_any_model_works() -> None:
 
 async def test_nothing_is_written_without_a_frame_and_another_shape_is_refused() -> None:
     assert await _lift(None) is None
-    with pytest.raises(ValueError, match="k x 3"):
+    # The one coercion of a plain matrix into a color: 3 columns, taken as sRGB
+    with pytest.raises(PayloadCoercionError, match="MatrixPayload of 4 columns cannot be made a ColorPayload"):
         await _lift(MatrixPayload(np.zeros((2, 4), np.float32)))
+
+
+async def test_a_nan_row_converted_from_another_model_comes_out_black_without_a_warning() -> None:
+    import warnings
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        frame = await _lift(HslColorPayload(np.array([[np.nan, 1.0, 0.2], [0.0, 1.0, 0.2]], np.float32)))
+    assert frame is not None
+    np.testing.assert_allclose(np.asarray(frame.payload), [(0, 0, 0), RED], atol=1e-3)

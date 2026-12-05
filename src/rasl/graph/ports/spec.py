@@ -317,6 +317,11 @@ class OutputPortSpec:
         _parse_count_spec(self.count)
         if isinstance(self.produces, tuple):
             raise ValueError("OutputPortSpec.produces must be a single type")
+        if self.count_of is not None and (self.same_as is not None or self.count is not None):
+            raise ValueError(
+                "OutputPortSpec.count_of is never given with same_as (which implies it) or a fixed count "
+                f"(count_of={self.count_of!r}, same_as={self.same_as!r}, count={self.count!r})"
+            )
 
     @property
     def type_name(self) -> str:

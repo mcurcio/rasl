@@ -16,7 +16,7 @@ from rasl.graph.errors import CoercionError, Endpoint
 from rasl.graph.node.protocol import Node, get_inputs
 from rasl.graph.ports.port import InputPort
 from rasl.graph.ports.spec import InputPortSpec
-from rasl.signal import Frame, FramePayload, MatrixPayload, PayloadCoercionError
+from rasl.signal import Frame, FramePayload, MatrixPayload, PayloadCoercionError, get_payload_type
 
 
 @dataclass(slots=True)
@@ -222,6 +222,14 @@ class InputPortProgram:
         coercions: What each payload type that reached the port becomes, worked out on
             its first frame: None to pass it on as it is, a type to retype it as, or
             ``_REFUSED``.
+        models: For a frame built in the buffer, the type each (payload type, model) of a
+            model-tagged source (a color) is handed on as, worked out on its first frame:
+            the model's own registered type (``"<domain>:<model>"``).
+
+    A frame built in the buffer from sources that all carry one model (colors of one model,
+    errata E7) is handed on in that model, not as ``buffer_type``; sources of different
+    models, or a model-tagged source with a plain one, into a port that retypes plain data
+    raise ``CoercionError``. Plain sources alone are handed on as ``buffer_type``.
 
     A frame whose type the port does not accept as it is is retyped as the more specific
     type the port takes (owner, 2026-11-16: any type coerces to a more specific type of
@@ -237,6 +245,7 @@ class InputPortProgram:
     ops: Tuple[EdgeOp, ...]
     buffer_type: type = MatrixPayload
     coercions: dict = field(default_factory=dict)
+    models: dict = field(default_factory=dict)
 
     @staticmethod
     def enable_profiling(enabled: bool = True) -> None:
@@ -314,6 +323,10 @@ class InputPortProgram:
         rows = int(self.fixed_rows) if self.fixed_rows is not None else 0
         cols = int(self.fixed_cols) if self.fixed_cols is not None else 1
         sources: list[tuple[EdgeOp, np.ndarray]] = []
+        typed = self.buffer_type is not MatrixPayload
+        kept: type | None = None  # the one model the sources carry, as its own type
+        mixed: EdgeOp | None = None  # a source of another model, or a plain one beside a model
+        plain: EdgeOp | None = None
 
         for op in self.ops:
             if profile:
@@ -339,10 +352,31 @@ class InputPortProgram:
                 continue
             # Each source must be one the port takes, as is or retyped
             self._retype(frame.payload, op.source, op.source_port)
+            if typed:
+                model_type = self._model_type(frame.payload)
+                if model_type is None:
+                    plain = plain or op
+                elif kept is None:
+                    kept = model_type
+                elif model_type is not kept:
+                    mixed = mixed or op
             rows = max(rows, op.required_rows(int(src.shape[0])))
             if self.fixed_cols is None:
                 cols = max(cols, int(src.shape[1]))
             sources.append((op, src))
+
+        if kept is not None:
+            clash = mixed or plain
+            if clash is not None:
+                node, port = self.endpoint
+                raise CoercionError(
+                    Endpoint(node, port),
+                    Endpoint(clash.source, clash.source_port),
+                    f"colours of different models (or a colour and a plain matrix) cannot share "
+                    f"{node}.{port}: convert them to one model with a Color node",
+                )
+            if isinstance(kept.components, int):
+                cols = kept.components
 
         if first is None or rows <= 0 or cols <= 0:
             target._clear()
@@ -378,7 +412,7 @@ class InputPortProgram:
         built = Frame(
             topic=first.topic,
             timestamp=first.timestamp,
-            payload=self._buffer_payload(view),
+            payload=kept._from_data(view) if kept is not None else self._buffer_payload(view),
             metadata=first.metadata,
         )
         target._commit(built)
@@ -418,6 +452,20 @@ class InputPortProgram:
                 supplied=error.supplied,
                 takes=error.takes,
             ) from error
+
+    def _model_type(self, payload: FramePayload) -> type | None:
+        """The type a buffer-built frame from ``payload`` keeps: for a payload tagged with a
+        model (a color), that model's own registered type; None for a plain one."""
+        model = getattr(payload, "model", None)
+        if model is None:
+            return None
+        key = (type(payload), model)
+        kept = self.models.get(key)
+        if kept is None:
+            # A generic type tagged with a model (a color literal) has a registered type per model
+            kept = get_payload_type(f"{type(payload).domain}:{model}") or type(payload)
+            self.models[key] = kept
+        return kept
 
     def _buffer_payload(self, view: np.ndarray) -> FramePayload:
         """The frame built in the buffer, as ``buffer_type``."""

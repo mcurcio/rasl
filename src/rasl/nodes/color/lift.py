@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-from rasl.color import ColorPayload, OklabColorPayload, RgbColorPayload, convert
+from rasl.color import ColorPayload, OklabColorPayload, RgbColorPayload, color_rows, convert
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import Frame, FramePayload
@@ -44,23 +44,14 @@ def full_brightness(lab: NDArray[np.float64]) -> NDArray[np.float32]:
 
 
 def _as_oklab(payload: FramePayload) -> NDArray[np.float64]:
-    """The colours of ``payload`` as OKLab rows, NaN kept; a plain matrix is taken as sRGB.
+    """The colours of ``payload`` (``ColorPayload.coerce``: a plain k x 3 matrix as sRGB)
+    as OKLab rows; a row holding NaN comes out NaN.
 
     Raises:
-        ValueError: If a plain matrix is not k x 3.
+        PayloadCoercionError: (a ValueError) if it is not a matrix, or a plain matrix
+            whose columns are not 3.
     """
-    if isinstance(payload, OklabColorPayload):
-        return np.asarray(payload, dtype=np.float64)
-    if isinstance(payload, ColorPayload):
-        data = np.asarray(payload, dtype=np.float32)
-        lab = np.asarray(payload.to_model(OklabColorPayload), dtype=np.float64)
-    else:
-        data = np.asarray(payload, dtype=np.float32)
-        if data.ndim != 2 or data.shape[1] != 3:
-            raise ValueError(f"Lift takes k x 3 sRGB rows, got shape {data.shape!r}")
-        lab = convert(np.nan_to_num(data, nan=0.0), "srgb", "oklab").astype(np.float64)
-    lab[~np.isfinite(data).all(axis=1)] = np.nan
-    return lab
+    return color_rows(payload, OklabColorPayload).astype(np.float64)
 
 
 @node("LiftNode", "Lift")
@@ -72,8 +63,8 @@ class LiftNode(BaseNode):
     negative (out of gamut) linear channels go to 0 first, which can move the hue a
     little. A black row (every channel 0, or L = 0), and a row holding NaN, comes out black.
 
-    The input is a color payload of any model, or a plain k x 3 matrix taken as sRGB; the
-    output is k x 3 sRGB, written whenever the input has a frame, stamped with its timestamp.
+    The input is colours of any model; a plain k x 3 matrix is taken as sRGB (the port
+    coerces it). The output is k x 3 sRGB, written whenever the input has a frame, stamped with its timestamp.
 
     Example config:
         graph {
@@ -88,7 +79,7 @@ class LiftNode(BaseNode):
 
     inputs = PortGroup.inputs(
         input=InputPortSpec(
-            ColorPayload, description="Colours, k x 3 of any model; a plain k x 3 matrix is taken as sRGB"
+            ColorPayload, description="Colours of any model; a plain k x 3 matrix is taken as sRGB (the port coerces it)"
         )
     )
     outputs = PortGroup.outputs(out=OutputPortSpec(RgbColorPayload, count_of="input"))
@@ -101,7 +92,8 @@ class LiftNode(BaseNode):
         """Write the input's colours at full brightness; nothing when it has no frame.
 
         Raises:
-            ValueError: If the input is a plain matrix that is not k x 3.
+            PayloadCoercionError: (a ValueError) if the input is a plain matrix that is
+                not k x 3.
         """
         frame = self.inputs.input.read()
         if frame is None:

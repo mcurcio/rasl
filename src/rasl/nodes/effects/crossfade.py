@@ -27,6 +27,9 @@ class CrossfadeNode(BaseNode):
     A false ``selector`` shows ``input0`` and a true one ``input1``. When it changes, the mix
     moves linearly to the other input over ``seconds``. The blend is done in HSL, with hue
     taking the shorter way round the circle, and the output is always HSL.
+
+    ``input0`` and ``input1`` take colours of any model; a plain k x 3 matrix is taken as
+    sRGB (the port coerces it).
     """
 
     class Config(TransformNodeConfig):
