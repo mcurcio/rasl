@@ -17,7 +17,7 @@ adds when it reads one:
 - ``print_directive``: a rendered directive written out as canonical config text.
 - ``use_origin``: the written ``@use`` line that made a line, if one did.
 - ``include_chain``: the included files a line was read through (the editor's frames).
-- ``shipped_source`` / ``is_shipped`` / ``shipped_spec``: the graph files that ship with rasl, included as
+- ``shipped_source`` / ``is_shipped`` / ``changed_shipped`` / ``shipped_spec``: the graph files that ship with rasl, included as
   ``@include "rasl:<name>";`` (the resolver adds ``.conf``) and never written.
 
 Example:
@@ -90,17 +90,21 @@ SHIPPED_DIR: Final = Path(__file__).parent / "shipped"
 """Where the shipped graph files are (package data): ``<name>.conf`` for ``rasl:<name>``."""
 
 
-_SHIPPED_NAME = re.compile(r"[A-Za-z0-9_-]+")
-"""The one spelling of a shipped file's name after ``rasl:``: no suffix, folder or glob."""
+_SHIPPED_NAME = re.compile(r"[a-z0-9_-]+")
+"""The one spelling of a shipped file's name after ``rasl:``: lower case, no suffix, folder or glob
+(lower case only, so a name finds the same file on a case-insensitive file system and on Linux)."""
 
 
 def shipped_source(inner: DocumentSource, root: Path) -> DocumentSource:
     """``inner``, with the path specs ``rasl:<name>`` resolved to the shipped graph files.
 
     A spec that starts with ``SHIPPED_PREFIX`` resolves to ``root / "<name>.conf"`` when
-    ``<name>`` is a plain file name (letters, digits, ``_`` and ``-``) and that file
-    exists, else to nothing (knobly's E3001 at the ``@include`` line, which names the
-    spec); it is never globbed and never joined to the including file's folder. Every
+    ``<name>`` is a plain file name (lower-case letters, digits, ``_`` and ``-``) and that
+    file exists, else to nothing (knobly's E3001 at the ``@include`` line, which names the
+    spec). Any other spelling after the prefix (a suffix, a folder, a glob, capitals) is
+    refused (knobly's E3004, include resolver failed, naming the spec), so a glob never becomes the
+    warning W3005 that loads the config without it. It is never globbed and never joined to
+    the including file's folder. Every
     other spec goes to ``inner`` unchanged. A path resolved as shipped is read from disk
     here (as ``knobly.files.file_source`` reads, so it works over a source in memory
     too); every other read goes to ``inner``. A shipped file is read like any other: its
@@ -126,8 +130,13 @@ class _ShippedSource:
         if not spec.startswith(SHIPPED_PREFIX):
             return self._inner.resolve(spec, context)
         name = spec[len(SHIPPED_PREFIX) :]
+        if _SHIPPED_NAME.fullmatch(name) is None:
+            raise ValueError(
+                f"a shipped graph file is named {SHIPPED_PREFIX}<name>: lower-case letters, digits, _ and -,"
+                " with no suffix, folder or glob"
+            )
         path = self._root / f"{name}.conf"
-        if _SHIPPED_NAME.fullmatch(name) is None or not path.is_file():
+        if not path.is_file():
             return ()
         self._resolved.add(str(path))
         return (str(path),)
@@ -144,10 +153,16 @@ def is_shipped(resolved_path: str) -> bool:
     """Whether ``resolved_path`` is a shipped graph file (under ``SHIPPED_DIR``, read at call time).
 
     Such a file is read-only for rasl: ``save_written`` refuses to write it and the
-    editor's lock rule (``rasl.config.locks``) locks every line in it.
+    editor's lock rule (``rasl.config.locks``) locks every line in it. Symbolic links are
+    followed, so a file reached through a link into the folder is shipped too.
     """
-    root = os.path.normpath(SHIPPED_DIR)
-    return os.path.normpath(resolved_path).startswith(root + os.sep)
+    root = os.path.realpath(SHIPPED_DIR)
+    return os.path.realpath(resolved_path).startswith(root + os.sep)
+
+
+def changed_shipped(graph: WrittenGraph) -> list[str]:
+    """The paths of ``graph``'s shipped files (``is_shipped``) whose text was edited since loading."""
+    return [path for path, document in graph.documents.items() if document.text != document.saved_text and is_shipped(path)]
 
 
 def shipped_spec(resolved_path: str) -> str:
@@ -314,9 +329,7 @@ def save_written(graph: WrittenGraph) -> list[str]:
             is written.
         knobly.SaveError: If writing failed.
     """
-    shipped = [
-        path for path, document in graph.documents.items() if document.text != document.saved_text and is_shipped(path)
-    ]
+    shipped = changed_shipped(graph)
     if shipped:
         names = ", ".join(shipped_spec(path) for path in shipped)
         raise ConfigError(f"{names} is a graph file shipped with rasl; it is never written")

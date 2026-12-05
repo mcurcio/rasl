@@ -1,7 +1,8 @@
 """Color payload types for color signal data.
 
 This module defines the color model-specific subclasses of ColorPayload
-(RGB, HSL, OKLCH, Oklab, OkHSL, OkHSV, Linear RGB, Rec.709 R′G′B′).
+(RGB, HSL, OKLCH, Oklab, OkHSL, OkHSV, Linear RGB, Rec.709 R′G′B′), and
+``picture_cells``, the one reading of any payload as a picture's sRGB cells.
 """
 
 from __future__ import annotations
@@ -12,7 +13,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from rasl.color.base import ColorPayload
-from rasl.signal import payload
+from rasl.signal import FramePayload, payload
 
 
 @payload("color:hsbk")
@@ -290,3 +291,22 @@ class Rec709RgbPrimeColorPayload(ColorPayload):
     def __init__(self, data: NDArray[np.float32], encoding: str = "rec709_rgb_prime") -> None:
         super().__init__(data, model="rec709_rgb_prime", encoding=encoding)
 
+
+def picture_cells(payload: FramePayload) -> NDArray[np.float32]:
+    """A picture's cells as sRGB, shape (N, 3), in 0..1 with NaN read as 0.
+
+    A color payload of any model is read as its sRGB; a plain matrix is taken as sRGB.
+    The one reading of a picture as cells (``HueHistogram`` and ``Accent`` read through it).
+
+    Raises:
+        ValueError: If a plain matrix is not N x 3.
+    """
+    if isinstance(payload, RgbColorPayload):
+        data = np.asarray(payload, dtype=np.float32)
+    elif isinstance(payload, ColorPayload):
+        data = np.asarray(payload.to_model(RgbColorPayload), dtype=np.float32)
+    else:
+        data = np.asarray(payload, dtype=np.float32)
+        if data.ndim != 2 or data.shape[1] != 3:
+            raise ValueError(f"a picture is N x 3 sRGB rows, got shape {data.shape!r}")
+    return np.clip(np.nan_to_num(data, nan=0.0), 0.0, 1.0)

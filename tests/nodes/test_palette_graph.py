@@ -5,8 +5,9 @@ Each test builds a config text with ``parse_config`` and ticks it at synthetic t
 time k / 40; pulls run at 40, 60 and 100 Hz. An input of a graph type that nothing
 feeds leaves the inner lines that read it unconnected, so a picture is written straight
 into the input ports of the two inner nodes that read the cells (``hist`` and
-``accent``), which nothing else feeds. Outputs are read from what the runtime published
-(``runtime.executor.latest``) and from the Allocate node's lights.
+``accent``), which nothing else feeds. One test feeds the graph type's ``cells`` input from
+a node instead, to prove the path from it to ``hist`` and ``accent``. Outputs are read from
+what the runtime published (``runtime.executor.latest``) and from the Allocate node's lights.
 """
 
 from __future__ import annotations
@@ -129,10 +130,10 @@ class Screen:
         return [await self.pull(picture) for _ in range(round(seconds * self.hz))]
 
 
-def _string_config(count: int, extra: str = "") -> str:
+def _string_config(count: int, extra: str = "", lights: int = LIGHTS) -> str:
     return f"""@include "rasl:palette";
 graph {{
-    node PaletteString tv {{ count {count}; lights {LIGHTS}; seed 7; {extra}}}
+    node PaletteString tv {{ count {count}; lights {lights}; seed 7; {extra}}}
     node ConsoleSink out {{ fps 30; connect tv; }}
 }}
 """
@@ -222,9 +223,13 @@ async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second(hz: int) 
 # --- 3, 5, 6. A still gradient, noisy or clean, and a slow pan -----------------------------------
 
 
+GRADIENT_LIGHTS = 530
+"""Lights on the string in the gradient tests: the count PR #29's figures were measured at."""
+
+
 async def _gradient(hz: int, *, noise: float = 0.0, pan: float = 0.0) -> tuple[int, int, list[float]]:
-    """6 s of the sunset gradient (``pan`` degrees a second); after a 1 s warm-up: jittery pulls, lights
-    moved and the drift of every pull."""
+    """6 s of the sunset gradient (``pan`` degrees a second) on ``GRADIENT_LIGHTS`` lights; after a 1 s
+    warm-up: jittery pulls, lights moved and the drift of every pull."""
     rng = np.random.default_rng(2)
     pictures: dict[int, np.ndarray] = {}
 
@@ -236,7 +241,7 @@ async def _gradient(hz: int, *, noise: float = 0.0, pan: float = 0.0) -> tuple[i
 
     jittery = moved = 0
     drifts: list[float] = []
-    async with _screen(_string_config(4), hz) as screen:
+    async with _screen(_string_config(4, lights=GRADIENT_LIGHTS), hz) as screen:
         last = await screen.pull(picture)
         for i in range(1, 6 * hz):
             reading = await screen.pull(picture)
@@ -262,6 +267,8 @@ async def test_a_noisy_still_gradient_holds_still_at_every_pull_rate() -> None:
         jittery, moved, drifts = await _gradient(hz, noise=2 / 255)
         assert jittery == 0, f"{hz} Hz: {jittery} jittery pulls"
         assert moved <= pr29_moved[hz], f"{hz} Hz: {moved} lights moved"
+        # The shipped tuning moves 7 to 10 here; a response ten times too fast moves 23 or more
+        assert moved <= 15, f"{hz} Hz: {moved} lights moved"
         medians[hz] = float(np.median(drifts))
         assert medians[hz] == pytest.approx(0.003, abs=0.001), f"{hz} Hz: drift {medians[hz]:.4f}"
     assert max(medians.values()) <= 1.2 * min(medians.values()), f"drift grows with the pull rate: {medians}"
@@ -279,9 +286,37 @@ async def test_a_slow_pan_drifts_well_above_the_noise_of_a_still_picture() -> No
     _, _, still = await _gradient(40, noise=2 / 255)
     _, _, pan = await _gradient(40, noise=2 / 255, pan=10.0)
     assert float(np.median(pan)) > 5 * float(np.median(still))
+    # 10 degrees a second, drift averaged over 160 ms: about 0.034 (a far slower average reads far less)
+    assert float(np.median(pan)) == pytest.approx(0.034, rel=0.15)
 
 
 # --- 4. A mostly black picture -------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_a_picture_from_a_node_reaches_hist_and_accent_through_the_cells_input() -> None:
+    # 3 red, 1 blue and 1 black cell, from a literal node wired into PaletteString's cells input
+    config = _string_config(2).replace(
+        "    node PaletteString tv {",
+        "    node literal pic color:srgb [[1, 0, 0], [1, 0, 0], [1, 0, 0], [0, 0, 1], [0, 0, 0]];\n"
+        "    node PaletteString tv { connect pic cells;",
+    )
+    plan = parse_config(config)
+    edges = {(src, e.source_port, e.target, e.target_port) for src, out in plan.adjacency.items() for e in out}
+    readers = {(target, port) for src, _, target, port in edges if src == "tv/palette/cells"}
+    assert {("tv/palette/hist", "input"), ("tv/palette/accent", "input")} <= readers
+    runtime = Runtime(plan)
+    async with ticking(runtime) as ticker:
+        for n in range(60):
+            await ticker.tick(n / FPS)
+    latest = runtime.executor.latest
+    shares = np.asarray(latest[("tv/palette/slices", "shares")].payload)[:, 0]
+    assert sorted(shares[:2].tolist()) == pytest.approx([0.2, 0.6], abs=0.01) and shares[2] == pytest.approx(0.2, abs=0.01)
+    lights = np.asarray(latest[("tv/place", "out")].payload)
+    lit = lights.max(axis=1) > 0
+    assert lit.mean() == pytest.approx(0.8, abs=0.01)
+    red = _hue_gap(_hue_deg(lights[lit]), _hue_deg(np.asarray([RED]))[0]) < 10
+    assert red.sum() == pytest.approx(0.6 * LIGHTS, abs=0.01 * LIGHTS)
 
 
 @pytest.mark.asyncio

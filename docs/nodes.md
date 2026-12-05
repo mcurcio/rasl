@@ -375,9 +375,10 @@ node HueSlices slots { count 4; vividness 1.5; connect table; }
 
 How far apart two hue tables are: `input` (the newest picture's) and `shown` (what is shown). `out` is 1 x 1,
 0 or more: the hue earth mover's distance over 180 degrees times the colored part, plus half the change in the
-dark, neutral and colored parts, plus the change in lit brightness. A cell whose hue jitters by a degree costs a
-degree, not a whole row, so for a still picture it sees only capture noise, and it does not grow with the frame
-rate or the cell count. It is stamped with `input`'s timestamp and written on every pull once `input` has a
+dark, neutral and colored parts, plus the change in lit brightness times the lit part. A cell whose hue jitters
+by a degree costs a degree, not a whole row, and a cell crossing into the dark costs its share, not a change of
+the whole picture's brightness, so for a still picture it sees only capture noise, and it does not grow with the
+frame rate or the cell count. It is stamped with `input`'s timestamp and written on every pull once `input` has a
 frame; 0 while `shown` has none. Its inputs are `input` and `shown`, so name the port. No settings.
 
 ```nginx
@@ -500,7 +501,7 @@ connect it. The output keeps the input's payload type (a color stays a color, a 
 | `smooth_period` | duration | `50ms` | Response time; `0ms` turns smoothing off. |
 | `slew_period` | duration | `0s` | Shortest time a full-scale change (0 to 1) may take; smaller changes take proportionally less. `0ms` turns it off. |
 | `bypass_epsilon` | float | `0.0` | Reuse the previous output when the change is below this. |
-| `steps` | `tick`, `frame` | `tick` | When the output moves: `tick` on every pull, by the tick's time; `frame` only when the input frame is new (a new timestamp), by the tick time since the last new one, so the output holds still between frames and moves the same whatever the pull rate. |
+| `steps` | `tick`, `frame` | `tick` | When the output moves: `tick` on every pull, by the tick's time; `frame` only when the input frame is new (a new timestamp), by the tick time since the last new one, so the output holds still between frames and moves the same whatever the pull rate. With `frame`, the source must stamp each new frame with its own time: one that writes the same timestamp again leaves the output held. |
 
 ```nginx
 node Smooth s { smooth_period 200ms; connect dim input; }
@@ -688,7 +689,8 @@ node Crossfade fade {
 ## Graph types shipped with rasl
 
 rasl ships some [node types written as graphs](../README.md#node-types-written-as-graphs) in files of its own.
-`@include "rasl:<name>";` at the top level of a config reads one (no `.conf`: rasl adds it). rasl never writes
+`@include "rasl:<name>";` at the top level of a config reads one (no `.conf`: rasl adds it; the name is in lower
+case, with no folder or glob, and any other spelling fails the load). rasl never writes
 these files, and the editor locks their lines. `rasl:palette` holds three types, for a picture's main colors:
 
 ```nginx

@@ -99,11 +99,15 @@ class TestResolution:
     def test_a_missing_shipped_file_resolves_to_nothing(self, shipped: Path) -> None:
         assert _resolve("rasl:nothing", shipped) == ()
 
-    @pytest.mark.parametrize("spec", ["rasl:glow.conf", "rasl:../glow", "rasl:a/b", "rasl:*", "rasl:", "rasl:gl?w"])
-    def test_any_other_spelling_resolves_to_nothing(self, shipped: Path, spec: str) -> None:
+    @pytest.mark.parametrize(
+        "spec", ["rasl:glow.conf", "rasl:../glow", "rasl:a/b", "rasl:*", "rasl:", "rasl:gl?w", "rasl:Glow"]
+    )
+    def test_any_other_spelling_is_refused(self, shipped: Path, spec: str) -> None:
         (shipped / "a").mkdir()
         (shipped / "a" / "b.conf").write_text(GLOW)
-        assert _resolve(spec, shipped / "a" if spec == "rasl:../glow" else shipped) == ()
+        (shipped / "Glow.conf").write_text(GLOW)
+        with pytest.raises(ValueError, match="lower-case letters, digits, _ and -"):
+            _resolve(spec, shipped / "a" if spec == "rasl:../glow" else shipped)
 
     def test_never_joins_the_including_files_folder(self, shipped: Path) -> None:
         # A file named like the shipped one next to the including file is not it
@@ -115,10 +119,19 @@ class TestResolution:
 
     def test_a_missing_one_is_e3001_at_the_include_line_naming_the_spec(self, shipped: Path) -> None:
         with pytest.raises(ConfigError) as caught:
-            parse_document('graph {}\n@include "rasl:glow.conf";\n')
+            parse_document('graph {}\n@include "rasl:nothing";\n')
         assert caught.value.line == 2
         assert caught.value.diagnostics[0].code == "E3001"
-        assert "rasl:glow.conf" in caught.value.message
+        assert "rasl:nothing" in caught.value.message
+
+    @pytest.mark.parametrize("spec", ["rasl:glow.conf", "rasl:gl*", "rasl:Glow"])
+    def test_a_misspelt_one_fails_the_load_at_the_include_line_naming_the_spec(self, shipped: Path, spec: str) -> None:
+        # A glob too: never knobly's warning W3005, which would load the config without the file
+        with pytest.raises(ConfigError) as caught:
+            parse_document(f'graph {{}}\n@include "{spec}";\n')
+        assert caught.value.line == 2
+        assert caught.value.diagnostics[0].code == "E3004"
+        assert spec in caught.value.message
 
 
 class TestLoading:
@@ -163,6 +176,19 @@ class TestIsShipped:
         assert not is_shipped(str(shipped) + "-not" + "/glow.conf")
         assert not is_shipped(str(shipped / ".." / "glow.conf"))
         assert not is_shipped("config")
+
+    def test_a_link_into_the_folder_is_followed(self, shipped: Path, tmp_path: Path) -> None:
+        link = tmp_path / "link"
+        link.symlink_to(shipped, target_is_directory=True)
+        assert is_shipped(str(link / "glow.conf"))
+        (tmp_path / "user").mkdir()
+        root = tmp_path / "user" / "rasl.conf"
+        root.write_text(ROOT.replace('"rasl:glow"', f'"{link}/glow.conf"'))
+        graph = load_written(root)
+        _shipped_statement(graph).insert_after(config_text("node Waveform extra;"))
+        with pytest.raises(ConfigError, match="rasl:glow"):
+            save_written(graph)
+        assert (shipped / "glow.conf").read_text() == GLOW
 
 
 def _shipped_statement(graph, name: str = "glow.conf"):
@@ -255,6 +281,16 @@ class TestEdits:
         assert caught.value.index == 0
         assert (shipped / "glow.conf").read_text() == GLOW
         assert root.read_text() == ROOT
+
+    def test_an_edit_that_reaches_a_shipped_file_past_the_lock_rule_is_still_refused(
+        self, with_lamp: Path, shipped: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The lock rule blind to shipped files: the editor's own check refuses the changed file
+        monkeypatch.setattr("rasl.config.locks.is_shipped", lambda path: False)
+        with pytest.raises(EditRefused, match="It would change rasl:lamp, a graph file shipped with rasl") as caught:
+            _edit(with_lamp, SetSetting("lamp", "output_channels", "2"))
+        assert caught.value.index == 0
+        assert (shipped / "lamp.conf").read_text() == LAMP
 
     def test_edits_to_the_users_own_file_still_apply_and_save(self, with_lamp: Path, shipped: Path) -> None:
         result = _edit(with_lamp, SetSetting("left", "rate", "20"), AddNode("Waveform", "extra"))

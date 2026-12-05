@@ -170,12 +170,12 @@ class Executor:
     def forget(self, node_ids: Set[str]) -> None:
         """After a plan update stopped these nodes: nothing computed for the old
         plan may leak into the new one. Kept nodes keep their buffers, and nothing is
-        published until the next tick starts."""
+        published until the next tick starts. The back edges' previous-tick frames are
+        taken from ``latest`` when that tick starts (``begin_tick``), so a stopped node's
+        are gone with its ``latest`` entries."""
         self._clear_tick_cache()
         for key in [k for k in self.latest if k[0] in node_ids]:
             del self.latest[key]
-        for key in [k for k in self._previous if k[0] in node_ids]:
-            del self._previous[key]
         self.disabled -= node_ids
         self.unstarted -= node_ids
 

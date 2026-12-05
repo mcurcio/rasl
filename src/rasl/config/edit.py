@@ -86,11 +86,11 @@ from rasl.config.document import (
     Statement,
     UseOrigin,
     WrittenGraph,
+    changed_shipped,
     children,
     config_text,
     edit_error,
     include_chain,
-    is_shipped,
     load_written,
     print_directive,
     render_written,
@@ -574,9 +574,9 @@ def _refuse_shipped_changes(graph: WrittenGraph, index: int) -> None:
     The lock rule (``statement_lock``) refuses most such edits at the line they touch;
     this catches any edit that reaches a shipped file another way.
     """
-    for path, document in graph.documents.items():
-        if document.text != document.saved_text and is_shipped(path):
-            raise EditRefused(index, f"It would change {shipped_spec(path)}, a graph file shipped with rasl")
+    shipped = changed_shipped(graph)
+    if shipped:
+        raise EditRefused(index, f"It would change {shipped_spec(shipped[0])}, a graph file shipped with rasl")
 
 
 class _Batch:

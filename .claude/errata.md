@@ -29,3 +29,49 @@ what the code shows, how it is resolved, and the cost.
   of the previous tick even when that source ran earlier this tick. `runtime/executor.py` joins B's files.
 - **Cost**: one more engine rule and its tests; every existing cycle's back-edge source now runs each tick
   its target does (it was skipped when nothing else pulled it).
+
+## E3. Palette split (slice A): the noise distance the design measured is frame-to-shown, and it falls with cell count
+
+- **Design** (slice A acceptance 4): "the distance between two frames of the same picture is about 0.003 (the
+  design measured 0.0032), and at 576 cells it is within 50% of that".
+- **Code**: on the still noisy gradient (noise 2/255), `distance` from a frame to what is shown (the average of
+  the frames, as smoothing makes it) is 0.0032 at 144 cells: the design's 0.0032 was measured that way
+  (`drift_probe.py`: `distance(m, self._state)`). Two raw frames each carry their own noise, so they read
+  sqrt(2) times that, 0.0043. At 576 cells both fall by half (0.0016 and 0.0021): the noise per cell averages
+  out as 1 / sqrt(cells), so "within 50%" sits on the edge (49.5% to 51%) and is not a stable bar.
+- **Resolved**: `tests/color/test_hue_table.py` checks frame-to-shown at 0.0032 (15%), two frames at sqrt(2)
+  times that, and at 576 cells "never more than at 144, about half". The design's own invariant (§2: "does not
+  grow with frame rate or cell count") holds as written.
+- **Cost**: none in code. HueSmooth's `response 40` was tuned on the 144-cell figure; at more cells the noise
+  floor of drift is lower, so a still picture is held a little more steadily, never less.
+
+## E4. Palette split (slice D): the graph tests cannot write pictures into `tv/cells`
+
+- **Design** (slice D, how the tests run): tests write pictures into the `in` port of the plan node `tv/cells`.
+- **Code**: an input of a graph type that nothing feeds has no outgoing edges in the plan (`tv/cells` and
+  `tv/palette/cells` lead nowhere), so a frame written there reaches no node. The tests write into the input
+  ports of `tv/palette/hist` and `tv/palette/accent` instead, so none of them ran the path from the graph type's
+  `cells` input to `hist` and `accent`.
+- **Resolved**: the tests keep writing into `hist` and `accent` (pictures at exact times, at every pull rate), and
+  one more test (`tests/nodes/test_palette_graph.py`, a picture from a node) feeds `cells` from a `literal` node,
+  checks the edges `tv/palette/cells` -> `hist` and `accent`, and the shares and lights that come out.
+- **Cost**: none in code.
+
+## E5. Palette split: the brightness part of `distance` is weighted by the smaller lit part
+
+- **Design** (§2): `distance(x, y)` = hue earth mover's distance / 180 x the smaller coloured part + half the
+  change of the kinds + the change of lit brightness, and "for a still picture it sees only capture noise".
+- **Code**: lit brightness is a mean over the lit cells, so in a dim picture whose few lit cells sit at the dark
+  limit (0.11), a cell crossing it moves that mean by the whole difference: one lit cell at 0.5 against none, of
+  1000 cells, read 0.501. On a dim noisy still picture drift rose to pan level (median 0.018, max 0.055, against
+  0.003 for a still and 0.035 for a pan), HueSmooth followed fast and lights moved. The design's hue part already
+  weights by the smaller coloured part; the brightness part did not.
+- **Resolved**: the brightness change is multiplied by the smaller lit part (`src/rasl/color/hue_table.py`), as the
+  hue part is by the coloured part. A few cells crossing the dark limit now cost their share. A picture that is
+  wholly lit is unchanged, so every graph target the design measured (lit pictures) holds as measured.
+- **Measured** (144 cells, noise 2/255, 40 Hz, 530 lights, mostly black with cells whose largest channel is 0.11):
+  3 such cells, drift median 0.0193 (max 0.0507) before, 0.0052 (max 0.0079) after. 30 such cells: 0.0176 before,
+  0.0167 after; what is left there is the change of kinds, since a tenth of the picture really flips between lit
+  and dark from frame to frame. That part is not changed here.
+- **Cost**: a cut from all dark to a lit picture reads 1 (the change of kinds) where it read 2, so HueSmooth adds
+  half the follow rate it did for that cut; a cut between lit pictures (the design's cut test) is unchanged. The interfaces page's `distance` line needs "x the smaller lit part" on its brightness term.

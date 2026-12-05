@@ -109,7 +109,7 @@ outputs = PortGroup.outputs(out=OutputPortSpec(BoolPayload))
 The keyword is the port's name, the one a config's `connect` line uses. A source leaves out `inputs`; a sink
 leaves out `outputs`.
 
-`InputPortSpec(accepts, count=None, description="", values_multiple_of=None)`:
+`InputPortSpec(accepts, count=None, description="", values_multiple_of=None, feedback=False)`:
 
 - `accepts` is a payload class, a registered payload name such as `"matrix"` or `"color:rgb"`, or a tuple of
   either (all classes or all names). A connection is refused at load time, with the file and line, when the
@@ -123,6 +123,10 @@ leaves out `outputs`.
 - `values_multiple_of`, when set, is a number the total values supplied (rows × components) must be a
   multiple of. Where every source's rows and width are known at load, a total that is not is refused there
   (`Reshape` uses it); otherwise the node checks each frame.
+- `feedback=True` makes it a feedback port: a connection into it is always a back edge, left out of the cycle
+  search, so a loop closed through it builds with no cycle warning (`Smooth`'s `rate`). It reads the frame its
+  source published by the end of the previous tick, even outside a loop (one tick of lag), and its source is
+  pulled after the node on every tick the node runs. Use it for a control input that may close a loop.
 
 `OutputPortSpec(produces, count=None, description="", same_as=None, count_of=None)` takes exactly one payload
 class or name; a tuple raises `ValueError`. Declare what the port really emits: a node whose output type depends

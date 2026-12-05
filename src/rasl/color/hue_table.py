@@ -193,11 +193,14 @@ def distance(x: HueTablePayload, y: HueTablePayload) -> float:
     The sum of: half the L1 change of the kinds (coloured part, neutral part, dark part);
     when both have a coloured part over ``PART_EPS``, the circular earth mover's distance
     between their hue distributions (each hue row's cells over its coloured part) in
-    degrees / 180, times the smaller coloured part; and the change of ``brightness``.
+    degrees / 180, times the smaller coloured part; and the change of ``brightness``, times
+    the smaller lit part.
 
     It does not grow with the frame rate or the cell count: for a still picture it sees
     only capture noise, and a cell jittering across a 1-degree row boundary costs about
-    1 degree, not a whole row.
+    1 degree, not a whole row. Each part is weighted by the share of the picture it is
+    measured over, so a few cells crossing the dark limit cost their share, not a
+    brightness change of the whole picture.
     """
     tx, ty = _rows(x), _rows(y)
     kinds_x, kinds_y = _kinds(tx), _kinds(ty)
@@ -206,7 +209,8 @@ def distance(x: HueTablePayload, y: HueTablePayload) -> float:
     if coloured_x > PART_EPS and coloured_y > PART_EPS:
         gap = np.cumsum(tx[:HUE_ROWS, Col.N] / coloured_x - ty[:HUE_ROWS, Col.N] / coloured_y)
         total += min(coloured_x, coloured_y) * float(np.abs(gap - np.median(gap)).sum()) / 180.0
-    return total + abs(_brightness(tx) - _brightness(ty))
+    lit_x, lit_y = 1.0 - float(kinds_x[2]), 1.0 - float(kinds_y[2])
+    return total + min(lit_x, lit_y) * abs(_brightness(tx) - _brightness(ty))
 
 
 def _rows(table: HueTablePayload) -> NDArray[np.float64]:

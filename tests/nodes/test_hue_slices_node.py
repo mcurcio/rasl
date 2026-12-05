@@ -460,6 +460,21 @@ async def test_a_hue_at_the_coverage_limit_or_a_near_tie_does_not_come_and_go() 
         assert 250.0 < _hue_deg(colors[:1])[0] < 280.0  # blue, shown first, keeps the one slot
 
 
+async def test_a_neutral_slot_once_shown_keeps_its_margin_like_a_hue_slot() -> None:
+    d = _Slices(count=1, vividness=0.0)
+    for grey_cells in (74, 70, 74, 70):  # grey and blue within 6% of each other, the lead changing
+        colors, _ = await d.hold(_cells((GREY, grey_cells), (BLUE, 144 - grey_cells)), 1.0)
+        assert d.out("kinds")[0, 0] == NEUTRAL_KIND  # grey, shown first, keeps the one slot
+        assert _saturation(colors[:1])[0] < 0.07
+    d = _Slices(count=4, vividness=0.0)
+    rows = []
+    for grey_cells in (5, 4, 5, 4, 5, 4):  # grey: 3.5%, then 2.8% of the picture, a second each
+        await d.hold(_cells((BLUE, 100), (RED, 44 - grey_cells), (GREY, grey_cells)), 1.0)
+        neutral = np.flatnonzero(d.out("kinds")[:-1, 0] == NEUTRAL_KIND)
+        rows.append(float(d.out("shares")[neutral[0], 0]) if neutral.size else 0.0)
+    assert all(share > 0.02 for share in rows)  # once shown, the neutral slot stays down to 2.5%
+
+
 # --- The outputs ---------------------------------------------------------------------------------
 
 

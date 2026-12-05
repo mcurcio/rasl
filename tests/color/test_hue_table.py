@@ -212,7 +212,7 @@ def _distance_by_the_rule(x: HueTablePayload, y: HueTablePayload) -> float:
     if kx[0] > 1e-6 and ky[0] > 1e-6:
         gaps = np.cumsum(x.data[:HUE_ROWS, Col.N] / kx[0] - y.data[:HUE_ROWS, Col.N] / ky[0])
         d += min(kx[0], ky[0]) * float(np.abs(gaps - np.median(gaps)).sum()) / 180.0
-    return d + abs(ht.brightness(x) - ht.brightness(y))
+    return d + min(ht.lit(x), ht.lit(y)) * abs(ht.brightness(x) - ht.brightness(y))
 
 
 def test_distance_is_its_rule_zero_for_a_table_and_itself_and_symmetric() -> None:
@@ -231,17 +231,28 @@ def test_distance_is_its_rule_zero_for_a_table_and_itself_and_symmetric() -> Non
             assert ht.distance(x, y) == pytest.approx(ht.distance(y, x), abs=1e-12)
             assert ht.distance(x, y) == pytest.approx(_distance_by_the_rule(x, y), abs=1e-6)
             assert ht.distance(x, y) >= 0.0
-    # Black against red: the kinds change whole (half of 1 + 1) and brightness by 1
-    assert ht.distance(tables[2], ht.measure(_cells((RED, 144)), 0.07)) == pytest.approx(2.0)
+    # Black against red: the kinds change whole (half of 1 + 1); with nothing lit in black, brightness adds nothing
+    assert ht.distance(tables[2], ht.measure(_cells((RED, 144)), 0.07)) == pytest.approx(1.0)
+
+
+def _off_the_row_edges(hues: np.ndarray) -> np.ndarray:
+    """``hues`` as ``_lch`` cells read back their hue: each must sit in its own 1-degree row, not on an edge."""
+    cells = _lch(0.75, 0.12, hues)
+    lab = convert(cells.astype(np.float32), "srgb", "oklab").astype(np.float64)
+    read = np.degrees(np.arctan2(lab[:, 2], lab[:, 1]))
+    # float32 round trips move a hue by about 1e-4 degrees, which way depends on the platform's maths
+    assert np.all(np.abs(read - np.round(read)) > 0.01), "a cell sits on a row edge: its row is a coin toss"
+    return cells
 
 
 def test_a_hue_rotated_by_10_degrees_reads_10_over_180_of_the_coloured_part() -> None:
-    hues = np.arange(100.0, 130.0, 1.0)
+    # Half-degree hues: each cell is in the middle of its row on every platform
+    hues = np.arange(100.5, 130.5, 1.0)
     for coloured in (1.0, 0.5):
         black = round(30 * (1 - coloured) / coloured)
-        x = ht.measure(_cells((_lch(0.75, 0.12, hues), 1), (BLACK, black)), 0.07)
-        y = ht.measure(_cells((_lch(0.75, 0.12, hues + 10.0), 1), (BLACK, black)), 0.07)
-        hue_part = ht.distance(x, y) - abs(ht.brightness(x) - ht.brightness(y))
+        x = ht.measure(_cells((_off_the_row_edges(hues), 1), (BLACK, black)), 0.07)
+        y = ht.measure(_cells((_off_the_row_edges(hues + 10.0), 1), (BLACK, black)), 0.07)
+        hue_part = ht.distance(x, y) - min(ht.lit(x), ht.lit(y)) * abs(ht.brightness(x) - ht.brightness(y))
         assert hue_part == pytest.approx(10 / 180 * coloured, rel=0.02), coloured
         assert ht.distance(x, y) == pytest.approx(10 / 180 * coloured, rel=0.25)
 
@@ -249,8 +260,22 @@ def test_a_hue_rotated_by_10_degrees_reads_10_over_180_of_the_coloured_part() ->
 def test_a_cell_jittering_across_a_row_boundary_costs_one_degree_not_a_whole_row() -> None:
     x = ht.measure(_lch(0.75, 0.12, [99.9, 150.0]), 0.07)
     y = ht.measure(_lch(0.75, 0.12, [100.1, 150.0]), 0.07)
-    hue_part = ht.distance(x, y) - abs(ht.brightness(x) - ht.brightness(y))
+    hue_part = ht.distance(x, y) - min(ht.lit(x), ht.lit(y)) * abs(ht.brightness(x) - ht.brightness(y))
     assert hue_part == pytest.approx(1 / 180 * 0.5, rel=0.01)  # one row of half the coloured cells
+
+
+def test_a_few_cells_crossing_the_dark_limit_cost_their_share_not_a_whole_brightness() -> None:
+    # 1000 cells: one lit cell against none, and one bright cell against a dim one
+    one_lit = ht.measure(_cells(((0.5, 0.5, 0.5), 1), (BLACK, 999)), 0.07)
+    none_lit = ht.measure(_cells((BLACK, 1000)), 0.07)
+    assert ht.distance(one_lit, none_lit) == pytest.approx(0.5 * 2 / 1000, rel=1e-4)  # the kinds move by one cell
+    bright = ht.measure(_cells(((0.9, 0.9, 0.9), 1), (BLACK, 999)), 0.07)
+    dim = ht.measure(_cells(((0.12, 0.12, 0.12), 1), (BLACK, 999)), 0.07)
+    assert ht.distance(bright, dim) == pytest.approx((0.9 - 0.12) / 1000, rel=1e-3)
+    # A whole picture dimming keeps its full weight
+    assert ht.distance(ht.measure(_cells((GREY, 10)), 0.07), ht.measure(_cells(((0.25, 0.25, 0.25), 10)), 0.07)) == (
+        pytest.approx(0.25, abs=1e-3)
+    )
 
 
 def _noisy_frames(n: int, frames: int, seed: int = 2) -> list[HueTablePayload]:

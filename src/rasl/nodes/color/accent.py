@@ -5,11 +5,10 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
-from rasl.color import ColorPayload, RgbColorPayload, convert
+from rasl.color import ColorPayload, RgbColorPayload, convert, picture_cells
 from rasl.color.hue_table import is_dark
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.nodes.color.hue_histogram import picture_cells
 from rasl.signal import Frame, MatrixPayload
 
 
