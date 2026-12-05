@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from rasl.color import HsbkColorPayload, LinearRgbColorPayload, RgbColorPayload
+from rasl.graph import InputSize
 from rasl.graph.node import TickContext
 from rasl.nodes.color.correction_node import ColorCorrectionNode
 from rasl.nodes.effects.math import MathNode
@@ -45,6 +46,14 @@ class TestMathNodePull:
     async def test_one_column_is_applied_to_every_column(self) -> None:
         out = await _math([[0.2, 0.4, 0.6], [1.0, 1.0, 1.0]], [[0.5], [0.1]], operation="multiply")
         np.testing.assert_allclose(out, [[0.1, 0.2, 0.3], [0.1, 0.1, 0.1]], atol=1e-6)
+
+    async def test_one_value_scales_every_row_and_column(self) -> None:
+        # A light string (N x 3) times a 1 x 1 level, as Palette's brightness dims the lights
+        lights = np.random.default_rng(0).random((530, 3), dtype=np.float32)
+        out = await _math(lights, [[0.25]], operation="multiply")
+        np.testing.assert_allclose(out, lights * 0.25, atol=1e-6)
+        sizes = MathNode(MathNode.Config(id="m")).output_counts({"a": InputSize(530, 3), "b": InputSize(1, 1)})
+        assert sizes == {"out": InputSize(530, 3)}
 
     async def test_a_shorter_input_repeats_to_fill_the_longer(self) -> None:
         out = await _math([[0.1], [0.2], [0.3], [0.4]], [[1.0], [0.5]], operation="multiply")
