@@ -336,3 +336,57 @@ def test_each_reading_is_0_when_its_part_is_none() -> None:
     faded = _average([red, grey], [1e-7, 1.0 - 1e-7])
     assert ht.saturation(faded) == 0.0 and not ht.hues(faded).any()
     assert ht.dark(faded) + ht.neutral(faded) + float(ht.hues(faded).sum()) == pytest.approx(1.0, abs=1e-6)
+
+
+def test_coloured_is_the_hue_rows_part_and_the_three_parts_add_up() -> None:
+    rng = np.random.default_rng(11)
+    pictures = [
+        _cells((RED, 20), (GREY, 36), ((0.0, 0.0, 0.08), 30), (BLACK, 18)),
+        _cells((BLACK, 144)),
+        _cells((GREY, 144)),
+        rng.random((144, 3)).astype(np.float32),
+    ]
+    for picture in pictures:
+        table = ht.measure(picture, 0.07)
+        assert ht.coloured(table) == pytest.approx(float(table.data[:HUE_ROWS, Col.N].sum()), abs=1e-7)
+        assert ht.dark(table) + ht.neutral(table) + ht.coloured(table) == pytest.approx(1.0, abs=1e-4)
+    assert ht.coloured(ht.measure(_cells((RED, 20), (GREY, 36), (BLACK, 88)), 0.07)) == pytest.approx(20 / 144)
+
+
+# --- is_coloured -----------------------------------------------------------------------------------
+
+
+def test_is_coloured_is_the_rule_measure_sorts_by() -> None:
+    tint = _lch(0.7, 0.7 * 0.069, 200.0)  # chroma / L 0.069: neutral at 0.07
+    vivid = _lch(0.7, 0.7 * 0.071, 200.0)  # 0.071: coloured at 0.07
+    cells = _cells((tint, 1), (vivid, 1), (GREY, 1), ((0.0, 0.0, 0.1), 1), (RED, 1))  # the deep blue is dark
+    assert ht.is_coloured(cells, 0.07).tolist() == [False, True, False, False, True]
+    assert ht.is_coloured(cells, 0.05).tolist() == [True, True, False, False, True]  # grey (chroma 0) never
+    empty = ht.is_coloured(np.zeros((0, 3), np.float32), 0.07)
+    assert empty.shape == (0,) and empty.dtype == np.bool_
+    rng = np.random.default_rng(12)
+    for _ in range(50):
+        picture = rng.random((40, 3)).astype(np.float32) * rng.random()
+        for min_saturation in (0.02, 0.07, 0.3):
+            table = ht.measure(picture, min_saturation)
+            assert ht.coloured(table) == pytest.approx(ht.is_coloured(picture, min_saturation).mean(), abs=1e-6)
+
+
+# --- slice_rows ------------------------------------------------------------------------------------
+
+
+def test_slice_rows_centres_w_rows_on_the_centre_row_one_more_after_it_when_even() -> None:
+    assert ht.slice_rows(100.0, 5.0).tolist() == [98, 99, 100, 101, 102]
+    assert ht.slice_rows(100.9, 4.0).tolist() == [98, 99, 100, 101]  # floor of the centre; even: one more after
+    assert ht.slice_rows(3.0, 22.0).tolist() == [352, 353, 354, 355, 356, 357, 358, 359, *range(0, 14)]
+    assert ht.slice_rows(-1.0, 3.0).tolist() == [358, 359, 0]  # any finite centre, read mod 360
+    assert ht.slice_rows(725.0, 1.0).tolist() == [5]
+    assert ht.slice_rows(10.0, 21.6).size == 22 and ht.slice_rows(10.0, 0.6).tolist() == [10]
+    whole = ht.slice_rows(10.0, 1000.0)
+    assert sorted(whole.tolist()) == list(range(360)) and whole.dtype == np.intp
+
+
+@pytest.mark.parametrize(("centre", "width"), [(np.nan, 22.0), (np.inf, 22.0), (10.0, np.nan), (10.0, -np.inf), (10.0, 0.4), (10.0, -3.0)])
+def test_slice_rows_refuses_a_centre_or_width_that_is_not_finite_or_a_width_under_one_row(centre: float, width: float) -> None:
+    with pytest.raises(ValueError):
+        ht.slice_rows(centre, width)

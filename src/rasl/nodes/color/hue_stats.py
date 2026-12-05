@@ -5,19 +5,23 @@ from __future__ import annotations
 import numpy as np
 
 from rasl.color import hue_table
-from rasl.color.hue_table import HUE_ROWS, ROWS, TABLE_LAYOUT, HueTablePayload
+from rasl.color.hue_table import DARK_PEAK, HUE_ROWS, ROWS, TABLE_LAYOUT, HueTablePayload
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import Frame, MatrixPayload
 
 _READINGS = {
-    "brightness": hue_table.brightness,
-    "dark": hue_table.dark,
-    "neutral": hue_table.neutral,
-    "dark_depth": hue_table.dark_depth,
-    "saturation": hue_table.saturation,
+    "brightness": (hue_table.brightness, 1.0),
+    "dark": (hue_table.dark, 1.0),
+    "neutral": (hue_table.neutral, 1.0),
+    "coloured": (hue_table.coloured, 1.0),
+    "dark_depth": (hue_table.dark_depth, DARK_PEAK),
+    "saturation": (hue_table.saturation, None),
 }
-"""The 1 x 1 outputs, each with the reading of the table it writes."""
+"""The 1 x 1 outputs: each with the reading of the table it writes and the top of its range (None: no top).
+
+Every reading's range starts at 0; ``hues`` (each row 0..1) is written apart.
+"""
 
 
 @node("HueStatsNode", "HueStats")
@@ -100,13 +104,13 @@ class HueStatsNode(BaseNode):
         table = frame.payload
         assert isinstance(table, HueTablePayload)  # the port takes only hue tables
 
-        def write(port: str, values: np.ndarray) -> None:
-            """Write ``values`` (clipped to 0..1) as a column to ``port``, stamped with the table's timestamp."""
-            data = np.clip(values, 0.0, 1.0).astype(np.float32).reshape(-1, 1)
+        def write(port: str, values: np.ndarray, top: float | None) -> None:
+            """Write ``values`` (clipped to 0..``top``) as a column to ``port``, stamped with the table's timestamp."""
+            data = np.clip(values, 0.0, top).astype(np.float32).reshape(-1, 1)
             getattr(self.outputs, port).write(
                 Frame(topic=self._topic, timestamp=frame.timestamp, payload=MatrixPayload(data), metadata=self._metadata)
             )
 
-        for port, reading in _READINGS.items():
-            write(port, np.array([reading(table)]))
-        write("hues", hue_table.hues(table))
+        for port, (reading, top) in _READINGS.items():
+            write(port, np.array([reading(table)]), top)
+        write("hues", hue_table.hues(table), 1.0)

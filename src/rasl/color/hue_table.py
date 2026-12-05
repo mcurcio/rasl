@@ -12,8 +12,8 @@ a hue table with one share for every value and it stays a valid table.
 
 This module is pure numpy: the dark limit, the neutral test, hue binning, the layout,
 the distance between two tables and every reading live here and nowhere else. The nodes
-that use them (``HueHistogram``, ``HueStats``, ``HueSlices``, ``HueDistance``, ``Accent``)
-are adapters.
+that use them (``HueHistogram``, ``HueStats``, ``HueSlots``, ``HueSlice``, ``HueDistance``,
+``Accent``) are adapters.
 
 Example:
     >>> import numpy as np
@@ -24,6 +24,7 @@ Example:
 
 from __future__ import annotations
 
+import math
 from enum import IntEnum
 from typing import ClassVar, Final
 
@@ -186,15 +187,27 @@ def is_coloured(srgb: NDArray[np.float32], min_saturation: float) -> NDArray[np.
     Returns:
         N booleans.
     """
-    raise NotImplementedError("slice B (J8)")
+    cells = np.asarray(srgb, dtype=np.float32).reshape(-1, 3)
+    lab = convert(cells, "srgb", "oklab").astype(np.float64)
+    return _coloured(cells, lab[:, 0], np.hypot(lab[:, 1], lab[:, 2]), min_saturation)
+
+
+def _coloured(
+    cells: NDArray[np.float32], lightness: NDArray[np.float64], chroma: NDArray[np.float64], min_saturation: float
+) -> NDArray[np.bool_]:
+    """``is_coloured`` of N x 3 sRGB ``cells`` whose OKLab lightness and OKLCH chroma are already known.
+
+    The rule itself, so ``measure`` classifies by it without converting the cells twice.
+    """
+    return ~is_dark(cells) & (chroma >= min_saturation * lightness) & (chroma > _ZERO_CHROMA)
 
 
 def measure(srgb: NDArray[np.float32], min_saturation: float) -> HueTablePayload:
     """One picture's hue table.
 
-    A cell is dark when ``is_dark``; else neutral when its OKLCH chroma is under
-    ``min_saturation`` times its OKLab lightness (or is 0); else coloured, in the hue row
-    ``floor(hue in degrees) mod 360``.
+    A cell is coloured when ``is_coloured``, in the hue row ``floor(hue in degrees) mod 360``;
+    else dark when ``is_dark``; else neutral (lit, with OKLCH chroma under ``min_saturation``
+    times its OKLab lightness, or 0).
 
     Args:
         srgb: N x 3 sRGB values in 0..1 (the caller clips and replaces NaN), N >= 1.
@@ -212,7 +225,7 @@ def measure(srgb: NDArray[np.float32], min_saturation: float) -> HueTablePayload
     peak = cells.max(axis=1).astype(np.float64)
 
     lit = ~is_dark(cells)
-    coloured = lit & (chroma >= min_saturation * lightness) & (chroma > _ZERO_CHROMA)
+    coloured = _coloured(cells, lightness, chroma, min_saturation)
     rows = np.full(cells.shape[0], DARK_ROW, dtype=np.intp)
     rows[lit] = NEUTRAL_ROW
     rows[coloured] = np.floor(np.degrees(np.arctan2(b[coloured], a[coloured]))).astype(np.intp) % HUE_ROWS
@@ -291,7 +304,7 @@ def coloured(table: HueTablePayload) -> float:
 
     ``dark + neutral + coloured == 1`` (within float32 rounding).
     """
-    raise NotImplementedError("slice B (J7)")
+    return float(table.data[:HUE_ROWS, Col.N].sum(dtype=np.float64))
 
 
 def brightness(table: HueTablePayload) -> float:
@@ -380,4 +393,10 @@ def slice_rows(centre_deg: float, width_deg: float) -> NDArray[np.intp]:
     Raises:
         ValueError: If ``centre_deg`` or ``width_deg`` is not finite, or ``w`` is under 1.
     """
-    raise NotImplementedError("slice B (J5)")
+    if not (math.isfinite(centre_deg) and math.isfinite(width_deg)):
+        raise ValueError(f"a hue slot's centre and width are finite, got {centre_deg!r} and {width_deg!r}")
+    width = min(round(width_deg), HUE_ROWS)
+    if width < 1:
+        raise ValueError(f"a hue slot is at least 1 degree wide, got {width_deg!r}")
+    centre = math.floor(centre_deg) % HUE_ROWS
+    return (centre + np.arange(-(width // 2), width - width // 2, dtype=np.intp)) % HUE_ROWS

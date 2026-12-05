@@ -60,20 +60,21 @@ class HueDistanceNode(BaseNode):
         self._topic = f"hue_distance.{self.id}"
 
     async def pull(self, tick: TickContext) -> None:
-        """Write the distance from ``a`` to ``b``; nothing before ``a`` has a frame."""
+        """Write the distance between ``a`` and ``b``, stamped with the newer frame; nothing before ``a`` has a frame."""
         frame = self.inputs.a.read()
         if frame is None:
             return
         other = self.inputs.b.read()
-        value = 0.0
+        value, stamp = 0.0, frame.timestamp
         if other is not None:
+            stamp = max(stamp, other.timestamp)
             x, y = frame.payload, other.payload
             assert isinstance(x, HueTablePayload) and isinstance(y, HueTablePayload)  # the ports take only tables
             value = distance(x, y)
         self.outputs.out.write(
             Frame(
                 topic=self._topic,
-                timestamp=frame.timestamp,
+                timestamp=stamp,
                 payload=MatrixPayload(np.array([[value]], dtype=np.float32)),
                 metadata=self._metadata,
             )

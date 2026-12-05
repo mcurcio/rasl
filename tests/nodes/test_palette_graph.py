@@ -29,7 +29,7 @@ from rasl.config.reload import ConfigSession
 from rasl.graph.builder import CycleWarning
 from rasl.graph.node import ensure_nodes_loaded
 from rasl.graph.plan import ExecutionPlan
-from rasl.nodes.color.hue_slices import HueSlicesNode
+from rasl.nodes.color.hue_slots import HueSlotsNode
 from rasl.nodes.effects.allocate import AllocateNode
 from rasl.runtime import Runtime
 from rasl.signal import Frame
@@ -85,7 +85,7 @@ class Reading:
     def __init__(self, screen: "Screen") -> None:
         latest = screen.runtime.executor.latest
         name = screen.palette
-        self.shares = np.asarray(latest[(f"{name}/slices", "shares")].payload)[:, 0].copy()
+        self.shares = np.asarray(latest[(f"{name}/slice", "shares")].payload)[:, 0].copy()
         self.colors = np.asarray(latest[(f"{name}/lift", "out")].payload).copy()
         drift = latest.get((f"{name}/smooth/drift", "output"))
         self.drift = float(np.asarray(drift.payload).ravel()[0]) if drift is not None else 0.0
@@ -310,7 +310,7 @@ async def test_a_picture_from_a_node_reaches_hist_and_accent_through_the_cells_i
         for n in range(60):
             await ticker.tick(n / FPS)
     latest = runtime.executor.latest
-    shares = np.asarray(latest[("tv/palette/slices", "shares")].payload)[:, 0]
+    shares = np.asarray(latest[("tv/palette/slice", "shares")].payload)[:, 0]
     assert sorted(shares[:2].tolist()) == pytest.approx([0.2, 0.6], abs=0.01) and shares[2] == pytest.approx(0.2, abs=0.01)
     lights = np.asarray(latest[("tv/place", "out")].payload)
     lit = lights.max(axis=1) > 0
@@ -349,14 +349,14 @@ async def test_the_loop_closes_on_the_rate_feedback_port_and_gain_runs_every_tic
 
 
 @pytest.mark.asyncio
-async def test_a_palette_param_reloads_into_hue_slices_in_place_keeping_its_rows(tmp_path: Path) -> None:
+async def test_a_palette_param_reloads_into_hue_slots_in_place_keeping_its_rows(tmp_path: Path) -> None:
     ensure_nodes_loaded()
     path = tmp_path / "rasl.conf"
     path.write_text(_palette_config("count 4; vividness 1.5;"))
     session = ConfigSession(path)
     runtime = Runtime(session.plan)
-    slices, place = session.plan.nodes["pal/slices"], session.plan.nodes["place"]
-    assert isinstance(slices, HueSlicesNode) and isinstance(place, AllocateNode)
+    slices, place = session.plan.nodes["pal/slots"], session.plan.nodes["place"]
+    assert isinstance(slices, HueSlotsNode) and isinstance(place, AllocateNode)
     picture = _cells((RED, 60), (BLUE, 40), (GREEN, 44))
     async with ticking(runtime) as ticker:
         screen = Screen(runtime, ticker, 40, "pal", "place")
@@ -364,11 +364,11 @@ async def test_a_palette_param_reloads_into_hue_slices_in_place_keeping_its_rows
         rows = list(slices._rows)
         path.write_text(path.read_text().replace("vividness 1.5;", "vividness 2;"))
         update = session.reload()
-        assert update is not None and update.restarted == () and list(update.updated) == ["pal/slices"]
+        assert update is not None and update.restarted == () and list(update.updated) == ["pal/slots"]
         runtime.request_update(update)
         await runtime._apply_pending_update()
         session.commit(update)
-        assert runtime.plan.nodes["pal/slices"] is slices and runtime.plan.nodes["place"] is place
+        assert runtime.plan.nodes["pal/slots"] is slices and runtime.plan.nodes["place"] is place
         assert slices._vividness == 2.0 and slices._rows == rows
         after = (await screen.hold(_still(picture), 0.5))[-1]
     assert np.array_equal(after.rows, before.rows)
@@ -424,8 +424,8 @@ def test_the_docs_example_builds_with_allocated_lights_dimmed_by_brightness() ->
     plan = parse_config(_docs_example().rstrip().removesuffix("}") + consumer)
     assert ("color", "tw") in [(e.source_port, e.target) for e in plan.adjacency["sparkle"]]
     edges = {(src, e.source_port, e.target) for src, out in plan.adjacency.items() for e in out}
-    # The Palette's outputs read its inner nodes: colors from Lift, shares from HueSlices, brightness from HueStats
-    assert ("screen/lift", "out", "lights") in edges and ("screen/slices", "shares", "lights") in edges
+    # The Palette's outputs read its inner nodes: colors from Lift, shares from HueSlice, brightness from HueStats
+    assert ("screen/lift", "out", "lights") in edges and ("screen/slice", "shares", "lights") in edges
     assert ("lights", "out", "lit_level") in edges and ("screen/stats", "brightness", "lit_level") in edges
     assert isinstance(plan.nodes["lights"], AllocateNode)
 
@@ -441,7 +441,7 @@ def test_a_config_reload_keeps_the_running_allocate_node(tmp_path: Path) -> None
     path.write_text(text.replace("node Palette screen { count 4; vividness 1.5;", "node Palette screen { count 4; vividness 2;"))
     update = session.reload()
     assert update is not None and update.restarted == ()
-    assert list(update.updated) == ["screen/slices"]  # the Palette's setting goes to its inner HueSlices
+    assert list(update.updated) == ["screen/slots"]  # the Palette's setting goes to its inner HueSlots
     assert update.plan.nodes["lights"] is lights  # another node's change: same object, same draw
     session.commit(update)
     path.write_text(path.read_text().replace("count 300; seed 7;", "count 300; seed 8;"))

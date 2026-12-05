@@ -9,7 +9,6 @@ Nodes:
     - ComposeNode: Interleave multiple inputs into color output
     - HueHistogramNode: A picture summed by hue into a hue table
     - HueStatsNode: A hue table's measurements (brightness, dark, neutral, ...)
-    - HueSlicesNode: A hue table's main colours, their rows and shares
     - HueSlotsNode: Which slices of the hue wheel a hue table's main colours take
     - HueSliceNode: A hue table counted over given slots, as colours and shares
     - HueDistanceNode: How far apart two hue tables are
@@ -28,7 +27,6 @@ from rasl.nodes.color.correction_node import ColorCorrectionNode
 from rasl.nodes.color.hue_distance import HueDistanceNode
 from rasl.nodes.color.hue_histogram import HueHistogramNode
 from rasl.nodes.color.hue_slice import HueSliceNode
-from rasl.nodes.color.hue_slices import HueSlicesNode
 from rasl.nodes.color.hue_slots import HueSlotsNode
 from rasl.nodes.color.hue_stats import HueStatsNode
 from rasl.nodes.color.lift import LiftNode
@@ -41,7 +39,6 @@ __all__ = [
     "HueDistanceNode",
     "HueHistogramNode",
     "HueSliceNode",
-    "HueSlicesNode",
     "HueSlotsNode",
     "HueStatsNode",
     "LiftNode",
