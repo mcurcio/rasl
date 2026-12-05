@@ -81,13 +81,85 @@ async def test_rainbow_gives_vivid_slots_ranked_by_share() -> None:
     assert (_chroma(colors) > 0.14).all()  # pure hues, not washed out
 
 
+def _hue_deg(srgb: np.ndarray) -> np.ndarray:
+    """OKLCH hue of each sRGB row, in degrees 0..360."""
+    lab = convert(np.asarray(srgb, dtype=np.float32), "srgb", "oklab")
+    return np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360.0
+
+
+DARK_BLUE = (0.0, 0.0, 0.5)  # OKLCH hue 264, lightness 0.31
+LIGHT_BLUE = (0.4, 0.4, 1.0)  # a tint of blue: hue about 275, lightness 0.65
+AZURE = (0.0, 0.5, 1.0)  # hue 256
+ORANGE = (1.0, 0.5, 0.0)  # hue 53, 24 degrees from red
+
+
+@pytest.mark.asyncio
+async def test_shades_of_one_hue_share_a_slot_and_red_gets_its_own() -> None:
+    picture = _cells((DARK_BLUE, 50), (LIGHT_BLUE, 40), (AZURE, 20), (RED, 34))
+    colors, shares, _ = await _Driver(count=4, vividness=0.0).pull(picture)
+    assert shares[:, 0] == pytest.approx([110 / 144, 34 / 144, 0.0, 0.0])
+    assert 250.0 < _hue_deg(colors[:1])[0] < 280.0  # one blue, whatever its lightness
+    assert np.allclose(colors[1:], RED, atol=0.02)  # then red, repeated into the empty slots
+
+
+@pytest.mark.asyncio
+async def test_hues_20_degrees_apart_stay_apart() -> None:
+    colors, shares, _ = await _Driver(count=4, vividness=0.0).pull(_cells((RED, 80), (ORANGE, 64)))
+    assert shares[:, 0] == pytest.approx([80 / 144, 64 / 144, 0.0, 0.0])
+    assert np.allclose(colors[0], RED, atol=0.02) and np.allclose(colors[1], ORANGE, atol=0.02)
+
+
+@pytest.mark.asyncio
+async def test_greys_black_and_dark_cells_take_no_slot() -> None:
+    very_dark_blue = (0.0, 0.0, 0.12)  # chroma 0.08 but OKLab lightness under 0.15
+    picture = _cells(
+        ((0.0, 0.0, 0.0), 40), ((0.5, 0.5, 0.5), 30), ((0.45, 0.5, 0.55), 10), (very_dark_blue, 10),
+        (BLUE, 30), (ORANGE, 24),
+    )
+    colors, shares, _ = await _Driver(count=4, vividness=0.0).pull(picture)
+    assert shares[:, 0] == pytest.approx([30 / 54, 24 / 54, 0.0, 0.0])  # fractions of the coloured cells
+    assert float(shares.sum()) == pytest.approx(1.0)
+    assert np.allclose(colors[0], BLUE, atol=0.02)
+    assert np.allclose(colors[1:], ORANGE, atol=0.02)
+
+
+@pytest.mark.asyncio
+async def test_min_chroma_sets_which_cells_count_as_grey() -> None:
+    bluish_grey = (0.45, 0.5, 0.55)  # chroma 0.025
+    picture = _cells((bluish_grey, 100), (RED, 44))
+    _, default, _ = await _Driver(count=2, vividness=0.0).pull(picture)
+    assert default[:, 0] == pytest.approx([1.0, 0.0])  # under 0.04: grey, left out
+    colors, low, _ = await _Driver(count=2, vividness=0.0, min_chroma=0.02).pull(picture)
+    assert low[:, 0] == pytest.approx([100 / 144, 44 / 144])
+    assert _chroma(colors[:1])[0] == pytest.approx(0.025, abs=0.003)
+    for bad in (-0.01, 0.21):
+        with pytest.raises(ValueError):
+            PaletteNode.Config(id="pal", min_chroma=bad)
+
+
+@pytest.mark.asyncio
+async def test_a_grey_picture_gives_its_mean_colour_with_share_1_then_colour_resumes() -> None:
+    greys = _cells(((0.2, 0.2, 0.2), 50), ((0.6, 0.6, 0.6), 50), ((0.02, 0.02, 0.05), 44))
+    d = _Driver(count=3, vividness=0.0)
+    first, _, _ = await d.pull(_cells((BLUE, 100), (RED, 44)))
+    colors, shares, accent = await d.pull(greys)
+    assert colors.shape == (3, 3) and shares.shape == (3, 1) and accent.shape == (1, 3)
+    assert shares[:, 0] == pytest.approx([1.0, 0.0, 0.0])
+    mean = convert(convert(greys, "srgb", "oklab").mean(axis=0, keepdims=True), "oklab", "srgb")
+    np.testing.assert_allclose(colors, np.repeat(mean, 3, axis=0), atol=1e-5)
+    again, shares, _ = await d.pull(_cells((BLUE, 100), (RED, 44)))
+    np.testing.assert_allclose(again, first, atol=1e-5)  # the slots were kept through the grey frame
+    assert shares[:, 0] == pytest.approx([100 / 144, 44 / 144, 0.0])
+
+
 @pytest.mark.asyncio
 async def test_vividness_raises_a_colourful_slot_above_a_larger_dull_one() -> None:
-    picture = _cells(((0.5, 0.5, 0.5), 80), (RED, 64))
+    dull_blue = (0.4, 0.45, 0.6)  # chroma about 0.06
+    picture = _cells((dull_blue, 80), (RED, 64))
     by_share, _, _ = await _Driver(count=2, vividness=0.0).pull(picture)
     vivid, _, _ = await _Driver(count=2, vividness=1.0).pull(picture)
-    assert _chroma(by_share[:1])[0] < 0.01  # the grey covers more
-    assert _chroma(vivid[:1])[0] > 0.2  # red's chroma outranks it
+    assert np.allclose(by_share[0], dull_blue, atol=0.02)  # the dull blue covers more
+    assert np.allclose(vivid[0], RED, atol=0.02)  # red's chroma outranks it
 
 
 @pytest.mark.asyncio
@@ -255,6 +327,32 @@ async def test_update_config_keeps_the_palette_and_refuses_a_new_count_whole() -
 
 
 @pytest.mark.asyncio
+async def test_count_goes_up_to_64_and_spare_slots_get_share_0() -> None:
+    angles = np.radians(np.arange(16) * 22.5)
+    lab = np.column_stack([np.full(16, 0.7), 0.08 * np.cos(angles), 0.08 * np.sin(angles)])  # inside sRGB
+    picture = np.repeat(convert(lab.astype(np.float32), "oklab", "srgb"), 9, axis=0)
+    colors, shares, _ = await _Driver(count=64, vividness=0.0).pull(picture)
+    assert colors.shape == (64, 3) and shares.shape == (64, 1)
+    assert shares[:, 0] == pytest.approx([1 / 16] * 16 + [0.0] * 48)  # 16 hues 22.5 degrees apart: one slot each
+    assert np.array_equal(colors[16:], np.repeat(colors[15:16], 48, axis=0))
+    for bad in (0, 65):
+        with pytest.raises(ValueError):
+            PaletteNode.Config(id="pal", count=bad)
+
+
+@pytest.mark.asyncio
+async def test_count_64_on_a_picture_of_three_cells() -> None:
+    d = _Driver(count=64, vividness=0.0)
+    colors, shares, _ = await d.pull(_cells((RED, 1), (BLUE, 1), ((0.5, 0.5, 0.5), 1)))
+    assert colors.shape == (64, 3)
+    assert shares[:, 0] == pytest.approx([0.5, 0.5] + [0.0] * 62)  # the grey cell takes no part
+    assert {int(h) for h in _hue_of(colors[:2])} == {0, 4} and np.allclose(colors[2:], colors[1])
+    colors, shares, _ = await d.pull(_cells((GREEN, 2)))  # the next frame: fewer cells than live slots
+    assert shares[:, 0] == pytest.approx([1.0] + [0.0] * 63)
+    assert np.allclose(colors, GREEN, atol=0.02)
+
+
+@pytest.mark.asyncio
 async def test_a_plain_srgb_matrix_works_and_another_shape_is_refused() -> None:
     colors, shares, _ = await _Driver(count=2).pull(_cells((GREEN, 100), (BLUE, 44)), colour=False)
     assert np.allclose(colors[0], GREEN, atol=0.02)
@@ -300,6 +398,7 @@ graph {
         count 4;
         vividness 1.5;
         iterations 4;
+        min_chroma 0.04;
         connect cells;
     }
     node ConsoleSink main_colors { fps 1; connect screen.colors; }
@@ -309,7 +408,7 @@ graph {
     )
     screen = plan.nodes["screen"]
     assert isinstance(screen, PaletteNode)
-    assert (screen._count, screen._vividness, screen._iterations) == (4, 1.5, 4)
+    assert (screen._count, screen._vividness, screen._iterations, screen._min_chroma) == (4, 1.5, 4, 0.04)
     assert sorted((e.source_port, e.target) for e in plan.adjacency["screen"]) == [
         ("accent", "sparkle"),
         ("colors", "main_colors"),

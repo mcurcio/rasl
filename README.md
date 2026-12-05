@@ -326,7 +326,7 @@ defaults, and has a working example for each sink.
 | `RandomMap` | Maps input channels to output channels at random, optionally seeded | `input` | `out` |
 | `Smooth` | Smoothing and slew limiting over time | `input`, `reset` | `output` |
 | `Threshold` | True once the input (its largest or mean value) has stayed below a level for a set time; no new frames count as below | `input` | `below` |
-| `Palette` | Finds a picture's few main colors (clustered in OKLab), ranked by share and vividness, plus its most colorful cell | `input` | `colors`, `shares`, `accent` |
+| `Palette` | Finds a picture's few distinct main colors (clustered by OKLab hue, greys and black left out), ranked by share and vividness, plus its most colorful cell | `input` | `colors`, `shares`, `accent` |
 | `Bands` | Lays a few colors along a string as bands sized by their shares, blended in OKLab | `colors`, `shares` | `out` |
 | `Energy` | How fast the input picture is changing (0 to 1), and a flag for a hard scene cut | `input` | `energy`, `cut` |
 | `Propagate` | Delays each row more than the one before, so a change travels along the rows as a wave | `input` | `out` |

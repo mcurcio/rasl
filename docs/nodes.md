@@ -272,35 +272,43 @@ Gamma, saturation, brightness, and per-channel scale and offset.
 
 ### Palette
 
-Finds the main colors of a picture sent as a few hundred cells (for example a TV picture as a 16x9 grid).
-A plain average of such a picture turns grey; Palette keeps its strong colors instead. On each new frame it
-groups the cells by color (k-means in OKLab) into `count` slots. A slot's color has the mean lightness and
-hue of its cells and the average chroma (colorfulness) of its cells, so a group of reds stays as red as its
-cells. Slots are ranked by `share x (1 + vividness x chroma / 0.2)`, so a colorful slot can rank above a duller
-one that covers a little more of the picture. A slot passes the one above it only when its score is more than
-10% higher, so near-equal slots do not swap from frame to frame.
+Finds the distinct main colors of a picture sent as a few hundred cells (for example a TV picture as a 16x9
+grid): the dominant hue and the ones beside it. A plain average of such a picture turns grey; Palette keeps its
+strong colors instead. Grey, white and black cells take no part: a cell whose OKLCH chroma (colorfulness) is
+under `min_chroma`, or whose OKLab lightness is under 0.15, is left out. On each new frame the remaining cells
+are grouped by hue alone (k-means on the direction of their OKLab (a, b), ignoring lightness and chroma) into
+`count` slots, so a dark blue and a light blue share one slot. Hues less than 20 degrees apart count as one
+color (red and orange, 24 degrees apart, stay two). A slot's color has the mean lightness and hue of its cells
+and the average chroma of its cells, so a group of reds stays as red as its cells. Slots are ranked by
+`share x (1 + vividness x chroma / 0.2)`, so a colorful slot can rank above a duller one that covers a little
+more of the picture. A slot passes the one above it only when its score is more than 10% higher, so near-equal
+slots do not swap from frame to frame.
 
 Outputs, written on every pull once the first frame has arrived (nothing before that):
 
 - `colors`: `count` rows of sRGB, best first.
-- `shares`: `count` x 1 matrix, the fraction of cells in each slot. A picture with fewer distinct colors than
-  `count` fills the rest with share 0.
+- `shares`: `count` x 1 matrix, the fraction of the colored cells (the ones not left out) in each slot,
+  summing to 1. A picture with fewer distinct hues than `count` fills the rest with share 0, repeating the
+  last real color. A picture with no colored cell (all grey or black) gives one slot of the cells' mean color
+  with share 1.
 - `accent`: one row, the most colorful cell that is not dark, as it came in.
 
 The input is a color payload of any model, or a plain N x 3 matrix taken as sRGB. A new frame is one with a
 new timestamp; the clustering starts from the last frame's slots, so the palette follows a changing picture
-smoothly. A slot of cells whose hues disagree (red with cyan, say) fades toward grey rather than taking a
-vivid color neither has. Slot colors are clipped into sRGB, so a very vivid mix can shift a little in hue at
-the gamut edge. `count` sets the output sizes when the graph is built, so a config reload that changes it is
-refused whole (the node keeps all its old settings and logs the error); restart to change it. The clustering stops once no cell changes slot;
-a new frame of 144 cells takes about 0.2 ms with the defaults and under 0.8 ms at the largest settings
-(measured on an arm64 laptop).
+smoothly (a grey frame keeps them for when color returns). A slot whose cells' hues disagree (red with cyan,
+when the picture has more hues than `count`) fades toward grey rather than taking a vivid color neither has.
+Slot colors are clipped into sRGB, so a very vivid mix can shift a little in hue at the gamut edge. `count`
+sets the output sizes when the graph is built, so a config reload that changes it is refused whole (the node
+keeps all its old settings and logs the error); restart to change it. The clustering stops once no cell
+changes slot; a new frame of 144 cells takes about 0.2 ms with the defaults and under 0.5 ms at the largest
+settings (`count 64; iterations 20`; measured on an arm64 laptop).
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `count` | int, 1 to 8 | `4` | How many colors the palette holds. |
+| `count` | int, 1 to 64 | `4` | How many colors the palette holds. |
 | `vividness` | float, 0 to 4 | `1.0` | How much a slot's chroma raises its rank; 0 ranks by share alone. |
 | `iterations` | int, 1 to 20 | `4` | Clustering steps run on each new frame. |
+| `min_chroma` | float, 0 to 0.2 | `0.04` | OKLCH chroma under which a cell counts as grey and is left out. Plain greys measure under 0.03. |
 
 ```nginx
 node Palette screen { count 4; vividness 1.5; connect cells; }
