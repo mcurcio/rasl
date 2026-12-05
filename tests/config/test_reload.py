@@ -815,3 +815,34 @@ class TestReloadTheFullLanguage:
         assert update.rerouted == ("room/level",)
         assert update.plan.nodes == before
         assert [edge.target for edge in update.plan.adjacency["other"]] == ["room/level"]
+
+
+PICK = """\
+graph Pick {
+    param ms a.min_saturation b.min_saturation;
+    node HueHistogram a;
+    node Accent b;
+    output table a;
+    output accent b;
+}
+graph {
+    node Pick p { ms 0.2; }
+}
+"""
+
+
+def test_a_fan_out_setting_updates_every_target_in_place(tmp_path: Path) -> None:
+    """J10: changing the one setting reaches both inner nodes, with no restart."""
+    path = tmp_path / "main.conf"
+    path.write_text(PICK)
+    session = ConfigSession(path)
+    before = dict(session.plan.nodes)
+    edit(path, "ms 0.2;", "ms 0.3;")
+
+    update = session.reload()
+
+    assert update is not None
+    assert (update.added, update.removed, update.restarted, update.rerouted) == ((), (), (), ())
+    assert sorted(update.updated) == ["p/a", "p/b"]
+    assert [update.updated[n].min_saturation for n in ("p/a", "p/b")] == [0.3, 0.3]
+    assert all(update.plan.nodes[node_id] is node for node_id, node in before.items())

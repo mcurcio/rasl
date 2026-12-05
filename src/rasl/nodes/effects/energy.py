@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import math
-
 import numpy as np
 from pydantic import Field
 
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import BoolPayload, Frame, MatrixPayload
+from rasl.signal import BoolPayload, Frame, MatrixPayload, share
 from rasl.units import Duration
 
 # A source that sends nothing for this long no longer counts as changing.
@@ -138,7 +136,7 @@ class EnergyNode(BaseNode):
         if self._smoothing <= 0.0:
             self._energy = target
         else:
-            self._energy += (target - self._energy) * (1.0 - math.exp(-dt / self._smoothing))
+            self._energy += (target - self._energy) * share(dt, self._smoothing)
         if cut:
             self._cut_left = self._cut_hold
         self._started = True

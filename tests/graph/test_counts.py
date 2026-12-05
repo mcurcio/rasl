@@ -53,6 +53,54 @@ class TestCountsFromConfigAndInputs:
         assert plan.output_counts[("rgb", "color")] == 3  # nine values regrouped into RGB
         assert plan.output_counts[("cc", "out")] == 3
 
+    def test_allocate_s_out_has_its_count_and_the_type_and_width_of_colors(self) -> None:
+        tints = (
+            "node Compose lab { ports { l; a; b; } output_type color:oklab; output_channels 2; "
+            "fill l 0.5; fill a 0.1; fill b 0; }"
+        )
+        weights = "node literal weights matrix [[1], [1]];"
+        plan = _plan(
+            f"""
+            {tints} {weights}
+            node Allocate lights {{ count 7; connect lab colors; connect weights shares; }}
+            node ConsoleSink s {{ fps 1; connect lights; }}
+            """
+        )
+        assert plan.output_counts[("lights", "out")] == 7
+        assert plan.input_counts[("s", "dmx")] == 7
+        # Typed as what feeds colors: OKLab, which a hue-table port refuses by name
+        error = _error(
+            f"""
+            {tints} {weights}
+            node Allocate lights {{ count 362; connect lab colors; connect weights shares; }}
+            node literal pic color:srgb [[1, 0, 0]];
+            node HueHistogram hist {{ connect pic; }}
+            node HueDistance d {{ connect lights a; connect hist b; }}
+            """
+        )
+        assert "lights.out passes on OklabColorPayload from its 'colors' input" in str(error)
+
+    def test_allocate_s_out_has_the_width_of_colors(self) -> None:
+        from rasl.nodes.effects.allocate import AllocateNode
+
+        seen: list[InputSize] = []
+
+        class Hooked(_Node):
+            def output_counts(self, inputs):
+                seen.append(inputs["in"])
+                return {"out": 1}
+
+        builder = GraphBuilder()
+        builder.add_node(_Node("rows", OutputPortSpec(MatrixPayload, count=2, components=6)))
+        builder.add_node(_Node("weights", OutputPortSpec(MatrixPayload, count=2, components=1)))
+        builder.add_node(AllocateNode(AllocateNode.Config(id="lights", count=7)))
+        builder.add_node(Hooked("h", OutputPortSpec(MatrixPayload)))
+        builder.connect("rows", "out", "lights", "colors")
+        builder.connect("weights", "out", "lights", "shares")
+        builder.connect("lights", "out", "h", "in")
+        plan = builder.build()
+        assert seen[-1] == InputSize(7, 6) and plan.output_counts[("lights", "out")] == 7
+
     def test_slices_and_repeats_size_the_input(self) -> None:
         plan = _plan(
             """

@@ -1,6 +1,7 @@
 """What the graph editor may change, and the version of the files an edit is made against.
 
-A line read more than once (a file included twice) or written in a ``@snippet`` is
+A line in a graph file shipped with rasl (``@include "rasl:<name>";``) is locked: rasl
+never writes those files. A line read more than once (a file included twice) or written in a ``@snippet`` is
 locked: an edit to it would change every place that reads it. The editor's view
 (``rasl.config.view``) shows the reason, and its edits (``rasl.config.edit``) refuse
 such a line with it. ``version_of`` names the files' content, so an edit made against
@@ -14,7 +15,7 @@ from __future__ import annotations
 
 import hashlib
 
-from rasl.config.document import Directive, Statement, WrittenGraph
+from rasl.config.document import Directive, Statement, WrittenGraph, is_shipped, shipped_spec
 
 
 def version_of(graph: WrittenGraph) -> str:
@@ -31,14 +32,18 @@ def version_of(graph: WrittenGraph) -> str:
 def lock_reason(directive: Directive) -> str | None:
     """Why an edit to ``directive``'s line would change more than it, or None.
 
-    A line written in a ``@snippet`` is every ``@use`` of it; a line in a file read more
+    A line in a shipped graph file is never written (``rasl.config.document.is_shipped``);
+    a line written in a ``@snippet`` is every ``@use`` of it; a line in a file read more
     than once is every read of it.
     """
     return statement_lock(directive.written)
 
 
 def statement_lock(statement: Statement) -> str | None:
-    """``lock_reason`` for a written statement."""
+    """``lock_reason`` for a written statement; a shipped file's reason comes first."""
+    path = str(statement.document.resolved_path)
+    if is_shipped(path):
+        return f"is in {shipped_spec(path)}, a graph file shipped with rasl"
     parent = statement.parent
     while parent is not None:
         if parent.kind == "snippet":

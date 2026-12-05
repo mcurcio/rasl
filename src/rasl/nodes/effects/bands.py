@@ -85,7 +85,7 @@ class BandsNode(BaseNode):
         )
 
     inputs = PortGroup.inputs(
-        colors=InputPortSpec((MatrixPayload, ColorPayload)),
+        colors=InputPortSpec(MatrixPayload),
         shares=InputPortSpec(MatrixPayload),
     )
     outputs = PortGroup.outputs(out=OutputPortSpec(RgbColorPayload))

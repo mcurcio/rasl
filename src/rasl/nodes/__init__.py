@@ -11,13 +11,20 @@ nodes/
 │   ├── reshape.py      - ReshapeNode (regroup values into rows of N)
 │   ├── threshold.py    - ThresholdNode (true once below a level for a time)
 │   ├── bands.py        - BandsNode (colors as share-sized bands along the string)
+│   ├── allocate.py     - AllocateNode (lights shared out by shares, each keeping its color)
 │   ├── energy.py       - EnergyNode (how fast a picture changes, scene cuts)
 │   └── propagate.py    - PropagateNode (per-row delay, a change becomes a wave)
 ├── color/              - Color processing nodes
 │   ├── convert.py      - Color conversion utilities
 │   ├── color_node.py   - ColorNode (universal color converter)
 │   ├── compose_node.py - ComposeNode (interleave inputs)
-│   └── palette.py      - PaletteNode (a picture's main colors)
+│   ├── hue_histogram.py - HueHistogramNode (a picture's hue table)
+│   ├── hue_stats.py    - HueStatsNode (a hue table's measurements)
+│   ├── hue_slots.py    - HueSlotsNode (which slices of the hue wheel a table's main colours take)
+│   ├── hue_slice.py    - HueSliceNode (a hue table counted over given slots)
+│   ├── hue_distance.py - HueDistanceNode (how far apart two hue tables are)
+│   ├── lift.py         - LiftNode (colours at full brightness)
+│   └── accent.py       - AccentNode (a picture's most colourful lit cell)
 └── debug/              - Testing and debugging nodes
     ├── console_sink.py - ConsoleSinkNode (log to console)
     └── sine_source.py  - SineSourceNode (test waveform)
@@ -41,18 +48,25 @@ Example configuration::
         node Color toRgb rgb { connect toOklch; }         # and back to RGB
         node SacnUniverse sacnOut {
             universe 0;
-            target "10.0.60.30";
+            target "192.0.2.10";
             connect toRgb;
         }
     }
 """
 
 # Importing a node module registers its class (@node)
+from rasl.nodes.color.accent import AccentNode
 from rasl.nodes.color.color_node import ColorNode
 from rasl.nodes.color.compose_node import ComposeNode
-from rasl.nodes.color.palette import PaletteNode
+from rasl.nodes.color.hue_distance import HueDistanceNode
+from rasl.nodes.color.hue_histogram import HueHistogramNode
+from rasl.nodes.color.hue_slice import HueSliceNode
+from rasl.nodes.color.hue_slots import HueSlotsNode
+from rasl.nodes.color.hue_stats import HueStatsNode
+from rasl.nodes.color.lift import LiftNode
 from rasl.nodes.debug.console_sink import ConsoleSinkNode
 from rasl.nodes.debug.sine_source import SineSourceNode
+from rasl.nodes.effects.allocate import AllocateNode
 from rasl.nodes.effects.bands import BandsNode
 from rasl.nodes.effects.cron import CronNode
 from rasl.nodes.effects.crossfade import CrossfadeNode
@@ -71,6 +85,8 @@ from rasl.nodes.effects.waveform import WaveformNode
 from rasl.nodes.literal_node import LiteralNode
 
 __all__ = [
+    "AccentNode",
+    "AllocateNode",
     "BandsNode",
     "ColorNode",
     "ComposeNode",
@@ -78,10 +94,15 @@ __all__ = [
     "CronNode",
     "CrossfadeNode",
     "EnergyNode",
+    "HueDistanceNode",
+    "HueHistogramNode",
+    "HueSliceNode",
+    "HueSlotsNode",
+    "HueStatsNode",
+    "LiftNode",
     "LiteralNode",
     "MathNode",
     "MatrixMultiplyNode",
-    "PaletteNode",
     "PropagateNode",
     "RandomMapNode",
     "RangeMapNode",

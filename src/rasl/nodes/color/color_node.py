@@ -106,7 +106,7 @@ class ColorNode(BaseNode):
             return {"model": words[0]} if words else {}
 
     # Class-level ports
-    inputs = PortGroup.inputs(color=InputPortSpec((MatrixPayload, ColorPayload)))
+    inputs = PortGroup.inputs(color=InputPortSpec(MatrixPayload))
     outputs = PortGroup.outputs(color=OutputPortSpec(ColorPayload))
 
     def __init__(self, config: Config) -> None:
@@ -124,7 +124,7 @@ class ColorNode(BaseNode):
         width = getattr(self._frame_cls, "components", None)
         self.inputs = PortGroup.inputs(
             color=InputPortSpec(
-                (MatrixPayload, ColorPayload), values_multiple_of=width if isinstance(width, int) else None
+                MatrixPayload, values_multiple_of=width if isinstance(width, int) else None
             )
         )
 

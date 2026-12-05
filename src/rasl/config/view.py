@@ -62,6 +62,7 @@ from rasl.config.structure import (
     GraphLines,
     GraphType,
     NodeLine,
+    ParamTarget,
     parse_port_ref,
     read_graph_lines,
     required_settings,
@@ -272,22 +273,20 @@ class InnerView:
 
 @dataclass(frozen=True)
 class ParamView:
-    """One setting of a graph type: its ``param <name> <node>.<key>;`` line.
+    """One setting of a graph type: its ``param <name> <node>.<key> [<node>.<key> ...];`` line.
 
     Attributes:
         name: The setting's name, what a node of the type writes.
-        node: The inner node it gives its value to (a local id).
-        key: That inner node's setting key.
+        targets: The inner settings it gives its value to (local ids), in written order.
         place: Where the line is.
         locked: Why the editor may not change the line, or None when it may.
-        required: True when a node of the type must write it: it feeds a setting its
-            inner node's type requires and the type's graph gives none
+        required: True when a node of the type must write it: a target feeds a setting
+            its inner node's type requires and the type's graph gives none
             (``rasl.config.structure.required_settings``).
     """
 
     name: str
-    node: str
-    key: str
+    targets: tuple[ParamTarget, ...]
     place: Place
     locked: str | None
     required: bool
@@ -378,10 +377,7 @@ def _ports(group: Any) -> tuple[PortView, ...]:
             components = spec.known_components
         else:
             types = tuple(type_name(t) for t in spec.resolve_payload_types())
-            resolved = spec.resolve_payload_types()
-            widths = {getattr(t, "components", None) for t in resolved}
-            only = widths.pop() if len(widths) == 1 else None
-            components = only if isinstance(only, int) else None
+            components = spec.known_components
         views.append(
             PortView(
                 name=port.name,
@@ -769,8 +765,7 @@ def _graph_type_view(graph_type: GraphType, lines: GraphLines, tree: Rendered) -
         params=tuple(
             ParamView(
                 name=param.name,
-                node=param.node,
-                key=param.key,
+                targets=param.targets,
                 place=_place(param.directive),
                 locked=lock_reason(param.directive),
                 required=param.name in required,

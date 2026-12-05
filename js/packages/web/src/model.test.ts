@@ -486,8 +486,18 @@ group("required settings (rasl-e1a.13)", () => {
       place,
       locked: null,
       params: [
-        { name: "lvl", node: "th", key: "level", place, locked: null, required: true },
-        { name: "how", node: "th", key: "measure", place, locked: null, required: false },
+        { name: "lvl", targets: [{ node: "th", key: "level" }], place, locked: null, required: true },
+        { name: "how", targets: [{ node: "th", key: "measure" }], place, locked: null, required: false },
+        {
+          name: "ms",
+          targets: [
+            { node: "a", key: "min_saturation" },
+            { node: "b", key: "min_saturation" },
+          ],
+          place,
+          locked: null,
+          required: false,
+        },
       ],
       inputs: [],
       outputs: [],
@@ -496,8 +506,9 @@ group("required settings (rasl-e1a.13)", () => {
       usedBy: [],
       error: null,
     });
-    expect(Object.keys(gate.properties ?? {})).toEqual(["lvl", "how"]);
+    expect(Object.keys(gate.properties ?? {})).toEqual(["lvl", "how", "ms"]);
     expect(gate.properties?.lvl?.description).toBe("Gives its value to th.level");
+    expect(gate.properties?.ms?.description).toBe("Gives its value to a.min_saturation, b.min_saturation");
     expect([...requiredSettings(gate)]).toEqual(["lvl"]);
   });
 });

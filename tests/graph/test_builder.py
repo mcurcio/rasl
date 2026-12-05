@@ -644,3 +644,58 @@ class TestPlanWiring:
         plan = builder.build()
         assert plan.wiring("one") == Wiring(outputs=frozenset({"x"}))
         assert plan.wiring("two") == Wiring(inputs=frozenset({"a"}))
+
+
+class MockRateNode(MockTransformNode):
+    """A transform whose ``rate`` input is a feedback port."""
+
+    inputs = PortGroup.inputs(
+        input=InputPortSpec(MatrixPayload),
+        rate=InputPortSpec(MatrixPayload, feedback=True),
+    )
+
+
+def _loop_through_rate(builder: GraphBuilder, order: tuple[str, ...] = ("c", "b", "a")) -> None:
+    """a -> b -> c -> a.rate, nodes added in ``order``, then a source feeding a."""
+    nodes = {"a": MockRateNode("a"), "b": MockTransformNode("b"), "c": MockTransformNode("c")}
+    for node_id in order:
+        builder.add_node(nodes[node_id])
+    builder.add_node(MockSourceNode("src"))
+    builder.connect("src", "output", "a", "input")
+    builder.connect("a", "output", "b", "input")
+    builder.connect("b", "output", "c", "input")
+    builder.connect("c", "output", "a", "rate")
+
+
+class TestFeedbackPorts:
+    """An edge into a feedback port is always a back edge: never a cycle to warn about."""
+
+    @pytest.mark.parametrize("order", [("a", "b", "c"), ("c", "b", "a"), ("b", "c", "a")])
+    def test_a_loop_closed_through_a_feedback_port_builds_without_a_cycle_warning(self, order) -> None:
+        builder = GraphBuilder()
+        _loop_through_rate(builder, order)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", CycleWarning)
+            plan = builder.build(allow_cycles=False)
+        topo = plan.topological_order
+        assert topo.index("a") < topo.index("b") < topo.index("c")
+        assert plan.back_edges == frozenset({("c", "output", "a", "rate")})
+
+    def test_the_input_program_reads_the_feedback_edge_as_a_back_edge(self) -> None:
+        builder = GraphBuilder()
+        _loop_through_rate(builder)
+        plan = builder.build()
+        assert plan.input_programs[("a", "rate")].passthrough_is_back_edge
+        assert not plan.input_programs[("a", "input")].passthrough_is_back_edge
+
+    def test_a_separate_cycle_in_the_same_graph_still_warns(self) -> None:
+        builder = GraphBuilder()
+        _loop_through_rate(builder)
+        builder.add_node(MockTransformNode("x"))
+        builder.add_node(MockTransformNode("y"))
+        builder.connect("x", "output", "y", "input")
+        builder.connect("y", "output", "x", "input")
+        with pytest.warns(CycleWarning) as caught:
+            builder.build()
+        message = str(caught[0].message)
+        assert "x" in message and "a →" not in message

@@ -269,12 +269,12 @@ class CountResolver:
     def _input_components(self, spec: object, edges: List[Edge]) -> Optional[int]:
         """Values per element of the frame a port receives, or None when unknown.
 
-        The width every accepted type fixes; else, for one whole connection, its source's
+        The width the port fixes (``InputPortSpec.known_components``); else, for one whole connection, its source's
         width; else the widest source (a built frame is as wide as its widest source).
         """
-        accepted = [getattr(t, "components", None) for t in spec.resolve_payload_types()]  # type: ignore[attr-defined]
-        if accepted and all(isinstance(c, int) and c == accepted[0] for c in accepted):
-            return int(accepted[0])  # type: ignore[arg-type]
+        known: Optional[int] = spec.known_components  # type: ignore[attr-defined]
+        if known is not None:
+            return known
         widths = [self._out_components.get((e.source, e.source_port)) for e in edges]
         if not widths or any(w is None for w in widths):
             return None

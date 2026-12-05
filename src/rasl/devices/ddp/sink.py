@@ -19,7 +19,6 @@ from typing import Any, Optional
 import numpy as np
 from pydantic import Field, field_validator
 
-from rasl.color import ColorPayload
 from rasl.devices.ddp.client import DDPClient
 from rasl.graph.node import BaseNode, NodeContext, SinkNodeConfig, TickContext, node, pull_rate
 from rasl.graph.ports import InputPortSpec, PortGroup
@@ -95,7 +94,7 @@ class DdpSinkNode(BaseNode):
 
         # Build dynamic input port
         self.inputs = PortGroup.inputs(
-            **{self._input_port: InputPortSpec((MatrixPayload, ColorPayload))}
+            **{self._input_port: InputPortSpec(MatrixPayload)}
         )
 
         # Strongly-typed config access

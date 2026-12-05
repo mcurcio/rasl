@@ -17,7 +17,9 @@ from rasl.color import (
     Rec709RgbPrimeColorPayload,
     RgbColorPayload,
     RgbwColorPayload,
+    picture_cells,
 )
+from rasl.signal import MatrixPayload, PayloadCoercionError
 
 MODEL_CLASSES = [
     RgbColorPayload,
@@ -84,3 +86,27 @@ def test_rgb_is_a_name_for_the_srgb_payload() -> None:
 @pytest.mark.parametrize("cls", MODEL_CLASSES)
 def test_repr_names_the_class(cls) -> None:
     assert repr(cls(np.zeros((1, cls.components), dtype=np.float32))).startswith(cls.__name__ + "<")
+
+
+def test_picture_cells_reads_a_plain_k_x_3_matrix_as_srgb_clipped_with_nan_as_0() -> None:
+    data = np.array([[0.2, np.nan, 1.5], [-0.1, 0.5, 0.25]], dtype=np.float32)
+    want = np.clip(np.nan_to_num(data, nan=0.0), 0.0, 1.0)  # the old reading of a plain matrix
+    np.testing.assert_array_equal(picture_cells(MatrixPayload(data)), want)
+    np.testing.assert_array_equal(picture_cells(RgbColorPayload(data)), want)
+
+
+def test_picture_cells_converts_any_model_and_reads_a_nan_row_as_0_without_a_warning() -> None:
+    import warnings
+
+    srgb = np.array([[1.0, 0.0, 0.0], [0.0, 0.5, 1.0]], dtype=np.float32)
+    oklab = OklabColorPayload(RgbColorPayload(srgb).to_model(OklabColorPayload).data)
+    np.testing.assert_allclose(picture_cells(oklab), srgb, atol=1e-4)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        cells = picture_cells(OklabColorPayload(np.array([[np.nan, 0.1, 0.1], [0.5, 0.0, 0.0]], np.float32)))
+    assert cells[0].tolist() == [0.0, 0.0, 0.0] and np.isfinite(cells).all()
+
+
+def test_picture_cells_refuses_a_plain_matrix_that_is_not_3_wide() -> None:
+    with pytest.raises(PayloadCoercionError, match="4 columns"):
+        picture_cells(MatrixPayload(np.zeros((2, 4), np.float32)))

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from typing import Callable, Dict, List, Optional, Type
+from typing import Callable, Dict, List, Optional, Set, Tuple, Type
 
 from rasl.graph.counts import CountResolver, PortCountError
 from rasl.graph.edge import Edge
@@ -325,29 +325,39 @@ class GraphBuilder:
         A port takes a more general type than its own by retyping it (owner,
         2026-11-16: any type along its inheritance chain). When the type it becomes
         has a fixed ``components``, a source width known before the graph runs must
-        match it, or is refused here; any other check runs on each frame
-        (``CoercionError``).
+        match it, or is refused here; so must a port's own ``components``. Any other
+        check runs on each frame (``CoercionError``, or the node's).
 
         Raises:
             ConnectTypeError: ``TYPE`` for a type the port does not take,
                 ``COMPONENTS`` for a known width that differs.
         """
-        if tgt_spec.accepts_payload_type(src_type):
-            return
-        target_type = tgt_spec.coercion_target(src_type)
-        if target_type is None:
-            raise ConnectTypeError(ConnectProblem.TYPE, mismatch, source=src_end, target=tgt_end)
-        takes = getattr(target_type, "components", None)
-        if isinstance(takes, int) and src_components is not None and src_components != takes:
+        if not tgt_spec.accepts_payload_type(src_type):
+            target_type = tgt_spec.coercion_target(src_type)
+            if target_type is None:
+                raise ConnectTypeError(ConnectProblem.TYPE, mismatch, source=src_end, target=tgt_end)
+            takes = getattr(target_type, "components", None)
+            if isinstance(takes, int) and src_components is not None and src_components != takes:
+                raise ConnectTypeError(
+                    ConnectProblem.COMPONENTS,
+                    f"Component mismatch: {src_end.node}.{src_end.port} emits {src_components} "
+                    f"columns, but {tgt_end.node}.{tgt_end.port} takes {target_type.__name__} "
+                    f"({takes} components)",
+                    source=src_end,
+                    target=tgt_end,
+                    supplied=src_components,
+                    takes=takes,
+                )
+        width = tgt_spec.components
+        if width is not None and src_components is not None and src_components != width:
             raise ConnectTypeError(
                 ConnectProblem.COMPONENTS,
                 f"Component mismatch: {src_end.node}.{src_end.port} emits {src_components} "
-                f"columns, but {tgt_end.node}.{tgt_end.port} takes {target_type.__name__} "
-                f"({takes} components)",
+                f"columns, but {tgt_end.node}.{tgt_end.port} takes rows of {width}",
                 source=src_end,
                 target=tgt_end,
                 supplied=src_components,
-                takes=takes,
+                takes=width,
             )
 
     def _declared_type(self, edge: Edge) -> Optional[Type[FramePayload]]:
@@ -753,11 +763,7 @@ class GraphBuilder:
         ):
             return ends[0] * widths[0]
         rows = max([spec.fixed_count or 0, *ends])
-        accepted = [getattr(t, "components", None) for t in spec.resolve_payload_types()]
-        if accepted and all(c is not None and c == accepted[0] for c in accepted):
-            cols = int(accepted[0])
-        else:
-            cols = max([1, *widths])
+        cols = spec.known_components or max([1, *widths])
         return rows * cols
 
     def build(self, allow_cycles: bool = True) -> ExecutionPlan:
@@ -766,6 +772,9 @@ class GraphBuilder:
         Performs cycle detection, node connection validation, and builds
         the adjacency structure for efficient frame routing. Cycles are
         detected and warned about but do not prevent graph construction.
+        An edge into a feedback port (``InputPortSpec.feedback``) is always a
+        back edge: it is left out of the order and of the cycle search, so a
+        loop closed only through one builds without a ``CycleWarning``.
 
         Args:
             allow_cycles: If True (default), cycles emit warnings but
@@ -790,7 +799,16 @@ class GraphBuilder:
         for edge in self._edges:
             adjacency[edge.source].append(edge)
 
-        order, cycles = toposort_with_cycles(list(self._nodes), self._edges)
+        # Feedback ports (InputPortSpec.feedback): an edge into one is always a back edge,
+        # so it neither orders the nodes nor makes a cycle to warn about
+        feedback: Set[Tuple[str, str]] = {
+            (node_id, port.name)
+            for node_id, node in self._nodes.items()
+            for port in get_inputs(node)
+            if port.spec.feedback
+        }
+        forward = [edge for edge in self._edges if (edge.target, edge.target_port) not in feedback]
+        order, cycles = toposort_with_cycles(list(self._nodes), forward)
 
         if cycles:
             cycle_strs = [
@@ -819,7 +837,7 @@ class GraphBuilder:
             if hasattr(node, "validate_connections"):
                 node.validate_connections(incoming_by_node[node_id])
 
-        back_edges = find_back_edges(adjacency)
+        back_edges = find_back_edges(adjacency, feedback)
         # Every connected port's element count, fixed now (rasl-00l)
         counts = CountResolver(self._nodes, incoming_by_node, order, back_edges)
         try:

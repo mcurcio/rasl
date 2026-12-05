@@ -150,6 +150,13 @@ class TestOutputPortSpec:
         spec = OutputPortSpec(MatrixPayload)
         assert spec.type_name == "matrix"
 
+    def test_count_of_is_never_given_with_same_as_or_a_fixed_count(self) -> None:
+        with pytest.raises(ValueError, match="count_of"):
+            OutputPortSpec(MatrixPayload, same_as="a", count_of="a")
+        with pytest.raises(ValueError, match="count_of"):
+            OutputPortSpec(MatrixPayload, count_of="a", count=3)
+        assert OutputPortSpec(MatrixPayload, same_as="a", count=3).count_follows == "a"
+
 
 class TestOutputPortBuffers:
     """acquire/commit/write and the framework's publish (rasl-pd0.12)."""
