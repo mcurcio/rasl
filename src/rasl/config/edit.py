@@ -90,10 +90,12 @@ from rasl.config.document import (
     config_text,
     edit_error,
     include_chain,
+    is_shipped,
     load_written,
     print_directive,
     render_written,
     save_written,
+    shipped_spec,
     use_origin,
 )
 from rasl.config.frames import frame_id
@@ -549,6 +551,7 @@ class ConfigEditor:
             if index == 0 and graph_type is not None:
                 nodes_of_type = batch.lines.used_by(graph_type)
             batch.apply(edit)
+            _refuse_shipped_changes(graph, index)
             if isinstance(edit, RenameGraphType):
                 scope = edit.new_name
         changes = tuple(
@@ -563,6 +566,17 @@ class ConfigEditor:
         except ConfigError as error:
             return changes, error, nodes_of_type
         return changes, None, nodes_of_type
+
+
+def _refuse_shipped_changes(graph: WrittenGraph, index: int) -> None:
+    """Refuse the edit at ``index`` when it changed a graph file shipped with rasl.
+
+    The lock rule (``statement_lock``) refuses most such edits at the line they touch;
+    this catches any edit that reaches a shipped file another way.
+    """
+    for path, document in graph.documents.items():
+        if document.text != document.saved_text and is_shipped(path):
+            raise EditRefused(index, f"It would change {shipped_spec(path)}, a graph file shipped with rasl")
 
 
 class _Batch:
