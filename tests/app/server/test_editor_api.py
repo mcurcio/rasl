@@ -272,7 +272,7 @@ def test_an_inner_nodes_error_rolls_up_to_its_node(tmp_path: Path) -> None:
 GRAPH_TYPES = """
 { configGraph { version graphTypes {
     name place { line } locked usedBy error
-    params { name node key place { line } locked required }
+    params { name targets { node key } place { line } locked required }
     inputs { name default } outputs { name default types }
     nodes { id type planNodes }
     edges { target source sourceNode }
@@ -287,6 +287,25 @@ def test_a_param_feeding_a_required_inner_setting_is_required(tmp_path: Path) ->
     (video,) = _gql(Client(ConfigSession(path)), GRAPH_TYPES)["configGraph"]["graphTypes"]
     assert [(p["name"], p["required"]) for p in video["params"]] == [("universe", True), ("smoothing", False)]
     assert video["error"] is None
+
+
+def test_a_fan_out_params_targets_are_listed_in_order(tmp_path: Path) -> None:
+    """J10: one param line, two targets, both in written order."""
+    # Mutation probe: mapping only the first target in editor_api._graph_type drops b
+    path = tmp_path / "rasl.conf"
+    path.write_text(
+        "graph Pick {\n"
+        "    param ms a.min_saturation b.min_saturation;\n"
+        "    node HueHistogram a;\n"
+        "    node Accent b;\n"
+        "    output table a;\n"
+        "}\n"
+        "graph { node Pick p { ms 0.2; } }\n"
+    )
+    (pick,) = _gql(Client(ConfigSession(path)), GRAPH_TYPES)["configGraph"]["graphTypes"]
+    assert [(p["name"], p["targets"]) for p in pick["params"]] == [
+        ("ms", [{"node": "a", "key": "min_saturation"}, {"node": "b", "key": "min_saturation"}])
+    ]
 
 
 TYPE_EDITS = """
@@ -315,8 +334,8 @@ def test_graph_types_are_listed_and_edited_through_their_graph(tmp_path: Path) -
         "error": None,
     }
     assert video["params"] == [
-        {"name": "universe", "node": "receive", "key": "universe", "place": {"line": 2}, "locked": None, "required": False},
-        {"name": "smoothing", "node": "smooth", "key": "smooth_period", "place": {"line": 3}, "locked": None, "required": False},
+        {"name": "universe", "targets": [{"node": "receive", "key": "universe"}], "place": {"line": 2}, "locked": None, "required": False},
+        {"name": "smoothing", "targets": [{"node": "smooth", "key": "smooth_period"}], "place": {"line": 3}, "locked": None, "required": False},
     ]
     assert video["inputs"] == []
     assert video["outputs"] == [

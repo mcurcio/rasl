@@ -329,3 +329,38 @@ async def test_the_output_keeps_a_subclass_payload_type() -> None:
     await node.pull(_tick(0.1))
     out = node.outputs.output._publish()
     assert out is not None and type(out.payload) is Table
+
+
+RATE_PLAN = """\
+graph {{
+    node Waveform x {{ output_channels 1; }}
+    node Waveform source {{ output_channels 4; }}
+    node Smooth soft {{ smooth_period {period}; connect source input;{rate} }}
+}}
+"""
+
+
+def _rate_warnings(period: str, rate: str = " connect x rate;") -> list:
+    import rasl.nodes  # noqa: F401
+    from rasl.config.build import parse_config
+    from rasl.graph.node import ensure_nodes_loaded
+
+    ensure_nodes_loaded()
+    plan = parse_config(RATE_PLAN.format(period=period, rate=rate))
+    return SmoothNode.plan_warnings(plan, ["soft"])
+
+
+def test_rate_connected_with_smooth_period_0_is_warned() -> None:
+    """J18: a warning, not a refusal (a 'no smoothing' setting is legitimate)."""
+    # Mutation probe: inverting the period test warns at 50ms and not at 0ms
+    [warning] = _rate_warnings("0ms")
+    assert (warning.node_id, warning.code) == ("soft", "rasl/smooth-rate-unused")
+    assert warning.message == (
+        "'soft' has rate connected but smooth_period 0: smoothing is off, so rate does nothing; "
+        "give smooth_period a time above 0 for rate to add to 1 / smooth_period"
+    )
+
+
+def test_rate_with_a_smooth_period_or_no_rate_is_not_warned() -> None:
+    assert _rate_warnings("50ms") == []
+    assert _rate_warnings("0ms", rate="") == []

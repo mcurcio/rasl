@@ -78,6 +78,20 @@ class TestTheRule:
         given = _lines(DOOR.replace("node Gate inner { connect a; }", "node Gate inner { lvl 0.1; connect a; }"))
         assert required_settings("Door", given.types) == frozenset()
 
+    def test_a_param_whose_second_target_feeds_a_required_setting_is_required(self) -> None:
+        """J10: required when any target feeds a required inner setting its node leaves empty."""
+        # Mutation probe: checking targets[0] only (an optional Waveform fps) makes it optional
+        lines = _lines(
+            "graph Both {\n"
+            "    param lvl w.fps th.level;\n"
+            "    node Waveform w;\n"
+            "    node Threshold th;\n"
+            "    output out th;\n"
+            "}\n"
+            "graph { node Both b { lvl 0.5; } }\n"
+        )
+        assert required_settings("Both", lines.types) == {"lvl"}
+
     def test_a_registered_types_required_settings_are_its_configs_but_its_id(self) -> None:
         assert required_settings("Threshold", {}) == {"level"}
         assert required_settings("Waveform", {}) == frozenset()

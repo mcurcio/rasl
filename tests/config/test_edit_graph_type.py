@@ -127,6 +127,25 @@ class TestNodeEditsInsideAType:
         assert "output out soft;" in text
         assert "left/soft" in load_config(root).nodes
 
+    def test_a_node_only_a_params_second_target_names_is_not_removed(self, root: Path) -> None:
+        # Mutation probe: looking at targets[0] only would remove halo
+        (root.parent / "types.conf").write_text(TYPES.replace("param period smooth.smooth_period;", "param period smooth.smooth_period halo.smooth_period;"))
+        with pytest.raises(EditRefused, match="Node 'halo' is named by the setting 'period' of graph Glow"):
+            _apply(root, RemoveNode("halo"))
+
+    def test_rename_rewrites_a_params_second_target_and_leaves_the_first(self, root: Path) -> None:
+        (root.parent / "types.conf").write_text(TYPES.replace("param period smooth.smooth_period;", "param period smooth.smooth_period halo.smooth_period;"))
+        result = _apply(root, RenameNode("halo", "glow"))
+        assert result.ok, result.error
+        assert "param period smooth.smooth_period glow.smooth_period;" in _types(root)
+        assert "left/glow" in load_config(root).nodes
+
+    def test_setting_a_fan_out_param_writes_the_one_target_given(self, root: Path) -> None:
+        (root.parent / "types.conf").write_text(TYPES.replace("param period smooth.smooth_period;", "param period smooth.smooth_period halo.smooth_period;"))
+        result = _apply(root, SetParam("period", "halo", "smooth_period"))
+        assert result.ok, result.error
+        assert "param period halo.smooth_period;" in _types(root)
+
     def test_a_batch_on_a_type_never_touches_the_running_graphs_node_of_that_id(self, root: Path) -> None:
         # Mutation probe (c): the running graph also has a node 'wave', read by 'left' and 'right'
         result = _apply(root, RenameNode("wave", "osc"))
@@ -351,7 +370,10 @@ class TestScopeAndLocks:
         assert view.error is None
         (glow,) = view.graph_types
         assert (glow.name, glow.place.line, glow.locked, glow.used_by, glow.error) == ("Glow", 1, None, ("left", "right"), None)
-        assert [(p.name, p.node, p.key) for p in glow.params] == [("rate", "wave", "fps"), ("period", "smooth", "smooth_period")]
+        assert [(p.name, [(t.node, t.key) for t in p.targets]) for p in glow.params] == [
+            ("rate", [("wave", "fps")]),
+            ("period", [("smooth", "smooth_period")]),
+        ]
         assert [(p.name, p.types, p.default) for p in glow.inputs] == [("level", ("bool", "matrix"), True)]
         assert [(p.name, p.default) for p in glow.outputs] == [("out", True), ("raw", False)]
         assert [(n.id, n.plan_nodes) for n in glow.nodes] == [("wave", ()), ("smooth", ()), ("halo", ()), ("tint", ())]

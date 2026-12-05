@@ -321,7 +321,9 @@ class RenamePort:
 class SetParam:
     """Add or change a setting of the graph type being edited: ``param <name> <node>.<key>;``.
 
-    An existing ``param`` line of that name is retargeted; else a new one is written.
+    An existing ``param`` line of that name is replaced whole, so a fan-out line
+    (``param <name> <node>.<key> <node>.<key> ...;``) becomes the one target given; else a
+    new one is written. Fan-out lines are written in the config text.
 
     Attributes:
         name: The setting's name, what a node of the type writes.
@@ -742,7 +744,9 @@ class _Batch:
 
     def remove_node(self, node_id: str) -> None:
         if self.graph_type is not None:
-            naming = [f"setting '{p.name}'" for p in self.graph_type.params if p.node == node_id] + [
+            naming = [
+                f"setting '{p.name}'" for p in self.graph_type.params if any(t.node == node_id for t in p.targets)
+            ] + [
                 f"output '{o.name}'" for o in self.graph_type.outputs if o.node == node_id
             ]
             if naming:
@@ -773,10 +777,15 @@ class _Batch:
                 raise self.refuse(f"A connect line reads '{node_id}' through a variable; it is locked")
             values.append(value)
         if self.graph_type is not None:
-            # The type's param and output lines name its inner nodes too: <node>.<key>, <node>[.<port>]
-            for named in (*self.graph_type.params, *self.graph_type.outputs):
-                if named.node == node_id:
-                    values.append(self.written_value(named.directive, 1, f"The line '{named.directive.name}'"))
+            # The type's param and output lines name its inner nodes too: <node>.<key> (each
+            # target i of a param at value 1 + i), <node>[.<port>]
+            for param in self.graph_type.params:
+                for index, target in enumerate(param.targets):
+                    if target.node == node_id:
+                        values.append(self.written_value(param.directive, 1 + index, "The line 'param'"))
+            for output in self.graph_type.outputs:
+                if output.node == node_id:
+                    values.append(self.written_value(output.directive, 1, "The line 'output'"))
         if id_value.written is None or id_value.written.kind == "reference":
             raise self.refuse(f"Node '{node_id}' takes its id from a variable; it is locked")
         id_value.written.set(config_text(new_id))

@@ -741,7 +741,7 @@ export function changeOf(edit: Edit): ChangeWords {
 export function graphTypeSchema(type: GraphType): JsonSchema {
   return {
     type: "object",
-    properties: Object.fromEntries(type.params.map((p) => [p.name, { description: `Gives its value to ${p.node}.${p.key}` }])),
+    properties: Object.fromEntries(type.params.map((p) => [p.name, { description: `Gives its value to ${p.targets.map((t) => `${t.node}.${t.key}`).join(", ")}` }])),
     required: type.params.filter((p) => p.required).map((p) => p.name),
   };
 }

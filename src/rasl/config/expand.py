@@ -316,11 +316,13 @@ class _Expander:
                 continue
             written.add(child.name)
             if child.name not in overridden:
-                settings.setdefault(param.node, []).append(ParamValue(key=param.key, directive=child))
+                for target in param.targets:
+                    settings.setdefault(target.node, []).append(ParamValue(key=target.key, directive=child))
         for value in given:
             param = by_name.get(value.key)
             if param is not None:  # read_graph_lines checked the param line's key
-                settings.setdefault(param.node, []).append(ParamValue(key=param.key, directive=value.directive))
+                for target in param.targets:
+                    settings.setdefault(target.node, []).append(ParamValue(key=target.key, directive=value.directive))
         missing = required_settings(graph_type.name, self.lines.types) - written - supplied
         errors = tuple(
             config_error(
@@ -336,7 +338,8 @@ class _Expander:
         passed: dict[str, frozenset[str]] = {}
         for param in graph_type.params:  # a missing one is reported here, not again inside
             if param.name in supplied | missing and param.name not in written:
-                passed[param.node] = passed.get(param.node, frozenset()) | {param.key}
+                for target in param.targets:
+                    passed[target.node] = passed.get(target.node, frozenset()) | {target.key}
         return settings, passed, errors
 
     def graph(
@@ -531,7 +534,8 @@ def expand_type(lines: GraphLines, graph_type: GraphType) -> TypeExpansion:
     inputs = expander.inputs(graph_type, None, None)
     supplied: dict[str, frozenset[str]] = {}
     for param in graph_type.params:  # what a node of the type would give
-        supplied[param.node] = supplied.get(param.node, frozenset()) | {param.key}
+        for target in param.targets:
+            supplied[target.node] = supplied.get(target.node, frozenset()) | {target.key}
     inner = expander.graph(graph_type.nodes, None, inputs, None, {}, supplied)
     return TypeExpansion(
         expansion=expander.expansion(),

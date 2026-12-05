@@ -255,13 +255,21 @@ class ConfigProblem:
 
 
 @strawberry.type
+class GraphParamTarget:
+    """One inner setting a graph type's param gives its value to."""
+
+    node: str
+    key: str
+
+
+@strawberry.type
 class GraphParam:
     """A setting of a graph type: its ``param`` line (``rasl.config.view.ParamView``).
+    ``targets``: the inner settings it gives its value to, in written order.
     ``required``: a node of the type must write it."""
 
     name: str
-    node: str
-    key: str
+    targets: list[GraphParamTarget]
     place: SourcePlace
     locked: Optional[str]
     required: bool
@@ -698,8 +706,7 @@ def _graph_type(t: GraphTypeView) -> GraphType:
         params=[
             GraphParam(
                 name=p.name,
-                node=p.node,
-                key=p.key,
+                targets=[GraphParamTarget(node=t.node, key=t.key) for t in p.targets],
                 place=SourcePlace(path=p.place.path, line=p.place.line),
                 locked=p.locked,
                 required=p.required,

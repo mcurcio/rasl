@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from rasl.config.document import ConfigError, Directive, load_document, parse_document, use_origin
-from rasl.config.structure import in_running_graph, read_graph_lines
+from rasl.config.structure import ParamTarget, in_running_graph, read_graph_lines
 
 
 def _codes(text: str) -> list[str]:
@@ -121,7 +121,7 @@ class TestGraphTypes:
         )
         pulse = lines.types["Pulse"]
         assert [line.id for line in pulse.nodes] == ["wave", "smooth"]
-        assert [(param.name, param.node, param.key) for param in pulse.params] == [("rate", "wave", "fps")]
+        assert [(param.name, param.targets) for param in pulse.params] == [("rate", (ParamTarget("wave", "fps"),))]
         assert [(output.name, output.node, output.port) for output in pulse.outputs] == [
             ("out", "smooth", None),
             ("raw", "wave", "output"),
@@ -150,6 +150,59 @@ class TestGraphTypes:
             ("rasl/graph-type-line", line) for line in (3, 4, 5, 7, 8, 10, 11)
         ]
         assert "'nowhere' is not a node of this graph" in found[-1][2]
+
+    def test_a_param_line_gives_one_setting_to_each_of_its_targets_in_order(self) -> None:
+        lines = read_graph_lines(
+            parse_document(
+                "graph Pick {\n"
+                "    param ms a.min_saturation b.min_saturation;\n"
+                "    node HueHistogram a;\n"
+                "    node Accent b;\n"
+                "    output table a;\n"
+                "}\n"
+                "graph { node Pick p; }\n"
+            )
+        )
+        [param] = lines.types["Pick"].params
+        assert param.name == "ms"
+        assert param.targets == (ParamTarget("a", "min_saturation"), ParamTarget("b", "min_saturation"))
+
+    def test_fan_out_param_lines_that_do_not_read(self) -> None:
+        # Mutation probe: dropping the duplicate-target check accepts line 5
+        text = (
+            "graph Pick {\n"
+            "    node HueHistogram a;\n"
+            "    node Accent b;\n"
+            "    param ms;\n"  # 4: no target
+            "    param ms a.min_saturation a.min_saturation;\n"  # 5: a target twice
+            "    param ms a.min_saturation other.min_saturation;\n"  # 6: a target node not in the graph
+            "    param ms a.min_saturation { x 1; }\n"  # 7: a block
+            "    output table a;\n"
+            "}\n"
+            "graph { node Pick p; }\n"
+        )
+        found = _diagnostics(text)
+        assert [(code, line) for code, line, _ in found] == [("rasl/graph-type-line", line) for line in (4, 5, 6, 7)]
+        form = "param takes a setting and one or more targets, like 'param <setting> <node>.<key> [<node>.<key> ...]'"
+        assert found[0][2] == f"graph Pick: {form}"
+        assert found[1][2] == "graph Pick: param 'ms' gives 'a.min_saturation' twice"
+        assert found[2][2] == "graph Pick: 'other' is not a node of this graph"
+        assert found[3][2] == f"graph Pick: {form}"
+
+    def test_each_target_into_a_type_inside_a_type_names_one_of_its_settings(self) -> None:
+        text = (
+            "graph Inner { param rate w.fps; node Waveform w; output out w; }\n"
+            "graph Outer {\n"
+            "    node Inner i;\n"
+            "    node Waveform v;\n"
+            "    param speed v.fps i.fps;\n"  # 5: the second target names no setting of Inner
+            "    output ok i;\n"
+            "}\n"
+            "graph { node Outer o; }\n"
+        )
+        found = _diagnostics(text)
+        assert [(code, line) for code, line, _ in found] == [("rasl/graph-type-line", 5)]
+        assert "'i' is a Inner, which has no setting 'fps' (its settings: rate)" in found[0][2]
 
     def test_two_types_with_one_name_name_the_first(self) -> None:
         text = "graph A { node Waveform w; }\ngraph A { node Waveform v; }\ngraph { node Waveform a; }\n"

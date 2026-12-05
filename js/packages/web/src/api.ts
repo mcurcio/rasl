@@ -71,11 +71,11 @@ export type InnerGraph = {
   readonly ports: readonly InnerPort[];
 };
 
-/** A setting of a graph type: its `param <name> <node>.<key>;` line. */
+/** A setting of a graph type: its `param <name> <node>.<key> [<node>.<key> ...];` line. */
 export type GraphParam = {
   readonly name: string;
-  readonly node: string;
-  readonly key: string;
+  /** The inner settings it gives its value to (local ids), in written order. */
+  readonly targets: readonly { readonly node: string; readonly key: string }[];
   readonly place: SourcePlace;
   readonly locked: string | null;
   /** A node of the type must write it: the inner setting it feeds is required, and the type's graph gives none. */
@@ -285,7 +285,7 @@ export async function fetchConfigGraph(): Promise<ConfigGraph | null> {
     edges { ${EDGE} }
     graphTypes {
       name place { path line } locked usedBy error
-      params { name node key place { path line } locked required }
+      params { name targets { node key } place { path line } locked required }
       inputs { ${PORT} } outputs { ${PORT} }
       nodes { ${NODE} ${NO_INNER} }
       edges { ${EDGE} }

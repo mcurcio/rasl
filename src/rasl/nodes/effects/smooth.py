@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import TYPE_CHECKING, Literal, Optional, Sequence
 
 import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field
 
 from rasl.color import ColorPayload
-from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
+from rasl.graph.node import BaseNode, PlanWarning, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.nodes._payload_utils import clone_payload_like
 from rasl.signal import BoolPayload, MatrixPayload, share
 from rasl.units import Duration
+
+if TYPE_CHECKING:
+    from rasl.graph import ExecutionPlan
 
 
 @node("SmoothNode", "Smooth")
@@ -38,8 +41,9 @@ class SmoothNode(BaseNode):
       one, so the output holds still between frames.
 
     The optional ``rate`` input (per second, one value for all or one per value)
-    adds to ``1 / smooth_period`` and makes the output follow faster; NaN or
-    negative values read as 0. It is a feedback port: it reads the frame its
+    adds to the baseline ``1 / smooth_period`` and makes the output follow faster;
+    NaN or negative values read as 0. While ``smooth_period`` is 0 smoothing is off
+    and the input does nothing (the plan warns, ``rasl/smooth-rate-unused``). It is a feedback port: it reads the frame its
     source wrote by the end of the previous tick, so a node fed from this one's
     output can drive it. With a single rate every value moves by one share, so a
     weighted average of past inputs stays one.
@@ -91,8 +95,9 @@ class SmoothNode(BaseNode):
         rate=InputPortSpec(
             MatrixPayload,
             description=(
-                "Optional extra follow rate per second, added to 1 / smooth_period: one value for all, "
-                "or one per value; read from the previous tick (feedback)"
+                "Optional extra follow rate per second, added to the baseline 1 / smooth_period: one value "
+                "for all, or one per value; does nothing while smooth_period is 0; read from the previous "
+                "tick (feedback)"
             ),
             feedback=True,
         ),
@@ -112,6 +117,20 @@ class SmoothNode(BaseNode):
         self._slew_seconds = config.slew_period.seconds
         self._bypass_epsilon = float(config.bypass_epsilon)
         self._steps = config.steps
+
+    @classmethod
+    def plan_warnings(cls, plan: "ExecutionPlan", node_ids: Sequence[str]) -> list[PlanWarning]:
+        """One ``rasl/smooth-rate-unused`` warning for each Smooth whose ``rate`` input is connected while its ``smooth_period`` is 0: smoothing is off, so the rate does nothing."""
+        return [
+            PlanWarning(
+                node_id,
+                "rasl/smooth-rate-unused",
+                f"'{node_id}' has rate connected but smooth_period 0: smoothing is off, so rate does nothing; "
+                "give smooth_period a time above 0 for rate to add to 1 / smooth_period",
+            )
+            for node_id in node_ids
+            if "rate" in plan.wiring(node_id).inputs and plan.nodes[node_id]._tau_seconds <= 0  # type: ignore[attr-defined]
+        ]
 
     def update_config(self, config: Config) -> None:
         """Take new settings while running, keeping the smoothed state.
