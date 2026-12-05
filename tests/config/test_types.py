@@ -20,9 +20,11 @@ def _graph(*nodes: str) -> str:
 
 
 class TestKinds:
-    def test_a_plain_matrix_does_not_feed_a_generic_color_input(self) -> None:
-        # The generic ColorPayload has no model to give bare data: nothing coerces into it
-        with pytest.raises(ConfigError, match="wave.out emits MatrixPayload, but bulbs.color does not accept it"):
+    def test_a_plain_matrix_of_another_width_does_not_feed_a_generic_color_input(self) -> None:
+        # Owner, 2026-12-05: a matrix coerces into the generic ColorPayload (as sRGB), 3 columns wide
+        with pytest.raises(
+            ConfigError, match=r"wave.out emits 1 columns, but bulbs.color takes ColorPayload \(3 components\)"
+        ):
             parse_config(_graph(WAVE, LIFX.format(source="wave")))
 
     def test_any_color_model_feeds_a_color_input(self) -> None:
@@ -57,14 +59,10 @@ class TestPassThrough:
     def test_color_through_a_pass_through_node_feeds_a_color_input(self) -> None:
         parse_config(_graph(WAVE, COLOR, "node Smooth calm { connect rgb input; }", LIFX.format(source="calm")))
 
-    def test_a_plain_matrix_through_it_is_an_error_on_the_node_it_feeds(self) -> None:
-        config = _graph(WAVE, "node Smooth calm { connect wave input; }", LIFX.format(source="calm"))
-        with pytest.raises(
-            ConfigError,
-            match="Node 'bulbs': Type mismatch: calm.output passes on MatrixPayload from its 'input' input",
-        ) as caught:
-            parse_config(config)
-        assert caught.value.line == 4
+    def test_a_plain_matrix_through_it_builds_its_width_checked_on_the_first_frame(self) -> None:
+        # A pass-through's width is not known when the connection is checked; the port
+        # retypes each frame (owner, 2026-12-05: a matrix coerces into a generic color)
+        parse_config(_graph(WAVE, "node Smooth calm { connect wave input; }", LIFX.format(source="calm")))
 
     def test_types_follow_a_chain_of_pass_through_nodes(self) -> None:
         parse_config(

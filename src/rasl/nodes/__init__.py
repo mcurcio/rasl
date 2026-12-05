@@ -21,6 +21,8 @@ nodes/
 │   ├── hue_histogram.py - HueHistogramNode (a picture's hue table)
 │   ├── hue_stats.py    - HueStatsNode (a hue table's measurements)
 │   ├── hue_slices.py   - HueSlicesNode (a hue table's main colours and their shares)
+│   ├── hue_slots.py    - HueSlotsNode (which slices of the hue wheel a table's main colours take)
+│   ├── hue_slice.py    - HueSliceNode (a hue table counted over given slots)
 │   ├── hue_distance.py - HueDistanceNode (how far apart two hue tables are)
 │   ├── lift.py         - LiftNode (colours at full brightness)
 │   └── accent.py       - AccentNode (a picture's most colourful lit cell)
@@ -59,7 +61,9 @@ from rasl.nodes.color.color_node import ColorNode
 from rasl.nodes.color.compose_node import ComposeNode
 from rasl.nodes.color.hue_distance import HueDistanceNode
 from rasl.nodes.color.hue_histogram import HueHistogramNode
+from rasl.nodes.color.hue_slice import HueSliceNode
 from rasl.nodes.color.hue_slices import HueSlicesNode
+from rasl.nodes.color.hue_slots import HueSlotsNode
 from rasl.nodes.color.hue_stats import HueStatsNode
 from rasl.nodes.color.lift import LiftNode
 from rasl.nodes.debug.console_sink import ConsoleSinkNode
@@ -94,7 +98,9 @@ __all__ = [
     "EnergyNode",
     "HueDistanceNode",
     "HueHistogramNode",
+    "HueSliceNode",
     "HueSlicesNode",
+    "HueSlotsNode",
     "HueStatsNode",
     "LiftNode",
     "LiteralNode",

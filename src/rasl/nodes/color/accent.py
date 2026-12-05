@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import numpy as np
 from numpy.typing import NDArray
+from pydantic import Field
 
 from rasl.color import ColorPayload, RgbColorPayload, convert, picture_cells
-from rasl.color.hue_table import is_dark
+from rasl.color.hue_table import MIN_SATURATION, MIN_SATURATION_CEILING, MIN_SATURATION_FLOOR, is_dark
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import Frame, MatrixPayload
+from rasl.signal import Frame
 
 
 def accent(cells: NDArray[np.float32]) -> NDArray[np.float32]:
@@ -45,9 +46,23 @@ class AccentNode(BaseNode):
     """
 
     class Config(TransformNodeConfig):
-        """No settings of its own."""
+        """Settings of an Accent node."""
 
-    inputs = PortGroup.inputs(input=InputPortSpec((MatrixPayload, ColorPayload)))
+        min_saturation: float = Field(
+            MIN_SATURATION,
+            ge=MIN_SATURATION_FLOOR,
+            le=MIN_SATURATION_CEILING,
+            description=(
+                "OKLCH chroma over lightness under which a lit cell is neutral, and never the accent; "
+                "give it HueHistogram's value so the two agree on what has colour"
+            ),
+        )
+
+    inputs = PortGroup.inputs(
+        input=InputPortSpec(
+            ColorPayload, description="The picture's cells, N x 3 of any model; a plain N x 3 matrix is taken as sRGB"
+        )
+    )
     outputs = PortGroup.outputs(out=OutputPortSpec(RgbColorPayload, count=1))
 
     def __init__(self, config: Config) -> None:
@@ -56,6 +71,10 @@ class AccentNode(BaseNode):
         self._last_stamp: float | None = None  # the timestamp of the last picture seen
         self._accent: NDArray[np.float32] | None = None  # the newest picture's accent, 1 x 3
         self._stamp = 0.0  # that picture's timestamp
+
+    def update_config(self, config: Config) -> None:
+        """Take a new ``min_saturation`` while running, from the next picture on."""
+        self._apply_base_config(config)
 
     async def pull(self, tick: TickContext) -> None:
         """On a new picture, find its accent; then write it.

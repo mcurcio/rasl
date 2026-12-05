@@ -5,10 +5,18 @@ from __future__ import annotations
 from pydantic import Field
 
 from rasl.color import ColorPayload, picture_cells
-from rasl.color.hue_table import ROWS, HueTablePayload, measure
+from rasl.color.hue_table import (
+    MIN_SATURATION,
+    MIN_SATURATION_CEILING,
+    MIN_SATURATION_FLOOR,
+    ROWS,
+    TABLE_LAYOUT,
+    HueTablePayload,
+    measure,
+)
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import Frame, MatrixPayload
+from rasl.signal import Frame
 
 
 @node("HueHistogramNode", "HueHistogram")
@@ -41,17 +49,23 @@ class HueHistogramNode(BaseNode):
         """Settings of a HueHistogram node."""
 
         min_saturation: float = Field(
-            0.07,
-            ge=0.02,
-            le=0.5,
+            MIN_SATURATION,
+            ge=MIN_SATURATION_FLOOR,
+            le=MIN_SATURATION_CEILING,
             description=(
                 "OKLCH chroma over lightness under which a lit cell counts as neutral (grey, white, a faint tint); "
                 "at least 0.02, above 8-bit grey noise"
             ),
         )
 
-    inputs = PortGroup.inputs(input=InputPortSpec((MatrixPayload, ColorPayload)))
-    outputs = PortGroup.outputs(out=OutputPortSpec(HueTablePayload, count=ROWS))
+    inputs = PortGroup.inputs(
+        input=InputPortSpec(
+            ColorPayload, description="The picture's cells, N x 3 of any model; a plain N x 3 matrix is taken as sRGB"
+        )
+    )
+    outputs = PortGroup.outputs(
+        out=OutputPortSpec(HueTablePayload, count=ROWS, description=f"The picture's hue table ({TABLE_LAYOUT})")
+    )
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)

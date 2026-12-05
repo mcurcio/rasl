@@ -109,17 +109,30 @@ class AllocateNode(BaseNode):
         seed: int | None = Field(None, description="Seed for the random picks; unset draws differently each start")
 
     inputs = PortGroup.inputs(
-        colors=InputPortSpec((MatrixPayload, ColorPayload)),
-        shares=InputPortSpec(MatrixPayload),
+        colors=InputPortSpec(
+            MatrixPayload, description="k rows of any type and width (colours of any model, scalars, ...); kept as they are"
+        ),
+        shares=InputPortSpec(MatrixPayload, description="k non-negative shares, k x 1; NaN and negative read as 0"),
     )
-    outputs = PortGroup.outputs(out=OutputPortSpec(RgbColorPayload))
+    outputs = PortGroup.outputs(
+        out=OutputPortSpec(
+            MatrixPayload, same_as="colors", description="One row of colors per light: colors' type and width"
+        )
+    )
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         self._count = int(config.count)
         self._seed = config.seed
-        # The element count is fixed by config
-        self.outputs = PortGroup.outputs(out=OutputPortSpec(RgbColorPayload, count=self._count))
+        # The type and width follow colors; the element count is fixed by config
+        self.outputs = PortGroup.outputs(
+            out=OutputPortSpec(
+                MatrixPayload,
+                same_as="colors",
+                count=self._count,
+                description="One row of colors per light: colors' type and width",
+            )
+        )
         self._topic = f"allocate.{self.id}"
         self._rng = np.random.default_rng(config.seed)
         self._row = np.full(self._count, _UNASSIGNED, dtype=np.intp)  # each light's row

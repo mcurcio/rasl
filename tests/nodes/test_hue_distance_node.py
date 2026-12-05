@@ -1,4 +1,4 @@
-"""HueDistance: the distance between the newest picture's table and the one shown."""
+"""HueDistance: the distance between two hue tables, a and b."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from tests.color.test_hue_table import _cells
 RED, BLUE, BLACK = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, 0.0)
 
 
-async def test_out_is_the_distance_stamped_with_input_and_0_while_shown_has_no_frame() -> None:
+async def test_out_is_the_distance_stamped_with_a_and_0_while_b_has_no_frame() -> None:
     node = HueDistanceNode(HueDistanceNode.Config(id="change"))
 
     async def pull() -> Frame | None:
@@ -23,15 +23,15 @@ async def test_out_is_the_distance_stamped_with_input_and_0_while_shown_has_no_f
 
     x = ht.measure(_cells((RED, 100), (BLACK, 44)), 0.07)
     y = ht.measure(_cells((BLUE, 100), (BLACK, 44)), 0.07)
-    node.inputs.shown._write(Frame(topic="t", timestamp=1.0, payload=y))
-    assert await pull() is None  # nothing before input has a frame
+    node.inputs.b._write(Frame(topic="t", timestamp=1.0, payload=y))
+    assert await pull() is None  # nothing before a has a frame
 
     node = HueDistanceNode(HueDistanceNode.Config(id="change"))
-    node.inputs.input._write(Frame(topic="t", timestamp=2.0, payload=x))
+    node.inputs.a._write(Frame(topic="t", timestamp=2.0, payload=x))
     frame = await pull()
     assert frame is not None and frame.timestamp == 2.0 and isinstance(frame.payload, MatrixPayload)
-    assert np.asarray(frame.payload).tolist() == [[0.0]]  # shown has no frame yet
-    node.inputs.shown._write(Frame(topic="t", timestamp=1.5, payload=y))
+    assert np.asarray(frame.payload).tolist() == [[0.0]]  # b has no frame yet
+    node.inputs.b._write(Frame(topic="t", timestamp=1.5, payload=y))
     frame = await pull()
     assert frame is not None and frame.timestamp == 2.0
     assert np.asarray(frame.payload).shape == (1, 1)

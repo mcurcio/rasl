@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from rasl.color import hue_table
-from rasl.color.hue_table import HUE_ROWS, ROWS, HueTablePayload
+from rasl.color.hue_table import HUE_ROWS, ROWS, TABLE_LAYOUT, HueTablePayload
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import Frame, MatrixPayload
@@ -31,13 +31,15 @@ class HueStatsNode(BaseNode):
       shows them.
     - ``dark`` (0..1): the part of the picture that is dark.
     - ``neutral`` (0..1): the part that is lit and neutral.
+    - ``coloured`` (0..1): the part that is coloured, so ``dark + neutral + coloured == 1``.
     - ``dark_depth`` (0..0.11): the dark cells' mean largest sRGB channel; 0 when none is dark.
     - ``saturation`` (>= 0): the coloured cells' chroma-weighted mean of chroma over lightness.
     - ``hues`` (360 x 1): the coloured cells' chroma share per degree, summing to the
-      coloured part, so ``dark + neutral + sum(hues) == 1``.
+      coloured part, so ``sum(hues) == coloured``.
 
-    Every output is written on every pull once a table has come, stamped with the table's
-    timestamp; nothing before.
+    Each reading is clipped only to its own range. Every output is written on every pull once
+    a table has come, stamped with the table's timestamp; nothing before. An output nothing
+    reads costs nothing downstream.
 
     Example config:
         graph {
@@ -52,14 +54,38 @@ class HueStatsNode(BaseNode):
     class Config(TransformNodeConfig):
         """No settings of its own."""
 
-    inputs = PortGroup.inputs(input=InputPortSpec(HueTablePayload, count=ROWS))
+    inputs = PortGroup.inputs(
+        input=InputPortSpec(
+            HueTablePayload,
+            count=ROWS,
+            description=(
+                f"Hue table ({TABLE_LAYOUT}). Reads n of every row, peak of rows 0-361, chroma and satw "
+                "of rows 0-359"
+            ),
+        )
+    )
     outputs = PortGroup.outputs(
-        brightness=OutputPortSpec(MatrixPayload, components=1, count=1),
-        dark=OutputPortSpec(MatrixPayload, components=1, count=1),
-        neutral=OutputPortSpec(MatrixPayload, components=1, count=1),
-        dark_depth=OutputPortSpec(MatrixPayload, components=1, count=1),
-        saturation=OutputPortSpec(MatrixPayload, components=1, count=1),
-        hues=OutputPortSpec(MatrixPayload, components=1, count=HUE_ROWS),
+        brightness=OutputPortSpec(
+            MatrixPayload, components=1, count=1, description="1 x 1, 0..1: the lit cells' mean largest sRGB channel"
+        ),
+        dark=OutputPortSpec(MatrixPayload, components=1, count=1, description="1 x 1, 0..1: the dark part"),
+        neutral=OutputPortSpec(MatrixPayload, components=1, count=1, description="1 x 1, 0..1: the lit neutral part"),
+        coloured=OutputPortSpec(MatrixPayload, components=1, count=1, description="1 x 1, 0..1: the coloured part"),
+        dark_depth=OutputPortSpec(
+            MatrixPayload, components=1, count=1, description="1 x 1, 0..0.11: the dark cells' mean largest sRGB channel"
+        ),
+        saturation=OutputPortSpec(
+            MatrixPayload,
+            components=1,
+            count=1,
+            description="1 x 1, >= 0 (no upper limit): the coloured cells' chroma-weighted mean chroma over lightness",
+        ),
+        hues=OutputPortSpec(
+            MatrixPayload,
+            components=1,
+            count=HUE_ROWS,
+            description="360 x 1, each 0..1: the coloured cells' chroma share per degree, summing to coloured",
+        ),
     )
 
     def __init__(self, config: Config) -> None:

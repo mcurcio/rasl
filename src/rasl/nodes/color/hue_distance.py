@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from rasl.color.hue_table import ROWS, HueTablePayload, distance
+from rasl.color.hue_table import ROWS, TABLE_LAYOUT, HueTablePayload, distance
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import Frame, MatrixPayload
@@ -12,14 +12,18 @@ from rasl.signal import Frame, MatrixPayload
 
 @node("HueDistanceNode", "HueDistance")
 class HueDistanceNode(BaseNode):
-    """The distance between the newest picture's table and the one shown (``hue_table.distance``).
+    """The distance between two hue tables, ``a`` and ``b`` (``hue_table.distance``).
 
-    ``out`` is a 1 x 1 matrix >= 0, stamped with ``input``'s timestamp, written on every
-    pull once ``input`` has a frame; 0 while ``shown`` has none. For a still picture it
-    sees only capture noise; it does not grow with the frame rate or the cell count.
+    The distance is symmetric: swapping ``a`` and ``b`` gives the same value. ``out`` is a
+    1 x 1 matrix >= 0, written on every pull once ``a`` has a frame, stamped with the newer
+    of ``a``'s and ``b``'s timestamps; it is 0 while ``b`` has no frame (a warm-up: a
+    feedback loop's ``b`` has none on its first tick). For a still picture against its
+    smoothed self it sees only capture noise; it does not grow with the frame rate or the
+    cell count.
 
-    Inside the shipped ``HueSmooth`` graph type, ``shown`` is HueSmooth's own output wired
-    back, and the distance, smoothed, is the drift that speeds the smoothing up.
+    Inside the shipped ``HueSmooth`` graph type, ``a`` is the newest picture's table and
+    ``b`` HueSmooth's own output wired back; the distance, smoothed, is the drift that
+    speeds the smoothing up.
 
     Example config:
         graph {
@@ -27,7 +31,7 @@ class HueDistanceNode(BaseNode):
             node Reshape cells { components 3; connect capture; }
             node HueHistogram table { connect cells; }
             node Smooth shown { smooth_period 1s; connect table input; }
-            node HueDistance change { connect table input; connect shown shown; }
+            node HueDistance change { connect table a; connect shown b; }
             node ConsoleSink show { fps 1; connect change; }
         }
     """
@@ -36,24 +40,34 @@ class HueDistanceNode(BaseNode):
         """No settings of its own."""
 
     inputs = PortGroup.inputs(
-        input=InputPortSpec(HueTablePayload, count=ROWS, description="The newest picture's table"),
-        shown=InputPortSpec(HueTablePayload, count=ROWS, description="The table shown"),
+        a=InputPortSpec(
+            HueTablePayload,
+            count=ROWS,
+            description=f"A hue table ({TABLE_LAYOUT}). Reads n of every row and peak of rows 0-360",
+        ),
+        b=InputPortSpec(
+            HueTablePayload,
+            count=ROWS,
+            description=f"The other hue table, read as a is; 0 out while it has no frame ({TABLE_LAYOUT})",
+        ),
     )
-    outputs = PortGroup.outputs(out=OutputPortSpec(MatrixPayload, components=1, count=1))
+    outputs = PortGroup.outputs(
+        out=OutputPortSpec(MatrixPayload, components=1, count=1, description="1 x 1, >= 0: the distance; 0 for equal tables")
+    )
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         self._topic = f"hue_distance.{self.id}"
 
     async def pull(self, tick: TickContext) -> None:
-        """Write the distance from ``input`` to ``shown``; nothing before ``input`` has a frame."""
-        frame = self.inputs.input.read()
+        """Write the distance from ``a`` to ``b``; nothing before ``a`` has a frame."""
+        frame = self.inputs.a.read()
         if frame is None:
             return
-        shown = self.inputs.shown.read()
+        other = self.inputs.b.read()
         value = 0.0
-        if shown is not None:
-            x, y = frame.payload, shown.payload
+        if other is not None:
+            x, y = frame.payload, other.payload
             assert isinstance(x, HueTablePayload) and isinstance(y, HueTablePayload)  # the ports take only tables
             value = distance(x, y)
         self.outputs.out.write(

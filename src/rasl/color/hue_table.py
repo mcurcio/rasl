@@ -57,6 +57,26 @@ lights 10% of the lights whatever the source's range.
 PART_EPS: Final = 1e-6
 """A part (lit, dark, neutral, coloured) under this counts as none: its readings are 0."""
 
+MIN_SATURATION: Final = 0.07
+"""Default OKLCH chroma over lightness under which a lit cell is neutral (``is_coloured``).
+
+The one default of every node setting that feeds ``is_coloured`` (``HueHistogram`` and
+``Accent``'s ``min_saturation``); ``Palette`` gives both one value (``param`` fan-out).
+"""
+
+MIN_SATURATION_FLOOR: Final = 0.02
+"""The least ``min_saturation`` a node setting takes: above 8-bit grey noise."""
+
+MIN_SATURATION_CEILING: Final = 0.5
+"""The most ``min_saturation`` a node setting takes."""
+
+TABLE_LAYOUT: Final = (
+    "362 x 7: rows 0-359 the coloured cells by degree of OKLCH hue, 360 the lit neutral cells, "
+    "361 the dark cells; columns n, peak, L, a, b, chroma, satw, each a sum over the row's cells "
+    "divided by all cells"
+)
+"""The layout of a hue table in words: what every hue-table port's description starts from."""
+
 
 class Col(IntEnum):
     """The columns of a hue table: each a sum over the row's cells, divided by all cells."""
@@ -149,6 +169,24 @@ def is_dark(srgb: NDArray[np.float32]) -> NDArray[np.bool_]:
     """
     cells = np.asarray(srgb, dtype=np.float32).reshape(-1, 3)
     return np.asarray(cells.max(axis=1, initial=-np.inf) < DARK_PEAK, dtype=np.bool_)
+
+
+def is_coloured(srgb: NDArray[np.float32], min_saturation: float) -> NDArray[np.bool_]:
+    """Which cells are coloured: not dark (``is_dark``), with OKLCH chroma at least
+    ``min_saturation`` times OKLab lightness and above 0. The others that are not dark are
+    neutral.
+
+    The one cell test ``measure`` (the table's rows) and ``Accent`` (its candidates) share,
+    so the two never disagree on what has colour.
+
+    Args:
+        srgb: N x 3 sRGB values in 0..1 (any N, 0 included; the caller clips and replaces NaN).
+        min_saturation: Chroma over lightness under which a lit cell is neutral, > 0.
+
+    Returns:
+        N booleans.
+    """
+    raise NotImplementedError("slice B (J8)")
 
 
 def measure(srgb: NDArray[np.float32], min_saturation: float) -> HueTablePayload:
@@ -248,6 +286,14 @@ def neutral(table: HueTablePayload) -> float:
     return float(table.data[NEUTRAL_ROW, Col.N])
 
 
+def coloured(table: HueTablePayload) -> float:
+    """The part of the picture that is coloured: ``n`` summed over the hue rows, 0..1.
+
+    ``dark + neutral + coloured == 1`` (within float32 rounding).
+    """
+    raise NotImplementedError("slice B (J7)")
+
+
 def brightness(table: HueTablePayload) -> float:
     """The lit cells' mean largest sRGB channel, 0..1; 0 when ``lit`` is under ``PART_EPS``.
 
@@ -289,3 +335,49 @@ def hues(table: HueTablePayload) -> NDArray[np.float64]:
         return np.zeros(HUE_ROWS, dtype=np.float64)
     return chroma * (coloured / total)
 
+
+
+class SlotKind(IntEnum):
+    """What one row of a slots matrix (``SlotCol``) holds."""
+
+    EMPTY = 0
+    """No slot: the row's colour is black and its share 0."""
+    HUE = 1
+    """A slice of the hue wheel (``slice_rows`` of its centre and width)."""
+    NEUTRAL = 2
+    """The lit neutral cells (``NEUTRAL_ROW``)."""
+
+
+class SlotCol(IntEnum):
+    """The columns of a slots matrix: k x 3, one row per slot, written by ``HueSlots``, read by ``HueSlice``."""
+
+    KIND = 0
+    """``SlotKind``, as a float (0, 1 or 2)."""
+    CENTRE = 1
+    """A hue slot's centre, in degrees of OKLCH hue, 0 <= centre < 360; NaN for any other kind."""
+    WIDTH = 2
+    """A hue slot's width, in degrees, 1..360; NaN for any other kind."""
+
+
+SLOT_COLUMNS: Final = len(SlotCol)
+"""Columns of a slots matrix."""
+
+SLOTS_LAYOUT: Final = (
+    "k x 3, one row per slot: kind (0 empty, 1 hue, 2 neutral), centre in degrees of OKLCH hue "
+    "(NaN unless hue), width in degrees (NaN unless hue)"
+)
+"""The layout of a slots matrix in words: what every slots port's description starts from."""
+
+
+def slice_rows(centre_deg: float, width_deg: float) -> NDArray[np.intp]:
+    """The hue rows a hue slot covers, in order round the wheel from its first row.
+
+    With ``c = floor(centre_deg)`` and ``w = min(round(width_deg), 360)``: rows
+    ``(c + j) mod 360`` for ``j`` from ``-(w // 2)`` to ``w - w // 2 - 1``, so ``w`` rows
+    centred on row ``c`` (one more after it than before when ``w`` is even). ``HueSlots``
+    picks a slice by its centre row, so a slots row it writes names exactly the rows it chose.
+
+    Raises:
+        ValueError: If ``centre_deg`` or ``width_deg`` is not finite, or ``w`` is under 1.
+    """
+    raise NotImplementedError("slice B (J5)")

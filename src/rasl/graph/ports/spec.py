@@ -280,14 +280,21 @@ class OutputPortSpec:
         count: Count specification, as for ``InputPortSpec.count``.
         description: Optional human-readable description of the port.
         same_as: The name of one of the node's input ports, for an output that passes on
-            the payload type and the element count it receives there (a filter that keeps
-            colors colors). When the graph is built, the output is typed as whatever feeds
-            that input; when nothing does, or its sources disagree, as ``produces``. Its
-            element count is that input's (owner, 2026-11-21, rasl-00l). None for an
-            output that always emits ``produces``.
+            the payload type and width it receives there (a filter that keeps colors
+            colors). When the graph is built, the output is typed as whatever feeds that
+            input; when nothing does, or its sources disagree, as ``produces``. Its element
+            count is that input's (owner, 2026-11-21, rasl-00l), unless ``count`` fixes it:
+            ``same_as`` with a fixed ``count`` is an output whose type and width come from
+            the input and whose count is its own (a node that picks rows, such as
+            ``Allocate``, set by its config). At run time a node may emit the input type's
+            nearest base when its rows no longer hold that type's invariant
+            (``rasl.nodes._payload_utils.clone_payload_like``): the port it feeds retypes
+            each frame, and refuses one that is not valid there. None for an output that
+            always emits ``produces``.
         count_of: The name of one of the node's input ports whose element count this
             output has, when its type is its own (a node that converts to a color model
-            keeps the number of elements). None otherwise; ``same_as`` implies it.
+            keeps the number of elements). None otherwise; ``same_as`` implies it. Never
+            given with ``same_as`` or with a fixed ``count`` (``ValueError``).
         components: Columns per element the output always emits, when its type does
             not fix them (a plain matrix of known width); None when unknown until it
             runs. A color type's own ``components`` needs no declaration here.
@@ -324,7 +331,7 @@ class OutputPortSpec:
     @property
     def count_follows(self) -> str | None:
         """The input port whose element count this output has (``count_of``, else
-        ``same_as``), or None."""
+        ``same_as``), or None. A fixed ``count`` wins over it (``rasl.graph.counts``)."""
         return self.count_of or self.same_as
 
     @property

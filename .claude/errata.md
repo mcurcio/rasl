@@ -75,3 +75,39 @@ what the code shows, how it is resolved, and the cost.
   and dark from frame to frame. That part is not changed here.
 - **Cost**: a cut from all dark to a lit picture reads 1 (the change of kinds) where it read 2, so HueSmooth adds
   half the follow rate it did for that cut; a cut between lit pictures (the design's cut test) is unchanged. The interfaces page's `distance` line needs "x the smaller lit part" on its brightness term.
+
+## E6. Palette split round 2 (J3): a matrix coerces into a color when it is exactly 3 columns wide
+
+- **Brief** (owner Q1, 2026-12-05, applied): a `MatrixPayload` coerces implicitly to `ColorPayload` "with the width
+  checked (multiple of 3) at build or construction".
+- **Code**: every concrete color type already coerces from a matrix only when its columns equal the type's
+  `components` (`MatrixPayload.coerce`, `GraphBuilder._check_type`'s `COMPONENTS`). A "multiple of 3" rule would
+  regroup a flat 3k x 1 matrix, which no coercion does today, and give the generic type a second width rule.
+- **Resolved** (interfaces commit): the generic `ColorPayload` follows the one rule: a k x 3 matrix coerces into it,
+  as an `RgbColorPayload` (sRGB); a known other width is refused at build (`COMPONENTS`), an unknown one on its
+  first frame (`CoercionError`). Regrouping flat values stays `Reshape`'s job. A hue table (7 columns, not a color
+  ancestor) is refused at build (`TYPE`).
+- **Cost**: a flat 3k x 1 matrix into Lift, Accent or HueHistogram, which their old per-node readings refused too,
+  needs a `Reshape`.
+
+## E7. Palette split round 2 (J3): a frame built from color sources must keep their model
+
+- **Brief**: J3 makes every generic color port take a plain matrix as sRGB.
+- **Code**: a port fed by several edges, a slice or a repeat builds its frame in a plain buffer
+  (`rasl.graph.routing.InputPortProgram._buffer_payload`), then retypes it as `buffer_type`. For a generic color
+  port that type becomes the generic `ColorPayload`, so two HSL sources merged into a `Crossfade` or a LIFX port
+  would be read as sRGB with no error (before J3 they arrived as a plain matrix, refused by Crossfade's own check).
+- **Resolved**: slice A closes the class: a frame built from sources that are all colors of one model is handed on
+  in that model; colors of different models, or colors mixed with plain matrices, into a color port raise
+  `CoercionError` naming the port; plain sources alone keep `buffer_type`.
+- **Cost**: a few lines in `routing.py`; configs that merge colors of different models into one color port now fail
+  on their first frame instead of showing wrong colors.
+
+## E8. Palette split round 2 (J5): HueSlice keeps the `uncounted` output
+
+- **Panel** (J5): HueSlice's outputs are `colors` and `shares`; "the `kinds` and `centres` outputs are removed".
+- **Owner** (Q2, 2026-12-05, guidance): "Port per reading": readings of one input are ports of one node, and unused
+  ports cost nothing.
+- **Resolved**: HueSlice keeps `uncounted` (1 x 1, the lit part counted to no slot), a reading of the same table and
+  slots that only HueSlice can make. Only `kinds` and `centres` go. Palette's export list (J6) is slice D's.
+- **Cost**: one more frozen port name on HueSlice.

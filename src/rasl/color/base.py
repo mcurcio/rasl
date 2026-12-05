@@ -51,12 +51,16 @@ class ColorPayload(MatrixPayload):
 
     @classmethod
     def coerces_from(cls, other: type) -> bool:
-        """The general rule (``FramePayload.coerces_from``), for a type with a model.
+        """The general rule (``FramePayload.coerces_from``), for every color type.
 
-        The generic ``ColorPayload`` has no model to give bare data, so nothing coerces
-        into it; a concrete color type (``model_name`` set) takes any of its ancestors.
+        Owner, 2026-12-05: "Parent types may be implicitly coerced into a more specific type
+        that inherits from it". So a plain matrix coerces into the generic ``ColorPayload``
+        too (taken as sRGB, ``_from_data``), as into each concrete color type (taken as that
+        type's model). The width is the type's ``components`` (3 for the generic type): a
+        source of a known other width is refused when the graph is built (``COMPONENTS``),
+        else its first frame is (``CoercionError``).
         """
-        return cls.model_name is not None and super().coerces_from(other)
+        return super().coerces_from(other)
 
     @classmethod
     def coerce(cls, payload: "FramePayload") -> "FramePayload":
@@ -76,7 +80,15 @@ class ColorPayload(MatrixPayload):
 
     @classmethod
     def _from_data(cls, data: "NDArray[np.float32]") -> "ColorPayload":
-        """This concrete color type built from bare data (its own model)."""
+        """This color type built from bare data: a concrete type in its own model; the
+        generic ``ColorPayload`` as sRGB, an ``RgbColorPayload`` (the one reading of a plain
+        matrix as a color)."""
+        if cls.model_name is None:
+            from rasl.signal import get_payload_type
+
+            srgb = get_payload_type("color:srgb")
+            assert srgb is not None and issubclass(srgb, ColorPayload)  # rasl.color registers it
+            return srgb(data)  # type: ignore[call-arg]
         return cls(data)  # type: ignore[call-arg]
 
     @property

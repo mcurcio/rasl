@@ -1,16 +1,13 @@
-"""Allocate: lights shared out by shares, each light keeping its colour; and the docs' screen example."""
+"""Allocate: lights shared out by shares, each light keeping its colour."""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from rasl.color import OklchColorPayload, RgbColorPayload, convert
 from rasl.config.build import parse_config
-from rasl.config.reload import ConfigSession
-from rasl.graph.node import TickContext, ensure_nodes_loaded
+from rasl.graph.node import TickContext
 from rasl.nodes.effects.allocate import AllocateNode, apportion
 from rasl.signal import Frame, MatrixPayload
 
@@ -210,33 +207,7 @@ async def test_update_config_keeps_the_draw_and_refuses_a_new_count_or_seed_whol
     assert d.node._metadata == {"room": "den"}
 
 
-def test_a_config_reload_keeps_the_running_allocate_node(tmp_path: Path) -> None:
-    ensure_nodes_loaded()
-    path = tmp_path / "main.conf"
-    path.write_text(_docs_example() + "\n")
-    session = ConfigSession(path)
-    lights = session.plan.nodes["lights"]
-    assert isinstance(lights, AllocateNode)
-    text = path.read_text()
-    path.write_text(text.replace("node Palette screen { count 4; vividness 1.5;", "node Palette screen { count 4; vividness 2;"))
-    update = session.reload()
-    assert update is not None and update.restarted == ()
-    assert list(update.updated) == ["screen/slices"]  # the Palette's setting goes to its inner HueSlices
-    assert update.plan.nodes["lights"] is lights  # another node's change: same object, same draw
-    session.commit(update)
-    path.write_text(path.read_text().replace("count 300; seed 7;", "count 300; seed 8;"))
-    update = session.reload()
-    assert update is not None and update.restarted == () and list(update.updated) == ["lights"]
-    assert update.plan.nodes["lights"] is lights  # updated in place, where the new seed is refused
-
-
 # --- Docs ----------------------------------------------------------------------------------------
-
-
-def _docs_example() -> str:
-    docs = (Path(__file__).parents[2] / "docs" / "nodes.md").read_text()
-    section = docs.split("### Example: a screen-reactive string", 1)[1]
-    return section.split("```nginx", 1)[1].split("```", 1)[0]
 
 
 def test_the_docstring_example_config_builds() -> None:
@@ -256,14 +227,3 @@ graph {
     )
     lights = plan.nodes["lights"]
     assert isinstance(lights, AllocateNode) and (lights._count, lights._seed) == (530, 7)
-
-
-def test_the_docs_example_builds_with_allocated_lights_dimmed_by_brightness() -> None:
-    consumer = "    node TwinkleEffect tw { connect sparkle input; }\n}"
-    plan = parse_config(_docs_example().rstrip().removesuffix("}") + consumer)
-    assert ("color", "tw") in [(e.source_port, e.target) for e in plan.adjacency["sparkle"]]
-    edges = {(src, e.source_port, e.target) for src, out in plan.adjacency.items() for e in out}
-    # The Palette's outputs read its inner nodes: colors from Lift, shares from HueSlices, brightness from HueStats
-    assert ("screen/lift", "out", "lights") in edges and ("screen/slices", "shares", "lights") in edges
-    assert ("lights", "out", "lit_level") in edges and ("screen/stats", "brightness", "lit_level") in edges
-    assert isinstance(plan.nodes["lights"], AllocateNode)

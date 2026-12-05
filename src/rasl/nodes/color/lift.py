@@ -8,7 +8,7 @@ from numpy.typing import NDArray
 from rasl.color import ColorPayload, OklabColorPayload, RgbColorPayload, convert
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import Frame, FramePayload, MatrixPayload
+from rasl.signal import Frame, FramePayload
 
 _PROBE_LIGHTNESS = 0.1
 """OKLab lightness every colour is scaled to before it is converted to sRGB.
@@ -86,7 +86,11 @@ class LiftNode(BaseNode):
     class Config(TransformNodeConfig):
         """No settings of its own."""
 
-    inputs = PortGroup.inputs(input=InputPortSpec((ColorPayload, MatrixPayload)))
+    inputs = PortGroup.inputs(
+        input=InputPortSpec(
+            ColorPayload, description="Colours, k x 3 of any model; a plain k x 3 matrix is taken as sRGB"
+        )
+    )
     outputs = PortGroup.outputs(out=OutputPortSpec(RgbColorPayload, count_of="input"))
 
     def __init__(self, config: Config) -> None:

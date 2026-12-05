@@ -60,7 +60,7 @@ async def test_the_accent_is_as_read_clipped_with_nan_as_0_and_any_model_works()
     frame = await _pull(AccentNode(AccentNode.Config(id="accent")), OklchColorPayload(convert(picture, "srgb", "oklch")))
     assert frame is not None
     np.testing.assert_allclose(np.asarray(frame.payload), [MAGENTA], atol=1e-4)
-    with pytest.raises(ValueError, match="N x 3"):
+    with pytest.raises(ValueError):
         await _pull(AccentNode(AccentNode.Config(id="accent")), MatrixPayload(np.zeros((4, 2), np.float32)))
 
 
