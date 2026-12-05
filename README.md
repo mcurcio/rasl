@@ -31,8 +31,9 @@ runtime in `src/rasl/` is the product. `js/` (a pnpm workspace, see [js/README.m
 
 - **Config-driven graphs.** Nodes and their connections live in a [knobly](https://github.com/mcurcio/knobly)
   file, with variables, snippets and includes. Errors point at the file, line and column.
-- **21 built-in node types.** Waveforms, random fields, cron schedules, constants, color models and
-  color correction, math, smoothing, crossfades and a twinkle effect.
+- **32 built-in node types.** Waveforms, random fields, cron schedules, constants, color models and
+  color correction, math, smoothing, crossfades, a twinkle effect, and a picture's main colors, plus graph
+  types shipped with rasl (`@include "rasl:palette";`).
 - **Outputs and inputs.** Send over sACN, DDP, LIFX and the Govee LAN API; receive sACN; print frames to the
   terminal for testing.
 - **Live reload.** Save the config and only the nodes you changed restart. A broken edit is never applied.
@@ -274,6 +275,10 @@ Inner nodes run under path ids, `<node id>/<inner id>`: `left/mix` above (an inp
 `left/a`). The path ids are what the log, `--describe` and the metrics show. Because `/` joins them, a
 `/` in a written node id is an error (`rasl/node-id`).
 
+rasl ships some graph types in files of its own: `@include "rasl:<name>";` (no `.conf`) at the top level
+reads one, such as `rasl:palette` for a picture's main colors. rasl never writes those files and the editor
+locks their lines ([docs/nodes.md](docs/nodes.md#graph-types-shipped-with-rasl) lists them).
+
 Where a named graph may be written, and what is refused:
 
 - At the top level of the root file, or of a file included once. Written inside another graph, in a snippet,
@@ -324,9 +329,14 @@ defaults, and has a working example for each sink.
 | `RangeMap` | Maps each channel to its own range | `input` | `out` |
 | `Reshape` | Regroups values into rows of N components, e.g. DMX channels into RGB pixels | `input` | `output` |
 | `RandomMap` | Scatters the input's rows over the output at random, drawn once (a shuffle when the output has at most as many rows), optionally seeded | `input` | `out` |
-| `Smooth` | Smoothing and slew limiting over time | `input`, `reset` | `output` |
+| `Smooth` | Smoothing and slew limiting over time, optionally sped up by a `rate` input or stepped once per new frame | `input`, `reset`, `rate` | `output` |
 | `Threshold` | True once the input (its largest or mean value) has stayed below a level for a set time; no new frames count as below | `input` | `below` |
-| `Palette` | Finds a picture's few main hues (each a slice of the hue wheel around a peak of its smoothed hue histogram) and a neutral slot, at full brightness, each keeping its row, with shares of the picture and an off row for its dark part, plus the lit part's brightness, its most colorful cell, and its measurements (dark share and depth, neutral and uncounted shares, saturation, hue histogram) | `input` | `colors`, `shares`, `brightness`, `accent`, `dark`, `dark_depth`, `neutral`, `uncounted`, `saturation`, `hues` |
+| `HueHistogram` | Sums a picture's cells by hue into a hue table (one row per degree, a neutral row, a dark row) | `input` | `out` |
+| `HueStats` | A hue table's measurements: lit brightness, dark share and depth, neutral share, saturation, hue histogram | `input` | `brightness`, `dark`, `dark_depth`, `neutral`, `saturation`, `hues` |
+| `HueSlices` | A hue table's few main colors (each a slice of the hue wheel, or a neutral slot), each keeping its row, with shares of the picture and an off row for its dark part | `input` | `colors`, `shares`, `uncounted`, `kinds`, `centres` |
+| `HueDistance` | How far apart two hue tables are | `input`, `shown` | `out` |
+| `Lift` | Colors scaled to full brightness, hue kept | `input` | `out` |
+| `Accent` | A picture's most colorful cell that is not dark | `input` | `out` |
 | `Bands` | Lays a few colors along a string as bands sized by their shares, blended in OKLab | `colors`, `shares` | `out` |
 | `Allocate` | Shares a string's lights out among a few colors by their shares, at random places drawn once; each light keeps its color and only as many lights change as the shares require | `colors`, `shares` | `out` |
 | `Energy` | How fast the input picture is changing (0 to 1), and a flag for a hard scene cut | `input` | `energy`, `cut` |
@@ -339,6 +349,14 @@ defaults, and has a working example for each sink.
 | `DdpSink` | Sends pixels over DDP | `input` | |
 | `LifxSink` | Sets LIFX bulbs | `color` | |
 | `GoveeLight` | Sets a Govee light over its LAN API | `light` | |
+
+Graph types shipped with rasl, read with `@include "rasl:palette";` ([docs/nodes.md](docs/nodes.md#graph-types-shipped-with-rasl)):
+
+| Type | What it does | Inputs | Outputs |
+|---|---|---|---|
+| `HueSmooth` | Smooths hue tables: rests while the picture is still, follows faster as it moves | `tables` | `out`, `drift` |
+| `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell and its measurements | `cells` | `colors`, `shares`, `brightness`, `accent`, `dark`, `dark_depth`, `neutral`, `saturation`, `hues`, `uncounted`, `kinds`, `centres`, `drift` |
+| `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness | `cells` | `out` |
 
 `uv run rasl --describe <file>` prints the nodes, their ports and the edges of a config as JSON.
 

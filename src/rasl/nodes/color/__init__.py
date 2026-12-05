@@ -13,7 +13,6 @@ Nodes:
     - HueDistanceNode: How far apart two hue tables are
     - LiftNode: Colours raised to full brightness, hue kept
     - AccentNode: A picture's most colourful lit cell
-    - PaletteNode: A picture's main colors, ranked by share and chroma
 
 Utilities:
     - MODELS: Set of supported color model names
@@ -29,7 +28,6 @@ from rasl.nodes.color.hue_histogram import HueHistogramNode
 from rasl.nodes.color.hue_slices import HueSlicesNode
 from rasl.nodes.color.hue_stats import HueStatsNode
 from rasl.nodes.color.lift import LiftNode
-from rasl.nodes.color.palette import PaletteNode
 
 __all__ = [
     "AccentNode",
@@ -41,5 +39,4 @@ __all__ = [
     "HueSlicesNode",
     "HueStatsNode",
     "LiftNode",
-    "PaletteNode",
 ]

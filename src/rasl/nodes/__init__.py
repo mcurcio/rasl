@@ -23,8 +23,7 @@ nodes/
 │   ├── hue_slices.py   - HueSlicesNode (a hue table's main colours and their shares)
 │   ├── hue_distance.py - HueDistanceNode (how far apart two hue tables are)
 │   ├── lift.py         - LiftNode (colours at full brightness)
-│   ├── accent.py       - AccentNode (a picture's most colourful lit cell)
-│   └── palette.py      - PaletteNode (a picture's main colors)
+│   └── accent.py       - AccentNode (a picture's most colourful lit cell)
 └── debug/              - Testing and debugging nodes
     ├── console_sink.py - ConsoleSinkNode (log to console)
     └── sine_source.py  - SineSourceNode (test waveform)
@@ -63,7 +62,6 @@ from rasl.nodes.color.hue_histogram import HueHistogramNode
 from rasl.nodes.color.hue_slices import HueSlicesNode
 from rasl.nodes.color.hue_stats import HueStatsNode
 from rasl.nodes.color.lift import LiftNode
-from rasl.nodes.color.palette import PaletteNode
 from rasl.nodes.debug.console_sink import ConsoleSinkNode
 from rasl.nodes.debug.sine_source import SineSourceNode
 from rasl.nodes.effects.allocate import AllocateNode
@@ -102,7 +100,6 @@ __all__ = [
     "LiteralNode",
     "MathNode",
     "MatrixMultiplyNode",
-    "PaletteNode",
     "PropagateNode",
     "RandomMapNode",
     "RangeMapNode",
