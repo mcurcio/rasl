@@ -61,7 +61,7 @@ class AccentNode(BaseNode):
             le=MIN_SATURATION_CEILING,
             description=(
                 "OKLCH chroma over lightness under which a lit cell is neutral, and never the accent; "
-                "give it HueHistogram's value so the two agree on what has colour"
+                "beside a HueHistogram, set both from one graph-type param (as Palette does) so they agree on what has colour"
             ),
         )
 

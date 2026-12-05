@@ -107,9 +107,7 @@ class HueSliceNode(BaseNode):
                 "n of row 361"
             ),
         ),
-        slots=InputPortSpec(
-            MatrixPayload, values_multiple_of=SLOT_COLUMNS, description=f"The slots to count ({SLOTS_LAYOUT})"
-        ),
+        slots=InputPortSpec(MatrixPayload, components=SLOT_COLUMNS, description=f"The slots to count ({SLOTS_LAYOUT})"),
     )
     outputs = PortGroup.outputs(
         colors=OutputPortSpec(OklabColorPayload, description="(k + 1) x 3 OKLab: each slot's colour, then the off row (black)"),
@@ -129,19 +127,20 @@ class HueSliceNode(BaseNode):
         self._held: dict[str, FramePayload] | None = None  # each output's payload, by port
 
     def update_config(self, config: Config) -> None:
-        """Take a new ``uncounted`` while running, from the next table or slots on."""
+        """Take a new ``uncounted`` while running: the next pull counts the held frames again."""
         self._apply_base_config(config)
         self._spread = config.uncounted == "spread"
+        self._seen = None
 
     def output_counts(self, inputs: Mapping[str, InputSize]) -> dict[str, int | None]:
-        """``colors`` and ``shares`` have k + 1 rows, k the slots' rows (their values / 3), when the plan is built.
+        """``colors`` and ``shares`` have k + 1 rows, k the slots' rows, when the plan is built.
 
-        None for both while the slots' size is not known.
+        None for both while the slots' count is not known.
         """
         size = inputs.get("slots")
-        if size is None or size.count is None or size.components is None:
+        if size is None or size.count is None:
             return {"colors": None, "shares": None}
-        rows = size.count * size.components // SLOT_COLUMNS + 1
+        rows = size.count + 1
         return {"colors": rows, "shares": rows}
 
     def _count(self, payload: HueTablePayload, slots: NDArray[np.float64]) -> dict[str, FramePayload]:
@@ -188,10 +187,10 @@ class HueSliceNode(BaseNode):
     async def pull(self, tick: TickContext) -> None:
         """Count the table over the slots and write every output; nothing before both inputs have a frame.
 
-        Counted again only when the table's or the slots' timestamp changed.
+        Counted again only when the table's or the slots' timestamp changed, or after a reload.
 
         Raises:
-            ValueError: If the slots' values are not a multiple of 3.
+            ValueError: If the slots are not k x 3 (a width the graph could not check when it was built).
         """
         table, slots = self.inputs.table.read(), self.inputs.slots.read()
         if table is None or slots is None:
@@ -201,9 +200,9 @@ class HueSliceNode(BaseNode):
             payload = table.payload
             assert isinstance(payload, HueTablePayload)  # the port takes only hue tables
             values = np.asarray(slots.payload, dtype=np.float64)
-            if values.size % SLOT_COLUMNS:
-                raise ValueError(f"HueSlice {self.id}: slots hold k x {SLOT_COLUMNS} values, got {values.size}")
-            self._held = self._count(payload, values.reshape(-1, SLOT_COLUMNS))
+            if values.ndim != 2 or values.shape[1] != SLOT_COLUMNS:
+                raise ValueError(f"HueSlice {self.id}: slots are k x {SLOT_COLUMNS}, got {values.shape}")
+            self._held = self._count(payload, values)
             self._seen = seen
         assert self._held is not None
         stamp = max(seen)

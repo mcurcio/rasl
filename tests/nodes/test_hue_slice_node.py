@@ -13,6 +13,8 @@ import pytest
 
 from rasl.color import RgbColorPayload
 from rasl.color.hue_table import HueTablePayload, measure, slice_rows
+from rasl.config.build import parse_config
+from rasl.config.document import ConfigError
 from rasl.graph.node import TickContext
 from rasl.nodes.color import hue_slice
 from rasl.nodes.color.hue_histogram import HueHistogramNode
@@ -207,6 +209,22 @@ async def test_literal_slots_are_a_fixed_hue_meter_with_no_selector() -> None:
         )
 
 
+@pytest.mark.parametrize("literal", ["[[1], [29], [40]]", "[[1, 29, 40, 5]]"])
+def test_slots_of_another_width_are_refused_when_the_config_loads(literal: str) -> None:
+    """The port takes rows of 3: a flat 3 x 1 matrix is not regrouped into one slot (that is Reshape's job)."""
+    with pytest.raises(ConfigError, match=r"h\.slots takes rows of 3"):
+        parse_config(f"graph {{ node literal s matrix {literal}; node HueSlice h {{ connect s slots; }} }}")
+    parse_config("graph { node literal s matrix [[1, 29, 40]]; node HueSlice h { connect s slots; } }")
+
+
+async def test_slots_of_another_width_known_only_at_run_time_raise() -> None:
+    node = HueSliceNode(HueSliceNode.Config(id="meter"))
+    node.inputs.table._write(Frame(topic="t", timestamp=1.0, payload=measure(_cells((RED, 144)), 0.07)))
+    node.inputs.slots._write(Frame(topic="m", timestamp=1.0, payload=MatrixPayload(np.asarray([[1], [29], [40]], np.float32))))
+    with pytest.raises(ValueError, match=r"slots are k x 3, got \(3, 1\)"):
+        await node.pull(TickContext(tick=0, t=0.0, dt=0.0, wall_time=0.0))
+
+
 async def test_a_row_that_is_not_a_valid_hue_or_neutral_slot_is_empty() -> None:
     table = measure(_cells((RED, 48), (GREEN, 48), (GREY, 48)), 0.07)
     nan = float("nan")
@@ -267,7 +285,15 @@ async def test_written_every_pull_once_both_inputs_have_a_frame_stamped_with_the
     later = await pull(6)
     assert len(calls) == 4 and later["shares"] is not None and later["shares"].timestamp == 7.0
     assert np.asarray(later["shares"].payload)[:, 0] == pytest.approx([1.0, 0.0, 0.0])
-    node.update_config(HueSliceNode.Config(id="meter", uncounted="off"))  # a reload takes a new uncounted at once
+    swapped = MatrixPayload(np.asarray([[1, 264, 22], [1, 29, 22]], np.float32))
+    node.inputs.slots._write(Frame(topic="m", timestamp=7.5, payload=swapped))  # new slots, the same table
+    moved = await pull(7)
+    assert len(calls) == 6 and moved["shares"] is not None and moved["shares"].timestamp == 7.5
+    assert np.asarray(moved["shares"].payload)[:, 0] == pytest.approx([0.0, 1.0, 0.0])
     node.inputs.table._write(Frame(topic="t", timestamp=8.0, payload=measure(_cells((RED, 100), (GREY, 44)), 0.07)))
-    off = await pull(7)
-    assert np.asarray(off["shares"].payload)[:, 0] == pytest.approx([100 / 144, 0.0, 44 / 144])  # type: ignore[union-attr]
+    spread = await pull(8)
+    assert np.asarray(spread["shares"].payload)[:, 0] == pytest.approx([0.0, 1.0, 0.0])  # type: ignore[union-attr]
+    node.update_config(HueSliceNode.Config(id="meter", uncounted="off"))  # a reload takes a new uncounted at once
+    off = await pull(9)  # no new frame on either input
+    assert off["shares"] is not None and off["shares"].timestamp == 8.0
+    assert np.asarray(off["shares"].payload)[:, 0] == pytest.approx([0.0, 100 / 144, 44 / 144])

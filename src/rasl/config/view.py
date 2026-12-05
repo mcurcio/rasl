@@ -377,10 +377,7 @@ def _ports(group: Any) -> tuple[PortView, ...]:
             components = spec.known_components
         else:
             types = tuple(type_name(t) for t in spec.resolve_payload_types())
-            resolved = spec.resolve_payload_types()
-            widths = {getattr(t, "components", None) for t in resolved}
-            only = widths.pop() if len(widths) == 1 else None
-            components = only if isinstance(only, int) else None
+            components = spec.known_components
         views.append(
             PortView(
                 name=port.name,

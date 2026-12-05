@@ -8,11 +8,10 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field
 
-from rasl.color import ColorPayload
 from rasl.graph.node import BaseNode, PlanWarning, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.nodes._payload_utils import clone_payload_like
-from rasl.signal import BoolPayload, MatrixPayload, share
+from rasl.signal import MatrixPayload, share
 from rasl.units import Duration
 
 if TYPE_CHECKING:
@@ -87,9 +86,9 @@ class SmoothNode(BaseNode):
         )
 
     inputs = PortGroup.inputs(
-        input=InputPortSpec((MatrixPayload, ColorPayload)),
+        input=InputPortSpec(MatrixPayload),
         reset=InputPortSpec(
-            (BoolPayload, MatrixPayload),
+            MatrixPayload,
             description="Optional boolean/mask to clear accumulator",
         ),
         rate=InputPortSpec(

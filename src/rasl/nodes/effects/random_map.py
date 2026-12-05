@@ -8,7 +8,6 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field
 
-from rasl.color import ColorPayload
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.nodes._payload_utils import clone_payload_like
@@ -54,7 +53,7 @@ class RandomMapNode(BaseNode):
         )
 
     inputs = PortGroup.inputs(
-        input=InputPortSpec((MatrixPayload, ColorPayload)),
+        input=InputPortSpec(MatrixPayload),
     )
     outputs = PortGroup.outputs(out=OutputPortSpec(MatrixPayload, same_as="input"))
 

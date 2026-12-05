@@ -374,7 +374,7 @@ class TestScopeAndLocks:
             ("rate", [("wave", "fps")]),
             ("period", [("smooth", "smooth_period")]),
         ]
-        assert [(p.name, p.types, p.default) for p in glow.inputs] == [("level", ("bool", "matrix"), True)]
+        assert [(p.name, p.types, p.default) for p in glow.inputs] == [("level", ("matrix",), True)]
         assert [(p.name, p.default) for p in glow.outputs] == [("out", True), ("raw", False)]
         assert [(n.id, n.plan_nodes) for n in glow.nodes] == [("wave", ()), ("smooth", ()), ("halo", ()), ("tint", ())]
         assert ("level", "smooth", "reset") in [(e.source_node, e.target, e.target_port) for e in glow.edges]

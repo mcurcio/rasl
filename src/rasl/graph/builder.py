@@ -325,29 +325,39 @@ class GraphBuilder:
         A port takes a more general type than its own by retyping it (owner,
         2026-11-16: any type along its inheritance chain). When the type it becomes
         has a fixed ``components``, a source width known before the graph runs must
-        match it, or is refused here; any other check runs on each frame
-        (``CoercionError``).
+        match it, or is refused here; so must a port's own ``components``. Any other
+        check runs on each frame (``CoercionError``, or the node's).
 
         Raises:
             ConnectTypeError: ``TYPE`` for a type the port does not take,
                 ``COMPONENTS`` for a known width that differs.
         """
-        if tgt_spec.accepts_payload_type(src_type):
-            return
-        target_type = tgt_spec.coercion_target(src_type)
-        if target_type is None:
-            raise ConnectTypeError(ConnectProblem.TYPE, mismatch, source=src_end, target=tgt_end)
-        takes = getattr(target_type, "components", None)
-        if isinstance(takes, int) and src_components is not None and src_components != takes:
+        if not tgt_spec.accepts_payload_type(src_type):
+            target_type = tgt_spec.coercion_target(src_type)
+            if target_type is None:
+                raise ConnectTypeError(ConnectProblem.TYPE, mismatch, source=src_end, target=tgt_end)
+            takes = getattr(target_type, "components", None)
+            if isinstance(takes, int) and src_components is not None and src_components != takes:
+                raise ConnectTypeError(
+                    ConnectProblem.COMPONENTS,
+                    f"Component mismatch: {src_end.node}.{src_end.port} emits {src_components} "
+                    f"columns, but {tgt_end.node}.{tgt_end.port} takes {target_type.__name__} "
+                    f"({takes} components)",
+                    source=src_end,
+                    target=tgt_end,
+                    supplied=src_components,
+                    takes=takes,
+                )
+        width = tgt_spec.components
+        if width is not None and src_components is not None and src_components != width:
             raise ConnectTypeError(
                 ConnectProblem.COMPONENTS,
                 f"Component mismatch: {src_end.node}.{src_end.port} emits {src_components} "
-                f"columns, but {tgt_end.node}.{tgt_end.port} takes {target_type.__name__} "
-                f"({takes} components)",
+                f"columns, but {tgt_end.node}.{tgt_end.port} takes rows of {width}",
                 source=src_end,
                 target=tgt_end,
                 supplied=src_components,
-                takes=takes,
+                takes=width,
             )
 
     def _declared_type(self, edge: Edge) -> Optional[Type[FramePayload]]:
@@ -753,11 +763,7 @@ class GraphBuilder:
         ):
             return ends[0] * widths[0]
         rows = max([spec.fixed_count or 0, *ends])
-        accepted = [getattr(t, "components", None) for t in spec.resolve_payload_types()]
-        if accepted and all(c is not None and c == accepted[0] for c in accepted):
-            cols = int(accepted[0])
-        else:
-            cols = max([1, *widths])
+        cols = spec.known_components or max([1, *widths])
         return rows * cols
 
     def build(self, allow_cycles: bool = True) -> ExecutionPlan:

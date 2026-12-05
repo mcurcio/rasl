@@ -340,7 +340,7 @@ timestamp, so a re-read is not new to the nodes after it; nothing before. A conf
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `min_saturation` | float, 0.02 to 0.5 | `0.07` | OKLCH chroma over lightness under which a lit cell is neutral. Snow and white measure about 0.02 to 0.04, noise just above the dark limit up to about 0.07, a pale sky (sRGB 0.75, 0.75, 1) 0.11, skin about 0.09. The floor of 0.02 sits above 8-bit noise on a grey (up to 0.015), which would otherwise make colored slots out of a grey picture. Give `Accent` the same value, so the two agree on what has color. |
+| `min_saturation` | float, 0.02 to 0.5 | `0.07` | OKLCH chroma over lightness under which a lit cell is neutral. Snow and white measure about 0.02 to 0.04, noise just above the dark limit up to about 0.07, a pale sky (sRGB 0.75, 0.75, 1) 0.11, skin about 0.09. The floor of 0.02 sits above 8-bit noise on a grey (up to 0.015), which would otherwise make colored slots out of a grey picture. Beside an `Accent`, set both from one graph-type `param` (as `Palette` does), so the two agree on what has color. |
 
 ```nginx
 node HueHistogram table { connect cells; }
@@ -396,7 +396,8 @@ slots keep its strong colors.
 `slots` is `count` x 3 in the [slots layout](#hue-tables-and-slots), written on every pull once a table has
 come, stamped with that table's timestamp. `count` sets the output size when the graph is built, so a config
 reload that changes it is refused whole (the node keeps its old settings and logs the error); restart to change
-it. A reload keeps the slots and takes every other setting at once.
+it. A reload keeps the slots and takes every other setting from the next table on: the slots move only on a
+new table.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -413,7 +414,8 @@ node HueSlots slots { count 4; vividness 1.5; connect table; }
 ### HueSlice
 
 Counts a hue table over k slots: each slot's color and share, then an off row. No state, so any slots will
-do: `HueSlots`' or a `literal` hue meter ([slots layout](#hue-tables-and-slots)). A row is a hue slot when its
+do: `HueSlots`' or a `literal` hue meter ([slots layout](#hue-tables-and-slots)), k rows of 3 (a source of
+another width is refused when the config loads). A row is a hue slot when its
 kind is 1 and its centre and width are numbers (width at least 1 degree when rounded): it counts the table rows
 its slice covers. A row of kind 2 counts the neutral row. Any other row is empty. Slots may overlap: a cell in
 two slices counts in both.
@@ -433,7 +435,7 @@ Outputs have k + 1 rows, the slot rows in order and then the off row:
 
 Every output is written on every pull once both inputs have a frame, stamped with the newer of their
 timestamps. Its inputs are `table` and `slots`, so name the port. A config reload takes a new `uncounted` at
-once.
+once: the next pull counts the frames it holds again.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -485,7 +487,7 @@ the next picture on.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `min_saturation` | float, 0.02 to 0.5 | `0.07` | OKLCH chroma over lightness under which a lit cell is neutral, and never the accent. Give it `HueHistogram`'s value (`Palette` does, with one setting). |
+| `min_saturation` | float, 0.02 to 0.5 | `0.07` | OKLCH chroma over lightness under which a lit cell is neutral, and never the accent. Beside a `HueHistogram`, set both from one graph-type `param`, as `Palette` does. |
 
 ```nginx
 node Accent sparkle { connect cells; }

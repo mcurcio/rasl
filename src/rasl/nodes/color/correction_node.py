@@ -113,7 +113,7 @@ class ColorCorrectionNode(BaseNode):
         b_offset: float = Field(0.0, ge=-0.5, le=0.5, description="Blue channel offset")
 
     # Class-level ports
-    inputs = PortGroup.inputs(input=InputPortSpec((MatrixPayload, ColorPayload)))
+    inputs = PortGroup.inputs(input=InputPortSpec(MatrixPayload))
     outputs = PortGroup.outputs(out=OutputPortSpec(ColorPayload, count_of="input"))
 
     def __init__(self, config: Config) -> None:

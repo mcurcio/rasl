@@ -90,7 +90,8 @@ class HueSlotsNode(BaseNode):
     has come, stamped with that table's timestamp; nothing before.
 
     A config reload takes new ``slice_width``, ``min_coverage``, ``vividness`` and
-    ``stickiness`` at once, keeping the slots; ``count`` fixes the output size when the
+    ``stickiness`` from the next table on (the slots move only on a new table), keeping the
+    slots; ``count`` fixes the output size when the
     graph is built, so a reload that changes it is refused whole.
 
     Example config:

@@ -513,12 +513,7 @@ def compile_input_programs(
             # has it, and a source that has not written leaves its elements zero
             fixed_rows = (input_counts or {}).get((target_node_id, port_name), port.spec.fixed_count)
 
-            fixed_cols: int | None = None
-            resolved = port.spec.resolve_payload_types()
-            if resolved:
-                comps = [getattr(t, "components", None) for t in resolved]
-                if comps and all((c is not None and c == comps[0]) for c in comps):
-                    fixed_cols = int(comps[0])
+            fixed_cols = port.spec.known_components
 
             passthrough: Tuple[str, str] | None = None
             passthrough_is_back = False

@@ -126,3 +126,18 @@ what the code shows, how it is resolved, and the cost.
   `cells`; outputs are read on the public ports (`Expansion.of_type`). E4's workaround is gone. `drift`, no longer a
   Palette output (J6), is tested on a HueSmooth of its own.
 - **Cost**: one test-only node type in the registry while the tests run.
+
+## E10. Palette split round 2 (J5): HueSlice's `slots` port declares its width, which `InputPortSpec` could not
+
+- **Judge** (J5): HueSlice's `slots` input is "MatrixPayload with components=3, so a literal coerces"; doc rule 3
+  says to declare the width "(`components`, or a type that fixes it)" so a wrong wire fails when the config loads.
+- **Code**: `InputPortSpec` had no `components` (only `OutputPortSpec` does), so the interfaces commit declared
+  `values_multiple_of=3` and regrouped the values with `reshape(-1, 3)`. A 3 x 1 literal built and was read as one
+  slot: the regrouping E6 leaves to `Reshape`.
+- **Resolved** (review fix pass): `InputPortSpec` gains `components` (a plain matrix port's width; a known other
+  width is refused at load with `COMPONENTS`, a buffered frame is that wide) and `known_components`, the one
+  place the builder, the count resolver, the router and the editor's view read a port's width. HueSlice declares
+  `components=3` and refuses a frame of another shape. In the same pass `InputPortSpec` refuses a tuple of classes
+  where one is a subclass of another (rule 4: `(MatrixPayload, ColorPayload)` is `MatrixPayload`), and the twelve
+  ports that declared one declare the base class alone.
+- **Cost**: a new optional field on the input spec; a 3 x 1 or 1 x 4 slots source is now a load error.

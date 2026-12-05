@@ -102,27 +102,31 @@ validated with the rest; raise `ValueError` to refuse the values. The default re
 A node declares its ports once, as class attributes. Each node gets its own copy at construction.
 
 ```python
-inputs = PortGroup.inputs(input=InputPortSpec((MatrixPayload, ColorPayload)))
+inputs = PortGroup.inputs(input=InputPortSpec(MatrixPayload))
 outputs = PortGroup.outputs(out=OutputPortSpec(BoolPayload))
 ```
 
 The keyword is the port's name, the one a config's `connect` line uses. A source leaves out `inputs`; a sink
 leaves out `outputs`.
 
-`InputPortSpec(accepts, count=None, description="", values_multiple_of=None, feedback=False)`:
+`InputPortSpec(accepts, count=None, description="", values_multiple_of=None, feedback=False, components=None)`:
 
 - `accepts` is a payload class, a registered payload name such as `"matrix"` or `"color:rgb"`, or a tuple of
   either (all classes or all names). A connection is refused at load time, with the file and line, when the
-  source port's payload type is not accepted. A port accepts its own type and its subclasses:
+  source port's payload type is not accepted. A port accepts its own type and its subclasses, so a tuple that
+  lists a class and its subclass raises `ValueError`: `(MatrixPayload, ColorPayload)` is `MatrixPayload`.
   - `MatrixPayload` accepts every matrix, so colors and bools too.
-  - `ColorPayload` accepts any color model but not a plain matrix. A node that needs one model converts with
-    `payload.to_model(...)` in `pull`, as the built-in sinks do.
+  - `ColorPayload` accepts any color model, and a plain k x 3 matrix as sRGB (the port coerces it). A node that
+    needs one model converts with `payload.to_model(...)` in `pull`, as the built-in sinks do.
   - A specific model such as `RgbColorPayload` accepts only that model.
   - `BoolPayload` accepts only bools.
 - `count` is the number of elements: an `int` (fixed), `(min,)`, `(min, max)`, or `None` (any).
 - `values_multiple_of`, when set, is a number the total values supplied (rows × components) must be a
   multiple of. Where every source's rows and width are known at load, a total that is not is refused there
-  (`Reshape` uses it); otherwise the node checks each frame.
+  (`Reshape` uses it); otherwise the node checks each frame. It is for flat values the node regroups itself.
+- `components`, when set, is the number of columns per element a plain matrix port takes (`HueSlice`'s `slots`
+  takes rows of 3). A source of a known other width is refused at load (`COMPONENTS`), and a frame built from
+  several sources is that wide; a width known only when the graph runs is the node's to check.
 - `feedback=True` makes it a feedback port: a connection into it is always a back edge, left out of the cycle
   search, so a loop closed through it builds with no cycle warning (`Smooth`'s `rate`). It reads the frame its
   source published by the end of the previous tick, even outside a loop (one tick of lag), and its source is
@@ -440,10 +444,10 @@ All three are guidance, not rules.
 
 2. **Readings of one input: one node with a port per reading. Unused ports cost nothing.** A node that reads
    several measurements of the same input gives each its own output port, named for the reading, with its own
-   shape. *Why:* a wire names the reading it takes, an output's shape never depends on a setting, and a port
-   nothing reads costs nothing downstream. *Example:* `HueStats` has `brightness`, `dark`, `neutral`,
-   `coloured`, `dark_depth`, `saturation` (each 1 x 1) and `hues` (360 x 1), all from one table. *Break it
-   when* the readings come from different inputs or need settings of their own: then they are different nodes.
+   shape. *Why:* a wire names the reading it takes, a reading's shape never depends on which other readings are
+   wanted, and a port nothing reads costs nothing downstream. *Example:* `HueStats` has `brightness`, `dark`,
+   `neutral`, `coloured`, `dark_depth`, `saturation` (each 1 x 1) and `hues` (360 x 1), all from one table. *Break
+   it when* the readings come from different inputs or need settings of their own: then they are different nodes.
 
 3. **Accept the most general type the logic needs, and declare the shape.** Use a specific payload type only
    when the node relies on an invariant it cannot cheaply recheck. A port of a type takes any more general type
@@ -457,10 +461,10 @@ All three are guidance, not rules.
    nothing.
 
 4. **Read a type in one place.** How a plain matrix becomes a color is the coercion's rule
-   (`ColorPayload.coerce`), not a branch in each `pull`. Never declare `(MatrixPayload, ColorPayload)`: it is
-   the same as `MatrixPayload`, since a color is a matrix. *Why:* per-node readings drift apart in how they
-   handle clipping, NaN and width. *Example:* `picture_cells`, `Lift` and `Allocate` once each read "a matrix
-   is sRGB" their own way; they now take what the port hands them.
+   (`ColorPayload.coerce`), not a branch in each `pull`. A port of a type takes its subclasses, so
+   `(MatrixPayload, ColorPayload)` is `MatrixPayload`; `InputPortSpec` refuses such a tuple. *Why:* per-node
+   readings drift apart in how they handle clipping, NaN and width. *Example:* `picture_cells`, `Lift` and
+   `Allocate` once each read "a matrix is sRGB" their own way; they now take what the port hands them.
 
 5. **A node that only moves or selects rows keeps the input's type and width.** Only a node that computes in a
    color space converts. *Why:* routing commutes with conversion, and converting inside a router hides a
@@ -476,20 +480,23 @@ All three are guidance, not rules.
    `HueSmooth`'s `response` is both a setting and an input; `count` and `seed` stay settings. *Break it when*
    a live signal would churn structure: `slice_width` moves slice edges, so it stays a setting.
 
-7. **One source of truth for a shared policy.** When two nodes must agree on a threshold, wire it (a shared
-   node or input) or fan one graph-type setting out to both. Never import one node's helper into another node,
-   and never keep two copies. *Why:* nodes that disagree on "dark" or "neutral" report contradictions, such as a
-   grey accent beside a table that says the picture has no color. *Example:* `Palette`'s
-   `param min_saturation hist.min_saturation accent.min_saturation;`.
+7. **One source of truth for a shared policy.** When two nodes must agree on a threshold, wire it (a shared node
+   or input) or fan one graph-type setting out to both. Never import one node's helper into another node, and
+   never keep two copies in one graph type. A node used on its own keeps its own setting: whoever combines two
+   such nodes owns the one value, as a `param` that reaches both. *Why:* nodes that disagree on "dark" or
+   "neutral" report contradictions, such as a grey accent beside a table that says the picture has no color.
+   *Example:* `Palette`'s `param min_saturation hist.min_saturation accent.min_saturation;`.
 
 8. **Outputs: stamp, hold, declare.** Stamp a derived frame with its source frame's timestamp (the newest of
-   several), never the wall clock. Write on every pull once a source exists, holding the last value. Use a
-   small vocabulary of shapes (1 x 1 scalar, N x 1 per bin, (slots + off row) x 1 per slot). State the unit and
-   range where the port is declared, and clip only to the stated range. Never export internals such as control
-   signals, bin indices or encoded enums where a consumer needs identity. *Why:* downstream nodes decide what is
-   a new frame by its timestamp, and consumers wire by shape and range. *Example:* `Lift` passes the frame's
-   timestamp through, and `Allocate` stamps the newer of its inputs' (a wall-clock stamp made every pull look
-   new); `HueStats`' `saturation` is documented as 0 or more and is not clipped to 1.
+   several), never the wall clock. Write on every pull once a source exists, holding the last value. Use a small
+   vocabulary of shapes (1 x 1 scalar, N x 1 per bin, (slots + off row) x 1 per slot). State the unit and range
+   where the port is declared, and clip only to the stated range. Never export a bare internal where a consumer
+   needs identity, such as a bin index or an enum code split from the matrix that gives it meaning. A decision
+   matrix with its layout documented (rule 1: `Palette`'s `slots`) and a control signal documented as one
+   (`HueSmooth`'s `drift`) are payloads, not internals. *Why:* downstream nodes decide what is a new frame by its
+   timestamp, and consumers wire by shape and range. *Example:* `Lift` passes the frame's timestamp through, and
+   `Allocate` stamps the newer of its inputs' (a wall-clock stamp made every pull look new); `HueStats`'
+   `saturation` is documented as 0 or more and is not clipped to 1.
 
 9. **Name by function; roles belong to the graph.** Name a node by its operation and add a domain prefix only
    when it reads a domain payload. Name ports for what the function does with them, not for the one graph that
@@ -564,7 +571,7 @@ class StepNode(BaseNode):
         level: float = Field(0.5, ge=0.0, le=1.0, description="Values at or above this become 1")
         invert: bool = Field(False, description="Write 0 where the value is at or above level")
 
-    inputs = PortGroup.inputs(input=InputPortSpec((MatrixPayload, ColorPayload)))
+    inputs = PortGroup.inputs(input=InputPortSpec(MatrixPayload))
     outputs = PortGroup.outputs(out=OutputPortSpec(BoolPayload))
 
     def __init__(self, config: Config) -> None:

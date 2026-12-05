@@ -202,3 +202,43 @@ class TestValuesMultipleOf:
         # Element counts are fixed when the plan is built (rasl-00l)
         with pytest.raises(PortTypeError, match="Element count unknown: s0.out"):
             self._into(3, (OutputPortSpec(MatrixPayload, components=1), None)).build()
+
+
+class TestComponents:
+    """A plain matrix port that reads rows of a known width declares it (``components``)."""
+
+    @staticmethod
+    def _into(width: int, source: OutputPortSpec) -> GraphBuilder:
+        builder = _builder(_Ported("s", out=source), _Ported("t", inp=InputPortSpec(MatrixPayload, components=width)))
+        builder.connect("s", "out", "t", "in")
+        return builder
+
+    def test_components_must_be_positive(self) -> None:
+        with pytest.raises(ValueError, match="components"):
+            InputPortSpec(MatrixPayload, components=0)
+
+    def test_a_source_of_a_known_other_width_is_refused_at_load(self) -> None:
+        # 3 x 1 holds 3 values, a multiple of 3: only the width tells it from one row of 3
+        with pytest.raises(ConnectTypeError, match=r"s\.out emits 1 columns, but t\.in takes rows of 3") as caught:
+            self._into(3, OutputPortSpec(MatrixPayload, count=3, components=1))
+        assert caught.value.problem is ConnectProblem.COMPONENTS
+        assert (caught.value.supplied, caught.value.takes) == (1, 3)
+
+    def test_the_width_it_takes_and_an_unknown_width_connect(self) -> None:
+        self._into(3, OutputPortSpec(MatrixPayload, count=4, components=3)).build()
+        self._into(3, OutputPortSpec(MatrixPayload, count=4)).build()  # the node checks each frame
+
+    def test_the_port_reports_its_width(self) -> None:
+        assert InputPortSpec(MatrixPayload, components=3).known_components == 3
+        assert InputPortSpec(MatrixPayload).known_components is None
+
+
+def test_a_tuple_listing_a_class_and_its_subclass_is_refused() -> None:
+    """A port takes its type's subclasses already: ``(MatrixPayload, ColorPayload)`` is ``MatrixPayload``."""
+    from rasl.color import ColorPayload
+
+    with pytest.raises(ValueError, match="declare MatrixPayload alone"):
+        InputPortSpec((MatrixPayload, ColorPayload))
+    with pytest.raises(ValueError, match="declare MatrixPayload alone"):
+        InputPortSpec((ColorPayload, MatrixPayload))
+    assert EITHER_IN.accepts_payload_type(RollingCounter)  # unrelated types may still be listed together

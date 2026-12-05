@@ -127,6 +127,25 @@ class TestTheBuild:
         with pytest.raises(ConfigError, match="Node 'd/inner' of type Gate is missing required setting 'lvl'"):
             expand(lines)
 
+    def test_a_fan_out_param_left_out_is_reported_once_and_its_types_view_has_no_problem(self) -> None:
+        """J10: every target of a missing fan-out param is passed on as given, in the build and the type's view."""
+        # Mutation probe: passing only targets[0] on reports y's Gate again (build) or in the type's view
+        text = GATE.replace(
+            "graph {\n",
+            "graph Pair {\n"
+            "    input a;\n"
+            "    param lvl x.lvl y.lvl;\n"
+            "    node Gate x { connect a; }\n"
+            "    node Gate y { connect a; }\n"
+            "    output out x;\n"
+            "}\n"
+            "graph {\n",
+        ).replace("node Gate g { lvl 0.5; connect w; }", "node Pair p { connect w; }")
+        error = _error(text)
+        assert [d.message for d in error.diagnostics] == ["Node 'p' of type Pair is missing required setting 'lvl'"]
+        lines = _lines(text)
+        assert expand_type(lines, lines.types["Pair"]).problems == ()
+
 
 class TestTheView:
     def test_the_types_view_and_its_inner_node_report_no_error_for_a_setting_a_param_gives(self, tmp_path: Path) -> None:
