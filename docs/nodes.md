@@ -56,8 +56,23 @@ the port.
 ### Connecting to a node with more than one input
 
 `connect <source>;` with no port works only when the receiving node has one input. `Waveform` (`phase`,
-`speed`), `Math` (`a`, `b`), `Smooth` (`input`, `reset`, `rate`), `HueDistance` (`input`, `shown`), `Crossfade`
-and `Compose` have more than one, so name the port: `connect m input;`. Without it the config fails with `No default port`.
+`speed`), `Math` (`a`, `b`), `Smooth` (`input`, `reset`, `rate`), `HueDistance` (`a`, `b`), `HueSlice` (`table`,
+`slots`), `Allocate` (`colors`, `shares`), `Crossfade` and `Compose` have more than one, so name the port:
+`connect m input;`. Without it the config fails with `No default port`. A node of a graph type reads its first
+input by default (`cells` on `Palette`).
+
+### A matrix into a color port
+
+A port that takes colors of any model also takes a plain matrix of k rows of 3 values, read as sRGB: a
+`Reshape`'s RGB triplets, a `Math` result or a `literal matrix` feed `Lift`, `Accent`, `HueHistogram`,
+`Crossfade` or a sink's color input with no `Color` node between. It is one rule for every color port, not a
+reading of each node: a more general type is taken where a port needs a more specific one that inherits from it
+(a matrix, then a color, then a color of one model), and a port of one model reads the matrix in that model. The
+width is checked: a source of a known other width (a 4-wide matrix, a 1-wide waveform, a hue table) is refused
+when the config loads, and one whose width is known only at run time is refused on its first frame. Regrouping
+flat values into triplets is `Reshape`'s job. Several sources merged into one color port must agree: colors of
+one model are handed on in that model, while colors of different models, or a color with a plain matrix, fail
+on their first frame.
 
 ## Sources
 
@@ -270,13 +285,46 @@ Gamma, saturation, brightness, and per-channel scale and offset.
 | `r_scale`, `g_scale`, `b_scale` | float | `1.0` | Per-channel scale. |
 | `r_offset`, `g_offset`, `b_offset` | float | `0.0` | Per-channel offset. |
 
+### Hue tables and slots
+
+Several nodes below pass a picture around as a **hue table** (`HueHistogram` makes one; `HueSmooth`,
+`HueStats`, `HueSlots`, `HueSlice` and `HueDistance` read it). It is a matrix of its own type, 362 x 7:
+
+| Rows | Cells counted |
+|---|---|
+| 0 to 359 | the colored cells, one row per degree of OKLCH hue (row i: hues i to i + 1) |
+| 360 | the lit neutral cells (grey, white, a faint tint) |
+| 361 | the dark cells |
+
+| Column | Index | Each a sum over the row's cells, divided by all the cells |
+|---|---|---|
+| `n` | 0 | the cells: the row's part of the picture (the column sums to 1) |
+| `peak` | 1 | the largest sRGB channel |
+| `L`, `a`, `b` | 2, 3, 4 | OKLab lightness, a and b |
+| `chroma` | 5 | OKLCH chroma |
+| `satw` | 6 | chroma times saturation: chroma x (chroma / L), 0 for a cell with L = 0 |
+
+The names are `rasl.color.hue_table.Col`. Because every column is a sum divided by all the cells, any
+weighted average of hue tables is the table of the pooled pictures: smoothing a table over time stays exact,
+and the `n` column still sums to 1. A table port takes a hue table, or a plain 362 x 7 matrix that is checked
+on each frame (a frame whose `n` column does not sum to 1 fails the reading node on that frame). Each table
+port's description (`--describe`, the editor) names the rows and columns it reads.
+
+**Slots** are what `HueSlots` decides and `HueSlice` counts: k x 3, one row per slot, plain numbers.
+
+| Column | Index | Meaning |
+|---|---|---|
+| `kind` | 0 | 0 empty, 1 hue slot, 2 neutral slot |
+| `centre` | 1 | a hue slot's centre in degrees of OKLCH hue, 0..359; NaN for any other kind |
+| `width` | 2 | a hue slot's width in degrees; NaN for any other kind |
+
+A `literal` of that layout is a fixed hue meter: `[[1, 29, 40], [1, 142, 40], [1, 264, 40]]` counts the
+red, green and blue parts of a picture.
+
 ### HueHistogram
 
-Sums a picture sent as a few hundred cells (for example a TV picture as a 16x9 grid) by hue into a **hue
-table**: 362 rows, one per degree of OKLCH hue, then a neutral row and a dark row. Each row holds sums over its
-cells divided by all the cells (the part of the picture, the largest sRGB channel, OKLab L, a and b, chroma,
-and chroma weighted by chroma over lightness), so any weighted average of hue tables is the table of the pooled
-pictures, and smoothing a table over time stays exact. Only the nodes below read a hue table.
+Sums a picture sent as a few hundred cells (for example a TV picture as a 16x9 grid) by hue into a
+[hue table](#hue-tables-and-slots).
 
 Each cell is dark, neutral or colored. Dark: largest sRGB channel under 0.11 (code 28 of 255), the same limit
 for every hue (deep blue 0, 0, 0.35 is as lit as grey 0.35), which takes in the black of limited-range video
@@ -284,14 +332,15 @@ for every hue (deep blue 0, 0, 0.35 is as lit as grey 0.35), which takes in the 
 (grey, white, snow, a faint tint), so its light at full brightness would be near white. Colored: the rest, in
 the row of its hue.
 
-The input is a color payload of any model, or a plain N x 3 matrix taken as sRGB (clipped to 0..1, NaN read as
-0). A new picture is one with a new timestamp. `out` is written on every pull once a picture has come, stamped
-with that picture's timestamp, so a re-read is not new to the nodes after it; nothing before. A config reload
-takes a new `min_saturation` from the next picture on.
+The input is a color payload of any model, or a plain N x 3 matrix taken as sRGB
+([a matrix into a color port](#a-matrix-into-a-color-port); clipped to 0..1, NaN read as 0). A new picture is
+one with a new timestamp. `out` is written on every pull once a picture has come, stamped with that picture's
+timestamp, so a re-read is not new to the nodes after it; nothing before. A config reload takes a new
+`min_saturation` from the next picture on.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `min_saturation` | float, 0.02 to 0.5 | `0.07` | OKLCH chroma over lightness under which a lit cell is neutral. Snow and white measure about 0.02 to 0.04, noise just above the dark limit up to about 0.07, a pale sky (sRGB 0.75, 0.75, 1) 0.11, skin about 0.09. The floor of 0.02 sits above 8-bit noise on a grey (up to 0.015), which would otherwise make colored slots out of a grey picture. |
+| `min_saturation` | float, 0.02 to 0.5 | `0.07` | OKLCH chroma over lightness under which a lit cell is neutral. Snow and white measure about 0.02 to 0.04, noise just above the dark limit up to about 0.07, a pale sky (sRGB 0.75, 0.75, 1) 0.11, skin about 0.09. The floor of 0.02 sits above 8-bit noise on a grey (up to 0.015), which would otherwise make colored slots out of a grey picture. Give `Accent` the same value, so the two agree on what has color. |
 
 ```nginx
 node HueHistogram table { connect cells; }
@@ -299,30 +348,34 @@ node HueHistogram table { connect cells; }
 
 ### HueStats
 
-A hue table's measurements, each on its own output, written on every pull once a table has come. Each is
-1 x 1 unless said otherwise:
+A hue table's readings, one output port each: wire the ones you need, and the others cost nothing. Each is
+1 x 1 unless said otherwise, and each is clipped only to its own range:
 
 - `brightness` (0..1): the lit cells' mean largest sRGB channel; 0 when none is lit. It undoes the lift to
   full brightness: multiply full-brightness colors by it and they show the screen's level (full red gives 1,
   grey 0.5 gives 0.5).
 - `dark` (0..1): the part of the picture that is dark.
+- `neutral` (0..1): the part that is lit and neutral.
+- `coloured` (0..1): the part that is colored, so `dark + neutral + coloured` is 1.
 - `dark_depth` (0..0.11): how deep the dark part is, the dark cells' mean largest sRGB channel (limited-range
   video black reads 0.063); 0 when no cell is dark.
-- `neutral` (0..1): the part that is lit and neutral.
-- `saturation`: the colored cells' chroma-weighted mean of chroma over lightness; 0 when no cell is colored.
-- `hues` (360 x 1): row i is the colored chroma's share at hues i to i + 1 degrees, scaled to sum to the
-  colored part, so `dark`, `neutral` and the sum of `hues` add up to 1.
+- `saturation` (0 or more, no upper limit): the colored cells' chroma-weighted mean of chroma over lightness;
+  0 when no cell is colored.
+- `hues` (360 x 1, each 0..1): row i is the colored chroma's share at hues i to i + 1 degrees, scaled to sum
+  to the colored part, so `sum(hues)` is `coloured`.
 
-No settings of its own.
+Every output is written on every pull once a table has come, stamped with the table's timestamp. No settings
+of its own.
 
 ```nginx
 node HueStats stats { connect table; }
 ```
 
-### HueSlices
+### HueSlots
 
-Picks a hue table's `count` main colors (slots) and the part of the picture each one lights. A plain average
-of a picture turns grey; the slots keep its strong colors.
+Decides a hue table's `count` main colors (slots), each keeping its row: the decision, not the colors.
+`HueSlice` turns a table and the slots into colors and shares. A plain average of a picture turns grey; the
+slots keep its strong colors.
 
 - **Slices.** A hue slot is a slice of the hue wheel `slice_width` degrees wide, centred on one of the table's
   top hues. Each hue scores `cells x (1 + vividness x chroma / 0.2)`. The first slice goes where it holds the
@@ -330,59 +383,82 @@ of a picture turns grey; the slots keep its strong colors.
   `slice_width` apart). So hues closer than `slice_width` share one slice: with the default 22 degrees, pure
   blue and a pale tint of it (20 degrees apart) are one slot, while red and orange (24 degrees apart) are two.
   A slice counts only when it covers at least `min_coverage` of the whole picture. The neutral cells are one
-  more candidate. The best `count` candidates become the slots. A slot already shown has a 1.2 edge: it stays
-  down to `min_coverage / 1.2`, and its slice stays put until one within `slice_width` of it holds 1.2 times
-  its score, so slots do not flash in and out and noise on a gradient does not move them. If nothing reaches
-  `min_coverage` but part of the picture is lit, the best one is taken anyway: a lit picture is never all off.
-- **Rows.** Every output has `count + 1` rows: the slot rows, then the off row. A slot keeps its row while it
-  lasts, whatever its rank; a new slot takes a row its own kind freed in the same table (the nearest hue, or
-  the neutral slot's row), or else the lowest free row. Decisions move once per new table: re-reads change
-  nothing.
-- **Shares** are fractions of the whole picture. The dark part goes to the off row. A colored cell inside a
-  slice counts to that slot, a neutral cell to the neutral slot. The rest are uncounted: colored cells outside
-  every slice, and neutral cells when the neutral slot missed the cut. With `uncounted spread` they are left
-  out, so the slots share the whole lit part in proportion to what they count; with `uncounted "off"` their
-  part goes to the off row, like black. A picture 90% black and 10% one hue gives that hue 0.1 and the off row
-  0.9 either way.
+  more candidate. The best `count` candidates become the slots.
+- **Stickiness.** A slot already shown has an edge of `stickiness`: its score counts that many times over, it
+  stays down to `min_coverage / stickiness`, and its slice stays put until one within `slice_width` of it
+  scores `stickiness` times higher, so slots do not flash in and out and noise on a gradient does not move
+  them. If nothing reaches `min_coverage` but part of the picture is lit, the best one is taken anyway: a lit
+  picture is never all off.
+- **Rows.** A slot keeps its row while it lasts, whatever its rank; a new slot takes a row its own kind freed
+  in the same table (the nearest hue, or the neutral slot's row), or else the lowest free row. Decisions move
+  once per new table: re-reads change nothing.
 
-Outputs, written on every pull once a table has come:
-
-- `colors` (OKLab): a hue slot's color at its own lightness (the mean hue and chroma-to-lightness ratio of the
-  cells in its slice, so always a hue the picture has); the neutral slot's mean color (white or a pale tint);
-  empty rows and the off row black. Feed it to `Lift` for full brightness.
-- `shares`: each row's fraction of the picture, summing to 1.
-- `uncounted` (1 x 1): the lit part counted to no slot.
-- `kinds`: 0 empty row, 1 hue slot, 2 neutral slot, 3 off row.
-- `centres`: a hue slot's slice centre in degrees, 0..359; 0 on any other row.
-
-`count` sets the output sizes when the graph is built, so a config reload that changes it is refused whole
-(the node keeps its old settings and logs the error); restart to change it. A reload keeps the slots and takes
-every other setting at once.
+`slots` is `count` x 3 in the [slots layout](#hue-tables-and-slots), written on every pull once a table has
+come, stamped with that table's timestamp. `count` sets the output size when the graph is built, so a config
+reload that changes it is refused whole (the node keeps its old settings and logs the error); restart to change
+it. A reload keeps the slots and takes every other setting at once.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `count` | int, 1 to 64 | `4` | How many color slots; the outputs have one more row, the off row. |
+| `count` | int, 1 to 64 | `4` | How many color slots: the rows of `slots`. |
 | `slice_width` | int, 5 to 120 | `22` | Degrees of hue each slot's slice covers. Hues closer than this are one slot. Named sRGB hues sit 24 (red, orange) to 33 (yellow, green) degrees apart, while a pale tint of pure blue drifts 20. |
 | `min_coverage` | float, 0 to 1 | `0.03` | Least part of the whole picture a slice (or the neutral cells) must cover to take a slot: about 4 cells of 144. |
 | `vividness` | float, 0 to 4 | `1.0` | How much chroma raises a candidate's score; 0 ranks by coverage alone. |
+| `stickiness` | float, 1 to 3 | `1.2` | The edge a slot already shown has over a newcomer, a nearby better slice and the coverage limit: 1 follows at once (and flickers on noise), higher holds slots longer. |
+
+```nginx
+node HueSlots slots { count 4; vividness 1.5; connect table; }
+```
+
+### HueSlice
+
+Counts a hue table over k slots: each slot's color and share, then an off row. No state, so any slots will
+do: `HueSlots`' or a `literal` hue meter ([slots layout](#hue-tables-and-slots)). A row is a hue slot when its
+kind is 1 and its centre and width are numbers (width at least 1 degree when rounded): it counts the table rows
+its slice covers. A row of kind 2 counts the neutral row. Any other row is empty. Slots may overlap: a cell in
+two slices counts in both.
+
+Outputs have k + 1 rows, the slot rows in order and then the off row:
+
+- `colors` (OKLab): a hue slot's color at its own lightness (the hue of the slice's summed a and b, chroma over
+  lightness = summed `satw` / summed `chroma`, so always a hue the picture has); the neutral slot's mean color
+  (white or a pale tint); an empty row, a slot that counts no cell, and the off row black. Feed it to `Lift`
+  for full brightness.
+- `shares` ((k + 1) x 1, summing to 1): each row's fraction of the picture. The dark part goes to the off row.
+  Lit cells counted to no slot (colored cells outside every slice, and neutral cells with no neutral slot) are
+  uncounted: with `uncounted spread` they are left out, so the slots share the whole lit part in proportion to
+  what they count; with `uncounted "off"` their part goes to the off row, like black. A picture 90% black and
+  10% one hue gives that hue 0.1 and the off row 0.9 either way.
+- `uncounted` (1 x 1, 0..1): the lit part counted to no slot.
+
+Every output is written on every pull once both inputs have a frame, stamped with the newer of their
+timestamps. Its inputs are `table` and `slots`, so name the port. A config reload takes a new `uncounted` at
+once.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
 | `uncounted` | `spread`, `"off"` | `spread` | Lit cells with no slot: left out, so the slots share their lights (`spread`), or counted as off (`"off"`). Write `off` in quotes: bare, it reads as the boolean false. |
 
 ```nginx
-node HueSlices slots { count 4; vividness 1.5; connect table; }
+node literal meter matrix [[1, 29, 40], [1, 142, 40], [1, 264, 40]];
+node HueSlice rgb { connect table table; connect meter slots; }
 ```
 
 ### HueDistance
 
-How far apart two hue tables are: `input` (the newest picture's) and `shown` (what is shown). `out` is 1 x 1,
-0 or more: the hue earth mover's distance over 180 degrees times the colored part, plus half the change in the
-dark, neutral and colored parts, plus the change in lit brightness times the lit part. A cell whose hue jitters
-by a degree costs a degree, not a whole row, and a cell crossing into the dark costs its share, not a change of
-the whole picture's brightness, so for a still picture it sees only capture noise, and it does not grow with the
-frame rate or the cell count. It is stamped with `input`'s timestamp and written on every pull once `input` has a
-frame; 0 while `shown` has none. Its inputs are `input` and `shown`, so name the port. No settings.
+How far apart two hue tables are, `a` and `b`. `out` is 1 x 1, 0 or more: the hue earth mover's distance over
+180 degrees times the smaller colored part, plus half the change in the dark, neutral and colored parts, plus
+the change in lit brightness times the smaller lit part. It is symmetric: swapping `a` and `b` gives the same
+value. A cell whose hue jitters by a degree costs a degree, not a whole row, and a cell crossing into the dark
+costs its share, not a change of the whole picture's brightness, so for a still picture against its smoothed
+self it sees only capture noise, and it does not grow with the frame rate or the cell count.
+
+`out` is written on every pull once `a` has a frame, stamped with the newer of `a`'s and `b`'s timestamps. It
+is 0 while `b` has no frame: a warm-up, since a feedback loop's `b` (as in `HueSmooth`) has none on its first
+tick. Its inputs are `a` and `b`, so name the port. No settings.
 
 ```nginx
-node HueDistance change { connect table input; connect held shown; }
+node HueDistance change { connect table a; connect held b; }
 ```
 
 ### Lift
@@ -394,14 +470,22 @@ row, or one holding NaN, stays black. The input is a color payload of any model,
 as sRGB; the output is k x 3 sRGB, stamped with the input's timestamp. No settings.
 
 ```nginx
-node Lift full { connect slots.colors; }
+node Lift full { connect slice.colors; }
 ```
 
 ### Accent
 
-The most colorful cell of a picture that is not dark, as it came in (1 x 3 sRGB); when every cell is dark, the
-most colorful of them all. It reads the newest picture, not smoothed, and takes its input as `HueHistogram`
-does. Written on every pull once a picture has come. No settings.
+The most colorful colored cell of a picture (the cell of highest OKLCH chroma), as it came in (1 x 3 sRGB);
+black when no cell is colored. A cell is colored by the test `HueHistogram` sorts cells by (not dark, chroma at
+least `min_saturation` times its lightness), so with the same `min_saturation` the accent is black exactly when
+the picture's table has no colored part: an all-grey or all-dark picture never gets a made-up grey accent. It
+reads the newest picture, not smoothed, and takes its input as `HueHistogram` does. Written on every pull once
+a picture has come, stamped with that picture's timestamp. A config reload takes a new `min_saturation` from
+the next picture on.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `min_saturation` | float, 0.02 to 0.5 | `0.07` | OKLCH chroma over lightness under which a lit cell is neutral, and never the accent. Give it `HueHistogram`'s value (`Palette` does, with one setting). |
 
 ```nginx
 node Accent sparkle { connect cells; }
@@ -576,10 +660,11 @@ node Bands stripes {
 
 ### Allocate
 
-Shares `count` lights out among `colors` by their `shares`, each light keeping its color: a `Palette`'s `colors` and
-`shares` become a string whose colors sit at random places, each taking as many lights as its share. `colors` is
-k colors (a color payload, or a plain matrix taken as sRGB) and `shares` k numbers (k x 1); a row gets its share
-divided by their sum. A black row (Palette's off row) turns its lights off.
+Shares `count` lights out among the rows of `colors` by their `shares`, each light keeping its row: a `Palette`'s
+`colors` and `shares` become a string whose colors sit at random places, each taking as many lights as its share.
+`colors` is k rows of any type and width (colors of any model, RGBW, OKLab, single numbers), handed on as they
+are: Allocate only picks rows, it never converts or regroups them. `shares` is k numbers (k x 1); a row gets its
+share divided by their sum. A black row (Palette's off row) turns its lights off.
 
 - **Sticky lights.** Each light belongs to one row and keeps it. When a row's share shrinks, only as many of
   its lights as the new count requires leave it, picked at random, and go to the rows that grew. So the
@@ -594,10 +679,11 @@ divided by their sum. A black row (Palette's off row) turns its lights off.
   generator seeded with `seed` when the node is built (unset: a new draw each start). A config reload keeps
   the assignment: `count` and `seed` cannot change on a reload (it is refused whole and logged); restart to
   draw again.
-- Shares that are negative or not numbers count as 0 and a color that is not a number reads as black. If the
-  inputs differ in length the extra rows of the longer one are ignored, and the lights of a row that is gone
-  are shared out again. With every share 0 every light is black. With no frame on an input it writes
-  nothing; otherwise `count` rows of sRGB on every pull.
+- Shares that are negative or not numbers count as 0, and a row holding a value that is not a finite number
+  reads as 0 (black for a color). If the inputs differ in length the extra rows of the longer one are ignored,
+  and the lights of a row that is gone are shared out again. With every share 0 every light is 0. With no frame
+  on an input it writes nothing; otherwise `count` rows of `colors`' type and width on every pull, stamped with
+  the newer of its inputs' timestamps (so a re-read is not a new frame to the nodes after it).
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -671,7 +757,8 @@ Per-pixel twinkle over a color input.
 ### Crossfade
 
 Fades between `input0` and `input1` when the `selector` changes: false shows `input0`, true shows `input1`.
-The blend is done in HSL and the output is HSL.
+The inputs take colors of any model, or a plain k x 3 matrix as sRGB
+([a matrix into a color port](#a-matrix-into-a-color-port)). The blend is done in HSL and the output is HSL.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -698,9 +785,14 @@ these files, and the editor locks their lines. `rasl:palette` holds three types,
 ```
 
 A node of a graph type takes only the type's settings (below), and its inner nodes run under path ids
-(`tv/palette/slices`), which the log, `--describe` and the editor show. A reload that changes a setting
-hands it to the inner node it goes to, which takes it in place and keeps its state (the slots, the smoothed
-table), as it would written directly.
+(`tv/palette/slots`), which the log, `--describe` and the editor show. A reload that changes a setting
+hands it to the inner node (or nodes) it goes to, which takes it in place and keeps its state (the slots, the
+smoothed table), as it would written directly.
+
+A value that is both a setting and an input has one name for both: the setting is the default, and a signal
+connected to the input wins while it has a frame. `response` is the one such value here: a 1 x 1 signal
+(`Energy`'s `energy` scaled by a `Math`, or a hand control) can make the palette steadier or quicker as the
+scene goes.
 
 ### HueSmooth
 
@@ -713,47 +805,59 @@ second. The rate is read from the previous tick (a feedback port), so a new pict
 of earlier pictures: a single odd picture barely shows, while a scene cut speeds the smoothing up within a few
 pictures. Every value moves by one share, so the output is still a hue table.
 
-On a still picture with capture noise, `drift` is about 0.003; a slow pan of 10 degrees a second reads about
-0.03.
+`drift` is a control signal, not a reading of the picture: it measures each new picture against the lagging
+table shown. On a still picture with capture noise it is about 0.003; a slow pan of 10 degrees a second reads
+about 0.03.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `rest_period` | duration | `1s` | Time constant of the smoothing while the picture is still. |
-| `response` | float | `40` | Extra follow rate per unit of drift, per second. |
+| `response` | float | `40` | Extra follow rate per unit of drift, per second. The `response` input, when connected, wins. |
 | `drift_period` | duration | `160ms` | Time constant of the average that makes `drift`. |
 
-Input `tables`; outputs `out` (the smoothed hue table, the default) and `drift` (1 x 1).
+Inputs `tables` (the default) and `response` (1 x 1, optional: while it has a frame it stands in for the
+setting); outputs `out` (the smoothed hue table, the default) and `drift` (1 x 1).
 
 ```nginx
-node HueSmooth held { connect table; }
+node HueSmooth held { connect table tables; }
 ```
 
 ### Palette
 
 The vivid main colors of a picture sent as cells, and how much of the picture each one lights:
-`HueHistogram` into `HueSmooth`, read by `HueStats` and `HueSlices`, with `Lift` on the slot colors and
-`Accent` on the cells. Input `cells` (N x 3, as `HueHistogram` takes it). Outputs:
+`HueHistogram` into `HueSmooth`, read by `HueSlots` and `HueSlice`, with `Lift` on the slot colors, `HueStats`
+for the brightness, and `Accent` on the cells with its own `Lift`. Inputs `cells` (the default; N x 3, as
+`HueHistogram` takes it) and `response` (handed to `HueSmooth`). Outputs:
 
 | Output | From | Meaning |
 |---|---|---|
-| `colors` (default) | `Lift` | `count + 1` rows of sRGB: the slot colors at full brightness, then the off row (black). |
-| `shares` | `HueSlices` | `count + 1` x 1, each row's fraction of the picture. Feed `colors` and `shares` to `Allocate`. |
+| `colors` (default) | `Lift` on `HueSlice` | `count + 1` rows of sRGB: the slot colors at full brightness, then the off row (black). |
+| `shares` | `HueSlice` | `count + 1` x 1, each row's fraction of the picture. Feed `colors` and `shares` to `Allocate`. |
 | `brightness` | `HueStats` | 1 x 1, the lit cells' mean largest sRGB channel, smoothed. |
-| `accent` | `Accent` | 1 x 3, the most colorful cell that is not dark, from the newest picture. |
-| `dark`, `dark_depth`, `neutral`, `saturation`, `hues` | `HueStats` | The measurements of the smoothed picture. |
-| `uncounted`, `kinds`, `centres` | `HueSlices` | The lit part counted to no slot; each row's kind; each hue slot's centre. |
-| `drift` | `HueSmooth` | How fast the picture is changing, 0 when still. |
+| `accent` | `Lift` on `Accent` | 1 x 3 sRGB, the most colorful colored cell of the newest picture at full brightness; black when none is colored. |
+| `table` | `HueSmooth` | The smoothed [hue table](#hue-tables-and-slots), for readers. |
+| `slots` | `HueSlots` | The slots (`count` x 3, [slots layout](#hue-tables-and-slots)), for readers. |
+
+Any other reading is a node attached to `table` outside the Palette: a `HueStats` for the dark, neutral or
+colored part, the dark depth, the saturation or the hues; a `HueSlice` over other slots for another count.
+Unwired outputs cost nothing.
+
+```nginx
+node HueStats readings { connect screen.table; }
+node ConsoleSink dark { fps 1; connect readings.dark; }
+```
 
 | Setting | Goes to | Default |
 |---|---|---|
-| `count` | `HueSlices` `count` | `4` |
-| `slice_width`, `min_coverage`, `vividness`, `uncounted` | `HueSlices` | `22`, `0.03`, `1.0`, `spread` |
-| `min_saturation` | `HueHistogram` | `0.07` |
+| `count` | `HueSlots` `count` | `4` |
+| `slice_width`, `min_coverage`, `vividness`, `stickiness` | `HueSlots` | `22`, `0.03`, `1.0`, `1.2` |
+| `uncounted` | `HueSlice` | `spread` |
+| `min_saturation` | `HueHistogram` and `Accent` (one value, so they agree on what has color) | `0.07` |
 | `smoothing` | `HueSmooth` `rest_period` | `1s` |
-| `response` | `HueSmooth` | `40` |
+| `response`, `drift_period` | `HueSmooth` | `40`, `160ms` |
 
 When pictures stop, the last result holds; to turn the lights off when the picture goes away, gate them on a
-`Threshold` of the cells (see `Crossfade`). A reload that changes `count` is refused whole, as on `HueSlices`;
+`Threshold` of the cells (see `Crossfade`). A reload that changes `count` is refused whole, as on `HueSlots`;
 restart to change it.
 
 ```nginx
@@ -764,11 +868,12 @@ node Palette screen { count 4; vividness 1.5; connect cells; }
 
 A string of lights showing a picture's main colors: a `Palette` into `Allocate`, each color taking as many
 lights as its share at places drawn at random once, then every light dimmed by the picture's brightness
-(`Math`) and read back as sRGB (`Color`). Input `cells`; output `out`, `lights` rows of sRGB.
+(`Math`) and read back as sRGB (`Color`). Inputs `cells` (the default) and `response`, both handed to the
+`Palette`; output `out`, `lights` rows of sRGB.
 
 | Setting | Goes to | Default |
 |---|---|---|
-| `count` | `Palette` `count` | `4` |
+| `count`, `slice_width`, `min_coverage`, `vividness`, `stickiness`, `uncounted`, `min_saturation`, `smoothing`, `response`, `drift_period` | `Palette` (every one of its settings) | as on `Palette` |
 | `lights` | `Allocate` `count` | required |
 | `seed` | `Allocate` `seed` | unset |
 
@@ -811,7 +916,7 @@ graph {
     node Math lit_level { operation multiply; connect lights a; connect screen.brightness b; }
     node Color lit rgb { connect lit_level; }
 
-    # Energy scales the accent: a still picture dims the sparkle, motion brightens it.
+    # Energy scales the accent (at full brightness): a still picture dims the sparkle, motion brightens it.
     node Math sparkle_level { operation multiply; connect screen.accent a; connect motion.energy b; }
     node Color sparkle rgb { connect sparkle_level; }
 }

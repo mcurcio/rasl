@@ -260,10 +260,11 @@ The lines of a named graph:
 
 - **`node ...`** lines are the type's graph. They are written like the nodes of a running graph, and may use
   other node types written as graphs, but a type may not use itself, directly or through others.
-- **`param <name> <node>.<key>;`** makes a setting of the type: a node of the type writes `<name> <value>;`,
-  and that value goes to the inner node's `<key>` setting. A node of the type may write no other setting.
-  The setting is required when the inner node's type requires `<key>` and the type's graph gives it no
-  value there (`param level th.level;` over `node Threshold th;`): a node of the type that leaves it out
+- **`param <name> <node>.<key> [<node>.<key> ...];`** makes a setting of the type: a node of the type writes
+  `<name> <value>;`, and that value goes to each target's inner `<key>` setting, so one setting can keep
+  several inner nodes in agreement (`param min_saturation hist.min_saturation accent.min_saturation;`). A node
+  of the type may write no other setting. The setting is required when an inner node's type requires `<key>`
+  and the type's graph gives it no value there (`param level th.level;` over `node Threshold th;`): a node of the type that leaves it out
   is refused on its own line, naming the setting (`rasl/invalid-node`). The editor marks it "required".
 - **`input <name>;`** adds an input port. Inner nodes read it by its name in their `connect` lines
   (`connect a a;`), and a `connect` line outside fills it (`connect warm a;`). With no port named, a
@@ -332,13 +333,14 @@ defaults, and has a working example for each sink.
 | `Smooth` | Smoothing and slew limiting over time, optionally sped up by a `rate` input or stepped once per new frame | `input`, `reset`, `rate` | `output` |
 | `Threshold` | True once the input (its largest or mean value) has stayed below a level for a set time; no new frames count as below | `input` | `below` |
 | `HueHistogram` | Sums a picture's cells by hue into a hue table (one row per degree, a neutral row, a dark row) | `input` | `out` |
-| `HueStats` | A hue table's measurements: lit brightness, dark share and depth, neutral share, saturation, hue histogram | `input` | `brightness`, `dark`, `dark_depth`, `neutral`, `saturation`, `hues` |
-| `HueSlices` | A hue table's few main colors (each a slice of the hue wheel, or a neutral slot), each keeping its row, with shares of the picture and an off row for its dark part | `input` | `colors`, `shares`, `uncounted`, `kinds`, `centres` |
-| `HueDistance` | How far apart two hue tables are | `input`, `shown` | `out` |
+| `HueStats` | A hue table's readings, one port each: lit brightness, dark, neutral and coloured parts, dark depth, saturation, colored chroma per degree | `input` | `brightness`, `dark`, `neutral`, `coloured`, `dark_depth`, `saturation`, `hues` |
+| `HueSlots` | Decides a hue table's few main colors (each a slice of the hue wheel, or a neutral slot), each keeping its row | `table` | `slots` |
+| `HueSlice` | Counts a hue table over slots (HueSlots' or a literal): each slot's color and share, and an off row for the dark part | `table`, `slots` | `colors`, `shares`, `uncounted` |
+| `HueDistance` | How far apart two hue tables are (symmetric) | `a`, `b` | `out` |
 | `Lift` | Colors scaled to full brightness, hue kept | `input` | `out` |
-| `Accent` | A picture's most colorful cell that is not dark | `input` | `out` |
+| `Accent` | A picture's most colorful colored cell; black when none is colored | `input` | `out` |
 | `Bands` | Lays a few colors along a string as bands sized by their shares, blended in OKLab | `colors`, `shares` | `out` |
-| `Allocate` | Shares a string's lights out among a few colors by their shares, at random places drawn once; each light keeps its color and only as many lights change as the shares require | `colors`, `shares` | `out` |
+| `Allocate` | Shares a string's lights out among a few rows (colors, or rows of any type and width) by their shares, at random places drawn once; each light keeps its row and only as many lights change as the shares require | `colors`, `shares` | `out` |
 | `Energy` | How fast the input picture is changing (0 to 1), and a flag for a hard scene cut | `input` | `energy`, `cut` |
 | `Propagate` | Delays each row more than the one before, so a change travels along the rows as a wave | `input` | `out` |
 | `TwinkleEffect` | Per-pixel twinkle over a color input | `input` | `out` |
@@ -354,9 +356,9 @@ Graph types shipped with rasl, read with `@include "rasl:palette";` ([docs/nodes
 
 | Type | What it does | Inputs | Outputs |
 |---|---|---|---|
-| `HueSmooth` | Smooths hue tables: rests while the picture is still, follows faster as it moves | `tables` | `out`, `drift` |
-| `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell and its measurements | `cells` | `colors`, `shares`, `brightness`, `accent`, `dark`, `dark_depth`, `neutral`, `saturation`, `hues`, `uncounted`, `kinds`, `centres`, `drift` |
-| `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness | `cells` | `out` |
+| `HueSmooth` | Smooths hue tables: rests while the picture is still, follows faster as it moves (by `response`, a setting or a connected signal) | `tables`, `response` | `out`, `drift` |
+| `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell at full brightness, and the smoothed hue table and slots for readers | `cells`, `response` | `colors`, `shares`, `brightness`, `accent`, `table`, `slots` |
+| `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness; takes every Palette setting | `cells`, `response` | `out` |
 
 `uv run rasl --describe <file>` prints the nodes, their ports and the edges of a config as JSON.
 

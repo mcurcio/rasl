@@ -2,10 +2,10 @@
 
 This page explains how to write a node type for the Python runtime. It covers the class a node extends, how it
 registers its type name, how it declares its settings and ports, what it does on each tick, its lifecycle, the
-payload types it reads and writes, and how a separate package makes its nodes available to `rasl`. It ends with a
-small node that was run as written. The built-in node types and their settings are in the
-[README](../README.md#node-types) and [nodes.md](nodes.md); how a config file wires nodes together is in
-[README: Configuration](../README.md#configuration).
+payload types it reads and writes, how a separate package makes its nodes available to `rasl`, and the shape a
+node should take ([Designing a node](#designing-a-node)). It ends with a small node that was run as written. The
+built-in node types and their settings are in the [README](../README.md#node-types) and [nodes.md](nodes.md); how
+a config file wires nodes together is in [README: Configuration](../README.md#configuration).
 
 ## The parts of a node
 
@@ -412,6 +412,101 @@ that package's `__init__.py` so it registers, list its settings in [nodes.md](no
 - **Imports go one way.** A module in `rasl.nodes` or `rasl.devices` may import `rasl.graph`, `rasl.color`,
   `rasl.signal` and `rasl.units`. It may not import `rasl.runtime`, `rasl.config` or `rasl.app`, and the two
   packages may not import each other. `uv run lint-imports` checks this, and so does the test suite.
+
+## Designing a node
+
+The sections above say how a node is written; this one says what shape it should take. Each rule is guidance:
+it says when to break it, and a node that breaks one says why in its docstring. Three owner statements stand
+behind them:
+
+- On types (2026-11-16, in `rasl.signal.FramePayload.coerces_from`): "all types have an inheritance chain and
+  should be allowed to coerce a more general type to a more specific type implicitly".
+- On colors (2026-12-05, answering whether a plain k x 3 matrix counts as an sRGB color on every color port, PR
+  #29): "Parent types may be implicitly coerced into a more specific type that inherits from it".
+- On readings (2026-12-05, PR #29, choosing between one node with a menu setting and one node with a port per
+  reading): "Port per reading".
+
+All three are guidance, not rules.
+
+1. **One job per node: split the decision from the computation.** A stateful choice (hysteresis, identity, a
+   schedule) and the pure maths that uses it go in separate nodes, and the decision crosses as a plain matrix.
+   *Why:* the pure node can then be tested without state and fed by any producer, a literal included.
+   *Example:* `HueSlots` (stateful) writes `slots` (kind, centre, width per row) and `HueSlice` (no state) turns a
+   table and slots into colors and shares; a literal `[[1, 29, 40], [1, 142, 40], [1, 264, 40]]` makes a red,
+   green and blue meter. *Break it when* the parts weight each other, share one state update, or none has a
+   second consumer that exists today: `HueDistance`'s terms are weighted by each other's parts, and `Lift`'s
+   probe, clip and normalise are one gamut-safe step. Keep the logic as module functions so the node stays a
+   thin adapter, and promote a function to a node when a second user appears.
+
+2. **Readings of one input: one node with a port per reading. Unused ports cost nothing.** A node that reads
+   several measurements of the same input gives each its own output port, named for the reading, with its own
+   shape. *Why:* a wire names the reading it takes, an output's shape never depends on a setting, and a port
+   nothing reads costs nothing downstream. *Example:* `HueStats` has `brightness`, `dark`, `neutral`,
+   `coloured`, `dark_depth`, `saturation` (each 1 x 1) and `hues` (360 x 1), all from one table. *Break it
+   when* the readings come from different inputs or need settings of their own: then they are different nodes.
+
+3. **Accept the most general type the logic needs, and declare the shape.** Use a specific payload type only
+   when the node relies on an invariant it cannot cheaply recheck. A port of a type takes any more general type
+   it inherits from (matrix, then color, then a color of one model), checked by width: declare the width
+   (`components`, or a type that fixes it) so a wrong wire fails when the config loads, not on every tick.
+   *Why:* a narrow type blocks generic nodes, and a shapeless broad type turns a wiring mistake into a stream of
+   runtime errors. *Example:* color readers (`Lift`, `Accent`, `HueHistogram`) declare `ColorPayload`: a plain
+   k x 3 matrix feeds them as sRGB, and a hue table (362 x 7, not a color) is refused at load. Table readers
+   declare `HueTablePayload` because they rely on its `n` column summing to 1. *Break it when* lowering the
+   type removes the meaning of the formula: `HueDistance` on an arbitrary matrix returns a number that means
+   nothing.
+
+4. **Read a type in one place.** How a plain matrix becomes a color is the coercion's rule
+   (`ColorPayload.coerce`), not a branch in each `pull`. Never declare `(MatrixPayload, ColorPayload)`: it is
+   the same as `MatrixPayload`, since a color is a matrix. *Why:* per-node readings drift apart in how they
+   handle clipping, NaN and width. *Example:* `picture_cells`, `Lift` and `Allocate` once each read "a matrix
+   is sRGB" their own way; they now take what the port hands them.
+
+5. **A node that only moves or selects rows keeps the input's type and width.** Only a node that computes in a
+   color space converts. *Why:* routing commutes with conversion, and converting inside a router hides a
+   decision and limits reuse. *Example:* `Allocate` gathers rows of any width and type (single numbers, RGBW,
+   OKLab) and hands them on as they are.
+
+6. **Setting or input: who changes it, and when?** A value is an input when another node's signal could
+   plausibly drive it each tick. It is a setting when it fixes structure (port counts, types, random-number
+   identity, a mode) or is a human tuning value. When it is both, give the setting and the input the same name:
+   the setting is the default and a connected input wins. A constant that sets the trade between two goals
+   becomes a setting whose default is today's value. *Why:* hidden trade knobs force code edits, and ports
+   nobody drives are noise. *Example:* `HueSlots`' `stickiness` (stable against fast) is a setting;
+   `HueSmooth`'s `response` is both a setting and an input; `count` and `seed` stay settings. *Break it when*
+   a live signal would churn structure: `slice_width` moves slice edges, so it stays a setting.
+
+7. **One source of truth for a shared policy.** When two nodes must agree on a threshold, wire it (a shared
+   node or input) or fan one graph-type setting out to both. Never import one node's helper into another node,
+   and never keep two copies. *Why:* nodes that disagree on "dark" or "neutral" report contradictions, such as a
+   grey accent beside a table that says the picture has no color. *Example:* `Palette`'s
+   `param min_saturation hist.min_saturation accent.min_saturation;`.
+
+8. **Outputs: stamp, hold, declare.** Stamp a derived frame with its source frame's timestamp (the newest of
+   several), never the wall clock. Write on every pull once a source exists, holding the last value. Use a
+   small vocabulary of shapes (1 x 1 scalar, N x 1 per bin, (slots + off row) x 1 per slot). State the unit and
+   range where the port is declared, and clip only to the stated range. Never export internals such as control
+   signals, bin indices or encoded enums where a consumer needs identity. *Why:* downstream nodes decide what is
+   a new frame by its timestamp, and consumers wire by shape and range. *Example:* `Lift` passes the frame's
+   timestamp through, and `Allocate` stamps the newer of its inputs' (a wall-clock stamp made every pull look
+   new); `HueStats`' `saturation` is documented as 0 or more and is not clipped to 1.
+
+9. **Name by function; roles belong to the graph.** Name a node by its operation and add a domain prefix only
+   when it reads a domain payload. Name ports for what the function does with them, not for the one graph that
+   wires them. *Example:* `HueDistance`'s ports are `a` and `b` (the distance is symmetric), and `HueSmooth`'s
+   wiring says which one is the table shown.
+
+10. **A graph type is a recipe with a small, tested API.** Export the product and the intermediate payloads,
+    not every reading of them. Readers attach to the payload. A convenience wrapper forwards every setting of
+    what it wraps, or none and says to compose. Test a graph type through its public inputs and outputs only.
+    *Why:* exports are frozen. Unconnected branches cost nothing at run time, so a wide surface costs only in
+    frozen names and brittle tests. *Example:* `Palette` exports `colors`, `shares`, `brightness`, `accent`,
+    `table` and `slots`; a user who wants the dark part attaches `node HueStats readings { connect tv.table; }`
+    and reads `readings.dark`. `PaletteString` forwards every setting of `Palette`.
+
+*Cost:* a trivial node costs about 7 microseconds per tick. A 16-node palette string is about 0.5 ms, under 3%
+of a 60 Hz frame. Count nodes by reuse, not by run time; make unchanged input free in the framework rather than
+merging nodes to save pulls.
 
 ## Example: a Step node
 

@@ -111,3 +111,18 @@ what the code shows, how it is resolved, and the cost.
 - **Resolved**: HueSlice keeps `uncounted` (1 x 1, the lit part counted to no slot), a reading of the same table and
   slots that only HueSlice can make. Only `kinds` and `centres` go. Palette's export list (J6) is slice D's.
 - **Cost**: one more frozen port name on HueSlice.
+
+## E9. Palette split round 2 (J17): the graph tests feed `cells` from a test-only source node
+
+- **Slice D page** (J17): the graph tests feed the graph types through their public `cells` input, "a source node in
+  the config that the test writes frames into each tick", so E4's writes into inner ports end.
+- **Code**: an input of a graph type is a plan node whose element count comes from what feeds it, so its source must
+  declare a count when the config loads. No built-in node is both: a `Reshape` with nothing wired has no count
+  (the build refuses the connection), and a `literal` stamps every pull as a new frame (`steps frame` would then
+  step on every pull, not on every picture).
+- **Resolved**: `tests/nodes/test_palette_graph.py` registers `TestPictureSource` (a `cells` setting fixes its
+  count; it writes the last picture the test hands it, keeping that picture's timestamp), as
+  `tests/nodes/test_reshape_node.py` registers a test source. Every picture reaches `hist` and `accent` through
+  `cells`; outputs are read on the public ports (`Expansion.of_type`). E4's workaround is gone. `drift`, no longer a
+  Palette output (J6), is tested on a HueSmooth of its own.
+- **Cost**: one test-only node type in the registry while the tests run.
