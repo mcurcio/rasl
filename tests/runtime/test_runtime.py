@@ -13,6 +13,7 @@ from rasl.graph.node import BaseNode, TickContext, pull_rate
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.runtime import DueTimes, Runtime, find_rate_drivers, find_undriven
 from rasl.signal import Frame, MatrixPayload
+from tests.runtime.ticking import ticking
 
 
 class Probe(BaseNode):
@@ -584,44 +585,6 @@ class TestRoutedInputs:
         assert a.seen[1:] == [float(n) for n in range(1, len(a.seen))]
 
 
-class _Ticker:
-    """Runs a runtime's ticks one at a time, under the test's control (no scheduler)."""
-
-    def __init__(self, runtime: Runtime, tg) -> None:
-        self.runtime = runtime
-        self.tg = tg
-        self.n = 0
-
-    async def tick(self) -> None:
-        now = time.monotonic()
-        await self.runtime._tick(TickContext(tick=self.n, t=self.n / 50, dt=0.02, wall_time=now), tuple(self.runtime._rate_drivers))
-        self.n += 1
-
-
-class _ticking:
-    """``async with _ticking(runtime) as ticker``: nodes bound and started, stopped on exit."""
-
-    def __init__(self, runtime: Runtime) -> None:
-        self.runtime = runtime
-
-    async def __aenter__(self) -> _Ticker:
-        self._tg = anyio.create_task_group()
-        tg = await self._tg.__aenter__()
-        runtime = self.runtime
-        runtime.scheduler.start()
-        runtime._host.attach(tg)
-        runtime._host.bind_ports(runtime.plan)
-        for node_id in runtime.plan.topological_order:
-            await runtime._host.start(runtime.plan, node_id)
-        return _Ticker(runtime, tg)
-
-    async def __aexit__(self, *exc) -> None:
-        self.runtime.scheduler.stop()
-        await self.runtime._host.stop_all(self.runtime.plan)
-        self._tg.cancel_scope.cancel()
-        await self._tg.__aexit__(*exc)
-
-
 def _matrix(value: float, rows: int = 2) -> np.ndarray:
     return np.full((rows, 1), value, dtype=np.float32)
 
@@ -677,7 +640,7 @@ class TestPortPublishing:
     async def test_a_push_is_published_when_the_tick_starts_before_anything_is_pulled(self) -> None:
         src, reader = PushSource(), Reader()
         runtime = Runtime(_plan([src, reader], [("src", "reader")]))
-        async with _ticking(runtime):
+        async with ticking(runtime):
             src.push(1.0)
             runtime.executor.begin_tick()
             assert np.asarray(runtime.executor.latest[("src", "out")].payload).ravel().tolist() == [1.0, 1.0]
@@ -686,9 +649,9 @@ class TestPortPublishing:
 
     async def test_pushes_during_a_pull_do_not_change_the_frame_it_read(self) -> None:
         src, reader = PushSource(), Reader()
-        async with _ticking(Runtime(_plan([src, reader], [("src", "reader")]))) as ticker:
+        async with ticking(Runtime(_plan([src, reader], [("src", "reader")]))) as ticker:
             src.push(1.0)
-            await ticker.tick()
+            await ticker.tick(0.00)
             seen_in_tick: list[list[float]] = []
 
             def pushes_mid_pull() -> None:
@@ -698,22 +661,22 @@ class TestPortPublishing:
                 seen_in_tick.append(np.asarray(frame.payload).ravel().tolist())
 
             reader.during = pushes_mid_pull
-            await ticker.tick()
+            await ticker.tick(0.02)
             reader.during = None
-            await ticker.tick()
+            await ticker.tick(0.04)
         assert reader.read == [[1.0, 1.0], [1.0, 1.0], [3.0, 3.0]]
         assert seen_in_tick == [[1.0, 1.0]]
 
     async def test_a_push_becomes_visible_at_the_next_tick_not_mid_tick(self) -> None:
         src, early, late = PushSource(), Reader("early"), Reader("late")
         runtime = Runtime(_plan([src, early, late], [("src", "early"), ("src", "late")]))
-        async with _ticking(runtime) as ticker:
+        async with ticking(runtime) as ticker:
             src.push(1.0)
-            await ticker.tick()
+            await ticker.tick(0.00)
             early.during = lambda: src.push(5.0)
-            await ticker.tick()
+            await ticker.tick(0.02)
             early.during = None
-            await ticker.tick()
+            await ticker.tick(0.04)
         # Every reader in a tick sees the same pushed frame
         assert early.read == late.read == [[1.0, 1.0], [1.0, 1.0], [5.0, 5.0]]
 
@@ -733,9 +696,9 @@ class TestPortPublishing:
                 buf[:] = self.n
                 self.outputs.out.commit(Frame(topic="c", timestamp=0.0, payload=MatrixPayload(buf)))
 
-        async with _ticking(Runtime(_plan([Counter(), reader], [("count", "reader")]))) as ticker:
-            for _ in range(3):
-                await ticker.tick()
+        async with ticking(Runtime(_plan([Counter(), reader], [("count", "reader")]))) as ticker:
+            for n in range(3):
+                await ticker.tick(n * 0.02)
         assert reader.read == [[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]]
 
     async def test_what_a_failed_pull_wrote_is_never_published(self) -> None:
@@ -758,33 +721,33 @@ class TestPortPublishing:
                     raise RuntimeError("fails after writing")
 
         runtime = Runtime(_plan([Flaky(), reader], [("flaky", "reader")]))
-        async with _ticking(runtime) as ticker:
-            for _ in range(3):
-                await ticker.tick()
+        async with ticking(runtime) as ticker:
+            for n in range(3):
+                await ticker.tick(n * 0.02)
         # Tick 1's pull failed, so the reader was not pulled; tick 2 reads the last good frame
         assert reader.read == [[1.0, 1.0], [1.0, 1.0]]
 
     async def test_forget_publishes_nothing_and_the_next_tick_does(self) -> None:
         src, reader = PushSource(), Reader()
         runtime = Runtime(_plan([src, reader], [("src", "reader")]))
-        async with _ticking(runtime) as ticker:
+        async with ticking(runtime) as ticker:
             src.push(1.0)
-            await ticker.tick()
+            await ticker.tick(0.00)
             src.push(2.0)
             runtime.executor.forget(set())
             assert np.asarray(runtime.executor.latest[("src", "out")].payload).ravel().tolist() == [1.0, 1.0]
-            await ticker.tick()
+            await ticker.tick(0.02)
         assert reader.read[-1] == [2.0, 2.0]
 
     async def test_a_plan_update_keeps_a_kept_nodes_buffers(self) -> None:
         src, reader = PushSource(), Reader()
         runtime = Runtime(_plan([src, reader], [("src", "reader")]))
-        async with _ticking(runtime) as ticker:
+        async with ticking(runtime) as ticker:
             first = src.push(1.0)
-            await ticker.tick()
+            await ticker.tick(0.00)
             runtime._host.bind_ports(runtime.plan)  # as a plan update does
             src.push(2.0)
-            await ticker.tick()
+            await ticker.tick(0.02)
             third = src.push(3.0)
         assert np.shares_memory(first, third)
 
@@ -808,10 +771,10 @@ class TestDebugFrames:
         for detach, failures in ((False, 2), (True, 0)):
             src, reader = PushSource(), Reader()
             runtime = Runtime(_plan([src, Forward(detach), reader], [("src", "fwd"), ("fwd", "reader")]), debug_frames=True)
-            async with _ticking(runtime) as ticker:
+            async with ticking(runtime) as ticker:
                 src.push(1.0)
-                await ticker.tick()
-                await ticker.tick()
+                await ticker.tick(0.00)
+                await ticker.tick(0.02)
             stats = runtime.monitor.get_stats("fwd")
             assert (stats.failure_count if stats else 0) == failures
 
@@ -820,7 +783,7 @@ class TestDebugFrames:
 
         src = PushSource()
         runtime = Runtime(_plan([src, Reader()], [("src", "reader")]), debug_frames=True)
-        async with _ticking(runtime):
+        async with ticking(runtime):
             src.push(1.0)
             runtime.executor.begin_tick()
             old = runtime.executor.latest[("src", "out")]
@@ -829,10 +792,10 @@ class TestDebugFrames:
             src.push(3.0)  # the fill after the next publish recycles old's buffer
             runtime.executor.latest[("src", "out")] = old  # as a stale holder would hand it on
             with pytest.raises(FrameLifetimeError, match="src.out"):
-                runtime.executor._resolve("src", "out", True, 0)
+                runtime.executor._resolve("src", "out", False, 0)
             computed = Frame(topic="t", timestamp=0.0, payload=MatrixPayload(np.full((2, 1), np.nan, dtype=np.float32)))
             runtime.executor.latest[("src", "out")] = computed
-            assert runtime.executor._resolve("src", "out", True, 0) is computed
+            assert runtime.executor._resolve("src", "out", False, 0) is computed
 
 
 class TestStartRetries:
@@ -873,8 +836,8 @@ class TestStartRetries:
         reader = Reader()
         runtime = Runtime(_plan([reader]))
         runtime._clock = lambda: clock[0]  # the runtime's clock only, not the event loop's
-        async with _ticking(runtime) as ticker:
-            await ticker.tick()
+        async with ticking(runtime) as ticker:
+            await ticker.tick(0.00)
             flaky = Flaky(failures=2)
             new_plan = _plan([flaky, reader], [("flaky", "reader")])
             runtime._plan = new_plan
@@ -882,16 +845,16 @@ class TestStartRetries:
             await runtime._swap_nodes(PlanUpdate(plan=new_plan, tree=None, added=("flaky",)), _plan([Reader()]))
             assert runtime.unstarted == ["flaky"] and flaky.stops == 1  # half-started node stopped
 
-            await ticker.tick()  # retry not due yet (1 s)
+            await ticker.tick(0.02)  # retry not due yet (1 s)
             assert flaky.starts == 1 and flaky.pulls == 0 and reader.read[-1] is None
             clock[0] += 1.0
-            await ticker.tick()  # second attempt fails: next in 2 s
+            await ticker.tick(0.04)  # second attempt fails: next in 2 s
             assert flaky.starts == 2 and runtime.unstarted == ["flaky"]
             clock[0] += 1.0
-            await ticker.tick()
+            await ticker.tick(0.06)
             assert flaky.starts == 2
             clock[0] += 1.0
-            await ticker.tick()  # third attempt starts it, and it is pulled in the same tick
+            await ticker.tick(0.08)  # third attempt starts it, and it is pulled in the same tick
             assert flaky.starts == 3 and runtime.unstarted == []
             assert flaky.pulls == 1 and reader.read[-1] == [7.0, 7.0]
 
@@ -912,7 +875,7 @@ class TestStartRetries:
         reader = Reader()
         old = _plan([reader])
         runtime = Runtime(old)
-        async with _ticking(runtime):
+        async with ticking(runtime):
             broken = Broken()
             with_broken = _plan([broken, reader], [("broken", "reader")])
             runtime._plan = with_broken
@@ -944,7 +907,7 @@ class TestStartRetries:
 
         late = LateSource()
         runtime = Runtime(_plan([]))
-        async with _ticking(runtime):
+        async with ticking(runtime):
             new_plan = _plan([late])
             runtime._plan = new_plan
             runtime._derive_from_plan()
@@ -958,3 +921,94 @@ class TestStartRetries:
                         await runtime._idle()
         assert late.starts == 2
 
+
+
+class Step(BaseNode):
+    """Writes a (2, 1) frame of its tick number into its port buffer every pull, and records
+    what its ``in`` and, if it has one, its feedback ``rate`` input read."""
+
+    def __init__(self, node_id: str, *, rate: bool = False, hz: float | None = None) -> None:
+        self.id = node_id
+        ports = {"in": InputPortSpec(MatrixPayload)}
+        if rate:
+            ports["rate"] = InputPortSpec(MatrixPayload, feedback=True)
+        self.inputs = PortGroup.inputs(**ports)
+        self.outputs = PortGroup.outputs(out=OutputPortSpec(MatrixPayload, count=2))
+        self.hz = hz
+        self.seen_in: list[float | None] = []
+        self.seen_rate: list[float | None] = []
+
+    @staticmethod
+    def _value(frame: Frame | None) -> float | None:
+        return None if frame is None else float(np.asarray(frame.payload)[0, 0])
+
+    @pull_rate(lambda self: self.hz)
+    async def pull(self, tick: TickContext) -> None:
+        self.seen_in.append(self._value(self.inputs.get("in").read()))
+        if "rate" in self.inputs:
+            self.seen_rate.append(self._value(self.inputs.get("rate").read()))
+        buf = self.outputs.out.acquire(2)
+        buf[:] = float(tick.tick)
+        self.outputs.out.commit(Frame(topic=self.id, timestamp=tick.t, payload=MatrixPayload(buf)))
+
+
+class TestFeedbackPorts:
+    """An edge into a feedback port reads the previous tick's frame, and its source runs every
+    tick its target does (errata E2)."""
+
+    async def test_a_loop_through_a_feedback_port_runs_every_node_every_tick(self) -> None:
+        a, b, c, out = Step("a", rate=True), Step("b"), Step("c"), Step("out", hz=50.0)
+        builder = GraphBuilder()
+        for node in (a, b, c, out):
+            builder.add_node(node)
+        builder.connect("a", "out", "b", "in")
+        builder.connect("b", "out", "c", "in")
+        builder.connect("c", "out", "a", "rate")  # c feeds nothing else
+        builder.connect("b", "out", "out", "in")
+        plan = builder.build(allow_cycles=False)
+        runtime = Runtime(plan, debug_frames=True)
+        assert find_undriven(plan) == []
+        async with ticking(runtime) as ticker:
+            for n in range(5):
+                await ticker.tick(n * 0.02)
+        # c runs every tick, after b: it reads b's frame of the same tick
+        assert c.seen_in == [0.0, 1.0, 2.0, 3.0, 4.0]
+        # a reads nothing on tick 0, then on tick n what c wrote on tick n - 1
+        assert a.seen_rate == [None, 0.0, 1.0, 2.0, 3.0]
+        assert all(runtime.monitor.get_stats(n).failure_count == 0 for n in ("a", "b", "c", "out"))
+
+    async def test_a_feedback_port_reads_the_previous_tick_when_its_source_ran_earlier(self) -> None:
+        src, mid, sink = Step("src"), Step("mid"), Step("sink", rate=True, hz=50.0)
+        builder = GraphBuilder()
+        for node in (src, mid, sink):
+            builder.add_node(node)
+        builder.connect("src", "out", "mid", "in")
+        builder.connect("mid", "out", "sink", "in")
+        builder.connect("src", "out", "sink", "rate")  # no loop: src also feeds sink through mid
+        plan = builder.build(allow_cycles=False)
+        runtime = Runtime(plan, debug_frames=True)
+        async with ticking(runtime) as ticker:
+            for n in range(5):
+                await ticker.tick(n * 0.02)
+        assert sink.seen_in == [0.0, 1.0, 2.0, 3.0, 4.0]  # src ran earlier in each tick
+        assert sink.seen_rate == [None, 0.0, 1.0, 2.0, 3.0]
+        assert runtime.monitor.get_stats("sink").failure_count == 0
+
+    async def test_a_failing_back_edge_source_does_not_end_the_sinks_tick(self) -> None:
+        class Broken(Step):
+            async def pull(self, tick: TickContext) -> None:
+                raise RuntimeError("broken")
+
+        a, c, out = Step("a", rate=True), Broken("c"), Step("out", hz=50.0)
+        builder = GraphBuilder()
+        for node in (a, c, out):
+            builder.add_node(node)
+        builder.connect("a", "out", "c", "in")
+        builder.connect("c", "out", "a", "rate")
+        builder.connect("a", "out", "out", "in")
+        runtime = Runtime(builder.build(allow_cycles=False))
+        async with ticking(runtime) as ticker:
+            for n in range(3):
+                await ticker.tick(n * 0.02)
+        assert out.seen_in == [0.0, 1.0, 2.0]
+        assert runtime.monitor.get_stats("c").failure_count == 3

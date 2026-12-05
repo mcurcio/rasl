@@ -17,6 +17,7 @@ Example:
 
 from __future__ import annotations
 
+import math
 from typing import overload
 
 import numpy as np
@@ -47,4 +48,13 @@ def share(
     Returns:
         A share in 0..1: a float for a number ``rate``, else a float32 array of ``rate``'s shape.
     """
-    raise NotImplementedError
+    if period <= 0.0:
+        return np.ones(np.shape(rate), dtype=np.float32) if isinstance(rate, np.ndarray) else 1.0
+    if dt <= 0.0:
+        return np.zeros(np.shape(rate), dtype=np.float32) if isinstance(rate, np.ndarray) else 0.0
+    if isinstance(rate, np.ndarray):
+        extra = np.asarray(rate, dtype=np.float64)
+        extra = np.where(extra > 0.0, extra, 0.0)  # NaN and negative read as 0
+        return (-np.expm1(-dt * (1.0 / period + extra))).astype(np.float32)
+    extra_rate = float(rate) if rate > 0.0 else 0.0  # NaN and negative read as 0
+    return -math.expm1(-dt * (1.0 / period + extra_rate))

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from typing import Literal, Optional
 
 import numpy as np
@@ -13,7 +12,7 @@ from rasl.color import ColorPayload
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.nodes._payload_utils import clone_payload_like
-from rasl.signal import BoolPayload, MatrixPayload
+from rasl.signal import BoolPayload, MatrixPayload, share
 from rasl.units import Duration
 
 
@@ -34,6 +33,16 @@ class SmoothNode(BaseNode):
     - ``slew_period``: a speed limit on top of that. A full-scale change
       (0 to 1) takes at least this long, so ``slew_period 2s`` means a channel
       can never fade faster than black to full in two seconds.
+    - ``steps``: ``tick`` moves the output on every pull; ``frame`` only when the
+      input frame is new (a new timestamp), by the tick time since the last new
+      one, so the output holds still between frames.
+
+    The optional ``rate`` input (per second, one value for all or one per value)
+    adds to ``1 / smooth_period`` and makes the output follow faster; NaN or
+    negative values read as 0. It is a feedback port: it reads the frame its
+    source wrote by the end of the previous tick, so a node fed from this one's
+    output can drive it. With a single rate every value moves by one share, so a
+    weighted average of past inputs stays one.
 
     Example config:
         graph {
@@ -95,6 +104,8 @@ class SmoothNode(BaseNode):
         self._apply_settings(config)
 
         self._state: NDArray[np.float32] | None = None
+        self._last_stamp: float | None = None
+        self._since = 0.0  # steps frame: tick time since the last new input frame, seconds
 
     def _apply_settings(self, config: Config) -> None:
         self._tau_seconds = config.smooth_period.seconds
@@ -117,20 +128,29 @@ class SmoothNode(BaseNode):
         The first frame, and any frame whose shape differs from the state's, passes through
         unchanged and becomes the state. Values selected by a ``reset`` frame are set to the
         input: a single nonzero value selects all of them, otherwise the frame is a mask with
-        one entry per value (repeated or cut to fit). The rest move by the exponential share for
-        ``tick.dt``, capped by the slew limit. The output keeps the input's payload type. Writes
+        one entry per value (repeated or cut to fit). The rest move by ``share`` of the step,
+        with ``rate`` added to ``1 / smooth_period``, capped by the slew limit. The step is
+        ``tick.dt`` with ``steps tick``; with ``steps frame`` it is the tick time since the
+        last new input frame (a new timestamp), and a pull with no new frame writes the held
+        state unchanged. The output keeps the input's payload type and timestamp. Writes
         nothing when ``input`` has no frame.
+
+        Raises:
+            ValueError: A ``rate`` frame with neither one value nor one per input value.
         """
-        if self._steps != "tick" or self.inputs.rate.read() is not None:
-            raise NotImplementedError("Smooth: steps frame and the rate input come with the engine slice")
+        if self._steps == "frame":
+            self._since += float(tick.dt)
         frame = self.inputs.input.read()
         if frame is None:
             return
 
         payload = frame.payload
         data = self._to_matrix(payload)
+        rate = self._read_rate(data.shape)
 
         state, initialized = self._ensure_state(data)
+        new = frame.timestamp != self._last_stamp
+        self._last_stamp = frame.timestamp
 
         reset_frame = self.inputs.reset.read()
         reset_mask = self._extract_reset_mask(reset_frame, data.size)
@@ -140,19 +160,43 @@ class SmoothNode(BaseNode):
             np.copyto(state, data, where=mask)
             reset_applied = True
 
-        if initialized and not reset_applied:
+        if self._steps == "tick":
+            step = float(tick.dt)
+        else:
+            step = self._since
+            if new or initialized:
+                self._since = 0.0
+
+        if (initialized and not reset_applied) or (self._steps == "frame" and not new):
             output_matrix = state.copy()
         else:
-            output_matrix = self._blend(state, data, tick.dt)
+            output_matrix = self._blend(state, data, step, rate)
 
         new_payload = clone_payload_like(payload, output_matrix)
         self.outputs.output.write(frame.with_payload(new_payload))
+
+    def _read_rate(self, shape: tuple[int, ...]) -> float | NDArray[np.float32]:
+        """The extra follow rate per second: 0 with no ``rate`` frame, one number for a
+        one-value frame, else one per value shaped as the input."""
+        frame = self.inputs.rate.read()
+        if frame is None:
+            return 0.0
+        raw = np.asarray(frame.payload, dtype=np.float32).reshape(-1)
+        if raw.size == 1:
+            return float(raw[0])
+        size = int(np.prod(shape))
+        if raw.size != size:
+            raise ValueError(
+                f"Smooth's rate has {raw.size} values; it takes 1 (for all) or {size} (one per value)"
+            )
+        return raw.reshape(shape)
 
     def _blend(
         self,
         state: NDArray[np.float32],
         target: NDArray[np.float32],
         dt: float,
+        rate: float | NDArray[np.float32],
     ) -> NDArray[np.float32]:
         delta = target - state
 
@@ -161,13 +205,14 @@ class SmoothNode(BaseNode):
             if max_diff <= self._bypass_epsilon:
                 return state.copy()
 
-        alpha = self._compute_alpha(dt)
-
-        if alpha <= 0.0:
-            return state.copy()
-
-        if alpha < 1.0:
-            delta *= alpha
+        if isinstance(rate, np.ndarray):
+            delta *= share(dt, self._tau_seconds, rate)
+        else:
+            alpha = share(dt, self._tau_seconds, rate)
+            if alpha <= 0.0:
+                return state.copy()
+            if alpha < 1.0:
+                delta *= alpha
 
         if self._slew_seconds > 0.0:
             # The most a value may move in this step: the share of a full-scale
@@ -178,13 +223,6 @@ class SmoothNode(BaseNode):
 
         state += delta
         return state.copy()
-
-    def _compute_alpha(self, dt: float) -> float:
-        if self._tau_seconds <= 0.0:
-            return 1.0
-        if dt <= 0.0:
-            return 0.0
-        return 1.0 - math.exp(-dt / self._tau_seconds)
 
     def _to_matrix(self, payload: MatrixPayload) -> NDArray[np.float32]:
         arr = np.asarray(payload, dtype=np.float32)

@@ -1,7 +1,8 @@
 """The order nodes run in, and what to do about cycles.
 
 A graph may hold cycles. ``toposort_with_cycles`` orders the nodes anyway and
-reports the cycles; ``find_back_edges`` picks the edges that close them.
+reports the cycles; ``find_back_edges`` picks the edges that close them. An edge
+into a feedback port is always a back edge and is left out of the cycle search.
 """
 
 from __future__ import annotations
@@ -138,11 +139,14 @@ def find_back_edges(
     Returns:
         (source, source_port, target, target_port) of each back-edge.
     """
-    if feedback:
-        raise NotImplementedError
     visited: Set[str] = set()
     in_stack: Set[str] = set()
-    back_edges: Set[Tuple[str, str, str, str]] = set()
+    back_edges: Set[Tuple[str, str, str, str]] = {
+        (edge.source, edge.source_port, edge.target, edge.target_port)
+        for edges in adjacency.values()
+        for edge in edges
+        if (edge.target, edge.target_port) in feedback
+    }
 
     def dfs(node_id: str) -> None:
         visited.add(node_id)
@@ -150,6 +154,8 @@ def find_back_edges(
 
         for edge in adjacency.get(node_id, []):
             tgt = edge.target
+            if (tgt, edge.target_port) in feedback:
+                continue
             if tgt in in_stack:
                 back_edges.add((edge.source, edge.source_port, edge.target, edge.target_port))
             elif tgt not in visited:

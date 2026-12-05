@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from typing import Callable, Dict, List, Optional, Type
+from typing import Callable, Dict, List, Optional, Set, Tuple, Type
 
 from rasl.graph.counts import CountResolver, PortCountError
 from rasl.graph.edge import Edge
@@ -766,6 +766,9 @@ class GraphBuilder:
         Performs cycle detection, node connection validation, and builds
         the adjacency structure for efficient frame routing. Cycles are
         detected and warned about but do not prevent graph construction.
+        An edge into a feedback port (``InputPortSpec.feedback``) is always a
+        back edge: it is left out of the order and of the cycle search, so a
+        loop closed only through one builds without a ``CycleWarning``.
 
         Args:
             allow_cycles: If True (default), cycles emit warnings but
@@ -790,7 +793,16 @@ class GraphBuilder:
         for edge in self._edges:
             adjacency[edge.source].append(edge)
 
-        order, cycles = toposort_with_cycles(list(self._nodes), self._edges)
+        # Feedback ports (InputPortSpec.feedback): an edge into one is always a back edge,
+        # so it neither orders the nodes nor makes a cycle to warn about
+        feedback: Set[Tuple[str, str]] = {
+            (node_id, port.name)
+            for node_id, node in self._nodes.items()
+            for port in get_inputs(node)
+            if port.spec.feedback
+        }
+        forward = [edge for edge in self._edges if (edge.target, edge.target_port) not in feedback]
+        order, cycles = toposort_with_cycles(list(self._nodes), forward)
 
         if cycles:
             cycle_strs = [
@@ -819,7 +831,7 @@ class GraphBuilder:
             if hasattr(node, "validate_connections"):
                 node.validate_connections(incoming_by_node[node_id])
 
-        back_edges = find_back_edges(adjacency)
+        back_edges = find_back_edges(adjacency, feedback)
         # Every connected port's element count, fixed now (rasl-00l)
         counts = CountResolver(self._nodes, incoming_by_node, order, back_edges)
         try:
