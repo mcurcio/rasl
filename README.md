@@ -326,8 +326,9 @@ defaults, and has a working example for each sink.
 | `RandomMap` | Scatters the input's rows over the output at random, drawn once (a shuffle when the output has at most as many rows), optionally seeded | `input` | `out` |
 | `Smooth` | Smoothing and slew limiting over time | `input`, `reset` | `output` |
 | `Threshold` | True once the input (its largest or mean value) has stayed below a level for a set time; no new frames count as below | `input` | `below` |
-| `Palette` | Finds a picture's few vivid main hues (peaks of its smoothed hue histogram) and a neutral slot, at full brightness in a stable order, with shares of the whole picture and an off row for its dark part, plus its brightness and its most colorful cell | `input` | `colors`, `shares`, `brightness`, `accent` |
+| `Palette` | Finds a picture's few main hues (each a slice of the hue wheel around a peak of its smoothed hue histogram) and a neutral slot, at full brightness, each keeping its row, with shares of the picture and an off row for its dark part, plus the lit part's brightness and its most colorful cell | `input` | `colors`, `shares`, `brightness`, `accent` |
 | `Bands` | Lays a few colors along a string as bands sized by their shares, blended in OKLab | `colors`, `shares` | `out` |
+| `Allocate` | Shares a string's lights out among a few colors by their shares, at random places drawn once; each light keeps its color and only as many lights change as the shares require | `colors`, `shares` | `out` |
 | `Energy` | How fast the input picture is changing (0 to 1), and a flag for a hard scene cut | `input` | `energy`, `cut` |
 | `Propagate` | Delays each row more than the one before, so a change travels along the rows as a wave | `input` | `out` |
 | `TwinkleEffect` | Per-pixel twinkle over a color input | `input` | `out` |

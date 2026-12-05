@@ -272,60 +272,72 @@ Gamma, saturation, brightness, and per-channel scale and offset.
 
 ### Palette
 
-Finds the vivid main hues of a picture sent as a few hundred cells (for example a TV picture as a 16x9 grid),
+Finds the vivid main colors of a picture sent as a few hundred cells (for example a TV picture as a 16x9 grid),
 and how much of the picture each one lights. A plain average of such a picture turns grey; Palette keeps its
 strong colors instead.
 
-Each cell is dark (OKLab lightness under 0.15: it lights nothing), neutral (lit, with OKLCH chroma under
-`min_chroma`: grey, white, snow) or colored. Each new frame is measured (a hue histogram of the colored cells,
-one bin per degree; the neutral cells; the dark part; the mean lightness) and smoothed over time by an
-exponential filter with time constant `smoothing` (63% of a change after one `smoothing`, 95% after three,
-following the tick time rather than the frame rate), so a cell that changes for one frame barely shows and
-shares do not jitter. From the smoothed histogram:
+Each cell is dark, neutral or colored. Dark: OKLab lightness under 0.22, which takes in the black of
+limited-range video (code 16 of 255, lightness 0.17) and its noise; dark cells always count as off. Neutral:
+lit, with OKLCH chroma under `min_saturation` times its lightness (grey, white, snow, a faint tint), so its
+light at full brightness would be near white. Colored: the rest. Each new frame is measured (a hue histogram of
+the colored cells, one bin per degree; the neutral cells; the dark part; the lit cells' lightness) and smoothed
+over time by an exponential filter with time constant `smoothing` (63% of a change after one `smoothing`, 95%
+after three, following the tick time rather than the frame rate), so a cell that changes for one frame barely
+shows and shares do not jitter. From the smoothed histogram:
 
-- **Peaks.** Each hue scores `cells x (1 + vividness x chroma / 0.2)`, the color at that hue weighted by its
-  colorfulness. The peaks of that curve (smoothed over 19 degrees) are taken best first, each at least 20
-  degrees from the ones before, so hues closer than that are one color (red and orange, 24 degrees apart,
-  stay two). A peak counts only when the 19 degrees around it cover at least `min_coverage` of the whole
-  picture. The neutral cells are one more candidate. The best `count` candidates become the slots; a slot
-  already shown has a 1.2 edge (in score, and it stays down to `min_coverage / 1.2`), so slots do not flash
-  in and out. If nothing reaches `min_coverage` but part of the picture is lit, the best one is taken anyway.
-- **Colors.** A hue slot's color is the mean hue and chroma-to-lightness ratio of the cells within 9 degrees of
-  its peak, so it is always a hue the picture has; the neutral slot's is the neutral cells' mean color (snow
-  gives white or pale blue). Every slot color comes out at full brightness: the same light scaled until its
-  largest sRGB channel is 1, hue and saturation kept. How bright the picture is comes out on `brightness`.
-- **Shares** are fractions of the whole picture. The dark part goes to the off row. A colored cell counts to
-  the hue slot nearest its hue (a hue that missed the cut swells its neighbour rather than going dark), or to
-  the neutral slot when there is no hue slot; neutral cells count to the neutral slot, or are spread over the
-  slots in proportion when it missed the cut. A picture 90% black and 10% one hue gives that hue 0.1 and the
-  off row 0.9.
+- **Slices.** A hue slot is a slice of the hue wheel `slice_width` degrees wide, centred on one of the
+  picture's top hues. Each hue scores `cells x (1 + vividness x chroma / 0.2)`, the color at that hue weighted
+  by its colorfulness; the peaks of that curve (smoothed over `slice_width`) are the top hues, taken best first,
+  each at least `slice_width` from the ones before, so slices never overlap. With the default 22 degrees, red
+  and orange (24 degrees apart) are two slots, while pure blue and a pale tint of it (20 degrees apart, one sky)
+  are one. A slice counts only when it covers at least `min_coverage` of the whole picture. The neutral cells
+  are one more candidate. The best `count` candidates become the slots. A slot already shown has a 1.2 edge: in
+  score, it stays down to `min_coverage / 1.2`, and its centre stays put until a top hue within `slice_width` of
+  it is 1.2 times higher, so slots do not flash in and out, noise on a gradient does not move them, and a hue
+  that drifts is followed in the same row. If nothing reaches `min_coverage` but part of the picture is lit,
+  the best one is taken anyway, so a lit picture is never all off.
+- **Colors.** A hue slot's color is the mean hue and chroma-to-lightness ratio of the cells inside its slice,
+  so it is always a hue the picture has; the neutral slot's is the neutral cells' mean color, so it is white or
+  a pale tint (snow gives white or pale blue). Every slot color comes out at full brightness: the same light
+  scaled until its largest sRGB channel is 1, hue and saturation kept. How bright the picture is comes out on
+  `brightness`.
+- **Shares** are fractions of the whole picture. The dark part goes to the off row. A colored cell inside a
+  slice counts to that slot, a neutral cell to the neutral slot. The rest are not counted: colored cells
+  outside every slice, and neutral cells when the neutral slot missed the cut. With `uncounted spread` they are
+  left out, so the slots shown share the whole lit part in proportion to what they count; with `uncounted off`
+  their part goes to the off row, like black. A picture 90% black and 10% one hue gives that hue 0.1 and the off
+  row 0.9 either way.
 
 Outputs, written on every pull once the first frame has arrived (nothing before that):
 
-- `colors`: `count + 1` rows of sRGB. The hue slots first, in a stable order around the hue wheel; then the
-  neutral slot if it made the cut; then unused rows (black); last the off row (black). The order does not
-  follow rank: a slot keeps its row while it lasts (following its hue as it drifts), and a new hue slot goes in
-  where its hue falls among the others, so a change of rank never moves colors along the string.
-- `shares`: `count + 1` x 1, each row's fraction of the picture (unused rows 0, the off row the dark part),
-  summing to 1, so `Bands` lays them out unchanged.
-- `brightness`: 1 x 1, the mean OKLab lightness of all cells (black counts as 0), smoothed the same way.
-  Multiply the lights by it (see the example below): OKLab lightness is close to the sRGB level of a grey
-  (mid grey reads 0.6), so the full-brightness colors scaled by it look about as bright as the picture.
+- `colors`: `count + 1` rows of sRGB: `count` slot rows, then the off row (black). A slot keeps its row while it
+  lasts, whatever its rank; a row with no slot is black. A new slot takes the row of a slot that went in the
+  same frame (the nearest hue), or else the lowest free row, so other slots' rows never change.
+- `shares`: `count + 1` x 1, each row's fraction of the picture (empty rows 0; the off row the dark part, plus
+  the uncounted part with `uncounted off`), summing to 1. Feed `colors` and `shares` to `Allocate`.
+- `brightness`: 1 x 1, the mean OKLab lightness of the lit cells only, smoothed the same way (0 with no lit
+  cell). The dark part already turns its share of the lights off, so it does not dim them again. Multiply the
+  lights by it (see the example below): OKLab lightness is close to the sRGB level of a grey (mid grey reads
+  0.6), so the full-brightness colors scaled by it look about as bright as the lit picture.
 - `accent`: one row, the most colorful cell that is not dark, as it came in (from the newest frame, not
   smoothed).
 
 The input is a color payload of any model, or a plain N x 3 matrix taken as sRGB. A new frame is one with a new
-timestamp; the first frame is taken as it is. `count` sets the output sizes when the graph is built, so a
-config reload that changes it is refused whole (the node keeps all its old settings and logs the error);
-restart to change it. A reload keeps the smoothed state. A new frame of 144 cells takes about 0.2 ms with the
-defaults and about 0.3 ms at `count 64` (measured on an arm64 laptop).
+timestamp; the first frame is taken as it is. When frames stop, the last result holds; to turn the lights off
+when the picture goes away, gate them on a `Threshold` of the input (see `Crossfade`). `count` sets the output
+sizes when the graph is built, so a config reload that changes it is refused whole (the node keeps all its old
+settings and logs the error); restart to change it. A reload keeps the smoothed state and the slots and takes
+every other setting at once. A new frame of 144 cells takes about 0.2 ms with the defaults and about 0.3 ms at
+`count 64` (measured on an arm64 laptop).
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `count` | int, 1 to 64 | `4` | How many color slots the palette holds; the outputs have one more row, the off row. |
 | `vividness` | float, 0 to 4 | `1.0` | How much chroma raises a candidate's score; 0 ranks by coverage alone. |
-| `min_chroma` | float, 0 to 0.2 | `0.04` | OKLCH chroma under which a lit cell is neutral. Plain greys measure under 0.03. |
-| `min_coverage` | float, 0 to 1 | `0.03` | Least part of the whole picture a hue (or the neutral cells) must cover to take a slot: about 4 cells of 144. |
+| `min_saturation` | float, 0 to 0.5 | `0.07` | OKLCH chroma over lightness under which a lit cell is neutral. Snow and white measure about 0.02 to 0.04, noise just above the dark limit up to about 0.07, a pale sky (sRGB 0.75, 0.75, 1) 0.11, skin about 0.09. |
+| `min_coverage` | float, 0 to 1 | `0.03` | Least part of the whole picture a slice (or the neutral cells) must cover to take a slot: about 4 cells of 144. |
+| `slice_width` | int, 5 to 120 | `22` | Degrees of hue each slot's slice covers. Hues closer than this are one slot. Named sRGB hues sit 24 (red, orange) to 33 (yellow, green) degrees apart, while a pale tint of pure blue drifts 20. |
+| `uncounted` | `spread`, `off` | `spread` | Lit cells with no slot: left out, so the slots share their lights (`spread`), or counted as off (`off`). |
 | `smoothing` | duration | `300ms` | Time constant of the smoothing over frames; `0ms` turns it off. |
 
 ```nginx
@@ -400,7 +412,7 @@ Scatters the input's rows over the output at random, the same way on every frame
 on the first frame, and kept. With at most as many output rows as input rows (the default is as many), it is a
 shuffle, a permutation without replacement, so each input row lands on at most one output row (exactly one
 when the counts match) and a `Bands` output fed through it keeps its proportions exactly, at random places
-along the string. Only with more output rows than input rows is it drawn with replacement (some rows then
+along the string (`Allocate` does that and keeps each light's color as the shares change). Only with more output rows than input rows is it drawn with replacement (some rows then
 appear more often than others). The output keeps the input's payload type.
 
 | Setting | Type | Default | Meaning |
@@ -490,6 +502,40 @@ node Bands stripes {
 }
 ```
 
+### Allocate
+
+Shares `count` lights out among `colors` by their `shares`, each light keeping its color: Palette's `colors` and
+`shares` become a string whose colors sit at random places, each taking as many lights as its share. `colors` is
+k colors (a color payload, or a plain matrix taken as sRGB) and `shares` k numbers (k x 1); a row gets its share
+divided by their sum. A black row (Palette's off row) turns its lights off.
+
+- **Sticky lights.** Each light belongs to one row and keeps it. When a row's share shrinks, only as many of
+  its lights as the new count requires leave it, picked at random, and go to the rows that grew. So the
+  number of lights that change per frame is the least the change of shares allows, and a row that comes or
+  goes leaves the others' lights alone. When a row's color changes but its share does not, its lights just
+  take the new color.
+- **Rounding.** Each row gets its share x `count` rounded down or up, so it is always within one light of it,
+  and the counts add up to `count`. A row keeps its count while that is still its quota rounded either way;
+  only as many rows as the sum needs move by one (largest remainder up, furthest over down). So a share that
+  hovers between two counts moves no light.
+- **Startup.** On the first frame every light is free and is placed at random. The random picks come from one
+  generator seeded with `seed` when the node is built (unset: a new draw each start). A config reload keeps
+  the assignment: `count` and `seed` cannot change on a reload (it is refused whole and logged); restart to
+  draw again.
+- Shares that are negative or not numbers count as 0 and a color that is not a number reads as black. If the
+  inputs differ in length the extra rows of the longer one are ignored, and the lights of a row that is gone
+  are shared out again. With every share 0 every light is black. With no frame on an input it writes
+  nothing; otherwise `count` rows of sRGB on every pull.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `count` | int, 1 or more | required | Number of lights in the output. |
+| `seed` | int | unset | Seed for the random picks, for the same draw on every start. |
+
+```nginx
+node Allocate lights { count 530; seed 7; connect screen.colors colors; connect screen.shares shares; }
+```
+
 ### Energy
 
 Measures how fast the input picture is changing, and flags a hard cut. Each new frame (one with a new
@@ -570,10 +616,10 @@ node Crossfade fade {
 
 ### Example: a screen-reactive string
 
-The nodes above together, for a picture sent as a 16x9 grid of RGB cells. The picture's main colors become
-bands as wide as their shares, the bands are scattered over the lights at random (drawn once, at startup), and
-all lights are dimmed together by the picture's brightness. A sparkle in the most colorful cell brightens with
-the picture's motion.
+The nodes above together, for a picture sent as a 16x9 grid of RGB cells. Each of the picture's main colors
+takes as many lights as its share, at places drawn at random once, at startup, and each light keeps its color
+until the shares change; the dark part of the picture turns its share of the lights off, and the lit lights
+follow the picture's brightness. A sparkle in the most colorful cell brightens with the picture's motion.
 
 ```nginx
 graph {
@@ -584,16 +630,15 @@ graph {
     node Palette screen { count 4; vividness 1.5; connect cells; }
     node Energy motion { gain 4; connect cells; }
 
-    # Palette into Bands: each color takes as many lights as its share of the picture.
-    node Bands stripes {
-        count 530; blend 0;
+    # Palette into Allocate: each color takes as many lights as its share of the picture, scattered over
+    # the string; a light changes color only when the shares need it to. Even a tiny share keeps its lights.
+    node Allocate lights {
+        count 530; seed 7;
         connect screen.colors colors;
         connect screen.shares shares;
     }
-    # RandomMap shuffles the lights, so a color's place on the string has nothing to do with the screen.
-    node RandomMap shuffle { connect stripes; }
     # All lights follow the picture's brightness; Color reads Math's plain matrix back as sRGB.
-    node Math lit_level { operation multiply; connect shuffle a; connect screen.brightness b; }
+    node Math lit_level { operation multiply; connect lights a; connect screen.brightness b; }
     node Color lit rgb { connect lit_level; }
 
     # Energy scales the accent: a still picture dims the sparkle, motion brightens it.
@@ -604,7 +649,8 @@ graph {
 
 `lit` is the string's color; `sparkle` is the accent scaled by `Energy`, as a color, ready to feed a
 `TwinkleEffect`, a `Crossfade` or a second string. `motion.cut` is true for a moment at a scene cut, so it can
-drive a `Crossfade` selector to flash to the new colors.
+drive a `Crossfade` selector to flash to the new colors. When the picture stops, Palette holds its last
+colors: to turn the string off with the TV, crossfade `lit` to black on a `Threshold` of `cells`.
 
 ## Sinks
 

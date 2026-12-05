@@ -1,8 +1,9 @@
-"""Palette transform node: a picture's main hues, found as peaks of its colour around the hue wheel."""
+"""Palette transform node: a picture's main hues, each counted over a slice of the hue wheel around it."""
 
 from __future__ import annotations
 
 import math
+from typing import Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -17,40 +18,34 @@ from rasl.units import Duration
 _CHROMA_SCALE = 0.2
 """OKLCH chroma that doubles a candidate's score at vividness 1 (about a vivid sRGB colour)."""
 
-_DARK_LIGHTNESS = 0.15
-"""OKLab lightness under which a cell is dark: it lights nothing, nor is it the accent (unless all are)."""
+_DARK_LIGHTNESS = 0.22
+"""OKLab lightness under which a cell is dark: it counts as off, and is not the accent (unless all are).
+
+Video black is not 0. Limited-range ("TV") video puts black at code 16 of 255, OKLab L
+0.173, and capture noise of 3/255 around it reaches L 0.209 (the largest of 5000 noisy
+cells; sRGB 22 is L 0.200, 25 is 0.213). 0.22 (sRGB grey 27) keeps all of that dark, so a
+picture that is 90% black lights 10% of the lights whatever the source's range. It costs
+the darkest shadows of a dark scene (under about a tenth of the video range above black).
+"""
 
 _BINS = 360
 """Hue histogram bins: one per degree of OKLCH hue."""
 
-_HALF_WINDOW = 9
-"""A peak's window: the bins within this many degrees of its centre (19 degrees in all).
-
-A hue slot's colour and its coverage test come from the cells in its window only.
-"""
-
-_SEPARATION = 20
-"""Fewest degrees between two peaks' centres; with ``_HALF_WINDOW`` 9 their windows never overlap.
-
-Neighbouring named hues sit further apart than this (red 29 and orange 53 degrees,
-yellow 110 and green 142, blue 264 and violet 294), while the tints of one sRGB hue
-drift about this much (pure blue to a pale tint of it: 264 to 285; red: 29 to 18).
-"""
-
 _KEEP_MARGIN = 1.2
-"""Edge a slot already shown has over a newcomer.
+"""Edge a slot already shown has: over a newcomer, and its centre over a nearby peak.
 
-Its score counts this many times over, and it stays while it covers ``min_coverage /
-_KEEP_MARGIN`` of the picture, so a slot at the last place or at the coverage limit
-does not come and go from frame to frame.
+Its score counts this many times over and it stays while it covers ``min_coverage /
+_KEEP_MARGIN`` of the picture, so a slot at the last place or at the coverage limit does
+not come and go; and its centre stays put until a peak within ``slice_width`` of it is
+this many times higher, so noise on a gradient does not move its slice.
 """
 
 _PROBE_LIGHTNESS = 0.1
 """OKLab lightness at which a slot's colour is first rendered, before it is raised to full brightness.
 
 Low enough that the chromaticity of any cell at least ``_DARK_LIGHTNESS`` bright stays
-under 1 in linear sRGB there (an OKLab scale of 0.1 / 0.15 is 0.3 in linear light), so
-the clip in ``convert`` removes only negative (out of gamut) channels.
+under 1 in linear sRGB there (an OKLab scale of 0.1 / 0.22 is under 0.1 in linear light),
+so the clip in ``convert`` removes only negative (out of gamut) channels.
 """
 
 _EPS = 1e-9
@@ -62,13 +57,12 @@ _N, _W, _A, _B, _Q = range(5)  # per hue bin: cells, chroma, OKLab a, OKLab b, c
 _HIST = _BINS * 5
 _NEUTRAL_N, _NEUTRAL_W, _NEUTRAL_L, _NEUTRAL_A, _NEUTRAL_B = range(_HIST, _HIST + 5)  # cells, chroma, L, a, b
 _DARK = _HIST + 5  # dark cells
-_LIGHTNESS = _HIST + 6  # OKLab L of all cells
+_LIT_LIGHTNESS = _HIST + 6  # OKLab L summed over the lit cells
 _SIZE = _HIST + 7
 
-_OFFSETS = np.arange(-_HALF_WINDOW, _HALF_WINDOW + 1)
-_FLAT = np.ones(_OFFSETS.size)
-_TRIANGLE = (_HALF_WINDOW + 1 - np.abs(_OFFSETS)).astype(np.float64)
-_SUPPRESS = np.arange(1 - _SEPARATION, _SEPARATION)
+# A row of the palette holds a hue slot (its centre bin, 0..359), the neutral slot, or nothing
+_NEUTRAL_ROW = -1
+_EMPTY = -2
 
 
 def _circular_conv(values: NDArray[np.float64], kernel: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -76,6 +70,13 @@ def _circular_conv(values: NDArray[np.float64], kernel: NDArray[np.float64]) -> 
     half = kernel.size // 2
     padded = np.concatenate([values[-half:], values, values[:half]])
     return np.convolve(padded, kernel, mode="valid")
+
+
+def _circular_sum(values: NDArray[np.float64], offsets: NDArray[np.intp]) -> NDArray[np.float64]:
+    """For each hue bin c, the sum of ``values`` over bins ``c + offsets`` (consecutive, from <= 0 to >= 0), wrapping."""
+    before, after = -int(offsets[0]), int(offsets[-1])
+    padded = np.concatenate([values[_BINS - before :], values, values[:after]])
+    return np.convolve(padded, np.ones(offsets.size), mode="valid")
 
 
 def _hue_gap(a: NDArray[np.intp] | int, b: NDArray[np.intp] | int) -> NDArray[np.intp]:
@@ -86,72 +87,76 @@ def _hue_gap(a: NDArray[np.intp] | int, b: NDArray[np.intp] | int) -> NDArray[np
 
 @node("PaletteNode", "Palette")
 class PaletteNode(BaseNode):
-    """Finds the picture's ``count`` main hues and how much of it each one lights.
+    """Finds the picture's ``count`` main colours and how much of it each one lights.
 
     Meant for a TV picture sent as a few hundred cells (HyperHDR's 16x9 grid, say): a
     plain average of such a picture is a washed-out grey, while this node keeps its
-    vivid dominant colours and the ones beside them.
+    vivid dominant colours.
 
-    Every cell is one of three kinds. Dark: OKLab lightness under 0.15 (black and
-    near-black); it lights nothing. Neutral: lit, with OKLCH chroma (colourfulness)
-    under ``min_chroma`` (grey, white, snow, a faint tint). Coloured: the rest.
+    Every cell is one of three kinds. Dark: OKLab lightness under 0.22 (black, and the
+    black of limited-range video, code 16 of 255, with its noise); it counts as off.
+    Neutral: lit, with OKLCH chroma under ``min_saturation`` times its lightness (grey,
+    white, snow, a faint tint): its light at full brightness would be near white.
+    Coloured: the rest.
 
     Smoothing. Each new frame is measured (a 360-bin histogram of the coloured cells'
-    OKLCH hue, one bin per degree; the neutral cells' totals; the dark part; the mean
-    lightness), and the measurement moves a held state by an exponential filter with
-    time constant ``smoothing``: after one ``smoothing`` a change is 63% taken up, after
-    three 95%. The filter follows the ticks' ``dt``, not the frame rate. So a cell that
-    changes for one frame barely shows, and shares do not jitter. The first frame is
-    taken as it is. Everything below is read from the smoothed state.
+    OKLCH hue, one bin per degree; the neutral cells' totals; the dark part; the lit
+    cells' lightness), and the measurement moves a held state by an exponential filter
+    with time constant ``smoothing``: after one ``smoothing`` a change is 63% taken up,
+    after three 95%. The filter follows the ticks' ``dt``, not the frame rate. So a cell
+    that changes for one frame barely shows, and shares do not jitter. The first frame
+    is taken as it is. Everything below is read from the smoothed state.
 
-    Which hues make the cut. Each hue bin scores ``cells x (1 + vividness x mean
-    chroma / 0.2)``: how much colour sits at that hue, weighted by its colourfulness.
-    The scores summed under a triangle 19 degrees wide make a smooth curve around the
-    wheel; its local maxima are the peaks' centres, taken greedily, best first, each at
-    least 20 degrees from the ones before (so two hues 13 degrees apart give one peak,
-    and the slope of one hue's hill never counts as a second). A peak's window
-    is the 19 degrees around its centre (two windows never overlap), and a peak counts
-    only when its window covers at least ``min_coverage`` of the whole picture. The
-    neutral cells form one more candidate, scored the same way. The best ``count``
-    candidates by score (summed over a peak's window) become the slots. A slot already
-    shown has an edge of 1.2 (its score counts 1.2 times, and it stays while it covers
-    ``min_coverage / 1.2``), so a near tie or a hue at the limit does not flash in and
-    out. When no candidate reaches ``min_coverage`` but part of the picture is lit, the
-    best one is taken anyway, so a lit picture never shows as all off.
+    Slices. A hue slot is a slice of the hue wheel ``slice_width`` degrees wide, centred
+    on one of the picture's top hues. Each hue bin scores ``cells x (1 + vividness x
+    mean chroma / 0.2)``: how much colour sits at that hue, weighted by its
+    colourfulness. The scores summed under a triangle ``slice_width`` wide make a smooth
+    curve around the wheel; its local maxima are the top hues. They are taken best
+    first, each at least ``slice_width`` from the ones before, so two slices never
+    overlap (and a hue closer than that to a better one, such as the 20 degrees between
+    pure blue and a pale tint of it, adds no second slot). A slice counts only when it
+    covers at least ``min_coverage`` of the whole picture. The neutral cells form one
+    more candidate, scored the same way. The best ``count`` candidates, ranked by the
+    score inside the slice, become the slots. A slot already shown has an edge of 1.2:
+    its score counts 1.2 times and it stays while it covers ``min_coverage / 1.2``, so a
+    near tie or a hue at the limit does not flash in and out; and its centre stays put
+    until a top hue within ``slice_width`` of it is 1.2 times higher on the curve, so
+    noise on a gradient does not move it, while a hue that drifts is followed (the slot
+    keeps its row). When no candidate reaches ``min_coverage`` but part of the picture
+    is lit, the best one is taken anyway, so a lit picture never shows as all off.
 
-    A slot's colour. A hue slot's hue is the chroma-weighted mean hue of the cells in
-    its window, and its saturation (chroma over lightness) their chroma-weighted mean:
-    always a hue the picture holds, and as vivid as its cells. The neutral slot's colour
-    is the neutral cells' mean colour, so snow comes out white or pale blue. Every slot
-    colour is then raised to full brightness: the same light scaled until its largest
-    sRGB channel is 1, which keeps its OKLCH hue and its ratio of chroma to lightness
-    (channels out of the sRGB gamut are clipped to 0 first). So a dark scene still gives
-    clean, vivid colours; how bright the picture is comes out on ``brightness``.
+    A slot's colour. A hue slot's hue is the chroma-weighted mean hue of the cells
+    inside its slice, and its saturation (chroma over lightness) their chroma-weighted
+    mean: always a hue the picture holds, and as vivid as its cells. The neutral slot's
+    colour is the neutral cells' mean colour, so its saturation is under
+    ``min_saturation`` and snow comes out white or pale blue. Every slot colour is then
+    raised to full brightness: the same light scaled until its largest sRGB channel is
+    1, which keeps its OKLCH hue and its ratio of chroma to lightness (channels out of
+    the sRGB gamut are clipped to 0 first). So a dark scene still gives clean colours;
+    how bright the picture is comes out on ``brightness``.
 
-    Shares are fractions of all cells, and the lit and dark parts stay honest: the dark
-    part is the off row's share, and every lit cell counts to a slot. A coloured cell
-    counts to the hue slot whose centre is nearest its own hue (so the cells of a hue
-    that missed the cut swell a neighbour's share rather than going dark, without
-    pulling its colour toward them); with no hue slot, to the neutral slot. A neutral
-    cell counts to the neutral slot, or, when that missed the cut, the neutral cells are
-    spread over the slots in proportion to their shares. So a picture that is 90% black
-    and 10% one hue gives that hue share 0.1 and the off row 0.9.
+    Shares are fractions of all cells. Dark cells always count as off: their part is the
+    off row's share. A coloured cell inside a slice counts to that slot, and a neutral
+    cell to the neutral slot. The rest are not counted: coloured cells outside every
+    slice, and the neutral cells when the neutral slot missed the cut (one rule for any
+    lit cell with no slot shown). ``uncounted`` says where their part goes: ``spread``
+    leaves them out, so the slots shown share the whole lit part in proportion to what
+    they count; ``off`` adds it to the off row, like black. Either way a picture that is
+    90% black and 10% one hue gives that hue 0.1 and the off row 0.9.
 
-    ``colors`` and ``shares`` have a fixed size of ``count + 1`` rows: the hue slots
-    first, in a stable order around the hue wheel; then the neutral slot when it made the
-    cut; then unused rows (black, share 0); and last the off row (black, the dark share).
-    ``shares`` sum to 1, so ``Bands`` lays them out as they are. The order does not follow
-    rank, so a change of rank never moves colours along the string: a slot keeps its row
-    while it lasts (it follows its hue as it moves, to the new peak within 9 degrees),
-    and a new hue slot goes in where its hue falls around the wheel among the others,
-    counted from the first slot's hue (with none, from 0 degrees up). A hue slot that
-    goes or comes moves the rows after it by one.
+    ``colors`` and ``shares`` have a fixed size of ``count + 1`` rows: ``count`` slot
+    rows, then the off row (black, the dark share, plus the uncounted part with ``off``).
+    A slot keeps its row while it lasts, whatever its rank and wherever its hue drifts;
+    a row with no slot is black with share 0. A new slot takes the row of a slot that
+    went in the same frame (the one whose hue was nearest), or else the lowest free row,
+    so a change of slots never moves the colours of the others. ``shares`` sum to 1.
 
-    ``brightness`` (1 x 1, 0..1) is the mean OKLab lightness of all cells (dark ones
-    count, black as 0), smoothed the same way. OKLab lightness is perceptual and close to
-    the sRGB-encoded level of a grey (mid grey 0.5 reads 0.6), so multiplying the
-    full-brightness, sRGB-encoded colours by it gives lights about as bright as the
-    picture looks; relative luminance would read mid grey as 0.21.
+    ``brightness`` (1 x 1, 0..1) is the mean OKLab lightness of the lit cells only,
+    smoothed the same way; 0 when no cell is lit. The dark part already turns its share
+    of the lights off, so it is not counted again here. OKLab lightness is perceptual
+    and close to the sRGB-encoded level of a grey (mid grey 0.5 reads 0.6), so
+    multiplying the full-brightness, sRGB-encoded colours by it gives lights about as
+    bright as the lit part of the picture looks.
 
     ``accent`` is the single most colourful cell (highest OKLCH chroma) that is not
     dark; when every cell is dark, the most colourful of them all. It is that cell's
@@ -161,13 +166,14 @@ class PaletteNode(BaseNode):
     as sRGB (values outside 0..1 are clipped, NaN read as 0). A new frame is one whose
     timestamp differs from the last one seen; a re-read of the same frame writes the
     held result again. Nothing is written before the first frame; from then on all four
-    outputs are written on every pull.
+    outputs are written on every pull. When frames stop, the last result holds: gate the
+    lights on a separate "picture is off" signal (``Threshold``) if they should go dark.
 
     A config reload keeps the smoothed state and the slots and takes new
-    ``vividness``, ``min_chroma``, ``min_coverage`` and ``smoothing`` at once.
-    ``count`` sets the output sizes, which are fixed when the graph is built: a reload
-    that changes it is refused whole (the node keeps all its old settings and logs the
-    error); restart the node to change it.
+    ``vividness``, ``min_saturation``, ``min_coverage``, ``slice_width``, ``uncounted``
+    and ``smoothing`` at once. ``count`` sets the output sizes, which are fixed when the
+    graph is built: a reload that changes it is refused whole (the node keeps all its old
+    settings and logs the error); restart the node to change it.
 
     Example config:
         graph {
@@ -176,8 +182,10 @@ class PaletteNode(BaseNode):
             node Palette screen {
                 count 4;
                 vividness 1.5;
-                min_chroma 0.04;
+                min_saturation 0.07;
                 min_coverage 0.03;
+                slice_width 22;
+                uncounted spread;
                 smoothing 300ms;
                 connect cells;
             }
@@ -197,17 +205,27 @@ class PaletteNode(BaseNode):
             le=4.0,
             description="How much chroma raises a candidate's score; 0 ranks by coverage alone",
         )
-        min_chroma: float = Field(
-            0.04,
+        min_saturation: float = Field(
+            0.07,
             ge=0.0,
-            le=0.2,
-            description="OKLCH chroma under which a lit cell counts as neutral (grey, white) rather than coloured",
+            le=0.5,
+            description="OKLCH chroma over lightness under which a lit cell counts as neutral (grey, white, a faint tint)",
         )
         min_coverage: float = Field(
             0.03,
             ge=0.0,
             le=1.0,
-            description="Least part of the whole picture a hue, or the neutral cells, must cover to take a slot",
+            description="Least part of the whole picture a hue's slice, or the neutral cells, must cover to take a slot",
+        )
+        slice_width: int = Field(
+            22,
+            ge=5,
+            le=120,
+            description="Degrees of hue each slot's slice covers, centred on its hue; slices never overlap",
+        )
+        uncounted: Literal["spread", "off"] = Field(
+            "spread",
+            description="Lit cells with no slot: 'spread' leaves them out (the slots share their lights), 'off' counts them as off",
         )
         smoothing: Duration = Field(
             Duration("300ms"),
@@ -238,14 +256,19 @@ class PaletteNode(BaseNode):
         self._last_stamp: float | None = None
         self._elapsed = 0.0  # seconds of ticks since the state last moved
         self._state: NDArray[np.float64] | None = None  # the smoothed measurement (layout at _SIZE)
-        self._ring: list[int] = []  # the hue slots' centre bins, in their output order
-        self._neutral = False  # whether the neutral slot is shown
+        self._rows: list[int] = [_EMPTY] * self._count  # what each slot row holds: a centre bin, neutral, empty
         self._held: tuple[NDArray[np.float32], ...] | None = None
 
     def _apply_settings(self, config: Config) -> None:
         self._vividness = float(config.vividness)
-        self._min_chroma = float(config.min_chroma)
+        self._min_saturation = float(config.min_saturation)
         self._min_coverage = float(config.min_coverage)
+        self._width = int(config.slice_width)
+        self._slice = np.arange(-(self._width // 2), self._width - self._width // 2)  # a slice's bins, by centre
+        half = self._width // 2
+        self._triangle = (half + 1 - np.abs(np.arange(-half, half + 1))).astype(np.float64)
+        self._near = np.arange(1 - self._width, self._width)  # centres closer than a slice width
+        self._spread = config.uncounted == "spread"
         self._tau = float(config.smoothing.seconds)
 
     def update_config(self, config: Config) -> None:
@@ -285,7 +308,7 @@ class PaletteNode(BaseNode):
     def _measure(self, lab: NDArray[np.float64], chroma: NDArray[np.float64]) -> NDArray[np.float64]:
         """One frame's measurement (layout at ``_SIZE``) from its cells' OKLab ``lab`` (N, 3) and ``chroma``."""
         lit = lab[:, 0] >= _DARK_LIGHTNESS
-        coloured = lit & (chroma >= self._min_chroma) & (chroma > _EPS)
+        coloured = lit & (chroma >= self._min_saturation * lab[:, 0]) & (chroma > _EPS)
         neutral = lit & ~coloured
         out = np.zeros(_SIZE, dtype=np.float64)
 
@@ -300,7 +323,7 @@ class PaletteNode(BaseNode):
         out[_NEUTRAL_W] = chroma[neutral].sum()
         out[_NEUTRAL_L : _NEUTRAL_B + 1] = lab[neutral].sum(axis=0)
         out[_DARK] = (~lit).sum()
-        out[_LIGHTNESS] = lab[:, 0].sum()
+        out[_LIT_LIGHTNESS] = lab[lit, 0].sum()
         return out / lab.shape[0]
 
     def _smooth(self, measured: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -313,80 +336,86 @@ class PaletteNode(BaseNode):
         self._elapsed = 0.0
         return self._state
 
-    def _pick(self, state: NDArray[np.float64], floor: float, limit: int) -> tuple[list[int], bool]:
-        """Up to ``limit`` slots, best first: hue peak centres (bins), and whether the neutral slot is one.
+    def _select(self, state: NDArray[np.float64], floor: float, limit: int) -> list[tuple[int, int | None]]:
+        """Up to ``limit`` slots, best first, as (centre bin or ``_NEUTRAL_ROW``, the row it held or None).
 
-        A hue candidate is a local maximum of the triangle-summed scores, at least
-        ``_SEPARATION`` from a better one, so the slope of one hue's hill never becomes a
-        second peak. A candidate needs coverage ``floor`` (a shown one ``floor /
-        _KEEP_MARGIN``) and is ranked by its window's score (a shown one's times
+        A shown hue slot is tracked first, strongest first: its centre stays, unless a top
+        hue (a local maximum of the triangle-summed scores) within ``slice_width`` of it is
+        ``_KEEP_MARGIN`` times higher, or a stronger slot's slice took its place; then it
+        moves to that top hue, or is gone if there is none. New slices go at the remaining
+        top hues, best first. No two centres are closer than ``slice_width``, so slices
+        never overlap. A candidate needs coverage ``floor`` (a shown one ``floor /
+        _KEEP_MARGIN``) and is ranked by its slice's score (a shown one's times
         ``_KEEP_MARGIN``).
         """
         hist = state[:_HIST].reshape(_BINS, 5)
         score = hist[:, _N] + self._vividness * hist[:, _W] / _CHROMA_SCALE
-        cover = _circular_conv(hist[:, _N], _FLAT)
-        window_score = _circular_conv(score, _FLAT)
+        cover = _circular_sum(hist[:, _N], self._slice)
+        slice_score = _circular_sum(score, self._slice)
+        peaky = _circular_conv(score, self._triangle)
+        summit = (peaky > np.roll(peaky, 1)) & (peaky >= np.roll(peaky, -1)) & (cover > _EPS)  # local maxima
+        blocked = np.zeros(_BINS, dtype=bool)
+        everywhere = np.arange(_BINS)
 
-        margin = np.ones(_BINS)
-        for centre in self._ring:
-            margin[(centre + _OFFSETS) % _BINS] = _KEEP_MARGIN
-        peaky = _circular_conv(score, _TRIANGLE)
-        summit = (peaky > np.roll(peaky, 1)) & (peaky >= np.roll(peaky, -1))  # local maxima only
-        candidates = np.where(summit & (cover * margin >= floor) & (cover > _EPS), peaky * margin, -np.inf)
+        picked: list[tuple[float, int, int | None]] = []  # (rank score, centre, row held)
+        shown = [(row, centre) for row, centre in enumerate(self._rows) if centre >= 0]
+        for row, old in sorted(shown, key=lambda item: -peaky[item[1]]):
+            near = np.flatnonzero(summit & ~blocked & (_hue_gap(everywhere, old) <= self._width))
+            centre = old
+            if near.size:
+                best = int(near[peaky[near].argmax()])
+                if blocked[old] or peaky[best] > _KEEP_MARGIN * peaky[old]:
+                    centre = best
+            if blocked[centre] or cover[centre] <= _EPS or cover[centre] * _KEEP_MARGIN < floor:
+                continue  # gone
+            picked.append((float(slice_score[centre]) * _KEEP_MARGIN, centre, row))
+            blocked[(centre + self._near) % _BINS] = True
 
-        picked: list[tuple[float, int]] = []  # (score, centre bin; -1 for the neutral slot)
-        while len(picked) < limit:
+        candidates = np.where(summit & ~blocked & (cover >= floor), peaky, -np.inf)
+        for _ in range(limit):
             centre = int(candidates.argmax())
             if candidates[centre] == -np.inf:
                 break
-            picked.append((float(window_score[centre] * margin[centre]), centre))
-            candidates[(centre + _SUPPRESS) % _BINS] = -np.inf
+            picked.append((float(slice_score[centre]), centre, None))
+            candidates[(centre + self._near) % _BINS] = -np.inf
 
         neutral = state[_NEUTRAL_N]
-        neutral_margin = _KEEP_MARGIN if self._neutral else 1.0
+        held = self._rows.index(_NEUTRAL_ROW) if _NEUTRAL_ROW in self._rows else None
+        neutral_margin = 1.0 if held is None else _KEEP_MARGIN
         if neutral > _EPS and neutral * neutral_margin >= floor:
             vivid = 1.0 + self._vividness * state[_NEUTRAL_W] / neutral / _CHROMA_SCALE
-            picked.append((neutral * vivid * neutral_margin, -1))
+            picked.append((float(neutral * vivid * neutral_margin), _NEUTRAL_ROW, held))
         picked.sort(key=lambda item: -item[0])
-        chosen = [centre for _, centre in picked[:limit]]
-        return [c for c in chosen if c >= 0], -1 in chosen
+        return [(centre, row) for _, centre, row in picked[:limit]]
 
-    def _reorder(self, centres: list[int]) -> list[int]:
-        """The new hue slots in output order: shown slots keep their order, new ones go in by hue.
+    def _assign(self, chosen: list[tuple[int, int | None]]) -> list[int]:
+        """The new rows: a kept slot stays in its row, a new one takes a row freed this frame or the lowest free.
 
-        A shown slot follows the new centre within ``_HALF_WINDOW`` of it (the nearest,
-        each centre once); a slot with none is gone. A new centre goes in where its hue
-        falls around the wheel, counted from the first slot's hue (with no slot left,
-        from 0 degrees).
+        Of the rows freed this frame, a new slot takes the one whose old slot was nearest
+        (by hue; the neutral slot takes the neutral slot's row first).
         """
-        free = set(centres)
-        ring: list[int] = []
-        for old in self._ring:
-            near = [c for c in free if _hue_gap(c, old) <= _HALF_WINDOW]
-            if near:
-                follow = min(near, key=lambda c: (int(_hue_gap(c, old)), c))
-                free.discard(follow)
-                ring.append(follow)
-        for centre in sorted(free):
-            start = ring[0] if ring else 0
-            offsets = [(c - start) % _BINS for c in ring]
-            ring.insert(int(np.searchsorted(offsets, (centre - start) % _BINS)), centre)
-        return ring
+        rows = [_EMPTY] * self._count
+        for centre, row in chosen:
+            if row is not None:
+                rows[row] = centre
+        freed = [r for r, old in enumerate(self._rows) if old != _EMPTY and rows[r] == _EMPTY]
 
-    def _shares(self, state: NDArray[np.float64]) -> NDArray[np.float64]:
-        """Each slot's share of all cells: the hue slots in ring order, then the neutral slot if shown."""
-        cells = state[:_HIST].reshape(_BINS, 5)[:, _N]
-        shares = np.zeros(len(self._ring) + int(self._neutral), dtype=np.float64)
-        if self._ring:  # every coloured bin to the nearest hue slot
-            gaps = _hue_gap(np.arange(_BINS)[:, None], np.asarray(self._ring)[None, :])
-            np.add.at(shares, gaps.argmin(axis=1), cells)
-        else:
-            shares[-1] = cells.sum()
-        if self._neutral:
-            shares[-1] += state[_NEUTRAL_N]
-        elif shares.sum() > _EPS:  # the neutral cells, spread over the slots
-            shares *= 1.0 + state[_NEUTRAL_N] / shares.sum()
-        return shares
+        def distance(row: int, centre: int) -> int:
+            old = self._rows[row]
+            if (old == _NEUTRAL_ROW) != (centre == _NEUTRAL_ROW):
+                return _BINS
+            return 0 if centre == _NEUTRAL_ROW else int(_hue_gap(old, centre))
+
+        for centre, row in chosen:
+            if row is not None:
+                continue
+            if freed:
+                new_row = min(freed, key=lambda r: (distance(r, centre), r))
+                freed.remove(new_row)
+            else:
+                new_row = rows.index(_EMPTY)
+            rows[new_row] = centre
+        return rows
 
     @staticmethod
     def _full_brightness(lab: NDArray[np.float64]) -> NDArray[np.float32]:
@@ -403,31 +432,42 @@ class PaletteNode(BaseNode):
 
     def _palette(self, state: NDArray[np.float64]) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
         """Pick the slots from the smoothed ``state``; returns (colors, shares), ``count + 1`` rows each."""
-        centres: list[int] = []
-        neutral = False
-        if 1.0 - state[_DARK] > _LIT_EPS:
-            centres, neutral = self._pick(state, self._min_coverage, self._count)
-            if not centres and not neutral:  # nothing reaches min_coverage: the best one anyway
-                centres, neutral = self._pick(state, 0.0, 1)
-        self._ring = self._reorder(centres)
-        self._neutral = neutral
+        lit = 1.0 - state[_DARK]
+        chosen: list[tuple[int, int | None]] = []
+        if lit > _LIT_EPS:
+            chosen = self._select(state, self._min_coverage, self._count)
+            if not chosen:  # nothing reaches min_coverage: the best one anyway
+                chosen = self._select(state, 0.0, 1)
+        self._rows = self._assign(chosen)
 
         hist = state[:_HIST].reshape(_BINS, 5)
-        rows = []
-        for centre in self._ring:
-            window = hist[(centre + _OFFSETS) % _BINS].sum(axis=0)
-            hue = math.atan2(window[_B], window[_A])
-            saturation = window[_Q] / max(window[_W], _EPS)
-            rows.append((1.0, saturation * math.cos(hue), saturation * math.sin(hue)))
-        if self._neutral:
-            rows.append(tuple(state[_NEUTRAL_L : _NEUTRAL_B + 1]))
-
         colors = np.zeros((self._count + 1, 3), dtype=np.float32)
         shares = np.zeros(self._count + 1, dtype=np.float64)
-        if rows:
-            colors[: len(rows)] = self._full_brightness(np.asarray(rows, dtype=np.float64))
-            shares[: len(rows)] = self._shares(state)
+        used: list[int] = []
+        lab_rows: list[tuple[float, float, float]] = []
+        for row, centre in enumerate(self._rows):
+            if centre == _EMPTY:
+                continue
+            if centre == _NEUTRAL_ROW:
+                lab_rows.append(tuple(state[_NEUTRAL_L : _NEUTRAL_B + 1]))
+                shares[row] = state[_NEUTRAL_N]
+            else:
+                inside = hist[(centre + self._slice) % _BINS].sum(axis=0)
+                hue = math.atan2(inside[_B], inside[_A])
+                saturation = inside[_Q] / max(inside[_W], _EPS)
+                lab_rows.append((1.0, saturation * math.cos(hue), saturation * math.sin(hue)))
+                shares[row] = inside[_N]
+            used.append(row)
+        if used:
+            colors[used] = self._full_brightness(np.asarray(lab_rows, dtype=np.float64))
+
+        counted = float(shares[:-1].sum())
+        uncounted = max(lit - counted, 0.0)
         shares[-1] = state[_DARK]
+        if self._spread and counted > _EPS:
+            shares[:-1] *= lit / counted
+        else:
+            shares[-1] += uncounted
         shares = np.clip(shares, 0.0, None)
         return colors, (shares / max(shares.sum(), _EPS)).astype(np.float32)
 
@@ -441,6 +481,9 @@ class PaletteNode(BaseNode):
         state = self._smooth(self._measure(lab, chroma))
         colors, shares = self._palette(state)
 
+        lit = 1.0 - state[_DARK]
+        brightness = state[_LIT_LIGHTNESS] / lit if lit > _LIT_EPS else 0.0
+
         bright = lab[:, 0] >= _DARK_LIGHTNESS
         pool = bright if bright.any() else np.ones_like(bright)  # every cell dark: the most colourful of them
         accent = srgb[int(np.where(pool, chroma, -1.0).argmax())][None, :]
@@ -448,7 +491,7 @@ class PaletteNode(BaseNode):
         self._held = (
             colors,
             shares.reshape(-1, 1),
-            np.array([[state[_LIGHTNESS]]], dtype=np.float32),
+            np.array([[min(max(brightness, 0.0), 1.0)]], dtype=np.float32),
             accent.astype(np.float32),
         )
 

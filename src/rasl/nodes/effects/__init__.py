@@ -1,6 +1,7 @@
 """Effect nodes for animation and modulation.
 
 This package contains nodes for generating animated effects:
+    - AllocateNode: Shares a string's lights out among a few colors by their shares, each light sticky
     - BandsNode: Lays a few colors along the string as bands sized by their shares
     - EnergyNode: How fast a picture changes, and when it cuts to a new scene
     - PropagateNode: Delays each row more than the one before, turning a change into a wave
@@ -14,6 +15,7 @@ This package contains nodes for generating animated effects:
     - ThresholdNode: True once a matrix has stayed below a level for a set time
 """
 
+from rasl.nodes.effects.allocate import AllocateNode
 from rasl.nodes.effects.bands import BandsNode
 from rasl.nodes.effects.cron import CronNode
 from rasl.nodes.effects.crossfade import CrossfadeNode
@@ -28,6 +30,7 @@ from rasl.nodes.effects.twinkle import TwinkleEffectNode
 from rasl.nodes.effects.waveform import WaveformNode
 
 __all__ = [
+    "AllocateNode",
     "BandsNode",
     "CronNode",
     "CrossfadeNode",

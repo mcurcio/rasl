@@ -11,6 +11,7 @@ nodes/
 │   ├── reshape.py      - ReshapeNode (regroup values into rows of N)
 │   ├── threshold.py    - ThresholdNode (true once below a level for a time)
 │   ├── bands.py        - BandsNode (colors as share-sized bands along the string)
+│   ├── allocate.py     - AllocateNode (lights shared out by shares, each keeping its color)
 │   ├── energy.py       - EnergyNode (how fast a picture changes, scene cuts)
 │   └── propagate.py    - PropagateNode (per-row delay, a change becomes a wave)
 ├── color/              - Color processing nodes
@@ -53,6 +54,7 @@ from rasl.nodes.color.compose_node import ComposeNode
 from rasl.nodes.color.palette import PaletteNode
 from rasl.nodes.debug.console_sink import ConsoleSinkNode
 from rasl.nodes.debug.sine_source import SineSourceNode
+from rasl.nodes.effects.allocate import AllocateNode
 from rasl.nodes.effects.bands import BandsNode
 from rasl.nodes.effects.cron import CronNode
 from rasl.nodes.effects.crossfade import CrossfadeNode
@@ -71,6 +73,7 @@ from rasl.nodes.effects.waveform import WaveformNode
 from rasl.nodes.literal_node import LiteralNode
 
 __all__ = [
+    "AllocateNode",
     "BandsNode",
     "ColorNode",
     "ComposeNode",
