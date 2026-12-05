@@ -17,6 +17,8 @@ adds when it reads one:
 - ``print_directive``: a rendered directive written out as canonical config text.
 - ``use_origin``: the written ``@use`` line that made a line, if one did.
 - ``include_chain``: the included files a line was read through (the editor's frames).
+- ``shipped_source`` / ``is_shipped``: the graph files that ship with rasl, included as
+  ``@include "rasl:<name>";`` (the resolver adds ``.conf``) and never written.
 
 Example:
     >>> tree = parse_document("node Waveform wave { fps 30; }")
@@ -30,7 +32,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 from knobly import (
@@ -38,6 +40,7 @@ from knobly import (
     ConfigText,
     DiagnosticError,
     Diagnostics,
+    DocumentSource,
     LocatedDiagnostic,
     LostUpdateError,
     Step,
@@ -76,6 +79,38 @@ replaced, a ``@use`` of a snippet, or an ``@include`` of a file."""
 
 _TEXT_PATH = "config"
 """The name a config given as text has in error messages."""
+
+SHIPPED_PREFIX: Final = "rasl:"
+"""How an ``@include`` names a graph file shipped with rasl: ``@include "rasl:palette";``."""
+
+SHIPPED_DIR: Final = Path(__file__).parent / "shipped"
+"""Where the shipped graph files are (package data): ``<name>.conf`` for ``rasl:<name>``."""
+
+
+def shipped_source(inner: DocumentSource, root: Path) -> DocumentSource:
+    """``inner``, with the path specs ``rasl:<name>`` resolved to the shipped graph files.
+
+    A spec that starts with ``SHIPPED_PREFIX`` resolves to ``root / "<name>.conf"`` when
+    ``<name>`` is a plain file name (letters, digits, ``_`` and ``-``) and that file
+    exists, else to nothing (knobly's E3001 at the ``@include`` line, which names the
+    spec); it is never globbed and never joined to the including file's folder. Every
+    other spec, and every read, goes to ``inner`` unchanged. A shipped file is read like
+    any other: its own ``@include`` lines resolve the same way.
+
+    Args:
+        inner: The source for everything that is not shipped (files, or texts in memory).
+        root: The folder of the shipped files (``SHIPPED_DIR``; a test passes its own).
+    """
+    raise NotImplementedError
+
+
+def is_shipped(resolved_path: str) -> bool:
+    """Whether ``resolved_path`` is a shipped graph file (under ``SHIPPED_DIR``, read at call time).
+
+    Such a file is read-only for rasl: ``save_written`` refuses to write it and the
+    editor's lock rule (``rasl.config.locks``) locks every line in it.
+    """
+    raise NotImplementedError
 
 
 class ConfigError(Exception):
@@ -184,7 +219,8 @@ def _render(graph: written.DocumentGraph) -> Rendered:
 
 
 def load_document(path: str | Path) -> Rendered:
-    """Load a config file, and every file it includes, as a rendered tree.
+    """Load a config file, and every file it includes (shipped ones too, ``shipped_source``),
+    as a rendered tree.
 
     Raises:
         ConfigError: If knobly finds a problem in the files.
@@ -198,7 +234,8 @@ def load_document(path: str | Path) -> Rendered:
 
 
 def load_written(path: str | Path) -> WrittenGraph:
-    """Load a config file, and every file it includes, as written, for editing.
+    """Load a config file, and every file it includes (shipped ones too, ``shipped_source``),
+    as written, for editing.
 
     Problems in the files are not raised here: ``render_written`` raises them.
 
@@ -225,6 +262,8 @@ def save_written(graph: WrittenGraph) -> list[str]:
     """Write every file of ``graph`` whose text was edited; return their paths.
 
     Raises:
+        ConfigError: If an edited file is a shipped one (``is_shipped``); nothing is
+            written.
         knobly.LostUpdateError: If a file changed on disk since it was loaded; nothing
             is written.
         knobly.SaveError: If writing failed.
@@ -261,7 +300,8 @@ BadText = BadTextError
 def parse_document(text: str) -> Rendered:
     """Parse config text as a rendered tree. Useful for testing.
 
-    The text has no folder, so an ``@include`` in it finds no file.
+    The text has no folder, so an ``@include`` in it finds no file, but a shipped one
+    (``@include "rasl:palette";``, ``shipped_source``).
 
     Raises:
         ConfigError: If knobly finds a problem in the text.

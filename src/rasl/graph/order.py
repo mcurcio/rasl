@@ -6,7 +6,7 @@ reports the cycles; ``find_back_edges`` picks the edges that close them.
 
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Sequence, Set, Tuple
+from typing import AbstractSet, Dict, Iterable, List, Sequence, Set, Tuple
 
 from rasl.graph.edge import Edge
 
@@ -115,17 +115,31 @@ def toposort_with_cycles(
     return tuple(order), cycles
 
 
-def find_back_edges(adjacency: Dict[str, List[Edge]]) -> Set[Tuple[str, str, str, str]]:
-    """The edges that close a cycle, found by depth-first search in node order.
+def find_back_edges(
+    adjacency: Dict[str, List[Edge]],
+    feedback: AbstractSet[Tuple[str, str]] = frozenset(),
+) -> Set[Tuple[str, str, str, str]]:
+    """The edges that close a cycle, found by depth-first search in node order, and every
+    edge into a feedback port.
 
     A node reads a back-edge's frame from the previous tick, which is what
     lets a cyclic graph run. The plan carries the result
     (``ExecutionPlan.back_edges``) so compiling and running agree on which
     edges these are.
 
+    An edge into a feedback port (``InputPortSpec.feedback``) is always a back edge, in a
+    cycle or not, and the search never follows it: a loop closed through one has it as
+    its one late edge, whatever the node order.
+
+    Args:
+        adjacency: Source node id to the edges that leave it.
+        feedback: The feedback ports, as (target node id, target port).
+
     Returns:
         (source, source_port, target, target_port) of each back-edge.
     """
+    if feedback:
+        raise NotImplementedError
     visited: Set[str] = set()
     in_stack: Set[str] = set()
     back_edges: Set[Tuple[str, str, str, str]] = set()

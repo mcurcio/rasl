@@ -92,6 +92,11 @@ class InputPortSpec:
             must be a multiple of this; None for no such rule. Checked when the graph
             is built where every source's rows and width are known (a ``ConnectError``
             with ``MULTIPLE``); otherwise the node checks it on each frame.
+        feedback: The port always reads its source's frame from the previous tick, inside
+            a cycle or not: an edge into it is always a back edge, never part of the
+            cycle search (``rasl.graph.order``), so a loop closed through it has this one
+            fixed late edge whatever the node order. A control input that a node's own
+            output drives, through other nodes, is one (``Smooth``'s ``rate``).
 
     Examples:
         >>> from rasl.color import ColorPayload
@@ -107,6 +112,7 @@ class InputPortSpec:
     count: CountSpec = None
     description: str = ""
     values_multiple_of: int | None = None
+    feedback: bool = False
 
     def __post_init__(self) -> None:
         _parse_count_spec(self.count)

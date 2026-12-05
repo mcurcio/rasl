@@ -18,6 +18,12 @@ nodes/
 │   ├── convert.py      - Color conversion utilities
 │   ├── color_node.py   - ColorNode (universal color converter)
 │   ├── compose_node.py - ComposeNode (interleave inputs)
+│   ├── hue_histogram.py - HueHistogramNode (a picture's hue table)
+│   ├── hue_stats.py    - HueStatsNode (a hue table's measurements)
+│   ├── hue_slices.py   - HueSlicesNode (a hue table's main colours and their shares)
+│   ├── hue_distance.py - HueDistanceNode (how far apart two hue tables are)
+│   ├── lift.py         - LiftNode (colours at full brightness)
+│   ├── accent.py       - AccentNode (a picture's most colourful lit cell)
 │   └── palette.py      - PaletteNode (a picture's main colors)
 └── debug/              - Testing and debugging nodes
     ├── console_sink.py - ConsoleSinkNode (log to console)
@@ -49,8 +55,14 @@ Example configuration::
 """
 
 # Importing a node module registers its class (@node)
+from rasl.nodes.color.accent import AccentNode
 from rasl.nodes.color.color_node import ColorNode
 from rasl.nodes.color.compose_node import ComposeNode
+from rasl.nodes.color.hue_distance import HueDistanceNode
+from rasl.nodes.color.hue_histogram import HueHistogramNode
+from rasl.nodes.color.hue_slices import HueSlicesNode
+from rasl.nodes.color.hue_stats import HueStatsNode
+from rasl.nodes.color.lift import LiftNode
 from rasl.nodes.color.palette import PaletteNode
 from rasl.nodes.debug.console_sink import ConsoleSinkNode
 from rasl.nodes.debug.sine_source import SineSourceNode
@@ -73,6 +85,7 @@ from rasl.nodes.effects.waveform import WaveformNode
 from rasl.nodes.literal_node import LiteralNode
 
 __all__ = [
+    "AccentNode",
     "AllocateNode",
     "BandsNode",
     "ColorNode",
@@ -81,6 +94,11 @@ __all__ = [
     "CronNode",
     "CrossfadeNode",
     "EnergyNode",
+    "HueDistanceNode",
+    "HueHistogramNode",
+    "HueSlicesNode",
+    "HueStatsNode",
+    "LiftNode",
     "LiteralNode",
     "MathNode",
     "MatrixMultiplyNode",

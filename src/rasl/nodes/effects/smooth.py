@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Literal, Optional
 
 import numpy as np
 from numpy.typing import NDArray
@@ -65,12 +65,27 @@ class SmoothNode(BaseNode):
             ge=0.0,
             description="If difference is below this threshold, reuse previous output",
         )
+        steps: Literal["tick", "frame"] = Field(
+            "tick",
+            description=(
+                "When the output moves: 'tick' every pull, by the tick's time; 'frame' only on a new "
+                "input frame (a new timestamp), by the tick time since the last new one"
+            ),
+        )
 
     inputs = PortGroup.inputs(
         input=InputPortSpec((MatrixPayload, ColorPayload)),
         reset=InputPortSpec(
             (BoolPayload, MatrixPayload),
             description="Optional boolean/mask to clear accumulator",
+        ),
+        rate=InputPortSpec(
+            MatrixPayload,
+            description=(
+                "Optional extra follow rate per second, added to 1 / smooth_period: one value for all, "
+                "or one per value; read from the previous tick (feedback)"
+            ),
+            feedback=True,
         ),
     )
     outputs = PortGroup.outputs(output=OutputPortSpec(MatrixPayload, same_as="input"))
@@ -85,6 +100,7 @@ class SmoothNode(BaseNode):
         self._tau_seconds = config.smooth_period.seconds
         self._slew_seconds = config.slew_period.seconds
         self._bypass_epsilon = float(config.bypass_epsilon)
+        self._steps = config.steps
 
     def update_config(self, config: Config) -> None:
         """Take new settings while running, keeping the smoothed state.
@@ -105,6 +121,8 @@ class SmoothNode(BaseNode):
         ``tick.dt``, capped by the slew limit. The output keeps the input's payload type. Writes
         nothing when ``input`` has no frame.
         """
+        if self._steps != "tick" or self.inputs.rate.read() is not None:
+            raise NotImplementedError("Smooth: steps frame and the rate input come with the engine slice")
         frame = self.inputs.input.read()
         if frame is None:
             return

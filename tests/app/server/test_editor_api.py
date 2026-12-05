@@ -456,7 +456,7 @@ def test_each_node_of_a_graph_type_has_its_own_inner_graph(tmp_path: Path) -> No
             "planNodes": ["near/smooth"],
             # this node's own setting, applied through the type's param line
             "settings": [{"key": "smooth_period", "values": "250ms", "locked": lock}],
-            "inputs": [{"name": "input"}, {"name": "reset"}],
+            "inputs": [{"name": "input"}, {"name": "reset"}, {"name": "rate"}],
             "outputs": [{"name": "output"}],
         },
     ]
