@@ -60,7 +60,8 @@ _HIST = _BINS * 5
 _NEUTRAL_N, _NEUTRAL_W, _NEUTRAL_L, _NEUTRAL_A, _NEUTRAL_B = range(_HIST, _HIST + 5)  # cells, chroma, L, a, b
 _DARK = _HIST + 5  # dark cells
 _LIT_PEAK = _HIST + 6  # largest sRGB channel summed over the lit cells
-_SIZE = _HIST + 7
+_DARK_LEVEL = _HIST + 7  # largest sRGB channel summed over the dark cells
+_SIZE = _HIST + 8
 
 # A row of the palette holds a hue slot (its centre bin, 0..359), the neutral slot, or nothing
 _NEUTRAL_ROW = -1
@@ -174,11 +175,32 @@ class PaletteNode(BaseNode):
     dark; when every cell is dark, the most colourful of them all. It is that cell's
     colour as it came in, from the newest frame, not smoothed.
 
+    The measurements behind the palette are outputs too, all read from the smoothed
+    state, each 1 x 1 in 0..1 unless said otherwise:
+
+    - ``dark``: the part of the whole picture that is dark (the off row's share, without
+      the uncounted part ``uncounted off`` adds to it).
+    - ``dark_depth``: how deep the dark part is: the dark cells' mean largest sRGB
+      channel, from 0 (true black) up to the 0.11 limit (limited-range video black reads
+      0.063); 0 when no cell is dark.
+    - ``neutral``: the part of the whole picture that is lit and neutral.
+    - ``uncounted``: the part of the whole picture that is lit but counted to no slot:
+      coloured cells outside every slice, and the neutral cells when the neutral slot
+      missed the cut. With ``uncounted off`` it is in the off row's share (off row =
+      ``dark`` + ``uncounted``); with ``spread`` the slots' shares already include it.
+    - ``saturation``: the coloured cells' mean saturation (chroma over lightness,
+      chroma-weighted, the measure the slot colours use); 0 when no cell is coloured.
+    - ``hues`` (360 x 1): the coloured cells' chroma-weighted OKLCH hue histogram. Row
+      i covers hues i to i + 1 degrees; each row is its share of the coloured cells'
+      chroma, scaled so the rows sum to the part of the whole picture that is coloured
+      (so ``dark``, ``neutral`` and the sum of ``hues`` add up to 1). All 0 when no cell
+      is coloured.
+
     The input is a color payload of any model, or a plain matrix of N x 3 rows taken
     as sRGB (values outside 0..1 are clipped, NaN read as 0). A new frame is one whose
     timestamp differs from the last one seen; a re-read of the same frame writes the
-    held result again. Nothing is written before the first frame; from then on all four
-    outputs are written on every pull. When frames stop, the last result holds: gate the
+    held result again. Nothing is written before the first frame; from then on every
+    output is written on every pull. When frames stop, the last result holds: gate the
     lights on a separate "picture is off" signal (``Threshold``) if they should go dark.
 
     A config reload keeps the smoothed state and the slots and takes new
@@ -253,6 +275,12 @@ class PaletteNode(BaseNode):
         shares=OutputPortSpec(MatrixPayload, components=1),
         brightness=OutputPortSpec(MatrixPayload, components=1, count=1),
         accent=OutputPortSpec(RgbColorPayload, count=1),
+        dark=OutputPortSpec(MatrixPayload, components=1, count=1),
+        dark_depth=OutputPortSpec(MatrixPayload, components=1, count=1),
+        neutral=OutputPortSpec(MatrixPayload, components=1, count=1),
+        uncounted=OutputPortSpec(MatrixPayload, components=1, count=1),
+        saturation=OutputPortSpec(MatrixPayload, components=1, count=1),
+        hues=OutputPortSpec(MatrixPayload, components=1, count=_BINS),
     )
 
     def __init__(self, config: Config) -> None:
@@ -264,6 +292,12 @@ class PaletteNode(BaseNode):
             shares=OutputPortSpec(MatrixPayload, components=1, count=self._count + 1),
             brightness=OutputPortSpec(MatrixPayload, components=1, count=1),
             accent=OutputPortSpec(RgbColorPayload, count=1),
+            dark=OutputPortSpec(MatrixPayload, components=1, count=1),
+            dark_depth=OutputPortSpec(MatrixPayload, components=1, count=1),
+            neutral=OutputPortSpec(MatrixPayload, components=1, count=1),
+            uncounted=OutputPortSpec(MatrixPayload, components=1, count=1),
+            saturation=OutputPortSpec(MatrixPayload, components=1, count=1),
+            hues=OutputPortSpec(MatrixPayload, components=1, count=_BINS),
         )
         self._apply_settings(config)
         self._topic = f"palette.{self.id}"
@@ -272,7 +306,7 @@ class PaletteNode(BaseNode):
         self._elapsed = 0.0  # seconds of ticks since the state last moved
         self._state: NDArray[np.float64] | None = None  # the smoothed measurement (layout at _SIZE)
         self._rows: list[int] = [_EMPTY] * self._count  # what each slot row holds: a centre bin, neutral, empty
-        self._held: tuple[NDArray[np.float32], ...] | None = None
+        self._held: dict[str, ColorPayload | MatrixPayload] | None = None  # each output's payload, by port
 
     def _apply_settings(self, config: Config) -> None:
         self._vividness = float(config.vividness)
@@ -342,6 +376,7 @@ class PaletteNode(BaseNode):
         out[_NEUTRAL_L : _NEUTRAL_B + 1] = lab[neutral].sum(axis=0)
         out[_DARK] = (~lit).sum()
         out[_LIT_PEAK] = peak[lit].sum()
+        out[_DARK_LEVEL] = peak[~lit].sum()
         return out / lab.shape[0]
 
     def _smooth(self, measured: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -448,8 +483,13 @@ class PaletteNode(BaseNode):
         peak = np.maximum(linear.max(axis=1, keepdims=True), _EPS)
         return convert((linear / peak).astype(np.float32), "linear", "srgb")
 
-    def _palette(self, state: NDArray[np.float64]) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-        """Pick the slots from the smoothed ``state``; returns (colors, shares), ``count + 1`` rows each."""
+    def _palette(self, state: NDArray[np.float64]) -> tuple[NDArray[np.float32], NDArray[np.float32], float]:
+        """Pick the slots from the smoothed ``state``.
+
+        Returns:
+            (colors, shares, uncounted): ``count + 1`` rows each, and the part of the whole
+            picture that is lit but counted to no slot.
+        """
         lit = 1.0 - state[_DARK]
         chosen: list[tuple[int, int | None]] = []
         if lit > _LIT_EPS:
@@ -487,10 +527,10 @@ class PaletteNode(BaseNode):
         else:
             shares[-1] += uncounted
         shares = np.clip(shares, 0.0, None)
-        return colors, (shares / max(shares.sum(), _EPS)).astype(np.float32)
+        return colors, (shares / max(shares.sum(), _EPS)).astype(np.float32), uncounted
 
     def _compute(self, frame: Frame) -> None:
-        """Measure a new frame, smooth it in, and hold the four outputs."""
+        """Measure a new frame, smooth it in, and hold every output's payload."""
         srgb = self._to_srgb(frame)
         if srgb.shape[0] == 0:
             return
@@ -498,29 +538,42 @@ class PaletteNode(BaseNode):
         chroma = np.hypot(lab[:, 1], lab[:, 2])
         peak = srgb.max(axis=1).astype(np.float64)
         state = self._smooth(self._measure(lab, chroma, peak))
-        colors, shares = self._palette(state)
+        colors, shares, uncounted = self._palette(state)
 
-        lit = 1.0 - state[_DARK]
-        brightness = state[_LIT_PEAK] / lit if lit > _LIT_EPS else 0.0
+        hist = state[:_HIST].reshape(_BINS, 5)
+        lit, dark = 1.0 - state[_DARK], state[_DARK]
+        coloured, chroma_total = float(hist[:, _N].sum()), float(hist[:, _W].sum())
+        hues = hist[:, _W] * (coloured / chroma_total) if chroma_total > _EPS else np.zeros(_BINS)
 
         bright = peak >= _DARK_PEAK
         pool = bright if bright.any() else np.ones_like(bright)  # every cell dark: the most colourful of them
         accent = srgb[int(np.where(pool, chroma, -1.0).argmax())][None, :]
 
-        self._held = (
-            colors,
-            shares.reshape(-1, 1),
-            np.array([[min(max(brightness, 0.0), 1.0)]], dtype=np.float32),
-            accent.astype(np.float32),
-        )
+        def one(value: float) -> MatrixPayload:
+            """A 1 x 1 matrix of ``value`` clipped to 0..1."""
+            return MatrixPayload(np.array([[min(max(value, 0.0), 1.0)]], dtype=np.float32))
+
+        self._held = {
+            "colors": RgbColorPayload(colors),
+            "shares": MatrixPayload(shares.reshape(-1, 1)),
+            "brightness": one(state[_LIT_PEAK] / lit if lit > _LIT_EPS else 0.0),
+            "accent": RgbColorPayload(accent.astype(np.float32)),
+            "dark": one(dark),
+            "dark_depth": one(state[_DARK_LEVEL] / dark if dark > _LIT_EPS else 0.0),
+            "neutral": one(state[_NEUTRAL_N]),
+            "uncounted": one(uncounted),
+            "saturation": one(hist[:, _Q].sum() / chroma_total if chroma_total > _EPS else 0.0),
+            "hues": MatrixPayload(np.clip(hues, 0.0, 1.0).astype(np.float32).reshape(-1, 1)),
+        }
 
     async def pull(self, tick: TickContext) -> None:
-        """On a new frame, update the palette; then write ``colors``, ``shares``, ``brightness``, ``accent``.
+        """On a new frame, update the palette; then write every output.
 
         Writes ``colors`` (RgbColorPayload, count + 1 rows), ``shares`` (MatrixPayload,
-        count + 1 x 1, summing to 1), ``brightness`` (MatrixPayload, 1 x 1, 0..1) and
-        ``accent`` (RgbColorPayload, 1 x 3) on every pull once a frame has been seen;
-        nothing before. ``tick.dt`` adds up between frames and sets how far the next
+        count + 1 x 1, summing to 1), ``accent`` (RgbColorPayload, 1 x 3), ``hues``
+        (MatrixPayload, 360 x 1) and the 1 x 1 matrices ``brightness``, ``dark``,
+        ``dark_depth``, ``neutral``, ``uncounted`` and ``saturation`` (each 0..1) on
+        every pull once a frame has been seen; nothing before. ``tick.dt`` adds up between frames and sets how far the next
         frame moves the smoothed state.
 
         Raises:
@@ -533,13 +586,12 @@ class PaletteNode(BaseNode):
             self._compute(frame)
         if self._held is None:
             return
-        colors, shares, brightness, accent = self._held
-        for port, payload in (
-            (self.outputs.colors, RgbColorPayload(colors.copy())),
-            (self.outputs.shares, MatrixPayload(shares.copy())),
-            (self.outputs.brightness, MatrixPayload(brightness.copy())),
-            (self.outputs.accent, RgbColorPayload(accent.copy())),
-        ):
-            port.write(
-                Frame(topic=self._topic, timestamp=tick.wall_time, payload=payload, metadata=self._metadata)
+        for name, payload in self._held.items():
+            getattr(self.outputs, name).write(
+                Frame(
+                    topic=self._topic,
+                    timestamp=tick.wall_time,
+                    payload=type(payload)(np.array(payload.data, copy=True)),
+                    metadata=self._metadata,
+                )
             )

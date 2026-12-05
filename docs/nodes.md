@@ -324,6 +324,22 @@ Outputs, written on every pull once the first frame has arrived (nothing before 
 - `accent`: one row, the most colorful cell that is not dark, as it came in (from the newest frame, not
   smoothed).
 
+The measurements behind the palette are outputs too, read from the smoothed state, each 1 x 1 in 0..1 unless
+said otherwise:
+
+- `dark`: the part of the whole picture that is dark (the off row's share, without what `uncounted off` adds).
+- `dark_depth`: how deep the dark part is: the dark cells' mean largest sRGB channel, from 0 (true black) up to
+  the 0.11 limit (limited-range video black reads 0.063); 0 when no cell is dark.
+- `neutral`: the part of the whole picture that is lit and neutral.
+- `uncounted`: the part of the whole picture that is lit but counted to no slot (colored cells outside every
+  slice, and neutral cells when the neutral slot missed the cut). With `uncounted off` the off row's share is
+  `dark` + `uncounted`; with `spread` the slots' shares already include it.
+- `saturation`: the colored cells' mean chroma over lightness, chroma-weighted (the measure the slot colors
+  use); 0 when no cell is colored.
+- `hues`: 360 x 1, the colored cells' chroma-weighted OKLCH hue histogram. Row i covers hues i to i + 1
+  degrees; the rows are each hue's share of the colored chroma, scaled to sum to the colored part of the
+  picture, so `dark`, `neutral` and the sum of `hues` add up to 1. All 0 when no cell is colored.
+
 The input is a color payload of any model, or a plain N x 3 matrix taken as sRGB. A new frame is one with a new
 timestamp; the first frame is taken as it is. When frames stop, the last result holds; to turn the lights off
 when the picture goes away, gate them on a `Threshold` of the input (see `Crossfade`). `count` sets the output

@@ -545,6 +545,99 @@ async def test_brightness_undoes_the_lift_to_full_brightness_over_the_lit_cells(
     assert level == 0.0  # no lit cell
 
 
+# --- Measurements ---------------------------------------------------------------------------------
+
+_MEASURES = ("dark", "dark_depth", "neutral", "uncounted", "saturation", "hues")
+
+
+def _measures(node: PaletteNode) -> dict[str, np.ndarray]:
+    """The measurement outputs last written, by port name."""
+    out = {}
+    for name in _MEASURES:
+        frame = getattr(node.outputs, name)._publish()
+        assert frame is not None and isinstance(frame.payload, MatrixPayload)
+        out[name] = np.asarray(frame.payload)
+    return out
+
+
+@pytest.mark.asyncio
+async def test_dark_and_dark_depth_say_how_much_of_the_picture_is_dark_and_how_deep() -> None:
+    d = _Driver(count=2)
+    _, shares, _, _ = await d.pull(_cells(((16 / 255,) * 3, 130), (RED, 14)))  # limited-range video black
+    m = _measures(d.node)
+    assert m["dark"].shape == (1, 1) and m["dark_depth"].shape == (1, 1)
+    assert float(m["dark"][0, 0]) == pytest.approx(130 / 144, abs=1e-6) == float(shares[-1, 0])
+    assert float(m["dark_depth"][0, 0]) == pytest.approx(16 / 255, abs=1e-6)
+    d = _Driver(count=2)
+    await d.pull(_cells((BLACK, 72), ((0.1, 0.0, 0.0), 72)))  # true black and a very dark red
+    m = _measures(d.node)
+    assert float(m["dark"][0, 0]) == 1.0 and float(m["dark_depth"][0, 0]) == pytest.approx(0.05, abs=1e-6)
+    d = _Driver(count=2)
+    await d.pull(_cells((RED, 144)))
+    m = _measures(d.node)
+    assert float(m["dark"][0, 0]) == 0.0 and float(m["dark_depth"][0, 0]) == 0.0  # no dark cell
+
+
+@pytest.mark.asyncio
+async def test_neutral_is_the_lit_neutral_part_of_the_picture() -> None:
+    d = _Driver(count=2)
+    await d.pull(_cells(((0.85, 0.9, 1.0), 120), ((0.95, 0.95, 0.95), 24)))  # snow
+    m = _measures(d.node)
+    assert float(m["neutral"][0, 0]) == pytest.approx(1.0, abs=1e-6)
+    assert float(m["dark"][0, 0]) == 0.0 and float(m["saturation"][0, 0]) == 0.0
+    assert np.array_equal(m["hues"], np.zeros((360, 1)))
+    await d.hold(_cells((GREY, 36), (RED, 72), (BLACK, 36)), 3.0)
+    assert float(_measures(d.node)["neutral"][0, 0]) == pytest.approx(0.25, abs=1e-3)  # smoothed toward 36 / 144
+
+
+@pytest.mark.asyncio
+async def test_uncounted_is_the_lit_part_with_no_slot_and_squares_with_the_shares() -> None:
+    other = _lch(0.7, 0.1, 29.0 + 30.0)  # 30 degrees from red: outside red's slice
+    picture = _cells((RED, 100), (other, 20), (BLACK, 24))
+    for mode in ("spread", "off"):
+        d = _Driver(count=1, uncounted=mode)
+        _, shares, _, _ = await d.pull(picture)
+        m = _measures(d.node)
+        dark, uncounted = float(m["dark"][0, 0]), float(m["uncounted"][0, 0])
+        assert uncounted == pytest.approx(20 / 144, abs=1e-6) and dark == pytest.approx(24 / 144, abs=1e-6)
+        off = dark + uncounted if mode == "off" else dark  # the off row: dark, plus uncounted with off
+        assert float(shares[-1, 0]) == pytest.approx(off, abs=1e-6), mode
+        assert float(shares[:-1].sum()) == pytest.approx(1.0 - off, abs=1e-6)
+    d = _Driver(count=1)
+    await d.pull(_cells((RED, 80), (GREY, 40), (BLACK, 24)))  # the greys miss the cut: uncounted too
+    assert float(_measures(d.node)["uncounted"][0, 0]) == pytest.approx(40 / 144, abs=1e-6)
+    d = _Driver(count=2)
+    await d.pull(_cells((RED, 100), (BLUE, 44)))
+    assert float(_measures(d.node)["uncounted"][0, 0]) == 0.0
+
+
+@pytest.mark.asyncio
+async def test_saturation_is_the_coloured_cells_chroma_weighted_mean_saturation() -> None:
+    pastel = (0.6, 0.45, 0.4)
+    d = _Driver(count=2)
+    await d.pull(_cells((pastel, 100), (GREY, 20), (BLACK, 24)))  # greys and black do not count
+    assert float(_measures(d.node)["saturation"][0, 0]) == pytest.approx(_saturation(np.asarray([pastel]))[0], rel=1e-4)
+    d = _Driver(count=2)
+    await d.pull(_cells((RED, 72), (BLUE, 72)))
+    sat, c = _saturation(np.asarray([RED, BLUE])), _chroma(np.asarray([RED, BLUE]))
+    assert float(_measures(d.node)["saturation"][0, 0]) == pytest.approx(float((sat * c).sum() / c.sum()), rel=1e-4)
+
+
+@pytest.mark.asyncio
+async def test_hues_is_the_chroma_weighted_hue_histogram_summing_to_the_coloured_part() -> None:
+    d = _Driver(count=2)
+    await d.pull(_cells((RED, 36), (BLUE, 36), (GREY, 36), (BLACK, 36)))
+    m = _measures(d.node)
+    hues = m["hues"][:, 0]
+    assert m["hues"].shape == (360, 1)
+    assert float(hues.sum()) == pytest.approx(0.5, abs=1e-6)  # the coloured half of the picture
+    assert np.flatnonzero(hues).tolist() == [29, 264]  # row i: hues i to i + 1 degrees
+    c = _chroma(np.asarray([RED, BLUE]))
+    assert hues[[29, 264]] == pytest.approx(0.5 * c / c.sum(), abs=1e-6)  # weighted by chroma
+    total = float(m["dark"][0, 0]) + float(m["neutral"][0, 0]) + float(hues.sum())
+    assert total == pytest.approx(1.0, abs=1e-6)
+
+
 # --- Accent --------------------------------------------------------------------------------------
 
 
@@ -592,13 +685,21 @@ async def test_out_of_range_and_nan_values_are_clipped() -> None:
 async def test_re_reads_write_the_held_result_and_nothing_before_a_frame() -> None:
     d = _Driver()
     await d.node.pull(TickContext(tick=0, t=0.0, dt=0.0, wall_time=0.0))
-    assert d.node.outputs.colors._publish() is None
-    assert d.node.outputs.brightness._publish() is None
+    names = ("colors", "shares", "brightness", "accent", *_MEASURES)
+    assert all(getattr(d.node.outputs, name)._publish() is None for name in names)
     first = await d.pull(_cells((BLUE, 100), (RED, 44)))
+    first_measures = _measures(d.node)
     for _ in range(5):
         again = await d.pull(None)  # the input still holds the same frame
         for a, b in zip(first, again):
             assert np.array_equal(a, b)
+        for name, value in _measures(d.node).items():
+            assert np.array_equal(value, first_measures[name])
+    for picture in (_cells((BLACK, 144)), np.full((144, 3), np.nan, np.float32), _cells((GREY, 144))):
+        await d.pull(picture)
+        for name, value in _measures(d.node).items():  # fixed sizes, never NaN, in 0..1
+            assert value.shape == ((360, 1) if name == "hues" else (1, 1)) and np.isfinite(value).all()
+            assert float(value.min()) >= 0.0 and float(value.max()) <= 1.0
 
 
 @pytest.mark.asyncio
