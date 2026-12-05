@@ -110,6 +110,19 @@ async def test_a_share_change_moves_only_the_lights_it_requires() -> None:
 
 
 @pytest.mark.asyncio
+async def test_the_lights_that_leave_a_row_are_picked_at_random_along_the_string() -> None:
+    d = _Driver()
+    await d.pull([RED, BLUE], [0.5, 0.5])
+    red = np.flatnonzero(d.node._row == 0)
+    await d.pull([RED, BLUE], [0.25, 0.75])  # half of red's lights go to blue
+    left = red[d.node._row[red] == 1]
+    assert left.size == 132
+    ranks = np.searchsorted(red, left) / red.size  # where the leavers sit among red's lights, 0..1
+    assert 0.35 < float(ranks.mean()) < 0.65 and float(ranks.min()) < 0.1 and float(ranks.max()) > 0.9
+    assert 0.3 < float((left >= 265).mean()) < 0.7  # from both halves of the string
+
+
+@pytest.mark.asyncio
 async def test_a_share_hovering_between_two_counts_moves_no_light() -> None:
     d = _Driver(count=100)
     await d.pull([RED, BLUE], [0.3, 0.7])  # 30 and 70 lights

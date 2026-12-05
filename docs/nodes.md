@@ -276,25 +276,27 @@ Finds the vivid main colors of a picture sent as a few hundred cells (for exampl
 and how much of the picture each one lights. A plain average of such a picture turns grey; Palette keeps its
 strong colors instead.
 
-Each cell is dark, neutral or colored. Dark: OKLab lightness under 0.22, which takes in the black of
-limited-range video (code 16 of 255, lightness 0.17) and its noise; dark cells always count as off. Neutral:
+Each cell is dark, neutral or colored. Dark: largest sRGB channel under 0.11 (code 28 of 255), the same limit
+for every hue (deep blue 0, 0, 0.35 is as lit as grey 0.35), which takes in the black of limited-range video
+(code 16 of 255) and its noise; dark cells always count as off. Neutral:
 lit, with OKLCH chroma under `min_saturation` times its lightness (grey, white, snow, a faint tint), so its
 light at full brightness would be near white. Colored: the rest. Each new frame is measured (a hue histogram of
-the colored cells, one bin per degree; the neutral cells; the dark part; the lit cells' lightness) and smoothed
+the colored cells, one bin per degree; the neutral cells; the dark part; the lit cells' largest channels) and smoothed
 over time by an exponential filter with time constant `smoothing` (63% of a change after one `smoothing`, 95%
 after three, following the tick time rather than the frame rate), so a cell that changes for one frame barely
 shows and shares do not jitter. From the smoothed histogram:
 
-- **Slices.** A hue slot is a slice of the hue wheel `slice_width` degrees wide, centred on one of the
-  picture's top hues. Each hue scores `cells x (1 + vividness x chroma / 0.2)`, the color at that hue weighted
-  by its colorfulness; the peaks of that curve (smoothed over `slice_width`) are the top hues, taken best first,
-  each at least `slice_width` from the ones before, so slices never overlap. With the default 22 degrees, red
-  and orange (24 degrees apart) are two slots, while pure blue and a pale tint of it (20 degrees apart, one sky)
-  are one. A slice counts only when it covers at least `min_coverage` of the whole picture. The neutral cells
-  are one more candidate. The best `count` candidates become the slots. A slot already shown has a 1.2 edge: in
-  score, it stays down to `min_coverage / 1.2`, and its centre stays put until a top hue within `slice_width` of
-  it is 1.2 times higher, so slots do not flash in and out, noise on a gradient does not move them, and a hue
-  that drifts is followed in the same row. If nothing reaches `min_coverage` but part of the picture is lit,
+- **Slices.** A hue slot is a slice of the hue wheel `slice_width` degrees wide, centred on the color of one
+  of the picture's top hues. Each hue scores `cells x (1 + vividness x chroma / 0.2)`, the color at that hue
+  weighted by its colorfulness. The first slice goes where it holds the highest score, the next where it holds
+  the most without overlapping the first, and so on (centres at least `slice_width` apart); of equal places,
+  the one whose color sits nearest the centre. So hues closer than `slice_width` share one slice: with the
+  default 22 degrees, pure blue and a pale tint of it (20 degrees apart, one sky) are one slot, while red and
+  orange (24 degrees apart) are two. A slice counts only when it covers at least `min_coverage` of the whole
+  picture. The neutral cells are one more candidate. The best `count` candidates become the slots. A slot
+  already shown has a 1.2 edge: in score, it stays down to `min_coverage / 1.2`, and its slice stays put until
+  one within `slice_width` of it holds 1.2 times its score, so slots do not flash in and out, noise on a
+  gradient does not move them, and a hue that drifts is followed in the same row. If nothing reaches `min_coverage` but part of the picture is lit,
   the best one is taken anyway, so a lit picture is never all off.
 - **Colors.** A hue slot's color is the mean hue and chroma-to-lightness ratio of the cells inside its slice,
   so it is always a hue the picture has; the neutral slot's is the neutral cells' mean color, so it is white or
@@ -315,10 +317,10 @@ Outputs, written on every pull once the first frame has arrived (nothing before 
   same frame (the nearest hue), or else the lowest free row, so other slots' rows never change.
 - `shares`: `count + 1` x 1, each row's fraction of the picture (empty rows 0; the off row the dark part, plus
   the uncounted part with `uncounted off`), summing to 1. Feed `colors` and `shares` to `Allocate`.
-- `brightness`: 1 x 1, the mean OKLab lightness of the lit cells only, smoothed the same way (0 with no lit
-  cell). The dark part already turns its share of the lights off, so it does not dim them again. Multiply the
-  lights by it (see the example below): OKLab lightness is close to the sRGB level of a grey (mid grey reads
-  0.6), so the full-brightness colors scaled by it look about as bright as the lit picture.
+- `brightness`: 1 x 1, the mean of the lit cells' largest sRGB channel, smoothed the same way (0 with no lit
+  cell): the inverse of the lift to full brightness. Multiply the lights by it (see the example below) and they
+  show the screen's level: a screen of full red gives 1 and full red lights, grey 0.5 gives 0.5. The dark part
+  already turns its share of the lights off, so it does not dim them again.
 - `accent`: one row, the most colorful cell that is not dark, as it came in (from the newest frame, not
   smoothed).
 
@@ -334,7 +336,7 @@ every other setting at once. A new frame of 144 cells takes about 0.2 ms with th
 |---|---|---|---|
 | `count` | int, 1 to 64 | `4` | How many color slots the palette holds; the outputs have one more row, the off row. |
 | `vividness` | float, 0 to 4 | `1.0` | How much chroma raises a candidate's score; 0 ranks by coverage alone. |
-| `min_saturation` | float, 0 to 0.5 | `0.07` | OKLCH chroma over lightness under which a lit cell is neutral. Snow and white measure about 0.02 to 0.04, noise just above the dark limit up to about 0.07, a pale sky (sRGB 0.75, 0.75, 1) 0.11, skin about 0.09. |
+| `min_saturation` | float, 0.02 to 0.5 | `0.07` | OKLCH chroma over lightness under which a lit cell is neutral. Snow and white measure about 0.02 to 0.04, noise just above the dark limit up to about 0.07, a pale sky (sRGB 0.75, 0.75, 1) 0.11, skin about 0.09. The floor of 0.02 sits above 8-bit noise on a grey (up to 0.015), which would otherwise make colored slots out of a grey picture. |
 | `min_coverage` | float, 0 to 1 | `0.03` | Least part of the whole picture a slice (or the neutral cells) must cover to take a slot: about 4 cells of 144. |
 | `slice_width` | int, 5 to 120 | `22` | Degrees of hue each slot's slice covers. Hues closer than this are one slot. Named sRGB hues sit 24 (red, orange) to 33 (yellow, green) degrees apart, while a pale tint of pure blue drifts 20. |
 | `uncounted` | `spread`, `off` | `spread` | Lit cells with no slot: left out, so the slots share their lights (`spread`), or counted as off (`off`). |

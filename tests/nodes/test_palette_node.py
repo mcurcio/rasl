@@ -129,6 +129,18 @@ async def test_video_black_and_its_noise_are_off() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_deep_blue_is_as_lit_as_a_grey_of_the_same_level() -> None:
+    # The dark limit is the largest sRGB channel, the same for every hue: deep blue (0, 0, 0.35)
+    # has OKLab lightness 0.21, darker than grey 0.2, yet it is as lit as grey 0.35.
+    for colour in ((0.0, 0.0, 0.35), (0.35, 0.35, 0.35), (0.35, 0.0, 0.0)):
+        colors, shares, level, _ = await _Driver(count=2).pull(_cells((colour, 144)))
+        assert shares[:, 0] == pytest.approx([1.0, 0.0, 0.0]), colour
+        assert level == pytest.approx(0.35, abs=1e-6)
+    _, shares, _, _ = await _Driver(count=2).pull(_cells(((0.0, 0.0, 0.1), 144)))  # under 0.11: dark
+    assert shares[:, 0] == pytest.approx([0.0, 0.0, 1.0])
+
+
+@pytest.mark.asyncio
 async def test_a_snowy_picture_is_a_pale_slot_not_off() -> None:
     snow = (0.85, 0.9, 1.0)  # lit, near-white, slightly blue: chroma over lightness about 0.04
     assert _saturation(np.asarray([snow]))[0] < 0.07
@@ -141,11 +153,11 @@ async def test_a_snowy_picture_is_a_pale_slot_not_off() -> None:
 
 @pytest.mark.asyncio
 async def test_greys_share_one_neutral_slot_and_black_is_off() -> None:
-    bluish_grey, very_dark_blue = (0.45, 0.5, 0.55), (0.0, 0.0, 0.12)
+    bluish_grey, very_dark_blue = (0.45, 0.5, 0.55), (0.0, 0.0, 0.09)
     picture = _cells((BLACK, 40), (GREY, 30), (bluish_grey, 10), (very_dark_blue, 10), (BLUE, 30), (RED, 24))
     colors, shares, _, _ = await _Driver(count=4, vividness=0.0).pull(picture)
     # first frame: rows by rank (the greys 40, blue 30, red 24), an unused row, the off row;
-    # the very dark blue (OKLab L under 0.22) is dark
+    # the very dark blue (largest channel under 0.11) is dark
     assert shares[:, 0] == pytest.approx(np.array([40, 30, 24, 0, 50]) / 144)
     assert colors[0].min() > 0.9  # the greys' mean colour at full brightness: near white
     assert _near(colors[1], BLUE) and _near(colors[2], RED)
@@ -175,9 +187,14 @@ async def test_min_saturation_sets_which_cells_are_neutral() -> None:
     assert default[:, 0] == pytest.approx([1.0, 0.0, 0.0])  # both neutral: one slot
     _, low, _, _ = await _Driver(count=2, min_saturation=0.02).pull(picture)
     assert low[:, 0] == pytest.approx([0.5, 0.5, 0.0])  # both coloured: two hues
-    for bad in (-0.01, 0.51):
+    for bad in (0.0, 0.019, 0.51):  # under 0.02, grey noise would make coloured slots
         with pytest.raises(ValueError):
             PaletteNode.Config(id="pal", min_saturation=bad)
+    rng = np.random.default_rng(5)
+    for grey in (64 / 255, 0.5, 0.95):  # noise of one 8-bit step on a grey: neutral even at the minimum
+        noisy = np.clip(grey + rng.normal(0.0, 1 / 255, (144, 3)), 0.0, 1.0).astype(np.float32)
+        colors, shares, _, _ = await _Driver(count=2, min_saturation=0.02).pull(noisy)
+        assert shares[:, 0] == pytest.approx([1.0, 0.0, 0.0]) and _saturation(colors[:1])[0] < 0.02
 
 
 # --- Which hues make the cut, their slices and their colours --------------------------------------
@@ -208,20 +225,43 @@ async def test_neutral_cells_with_no_neutral_slot_are_uncounted_like_any_other()
 
 
 @pytest.mark.asyncio
-async def test_a_hue_outside_every_slice_is_not_counted_however_close() -> None:
-    near_red = _lch(0.7, 0.1, 29.0 + 14.0)  # 14 degrees from red: outside red's 22-degree slice
-    picture = _cells((RED, 100), (near_red, 20), (BLACK, 24))
+async def test_a_hue_outside_every_slice_is_not_counted() -> None:
+    other = _lch(0.7, 0.1, 29.0 + 30.0)  # 30 degrees from red: no 22-degree slice holds both
+    picture = _cells((RED, 100), (other, 20), (BLACK, 24))
     colors, shares, _, _ = await _Driver(count=1).pull(picture)
     assert _near(colors[0], RED)  # red's colour comes from its own slice only
     assert shares[:, 0] == pytest.approx([120 / 144, 24 / 144])
     _, shares, _, _ = await _Driver(count=1, uncounted="off").pull(picture)
     assert shares[:, 0] == pytest.approx([100 / 144, 44 / 144])
-    colors, shares, _, _ = await _Driver(count=1, slice_width=40).pull(picture)  # a wider slice takes it in
-    assert shares[:, 0] == pytest.approx([120 / 144, 24 / 144])
-    assert 29.0 < _hue_deg(colors[:1])[0] < 43.0
+    colors, shares, _, _ = await _Driver(count=1, slice_width=40, uncounted="off").pull(picture)
+    assert shares[:, 0] == pytest.approx([120 / 144, 24 / 144])  # a wider slice takes it in
+    assert 29.0 < _hue_deg(colors[:1])[0] < 59.0
     for bad in (4, 121):
         with pytest.raises(ValueError):
             PaletteNode.Config(id="pal", slice_width=bad)
+
+
+@pytest.mark.asyncio
+async def test_two_hues_closer_than_a_slice_width_share_one_slice_and_both_count() -> None:
+    for gap in (12.0, 15.0, 18.0, 21.0):  # each just outside a slice centred on the other
+        picture = _cells(
+            (_lch(0.8, 0.15, 100.0), 50), (_lch(0.8, 0.15, 100.0 + gap), 50), (_lch(0.6, 0.15, 250.0), 20), (BLACK, 24)
+        )
+        for uncounted in ("spread", "off"):
+            colors, shares, _, _ = await _Driver(count=4, uncounted=uncounted).pull(picture)
+            assert shares[:, 0] == pytest.approx(np.array([100, 20, 0, 0, 24]) / 144, abs=1e-6), (gap, uncounted)
+            assert _hue_deg(colors[:1])[0] == pytest.approx(100.0 + gap / 2, abs=1.5)
+
+
+@pytest.mark.asyncio
+async def test_a_slice_is_centred_on_its_hue_so_a_faint_neighbour_joins_it_later() -> None:
+    # A lone hue's slice is centred on it, not at one edge, so a faint hue 8 degrees away that
+    # shows up later (too small for a slot of its own) falls inside and counts.
+    d = _Driver(count=2, smoothing="0ms", uncounted="off")
+    await d.pull(_cells((_lch(0.8, 0.15, 100.0), 100), (BLACK, 44)))
+    for neighbour in (108.0, 92.0):
+        _, shares, _, _ = await d.pull(_cells((_lch(0.8, 0.15, 100.0), 100), (_lch(0.8, 0.15, neighbour), 3), (BLACK, 41)))
+        assert shares[:, 0] == pytest.approx([103 / 144, 0.0, 41 / 144], abs=1e-6), neighbour
 
 
 @pytest.mark.asyncio
@@ -345,23 +385,38 @@ async def test_a_hue_slot_keeps_its_row_across_the_0_degree_line() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_hue_that_drifts_within_a_slice_width_is_followed_in_its_row() -> None:
-    # One yellow family: a sub-hue at 100 degrees fades as one at 115 grows (15 degrees apart,
-    # more than half a slice); blue at 250 stays. The yellow slot follows to 115 in its own row.
+async def test_a_hue_family_that_drifts_glides_in_its_row_with_no_snap() -> None:
+    # One yellow family: a sub-hue at 100 degrees fades as one at 115 grows over 6 s; blue at 250
+    # stays. The yellow slot keeps its row and its colour glides: no frame moves its hue more than
+    # half a degree or any share more than 0.005, so no group of lights snaps to a new colour.
     d = _Driver(count=4)
-    first = None
+    last = None
     for n in range(240):
         a = round(40 - 30 * n / 240)
         picture = _cells((_lch(0.8, 0.15, 100.0), a), (_lch(0.8, 0.15, 115.0), 50 - a), (_lch(0.6, 0.15, 250.0), 50))
         colors, shares, _, _ = await d.pull(np.vstack([picture, _cells((BLACK, 44))]))
         hues = _hue_deg(colors[:2])
-        if first is None:
-            first = hues
-            yellow = int(np.argmin(np.abs(hues - 100.0)))
-        assert hues[1 - yellow] == pytest.approx(250.0, abs=1.0)  # blue never moves rows
-        assert 98.0 < hues[yellow] < 117.0  # and the yellow row stays yellow
-    assert hues[yellow] == pytest.approx(115.0, abs=1.5)  # followed to the stronger sub-hue
+        if last is None:
+            yellow = int(np.argmin(np.abs(hues - 104.0)))
+        else:
+            assert hues[1 - yellow] == pytest.approx(250.0, abs=1.0)  # blue never moves rows
+            assert abs(hues[yellow] - last[0][yellow]) < 0.5
+            assert float(np.abs(shares - last[1]).max()) < 0.005
+        last = (hues, shares)
+    assert 108.0 < hues[yellow] < 115.0  # now mostly the 115-degree sub-hue
     assert float(shares[2:4].sum()) == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a_hue_that_moves_is_followed_in_its_row() -> None:
+    d = _Driver(count=2, smoothing="0ms")
+    rows = []
+    for hue in range(100, 160, 3):  # 3 degrees a frame, 60 in all; blue stays
+        colors, _, _, _ = await d.pull(_cells((_lch(0.8, 0.15, float(hue)), 72), (_lch(0.6, 0.15, 250.0), 72)))
+        rows.append(_hue_deg(colors[:2]))
+    moving = 0 if rows[0][0] == pytest.approx(100.0, abs=1.5) else 1
+    assert all(r[1 - moving] == pytest.approx(250.0, abs=1.0) for r in rows)
+    assert [round(float(r[moving])) for r in rows] == list(range(100, 160, 3))
 
 
 @pytest.mark.asyncio
@@ -470,17 +525,22 @@ async def test_smoothing_follows_time_not_the_frame_rate() -> None:
 
 
 @pytest.mark.asyncio
-async def test_brightness_is_the_mean_lightness_of_the_lit_cells_only() -> None:
-    grey_level = float(_lab(np.asarray([GREY]))[0, 0])  # mid grey: about 0.6
+async def test_brightness_undoes_the_lift_to_full_brightness_over_the_lit_cells() -> None:
+    for colour in (RED, GREEN, BLUE, YELLOW, (1.0, 1.0, 1.0)):  # a full-brightness screen: full-brightness lights
+        colors, _, level, _ = await _Driver(count=2).pull(_cells((colour, 144)))
+        assert level == pytest.approx(1.0, abs=1e-6)
+        np.testing.assert_allclose(colors[0] * level, colour, atol=1e-3)
     d = _Driver(count=2, smoothing="300ms")
     _, _, level, _ = await d.pull(_cells((GREY, 144)))
-    assert level == pytest.approx(grey_level, abs=1e-4)
+    assert level == pytest.approx(0.5, abs=1e-6)  # the lights at the screen's level
     _, _, level, _ = await d.hold(_cells((GREY, 72), (BLACK, 72)), 3.0)
-    assert level == pytest.approx(grey_level, abs=1e-3)  # half black: half the lights off, not dimmer
+    assert level == pytest.approx(0.5, abs=1e-3)  # half black: half the lights off, not dimmer
     colors, shares, _, _ = await d.pull(_cells((GREY, 72), (BLACK, 72)))
     assert colors[0].min() > 0.99 and shares[-1, 0] == pytest.approx(0.5, abs=1e-3)
     _, _, level, _ = await d.hold(_cells((GREY, 72), ((1.0, 1.0, 1.0), 72)), 3.0)
-    assert level == pytest.approx((grey_level + 1.0) / 2, abs=1e-3)
+    assert level == pytest.approx(0.75, abs=1e-3)
+    _, _, level, _ = await _Driver(count=2).pull(_cells(((0.0, 0.0, 0.4), 72), ((0.0, 0.0, 0.8), 72)))
+    assert level == pytest.approx(0.6, abs=1e-6)
     _, _, level, _ = await _Driver(count=2).pull(_cells((BLACK, 144)))
     assert level == 0.0  # no lit cell
 
@@ -490,7 +550,7 @@ async def test_brightness_is_the_mean_lightness_of_the_lit_cells_only() -> None:
 
 @pytest.mark.asyncio
 async def test_accent_is_the_most_saturated_cell_that_is_not_dark() -> None:
-    dark_blue = (0.0, 0.0, 0.12)  # very saturated, OKLab L under 0.22
+    dark_blue = (0.0, 0.0, 0.09)  # very saturated, largest channel under 0.11
     soft_red = (0.8, 0.3, 0.3)
     picture = _cells((GREY, 100), (dark_blue, 30), (soft_red, 13), (MAGENTA, 1))
     *_, accent = await _Driver().pull(picture)
@@ -504,7 +564,7 @@ async def test_accent_is_the_most_saturated_cell_that_is_not_dark() -> None:
 
 @pytest.mark.asyncio
 async def test_a_dark_cell_loses_the_accent_to_a_duller_bright_one() -> None:
-    dark_blue = (0.0, 0.0, 0.1)  # OKLab L about 0.1, chroma about 0.07
+    dark_blue = (0.0, 0.0, 0.1)  # largest channel under 0.11, chroma about 0.07
     pinkish_grey = (0.55, 0.5, 0.5)  # chroma about 0.02, but bright
     picture = _cells((GREY, 100), (pinkish_grey, 40), (dark_blue, 4))
     assert _chroma(np.asarray([dark_blue]))[0] > 2 * _chroma(np.asarray([pinkish_grey]))[0]
