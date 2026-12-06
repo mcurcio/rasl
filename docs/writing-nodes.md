@@ -600,11 +600,10 @@ color, and only `HueDistance` the `HueTablePayload` whose invariant it relies on
 the meaning its formula gives the columns and rows (step 1 of the `generic-nodes` skill asks which columns and
 which invariant), not the type of its ports.
 
-**What a graph type costs.** A graph type is not a node, and three limits follow:
+**What a graph type costs.** A graph type is not a node, and two limits follow. (Its inputs do keep the width
+checks: the width an inner port declares is checked at load against what feeds the graph type's input, and a
+mismatch fails on the config's own `connect` line; test that case through the public ports.)
 
-- Its inputs pass on what feeds them without checking the width the inner ports declare: a wrong-width source
-  into a graph type loads, and the inner node refuses every frame (logged) instead of the `connect` line failing.
-  Test that case through the graph type's public ports.
 - Every value that crosses a port is float32 (`MatrixPayload` casts its data). A score built by `Math` nodes
   reaches `SlotPicker` rounded to float32, so two windows whose scores differ by less than float32 resolves
   rank as a tie and may be ordered otherwise than one node computing in float64 would order them.

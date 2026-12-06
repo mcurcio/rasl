@@ -16,6 +16,7 @@ from rasl.graph.errors import (
     ConnectValueError,
     Endpoint,
 )
+from rasl.graph.node.graph_input import GraphInputNode
 from rasl.graph.node.protocol import Node, get_inputs, get_outputs
 from rasl.graph.order import find_back_edges, toposort_with_cycles
 from rasl.graph.plan import ExecutionPlan
@@ -626,13 +627,80 @@ class GraphBuilder:
                 f"{edge.target}.{edge.target_port} does not accept it"
             )
             try:
-                # A pass-through's width follows its input, unknown here: a plain matrix
-                # coerced into a color is checked on its first frame
+                # A pass-through's width follows its input, known only once the counts are:
+                # _check_pass_through_widths checks it after them
                 self._check_type(
                     src_type, None, tgt_spec.spec, _source_end(edge), _target_end(edge), message
                 )
             except ConnectTypeError as error:
                 raise PortTypeError(edge, error.message) from error
+
+    def _check_pass_through_widths(
+        self, incoming_by_node: Dict[str, List[Edge]], counts: CountResolver
+    ) -> None:
+        """Width-check the edges from pass-through outputs, now that the counts know their widths.
+
+        ``connect`` checks a declared source width; a pass-through's width follows what feeds it, which only the
+        resolved counts know (``CountResolver.components``). The type was checked before the counts
+        (``_check_pass_through_types``). A node of a graph type's input (``GraphInputNode``) passes on what feeds
+        it, so a width it carries in is refused on the edge that fed it, outermost first: the ``connect`` line
+        the config writes, not a line inside the type.
+
+        Raises:
+            PortTypeError: ``COMPONENTS``, if a pass-through output carries a known width its target's port (or
+                the type it coerces to) does not take.
+        """
+        resolved: Dict[tuple[str, str], Optional[Type[FramePayload]]] = {}
+        for edge in self._edges:
+            src_spec = get_outputs(self._nodes[edge.source]).get(edge.source_port)
+            tgt_spec = get_inputs(self._nodes[edge.target]).get(edge.target_port)
+            if src_spec is None or src_spec.spec.same_as is None or tgt_spec is None:
+                continue
+            width = counts.components(edge.source, edge.source_port)
+            src_type = self._output_type(edge.source, edge.source_port, incoming_by_node, resolved, set())
+            if width is None or src_type is None:
+                continue
+            try:
+                self._check_type(src_type, width, tgt_spec.spec, _source_end(edge), _target_end(edge), "")
+            except ConnectTypeError as error:
+                if error.problem is not ConnectProblem.COMPONENTS:
+                    continue  # a type the target refuses was refused before the counts
+                origin, via = self._width_origin(edge, incoming_by_node, counts, width)
+                takes = error.message.split(", but ", 1)[1]
+                if via:
+                    supplies = (
+                        f"{origin.source}.{origin.source_port} emits {width} columns, passed on by graph "
+                        f"input{'s' if len(via) > 1 else ''} {' -> '.join(via)}"
+                    )
+                else:
+                    supplies = (
+                        f"{edge.source}.{edge.source_port} passes on {width} columns from its "
+                        f"'{src_spec.spec.same_as}' input"
+                    )
+                raise PortTypeError(
+                    origin,
+                    f"Component mismatch: {supplies}, but {takes}",
+                    problem=ConnectProblem.COMPONENTS,
+                    supplied=error.supplied,
+                    takes=error.takes,
+                ) from error
+
+    def _width_origin(
+        self, edge: Edge, incoming_by_node: Dict[str, List[Edge]], counts: CountResolver, width: int
+    ) -> tuple[Edge, list[str]]:
+        """The edge a pass-through's ``width`` came in on, through graph-type inputs (``GraphInputNode``) only,
+        and those inputs, outermost first. ``edge`` itself, and none, when its source is no graph input."""
+        origin, via = edge, []
+        while isinstance(self._nodes[origin.source], GraphInputNode):
+            via.insert(0, origin.source)
+            feeding = [e for e in incoming_by_node[origin.source] if e.target_port == "in"]
+            # the source the width comes from: a feeding edge of that width, else the first
+            found = next((e for e in feeding if counts.components(e.source, e.source_port) == width), None)
+            found = found or (feeding[0] if feeding else None)
+            if found is None:
+                break
+            origin = found
+        return origin, via
 
     def _check_pass_through_sliceable(self, incoming_by_node: Dict[str, List[Edge]]) -> None:
         """Apply the not-sliceable rule to edges involving pass-through outputs, now typed.
@@ -793,7 +861,9 @@ class GraphBuilder:
                 total number of values that is not a multiple of it (``MULTIPLE``).
             PortTypeError: With ``COUNT``, if a connected port's element count cannot be
                 resolved from config, or a connection does not fit the resolved counts
-                (``rasl.graph.counts``).
+                (``rasl.graph.counts``). With ``COMPONENTS``, if a pass-through output carries a
+                resolved width its target does not take (placed on the edge into the outermost
+                graph-type input it came through).
         """
         adjacency: Dict[str, List[Edge]] = {node_id: [] for node_id in self._nodes}
         for edge in self._edges:
@@ -850,6 +920,7 @@ class GraphBuilder:
                 supplied=error.supplied,
                 takes=error.takes,
             ) from error
+        self._check_pass_through_widths(incoming_by_node, counts)
         input_programs = compile_input_programs(self._nodes, incoming_by_node, back_edges, counts.inputs)
 
         return ExecutionPlan(

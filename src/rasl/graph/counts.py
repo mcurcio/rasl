@@ -138,6 +138,11 @@ class CountResolver:
         self._uncounted: Set[PortKey] = set()  # output ports with no elements (not a matrix)
         self._out_components: Dict[PortKey, Optional[int]] = {}
 
+    def components(self, node: str, port: str) -> Optional[int]:
+        """Values per element an output port carries once resolved (its spec's, its input's for ``same_as``, or
+        its ``output_counts`` hook's), or None when unknown."""
+        return self._out_components.get((node, port))
+
     def _is_back(self, edge: Edge) -> bool:
         return (edge.source, edge.source_port, edge.target, edge.target_port) in self._back
 

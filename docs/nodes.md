@@ -82,7 +82,8 @@ A port that takes colors of any model also takes a plain matrix of k rows of 3 v
 reading of each node: a more general type is taken where a port needs a more specific one that inherits from it
 (a matrix, then a color, then a color of one model), and a port of one model reads the matrix in that model. The
 width is checked: a source of a known other width (a 4-wide matrix, a 1-wide waveform, a hue table) is refused
-when the config loads, and one whose width is known only at run time is refused on its first frame. Regrouping
+when the config loads, also through a node that passes its input on (`Smooth`, `PadRows`, a graph type's
+input), and one whose width is known only at run time is refused on its first frame. Regrouping
 flat values into triplets is `Reshape`'s job. Several sources merged into one color port must agree: colors of
 one model are handed on in that model, while colors of different models, or a color with a plain matrix, fail
 on their first frame.

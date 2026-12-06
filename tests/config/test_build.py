@@ -615,3 +615,54 @@ class TestTheFullLanguage:
         assert [d.code for d in error.diagnostics] == ["rasl/type-name-clash"]
         assert error.line == 1
         assert "rasl.nodes.effects.smooth.SmoothNode" in error.message
+
+
+COUNT = """\
+graph Count {
+    input slots;
+    node literal table matrix [[1], [0], [0], [0]];
+    node SlotSum sums { connect table table; connect slots slots; }
+    output out sums;
+}
+graph Outer {
+    input s;
+    node Count inner { connect s slots; }
+    output out inner;
+}
+graph {
+    node literal meter matrix [[1, 0.125, 0.25]];
+    node Count c {
+        connect meter slots;
+    }
+    node ConsoleSink show { fps 1; connect c; }
+}
+"""
+
+
+class TestAWidthThroughAGraphTypeInput:
+    """An inner port's declared width is checked against what feeds the graph type's input, at load (errata E14)."""
+
+    def test_the_right_width_loads(self) -> None:
+        assert parse_config(COUNT).input_counts[("c/sums", "slots")] == 1
+
+    def test_a_wrong_width_is_placed_on_the_outside_connect_line(self) -> None:
+        # Mutation probe: without the width check after the counts, the config loads and SlotSum refuses every frame
+        error = _error(COUNT.replace("[[1, 0.125, 0.25]]", "[[1, 0.125]]"))
+        assert [d.code for d in error.diagnostics] == ["rasl/connect"]
+        assert error.line == 15  # connect meter slots;
+        assert error.connection is not None and error.connection.problem is ConnectProblem.COMPONENTS
+        assert (error.connection.supplied, error.connection.takes) == (2, 3)
+        assert error.message.endswith(
+            "meter.out emits 2 columns, passed on by graph input c/slots, but c/sums.slots takes rows of 3"
+        )
+
+    def test_through_two_graph_type_inputs_too(self) -> None:
+        text = COUNT.replace("[[1, 0.125, 0.25]]", "[[1], [0.125], [0.25]]").replace("node Count c {", "node Outer c {")
+        text = text.replace("connect meter slots;", "connect meter s;")
+        error = _error(text)
+        assert error.line == 15
+        assert error.connection is not None and error.connection.problem is ConnectProblem.COMPONENTS
+        assert error.message.endswith(
+            "meter.out emits 1 columns, passed on by graph inputs c/s -> c/inner/slots, but c/inner/sums.slots takes "
+            "rows of 3"
+        )

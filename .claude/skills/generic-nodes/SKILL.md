@@ -39,8 +39,7 @@ Read the linked section at each step: it holds the rule, its reason and when to 
 
 6. **Express the domain as a shipped graph type.** The domain's columns, rows and constants go in a graph type
    in `src/rasl/config/shipped/<name>.conf` that keeps the domain's name; the nodes inside stay generic. Know
-   what a graph type costs (no width check through its inputs, float32 between nodes, no ranges on its
-   settings) before choosing it. See
+   what a graph type costs (float32 between nodes, no ranges on its settings) before choosing it. See
    [Generic nodes and domain graphs](../../../docs/writing-nodes.md#generic-nodes-and-domain-graphs) and
    [README: Node types written as graphs](../../../README.md#node-types-written-as-graphs).
 

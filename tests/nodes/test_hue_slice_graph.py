@@ -19,7 +19,7 @@ import pytest
 from rasl.color import OklabColorPayload, convert
 from rasl.color.hue_table import measure
 from rasl.config.build import parse_config
-from rasl.config.document import parse_document
+from rasl.config.document import ConfigError, parse_document
 from rasl.config.expand import expand
 from rasl.config.reload import ConfigSession
 from rasl.config.structure import read_graph_lines
@@ -326,16 +326,14 @@ async def test_uncounted_is_the_lit_part_in_no_slot() -> None:
 
 
 @pytest.mark.parametrize("literal", ["[[1], [0.08], [0.11]]", "[[1, 0.08, 0.11, 5]]"])
-async def test_slots_of_another_width_are_never_counted(literal: str) -> None:
-    """A flat 3 x 1 matrix is not regrouped into one slot (that is Reshape's job). A graph type's input passes on
-    any width, so the config loads (errata E14; ``SlotSum`` and ``HueColor`` alone refuse it at load) and
-    ``SlotSum`` refuses every frame: no output is ever written."""
+def test_slots_of_another_width_do_not_load_and_the_error_is_on_the_connect_line(literal: str) -> None:
+    """A flat 3 x 1 matrix is not regrouped into one slot (that is Reshape's job). The inner ``SlotSum``'s width
+    check reaches through the graph type's input to the config's own ``connect meter slots`` line (errata E14)."""
     config = _config(_cells((RED, 1)), literal)
-    runtime = Runtime(parse_config(config))
-    async with ticking(runtime) as ticker:
-        for n in range(3):
-            await ticker.tick(n / 40)
-    assert not set(_ports(config, runtime.plan).values()) & set(runtime.executor.latest)
+    with pytest.raises(ConfigError, match="Component mismatch: meter.out emits") as caught:
+        parse_config(config)
+    assert caught.value.line == 6  # node HueSlice slice { ...; connect meter slots; }
+    assert caught.value.connection is not None and caught.value.connection.target.node == "slice/slots"
 
 
 async def test_a_row_that_is_not_a_valid_range_or_extra_slot_is_empty() -> None:

@@ -293,3 +293,13 @@ what the code shows, how it is resolved, and the cost.
   emptied at pull 442 instead of 679. P7 now lasts 20 s; the baseline was re-recorded from the a577c2b tree, and
   the parity run passes with the slots first empty on the same pull in both (679, 665, 1103 at 40, 60, 100 Hz).
   Tested by `test_a_fade_to_black_keeps_its_slots_while_the_lit_part_is_over_part_eps`.
+
+- **E14 resolved** (round 3 fix pass, orchestrator's decision): the class fix is in the builder. After the counts
+  resolve, `GraphBuilder._check_pass_through_widths` checks every edge from a pass-through output (a graph type's
+  input, `Smooth`, `PadRows`, ...) with the width the counts carried through it (`CountResolver.components`),
+  as `connect` checks a declared source's. A width that came in through graph-type inputs is refused on the edge
+  that fed the outermost one: the config's own `connect` line (`Component mismatch: meter.out emits 1 columns,
+  passed on by graph input slice/slots, but slice/sums.slots takes rows of 3`). Tested in `test_build.py`
+  (`TestAWidthThroughAGraphTypeInput`, one and two graph-type inputs deep) and `test_hue_slice_graph.py`. Knock-on:
+  a plain 1-wide matrix through `Smooth` into a color port, which loaded and failed on its first frame since
+  6e890e4, is now refused at load (`test_types.py`).
