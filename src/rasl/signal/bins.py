@@ -362,7 +362,107 @@ def pick(
         ValueError: If ``cover`` and ``score`` differ in length, have fewer than ``binning.bins`` rows, or
             ``shown`` is not ``count`` long.
     """
-    raise NotImplementedError
+    cover = np.maximum(np.asarray(cover, dtype=np.float64).reshape(-1), 0.0)
+    score = np.maximum(np.asarray(score, dtype=np.float64).reshape(-1), 0.0)
+    if cover.size != score.size:
+        raise ValueError(f"cover and score are on the same rows, got {cover.size} and {score.size}")
+    if cover.size < binning.bins:
+        raise ValueError(f"a table of {binning.bins} bins has at least {binning.bins} rows, got {cover.size}")
+    if len(shown) != count:
+        raise ValueError(f"shown names what each of the {count} slot rows held, got {len(shown)}")
+    if float(cover.sum()) <= PART_EPS:
+        return []
+    chosen = _select(cover, score, binning, span, min_coverage, stickiness, shown, count)
+    if not chosen:  # nothing reaches min_coverage: the best one anyway
+        chosen = _select(cover, score, binning, span, 0.0, stickiness, shown, 1)
+    return chosen
+
+
+_EPS: Final = 1e-9
+"""A cover or score at or under this is none (a window or extra row with no part)."""
+
+_TIE: Final = 1e-6
+"""Weight of the triangle-summed score in a window's rank: it only breaks ties between windows of equal score,
+taking the one whose score sits nearest its centre."""
+
+
+def _triangle_sums(values: NDArray[np.float64], binning: Binning, span: int) -> NDArray[np.float64]:
+    """``values`` (one per bin) convolved with the triangle ``half + 1 - |j|``, j = -half..half, half = span // 2.
+
+    Wraps when circular; values beyond the ends count as zeros when linear. One value per bin.
+    """
+    half = span // 2
+    kernel = (half + 1 - np.abs(np.arange(-half, half + 1))).astype(np.float64)
+    bins = binning.bins
+    if binning.circular:
+        tiles = -(-half // bins) + 1  # enough copies for a kernel wider than the bins
+        ring = np.tile(values, 2 * tiles + 1)
+        start = tiles * bins - half
+        padded = ring[start : start + bins + 2 * half]
+    else:
+        padded = np.concatenate([np.zeros(half), values, np.zeros(half)])
+    return np.asarray(np.convolve(padded, kernel, mode="valid"), dtype=np.float64)
+
+
+def _near(binning: Binning, centre: int, offsets: NDArray[np.intp]) -> NDArray[np.intp]:
+    """The bins ``centre + offsets``: wrapped mod ``bins`` (circular), or those inside the bins (linear)."""
+    near = centre + offsets
+    if binning.circular:
+        return np.asarray(near % binning.bins, dtype=np.intp)
+    return near[(near >= 0) & (near < binning.bins)]
+
+
+def _select(
+    cover: NDArray[np.float64],
+    score: NDArray[np.float64],
+    binning: Binning,
+    span: int,
+    floor: float,
+    sticky: float,
+    shown: Sequence[int | None],
+    limit: int,
+) -> list[Candidate]:
+    """Up to ``limit`` slots, best first, each needing cover ``floor`` (``pick``'s rules, one pass)."""
+    bins = binning.bins
+    win_cover = binning.window_sums(cover[:bins], span)
+    slice_score = binning.window_sums(score[:bins], span)
+    centred = _triangle_sums(score[:bins], binning, span)
+    rank = slice_score * (1.0 + _TIE * centred / max(float(centred.max()), _EPS))
+    usable = win_cover > _EPS
+    blocked = np.zeros(bins, dtype=bool)
+    everywhere = np.arange(bins)
+    offsets = np.arange(1 - span, span)  # centres closer than a span
+
+    picked: list[tuple[float, int, int | None]] = []  # (score, row, slot row held)
+    windows = [(j, row) for j, row in enumerate(shown) if row is not None and 0 <= row < bins]
+    for j, old in sorted(windows, key=lambda item: -slice_score[item[1]]):
+        near = np.flatnonzero(usable & ~blocked & (binning.gap(everywhere, old) <= span))
+        centre = old
+        if near.size:
+            best = int(near[rank[near].argmax()])
+            if blocked[old] or slice_score[best] > sticky * slice_score[old]:
+                centre = best
+        if blocked[centre] or win_cover[centre] <= _EPS or win_cover[centre] * sticky < floor:
+            continue  # gone
+        picked.append((float(slice_score[centre]) * sticky, centre, j))
+        blocked[_near(binning, centre, offsets)] = True
+
+    candidates = np.where(usable & ~blocked & (win_cover >= floor), rank, -np.inf)
+    for _ in range(limit):
+        centre = int(candidates.argmax())
+        if candidates[centre] == -np.inf:
+            break
+        picked.append((float(slice_score[centre]), centre, None))
+        candidates[_near(binning, centre, offsets)] = -np.inf
+
+    for row in range(bins, cover.size):
+        held = shown.index(row) if row in shown else None
+        margin = 1.0 if held is None else sticky
+        part = float(cover[row])
+        if part > _EPS and part * margin >= floor:
+            picked.append((float(score[row]) * margin, row, held))
+    picked.sort(key=lambda item: -item[0])
+    return [Candidate(row, held) for _, row, held in picked[:limit]]
 
 
 def assign(chosen: Sequence[Candidate], shown: Sequence[int | None], binning: Binning) -> list[int | None]:
@@ -376,4 +476,33 @@ def assign(chosen: Sequence[Candidate], shown: Sequence[int | None], binning: Bi
     Raises:
         ValueError: If more slots are chosen than there are rows, or two keep one row.
     """
-    raise NotImplementedError
+    if len(chosen) > len(shown):
+        raise ValueError(f"{len(chosen)} slots chosen for {len(shown)} slot rows")
+    rows: list[int | None] = [None] * len(shown)
+    for slot in chosen:
+        if slot.held is None:
+            continue
+        if not 0 <= slot.held < len(shown):
+            raise ValueError(f"slot row {slot.held!r} is not one of the {len(shown)} rows")
+        if rows[slot.held] is not None:
+            raise ValueError(f"two slots keep slot row {slot.held}")
+        rows[slot.held] = slot.row
+    bins = binning.bins
+    freed = [j for j, old in enumerate(shown) if old is not None and rows[j] is None]
+    for slot in chosen:
+        if slot.held is not None:
+            continue
+        window = slot.row < bins
+        own = [j for j in freed if (shown[j] < bins) == window]  # type: ignore[operator]
+        if own:
+            if window:
+                new = min(own, key=lambda j: (int(binning.gap(shown[j], slot.row)), j))  # type: ignore[arg-type]
+            else:
+                new = min(own, key=lambda j: (shown[j] != slot.row, j))
+            freed.remove(new)
+        else:
+            new = rows.index(None)
+            if new in freed:
+                freed.remove(new)
+        rows[new] = slot.row
+    return rows

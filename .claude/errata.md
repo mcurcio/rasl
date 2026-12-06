@@ -193,3 +193,28 @@ what the code shows, how it is resolved, and the cost.
   builder's width check, is left for its own bead.
 - **Cost**: a wrong-width slots literal into `HueSlice` (or any graph type input) fails silently at run time
   instead of on its `connect` line.
+
+## E15. Round 3 (slice 2): a score made by `Math` crosses a port in float32, so an exact tie can break otherwise than a577c2b
+
+- **Slice page** (round 3, slice 2): "the HueSlots node is replaced by `graph HueSlots` ... The decisions match
+  a577c2b exactly"; "a new test of 16 equal hues 22.5 degrees apart at width 22/360, whose expected slots are
+  recorded from a577c2b's HueSlots"; B13: "A flip means STOP and write an erratum; never loosen the tolerance and
+  never special-case."
+- **Code**: a577c2b scored each row in float64 (`n + vividness x chroma / 0.2` from the float32 table). The graph
+  scores it with three `Math` nodes, and every `MatrixPayload` is float32 (`src/rasl/signal/matrix.py` casts its
+  data), so the score reaches `SlotPicker.score` rounded to float32 whatever `Math` computes in. Window scores
+  that differ by about 2e-9 in float64 become equal in float32, and `pick`'s tie-break (the triangle term, then
+  the lowest bin) then orders them differently.
+- **Measured**: 16 equal hues 22.5 degrees apart (9 cells each), `count 16`, default vividness 1: a577c2b ranks
+  the windows at 67, 337, 157 degrees (scores 0.0875000250525773, 0.0875000250525773, 0.0875000227242708); the
+  graph sees all three as 0.0875000208616257 and ranks 67, 157, 337, so rows 3 and 4 swap
+  (`test_sixteen_equal_hues_22_5_degrees_apart_take_the_slots_a577c2b_took[count 16]` fails). At vividness 0
+  (`count 64`, the case the old test used) the score is `n` alone, exact in float32, and the slots match. The
+  parity run (`palette_parity.py compare`, P1-P9 at 40, 60, 100 Hz) passes: identical decisions on every pull,
+  shares within 3e-8, colours within 6e-7. Every other ported behaviour and all of B1-B12 pass.
+- **Not resolved** (slice 2 stopped here, work saved on `wip/round3-2`). Options for the owner of the design:
+  (a) accept float32 scores: re-record the 16-hue `count 16` slots from the graph and restate "match a577c2b
+  exactly" as "on the parity scenarios; an exact float64 tie may break otherwise"; (b) keep float64 scores:
+  `SlotPicker` takes the score's parts (n, chroma, a vividness setting) itself, which undoes the generic score
+  input and changes frozen ports and settings; (c) float64 matrices, a change to the payload type far outside this
+  slice. (a) costs only the claim; ties this exact need equal hues of equal cells.

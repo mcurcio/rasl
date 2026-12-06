@@ -37,8 +37,8 @@ from rasl.graph.builder import CycleWarning
 from rasl.graph.node import BaseNode, SourceNodeConfig, TickContext, ensure_nodes_loaded, node
 from rasl.graph.plan import ExecutionPlan
 from rasl.graph.ports import OutputPortSpec, PortGroup
-from rasl.nodes.color.hue_slots import HueSlotsNode
 from rasl.nodes.effects.allocate import AllocateNode
+from rasl.nodes.effects.slot_picker import SlotPickerNode
 from rasl.runtime import Runtime
 from rasl.signal import Frame, MatrixPayload
 from tests.runtime.ticking import Ticker, ticking
@@ -260,6 +260,7 @@ def test_the_graph_types_have_exactly_their_published_ports() -> None:
     }
     assert ports == {
         "HueSlice": (["table", "slots"], ["colors", "shares", "uncounted"]),
+        "HueSlots": (["table"], ["slots"]),
         "HueSmooth": (["tables", "response"], ["out", "drift"]),
         "Palette": (["cells", "response"], ["colors", "shares", "brightness", "accent", "table", "slots"]),
         "PaletteString": (["cells", "response"], ["out"]),
@@ -279,11 +280,11 @@ def test_palette_string_takes_every_setting_of_palette() -> None:
 
 # Each PaletteString setting, a value other than its default, and every inner setting it must reach
 FORWARDED = {
-    "count": ("5", [("tv/palette/slots", "count", 5)]),
-    "slice_width": ("0.08", [("tv/palette/slots", "slice_width", 0.08)]),
-    "min_coverage": ("0.05", [("tv/palette/slots", "min_coverage", 0.05)]),
-    "vividness": ("2", [("tv/palette/slots", "vividness", 2.0)]),
-    "stickiness": ("1.5", [("tv/palette/slots", "stickiness", 1.5)]),
+    "count": ("5", [("tv/palette/slots/pick", "count", 5)]),
+    "slice_width": ("0.08", [("tv/palette/slots/pick", "width", 0.08)]),
+    "min_coverage": ("0.05", [("tv/palette/slots/pick", "min_coverage", 0.05)]),
+    "vividness": ("2", [("tv/palette/slots/boost", "constant_b", 2.0)]),
+    "stickiness": ("1.5", [("tv/palette/slots/pick", "stickiness", 1.5)]),
     "uncounted": ('"off"', [("tv/palette/slice/shares", "rest", "off")]),
     "min_saturation": ("0.1", [("tv/palette/hist", "min_saturation", 0.1), ("tv/palette/accent", "min_saturation", 0.1)]),
     "smoothing": ("2s", [("tv/palette/smooth/table", "smooth_period", 2.0)]),
@@ -553,21 +554,23 @@ async def test_a_palette_param_reloads_into_hue_slots_in_place_keeping_its_rows(
     path.write_text(_palette_config("count 4; vividness 1.5;"))
     session = ConfigSession(path)
     runtime = Runtime(session.plan)
-    slices, place = session.plan.nodes["pal/slots"], session.plan.nodes["place"]
-    assert isinstance(slices, HueSlotsNode) and isinstance(place, AllocateNode)
+    picker, place = session.plan.nodes["pal/slots/pick"], session.plan.nodes["place"]
+    boost = session.plan.nodes["pal/slots/boost"]
+    assert isinstance(picker, SlotPickerNode) and isinstance(place, AllocateNode)
     picture = _cells((RED, 60), (BLUE, 40), (GREEN, 44))
     async with ticking(runtime) as ticker:
         screen = Screen(path.read_text(), runtime, ticker, 40, "pal")
         before = (await screen.hold(_still(picture), 1.0))[-1]
-        rows = list(slices._rows)
+        rows = picker.held
         path.write_text(path.read_text().replace("vividness 1.5;", "vividness 2;"))
         update = session.reload()
-        assert update is not None and update.restarted == () and list(update.updated) == ["pal/slots"]
+        assert update is not None and update.restarted == () and list(update.updated) == ["pal/slots/boost"]
         runtime.request_update(update)
         await runtime._apply_pending_update()
         session.commit(update)
-        assert runtime.plan.nodes["pal/slots"] is slices and runtime.plan.nodes["place"] is place
-        assert slices._vividness == 2.0 and slices._rows == rows
+        assert runtime.plan.nodes["pal/slots/pick"] is picker and runtime.plan.nodes["place"] is place
+        assert runtime.plan.nodes["pal/slots/boost"] is boost
+        assert boost._constant_b == 2.0 and picker.held == rows
         after = (await screen.hold(_still(picture), 0.5))[-1]
     assert np.array_equal(after.rows, before.rows)
     assert after.shares == pytest.approx(before.shares, abs=1e-3)
@@ -640,7 +643,7 @@ def test_a_config_reload_keeps_the_running_allocate_node(tmp_path: Path) -> None
     path.write_text(text.replace("node Palette screen { count 4; vividness 1.5;", "node Palette screen { count 4; vividness 2;"))
     update = session.reload()
     assert update is not None and update.restarted == ()
-    assert list(update.updated) == ["screen/slots"]  # the Palette's setting goes to its inner HueSlots
+    assert list(update.updated) == ["screen/slots/boost"]  # the Palette's setting goes to HueSlots' inner Math
     assert update.plan.nodes["lights"] is lights  # another node's change: same object, same draw
     session.commit(update)
     path.write_text(path.read_text().replace("count 300; seed 7;", "count 300; seed 8;"))

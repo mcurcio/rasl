@@ -2,7 +2,7 @@
 
 Tested through its public ports only (``table``, ``slots`` in; ``colors``, ``shares``, ``uncounted`` out), as a
 config uses it: a picture's ``HueHistogram`` on ``table``, and on ``slots`` a literal meter, slots a test source
-writes (a literal holds no NaN), or a ``HueSlots`` node (``Decided``), as Palette wires them. The formulas of the
+writes (a literal holds no NaN), or a ``HueSlots`` graph type (``Decided``), as Palette wires them. The formulas of the
 nodes inside are tested in their own files (``test_slot_sum_node.py``, ``test_hue_color_node.py``,
 ``test_shares_node.py``, ``test_pad_rows_node.py``).
 """
@@ -50,7 +50,7 @@ def _literal(rows: np.ndarray | list[list[float]]) -> str:
 
 @dataclass(frozen=True)
 class Decided:
-    """Slots a ``HueSlots`` node decides from the same table, with these settings (as Palette wires them)."""
+    """Slots a ``HueSlots`` graph type decides from the same table, with these settings (as Palette wires them)."""
 
     settings: str
 
@@ -62,7 +62,7 @@ Slots = str | np.ndarray | Decided
 
 def _meter(slots: Slots) -> str:
     """The config's ``meter`` node: a literal, a ``TestPictureSource`` of the slots' rows (written by ``_run``), or
-    a HueSlots node."""
+    a HueSlots graph type."""
     if isinstance(slots, str):
         return f"node literal meter matrix {slots};"
     if isinstance(slots, Decided):
@@ -87,9 +87,10 @@ graph {{
 """
 
 
-def _ports(config: str, plan: ExecutionPlan) -> dict[str, tuple[str, str]]:
-    """HueSlice ``slice``'s public outputs: the plan node and port each reads (``Expansion.of_type``)."""
-    record = expand(read_graph_lines(parse_document(config))).of_type["slice"]
+def _ports(config: str, plan: ExecutionPlan, name: str = "slice") -> dict[str, tuple[str, str]]:
+    """The public outputs of graph-type node ``name`` (HueSlice ``slice`` by default): the plan node and port each
+    reads (``Expansion.of_type``)."""
+    record = expand(read_graph_lines(parse_document(config))).of_type[name]
     out = {}
     for name, target in record.outputs.items():
         out[name] = (target.path_id, target.port if target.port is not None else plan.nodes[target.path_id].outputs.names[0])
@@ -111,7 +112,8 @@ async def _run(picture: np.ndarray, slots: Slots, settings: str = "", hist: str 
     latest = runtime.executor.latest
     out = {name: latest[key].payload for name, key in _ports(config, runtime.plan).items()}
     out["lifted"] = latest[("lift", "out")].payload
-    out["slots"] = latest[("meter", runtime.plan.nodes["meter"].outputs.names[0])].payload
+    meter = _ports(config, runtime.plan, "meter")["slots"] if isinstance(slots, Decided) else ("meter", "out")
+    out["slots"] = latest[meter].payload
     return out
 
 
