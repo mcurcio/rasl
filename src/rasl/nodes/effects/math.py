@@ -74,6 +74,18 @@ class MathNode(BaseNode):
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
+        self._apply_settings(config)
+
+    def update_config(self, config: Config) -> None:
+        """Take every setting while running: operation, constant_a, constant_b, mix and clamp.
+
+        Math holds no state, and its output's count and width do not depend on its settings, so no reload is refused.
+        """
+        self._apply_base_config(config)
+        self._apply_settings(config)
+
+    def _apply_settings(self, config: Config) -> None:
+        """Take Math's own settings (at construction, and in ``update_config``)."""
         self._operation = config.operation
         self._constant_a = config.constant_a
         self._constant_b = config.constant_b

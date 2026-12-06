@@ -1,10 +1,12 @@
-"""HueSlots: which slices of the hue wheel (and whether the neutral cells) a hue table's main colours take.
+"""SlotPicker: which windows of bins (and which extra rows) a binned table's main parts take.
 
-The decisions are read through the nodes of the ``HueSlice`` graph type (colours and shares,
-``Pair``, wired as ``rasl:palette`` wires them), as the shipped Palette reads them. The tables come from ``measure``; where a test needs pictures smoothed
-over time, an exponential average of the tables (what Smooth makes of them) stands in for
-smoothing. Colours are checked at full brightness, through a Lift node, as the shipped
-graph shows them.
+Most tests read the decisions as the shipped Palette makes them: through the nodes of the ``HueSlots`` graph type
+(``Decide``: SelectColumns, Math and SlotPicker, wired as ``rasl:palette`` wires them, connect slices included)
+and the nodes of the ``HueSlice`` graph type (``Slice``), colours and shares, fed by ``Pair``. The tables come
+from ``measure``; where a test needs pictures smoothed over time, an exponential average of the tables (what
+Smooth makes of them) stands in for smoothing. Colours are checked at full brightness, through a Lift node, as
+the shipped graph shows them. The tests of the node's own contract (timing, reloads, load-time counts, linear
+binnings, extra rows) feed a SlotPicker literal ``cover`` and ``score`` columns.
 """
 
 from __future__ import annotations
@@ -12,20 +14,25 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+import rasl.nodes.effects.slot_picker as slot_picker
 from rasl.color import OklabColorPayload, RgbColorPayload, convert
-from rasl.color.hue_table import DARK_ROW, HueTablePayload, measure
+from rasl.color.hue_table import DARK_ROW, NEUTRAL_ROW, HueTablePayload, measure
+from rasl.config.build import parse_config
+from rasl.graph import InputCountError, InputSize
 from rasl.graph.node import TickContext
 from rasl.nodes.color.hue_color import HueColorNode
 from rasl.nodes.color.hue_histogram import HueHistogramNode
-from rasl.nodes.color.hue_slots import HueSlotsNode
 from rasl.nodes.color.lift import LiftNode
+from rasl.nodes.effects.math import MathNode
 from rasl.nodes.effects.pad_rows import PadRowsNode
 from rasl.nodes.effects.select_columns import SelectColumnsNode
 from rasl.nodes.effects.shares import SharesNode
+from rasl.nodes.effects.slot_picker import DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, SlotPickerNode
 from rasl.nodes.effects.slot_sum import SlotSumNode
 from rasl.signal import Frame, MatrixPayload
 from rasl.signal.bins import SlotKind
@@ -63,6 +70,67 @@ def _saturation(srgb: np.ndarray) -> np.ndarray:
 
 def _near(colors: np.ndarray, target: tuple[float, float, float], atol: float = 0.03) -> bool:
     return bool(np.allclose(colors, target, atol=atol))
+
+
+def _rows(frame: Frame, start: int, end: int) -> Frame:
+    """``frame`` through the connect slice ``[start~end]``: its rows start..end - 1."""
+    return frame.with_payload(MatrixPayload(np.asarray(frame.payload)[start:end]))
+
+
+class Decide:
+    """The nodes of the ``HueSlots`` graph type (``rasl:palette``), wired as it wires them, pulled in order.
+
+    ``SelectColumns`` takes the table's n and chroma columns; ``Math`` scores each row n + vividness x chroma x 5;
+    ``SlotPicker`` (extras 1) reads rows 0..360 of both (``[0~361]``: the hue bins and the neutral row).
+    """
+
+    def __init__(
+        self,
+        count: int = 4,
+        slice_width: float = DEFAULT_WIDTH,
+        min_coverage: float = 0.03,
+        vividness: float = 1.0,
+        stickiness: float = 1.2,
+    ) -> None:
+        self.n = SelectColumnsNode(SelectColumnsNode.Config(id="n", columns=[0]))
+        self.chroma = SelectColumnsNode(SelectColumnsNode.Config(id="chroma", columns=[5]))
+        self.per_scale = MathNode(MathNode.Config(id="per_scale", operation="multiply", constant_b=5, clamp=False))
+        self.boost = MathNode(MathNode.Config(id="boost", operation="multiply", constant_b=vividness, clamp=False))
+        self.score = MathNode(MathNode.Config(id="score", operation="add", clamp=False))
+        self.node = SlotPickerNode(
+            SlotPickerNode.Config(
+                id="pick", count=count, extras=1, width=slice_width, min_coverage=min_coverage, stickiness=stickiness
+            )
+        )
+
+    def write_table(self, frame: Frame) -> None:
+        """A new table on the ``table`` input."""
+        self.n.inputs.input._write(frame)
+        self.chroma.inputs.input._write(frame)
+
+    async def pull(self, tick: TickContext) -> Frame | None:
+        """One pull of every node in order; the ``slots`` written (None before a table)."""
+        await self.n.pull(tick)
+        await self.chroma.pull(tick)
+        n, chroma = self.n.outputs.out._publish(), self.chroma.outputs.out._publish()
+        if n is not None and chroma is not None:
+            self.per_scale.inputs.a._write(chroma)
+            await self.per_scale.pull(tick)
+            scaled = self.per_scale.outputs.out._publish()
+            assert scaled is not None
+            self.boost.inputs.a._write(scaled)
+            await self.boost.pull(tick)
+            boosted = self.boost.outputs.out._publish()
+            assert boosted is not None
+            self.score.inputs.a._write(n)
+            self.score.inputs.b._write(boosted)
+            await self.score.pull(tick)
+            score = self.score.outputs.out._publish()
+            assert score is not None
+            self.node.inputs.cover._write(_rows(n, 0, NEUTRAL_ROW + 1))
+            self.node.inputs.score._write(_rows(score, 0, NEUTRAL_ROW + 1))
+        await self.node.pull(tick)
+        return self.node.outputs.slots._publish()
 
 
 class Slice:
@@ -104,8 +172,7 @@ class Slice:
         parts, n = self.parts.outputs.out._publish(), self.n.outputs.out._publish()
         assert parts is not None and n is not None
         self.shares.inputs.parts._write(parts)
-        dark = MatrixPayload(np.asarray(n.payload)[DARK_ROW : DARK_ROW + 1])  # n[361~362]
-        self.shares.inputs.off._write(n.with_payload(dark))
+        self.shares.inputs.off._write(_rows(n, DARK_ROW, DARK_ROW + 1))  # n[361~362]
         await self.shares.pull(tick)
         return {
             "colors": self.colors.outputs.out._publish(),
@@ -115,13 +182,15 @@ class Slice:
 
 
 class Pair:
-    """Feeds a HueSlots node and a HueSlice (its nodes, ``Slice``) the tables of pictures, smoothed by ``smoothing`` seconds.
+    """Feeds HueSlots' nodes (``Decide``) and HueSlice's (``Slice``) the tables of pictures, smoothed by ``smoothing`` s.
 
-    ``uncounted`` goes to HueSlice, every other setting to HueSlots. Colours are read through Lift.
+    ``uncounted`` goes to HueSlice, every other setting to HueSlots (as its graph params name them). Colours are
+    read through Lift. ``node`` is the SlotPicker.
     """
 
     def __init__(self, smoothing: float = 0.3, min_saturation: float = 0.07, uncounted: str = "spread", **settings: object) -> None:
-        self.node = HueSlotsNode(HueSlotsNode.Config(id="slots", **settings))
+        self.decide = Decide(**settings)  # type: ignore[arg-type]
+        self.node = self.decide.node
         self.slice = Slice(uncounted)
         self.lift = LiftNode(LiftNode.Config(id="lift"))
         self.smoothing, self.min_saturation = smoothing, min_saturation
@@ -150,10 +219,9 @@ class Pair:
             self.t += DT
         tick = TickContext(tick=self.pulls, t=self.t, dt=DT if self.pulls else 0.0, wall_time=self.t)
         if frame is not None:
-            self.node.inputs.table._write(frame)
+            self.decide.write_table(frame)
             self.slice.write_table(frame)
-        await self.node.pull(tick)
-        slots = self.node.outputs.slots._publish()
+        slots = await self.decide.pull(tick)
         assert slots is not None
         self.last = await self.slice.pull(tick, slots)
         self.pulls += 1
@@ -173,7 +241,7 @@ class Pair:
         return result
 
     def out(self, port: str) -> np.ndarray:
-        """The value written to ``port`` (HueSlice's, or HueSlots' ``slots``) on the last pull."""
+        """The value written to ``port`` (HueSlice's, or SlotPicker's ``slots``) on the last pull."""
         frame = self.last[port]
         assert frame is not None
         return np.asarray(frame.payload)
@@ -181,6 +249,19 @@ class Pair:
     def kinds(self) -> list[int]:
         """Each slot row's kind on the last pull."""
         return [int(k) for k in self.out("slots")[:, 0]]
+
+
+def _slots_of(rows: list[tuple[int, int] | str | None], count: int) -> np.ndarray:
+    """The slots matrix of a577c2b's decision, in turns: (centre degree, width in degrees) a hue slot, ``"N"`` the
+    neutral slot, None an empty row; ``count`` rows."""
+    out = np.full((count, 3), np.nan, dtype=np.float32)
+    out[:, 0] = EMPTY
+    for j, row in enumerate(rows):
+        if row == "N":
+            out[j, :2] = (NEUTRAL, 0.0)
+        elif isinstance(row, tuple):
+            out[j] = (HUE, (row[0] + 0.5) / 360, row[1] / 360)
+    return out
 
 
 # --- Which hues make the cut, and their slices ----------------------------------------------------
@@ -206,12 +287,13 @@ async def test_a_hue_outside_every_slice_is_not_counted() -> None:
     colors, shares = await Pair(count=1, slice_width=40 / 360, uncounted="off").pull(picture)
     assert shares[:, 0] == pytest.approx([120 / 144, 24 / 144])  # a wider slice takes it in
     assert 29.0 < _hue_deg(colors[:1])[0] < 59.0
-    assert HueSlotsNode.Config(id="slots").slice_width == pytest.approx(22 / 360)  # in turns: about 0.061
-    HueSlotsNode.Config(id="slots", slice_width=5 / 360)
-    HueSlotsNode.Config(id="slots", slice_width=1 / 3)
+    assert SlotPickerNode.Config(id="pick").width == pytest.approx(22 / 360)  # in turns: about 0.061
+    assert (DEFAULT_WIDTH, MIN_WIDTH, MAX_WIDTH) == (22 / 360, 5 / 360, 1 / 3)
+    SlotPickerNode.Config(id="pick", width=5 / 360)
+    SlotPickerNode.Config(id="pick", width=1 / 3)
     for bad in (4 / 360, 0.34, 22):  # under 5 degrees, over a third of the wheel, a width in degrees
         with pytest.raises(ValueError):
-            HueSlotsNode.Config(id="slots", slice_width=bad)
+            SlotPickerNode.Config(id="pick", width=bad)
 
 
 async def test_two_hues_closer_than_a_slice_width_share_one_slice_and_both_count() -> None:
@@ -302,7 +384,41 @@ async def test_count_goes_up_to_64_and_unused_rows_get_share_0() -> None:
     assert np.array_equal(colors[16:], np.zeros((49, 3)))
     for bad in (0, 65):
         with pytest.raises(ValueError):
-            HueSlotsNode.Config(id="slots", count=bad)
+            SlotPickerNode.Config(id="pick", count=bad)
+
+
+def _sixteen_hues() -> np.ndarray:
+    """16 hues 22.5 degrees apart, equal in lightness, chroma and cells (9 each)."""
+    angles = np.radians(np.arange(16) * 22.5)
+    lab = np.column_stack([np.full(16, 0.7), 0.08 * np.cos(angles), 0.08 * np.sin(angles)])
+    return np.repeat(convert(lab.astype(np.float32), "oklab", "srgb"), 9, axis=0)
+
+
+SIXTEEN = {
+    # (settings, the slots for _sixteen_hues: (centre degree, width degrees) per row)
+    "count 64, vividness 0": (
+        {"count": 64, "vividness": 0.0},
+        [(0, 22), (22, 22), (45, 22), (67, 22), (89, 22), (112, 22), (134, 22), (157, 22),
+         (180, 22), (202, 22), (225, 22), (247, 22), (269, 22), (292, 22), (314, 22), (337, 22)],
+    ),
+    "count 16": (
+        {"count": 16},
+        [(22, 22), (0, 22), (67, 22), (157, 22), (337, 22), (89, 22), (134, 22), (247, 22),
+         (45, 22), (112, 22), (269, 22), (180, 22), (202, 22), (292, 22), (314, 22), (225, 22)],
+    ),
+}
+"""Equal hues, so the order is decided by exact score ties. ``count 64, vividness 0`` is recorded from a577c2b's
+HueSlots node: the score is the cell count alone, exact in float32. ``count 16`` is recorded from the graph (erratum
+E15): the score crosses a float32 port, so two pairs of rows (3 and 4, 9 and 10) break the float64 tie otherwise
+than a577c2b did. Decisions match a577c2b on the parity scenarios P1-P9; an exact score tie may break differently."""
+
+
+@pytest.mark.parametrize("case", sorted(SIXTEEN))
+async def test_sixteen_equal_hues_22_5_degrees_apart_take_the_recorded_slots(case: str) -> None:
+    settings, recorded = SIXTEEN[case]
+    d = Pair(smoothing=0.0, **settings)
+    await d.pull(_sixteen_hues())
+    np.testing.assert_array_equal(d.out("slots"), _slots_of(recorded, int(settings["count"])))  # type: ignore[call-overload]
 
 
 async def test_count_64_on_a_picture_of_three_cells() -> None:
@@ -446,31 +562,170 @@ async def test_a_neutral_slot_once_shown_keeps_its_margin_like_a_hue_slot() -> N
     assert all(share > 0.02 for share in rows)  # once shown, the neutral slot stays down to 2.5%
 
 
-# --- The slots, the decision's timing and reloads --------------------------------------------------
-
-
-async def test_decisions_move_once_per_new_table_and_slots_are_written_on_every_pull() -> None:
+async def test_a_lit_picture_of_only_neutral_cells_under_the_limit_still_shows_the_neutral_slot() -> None:
     d = Pair(count=2, smoothing=0.0)
-    await d.node.pull(TickContext(tick=0, t=0.0, dt=0.0, wall_time=0.0))
-    assert d.node.outputs.slots._publish() is None  # nothing before a table
-    table = d.table(_cells((BLUE, 100), (RED, 44)))
-    d.node.inputs.table._write(Frame(topic="t", timestamp=1.5, payload=table))
-    await d.node.pull(TickContext(tick=1, t=1.0, dt=DT, wall_time=1.0))
-    frame = d.node.outputs.slots._publish()
-    assert frame is not None and frame.timestamp == 1.5
-    first = np.asarray(frame.payload).copy()
-    assert first.shape == (2, 3)
-    calls = []
-    d.node._select = lambda *a: calls.append(a) or []  # type: ignore[method-assign]
-    seen = [np.asarray(frame.payload)]
-    for n in range(10):  # the same table, pulled again
-        await d.node.pull(TickContext(tick=2 + n, t=2.0 + n, dt=DT, wall_time=2.0 + n))
-        frame = d.node.outputs.slots._publish()
-        assert frame is not None and frame.timestamp == 1.5  # stamped with the table's timestamp
+    _, shares = await d.pull(_cells((BLACK, 140), (GREY, 4)))  # 2.8% grey: under min_coverage, the best one anyway
+    assert d.kinds() == [NEUTRAL, EMPTY]
+    assert shares[:, 0] == pytest.approx([4 / 144, 0.0, 140 / 144])
+
+
+async def test_a_dark_picture_empties_every_slot() -> None:
+    d = Pair(count=4, smoothing=0.0)
+    await d.pull(_cells((RED, 60), (GREY, 50), (BLUE, 34)))
+    assert sorted(d.kinds()) == [EMPTY, HUE, HUE, NEUTRAL]
+    _, shares = await d.pull(_cells((BLACK, 144)))  # only the dark row: nothing lit
+    assert d.kinds() == [EMPTY] * 4 and np.isnan(d.out("slots")[:, 1:]).all()
+    assert shares[:, 0] == pytest.approx([0.0] * 4 + [1.0])
+
+
+# --- SlotPicker on literal columns: its contract ------------------------------------------------------
+
+
+def _column(values: list[float] | np.ndarray, stamp: float) -> Frame:
+    """An R x 1 column frame stamped ``stamp``."""
+    return Frame(topic="t", timestamp=stamp, payload=MatrixPayload(np.asarray(values, np.float32).reshape(-1, 1)))
+
+
+def _tick(n: int) -> TickContext:
+    return TickContext(tick=n, t=n * DT, dt=DT if n else 0.0, wall_time=n * DT)
+
+
+async def _picked(node: SlotPickerNode, cover: list[float] | np.ndarray, score: list[float] | np.ndarray | None = None,
+                  stamp: float = 0.0, n: int = 0) -> np.ndarray:
+    """The slots ``node`` writes after one pull with ``cover`` and ``score`` (``cover`` when None) stamped ``stamp``."""
+    node.inputs.cover._write(_column(cover, stamp))
+    node.inputs.score._write(_column(cover if score is None else score, stamp))
+    await node.pull(_tick(n))
+    frame = node.outputs.slots._publish()
+    assert frame is not None
+    return np.asarray(frame.payload)
+
+
+def _picker(**settings: object) -> SlotPickerNode:
+    return SlotPickerNode(SlotPickerNode.Config(id="pick", **settings))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("extras", [0, 1])
+async def test_a_linear_table_of_8_bins_takes_only_windows_that_fit(extras: int) -> None:
+    # A brightness table: 8 bins over 0..1 that stop at the ends, then maybe an extra row
+    node = _picker(count=2, extras=extras, circular=False, width=0.3, min_coverage=0.0)  # 2.4 bins: a span of 2
+    ends = [0.4, 0, 0, 0, 0, 0, 0, 0.4] + [0.0] * extras
+    slots = await _picked(node, ends)
+    assert slots[:, 0].tolist() == [HUE, HUE]
+    centres = sorted(np.floor(slots[:, 1].astype(np.float64) * 8).astype(int).tolist())
+    assert centres == [1, 7]  # a span of 2 is bins c - 1..c: centre 0 does not fit, and 7 and 0 never join
+    assert slots[:, 2].tolist() == [float(np.float32(2 / 8))] * 2
+    if extras:
+        node = _picker(count=2, extras=1, circular=False, width=0.3)
+        slots = await _picked(node, [0, 0, 0, 0.3, 0, 0, 0, 0, 0.5])
+        assert slots[0, :2].tolist() == [NEUTRAL, 0.0] and slots[1, 0] == HUE  # the extra row, then the window
+        assert int(np.floor(float(slots[1, 1]) * 8)) == 3  # the window centred on its score: bins 2..3
+
+
+async def test_a_new_extra_row_takes_the_row_another_extra_row_freed() -> None:
+    node = _picker(count=3, extras=2, circular=True, width=0.25, min_coverage=0.05)  # 8 bins: a span of 2
+    await _picked(node, [0.6, 0, 0, 0, 0.5, 0, 0, 0, 0.0, 0.3], stamp=0.0, n=0)  # two windows, then extra row 1
+    assert node.held == (0, 4, 9)
+    slots = await _picked(node, [0, 0, 0, 0, 0.5, 0, 0, 0, 0.3, 0.0], stamp=1.0, n=1)  # 0 and extra row 1 go
+    assert node.held == (None, 4, 8)  # extra row 0 takes extra row 1's row, not the lower row the window freed
+    assert slots[2, :2].tolist() == [NEUTRAL, 0.0] and slots[0, 0] == EMPTY
+
+
+async def test_nothing_is_written_before_both_inputs_and_the_stamp_is_the_newer_of_the_pair() -> None:
+    node = _picker(count=2, extras=1)
+    table = [0.0] * 361
+    table[100], table[360] = 0.6, 0.4
+    await node.pull(_tick(0))
+    assert node.outputs.slots._publish() is None  # nothing before an input
+    node.inputs.cover._write(_column(table, 1.5))
+    await node.pull(_tick(1))
+    assert node.outputs.slots._publish() is None  # nor before both
+    node.inputs.score._write(_column(table, 1.7))
+    await node.pull(_tick(2))
+    frame = node.outputs.slots._publish()
+    assert frame is not None and frame.timestamp == 1.7
+    assert np.asarray(frame.payload)[:, 0].tolist() == [HUE, NEUTRAL]
+
+
+async def test_decisions_move_once_per_new_pair_of_timestamps_and_slots_are_written_on_every_pull(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    node = _picker(count=2, extras=1, min_coverage=0.03)
+    blue_red = [0.0] * 361
+    blue_red[264], blue_red[29] = 0.7, 0.3
+    first = (await _picked(node, blue_red, stamp=1.5, n=0)).copy()
+    assert first.shape == (2, 3) and first.dtype == np.float32
+    calls: list[object] = []
+    real = slot_picker.pick
+    monkeypatch.setattr(slot_picker, "pick", lambda *a, **k: calls.append(a) or real(*a, **k))
+    node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, min_coverage=0.5))  # red now under it
+    seen: list[np.ndarray] = []
+    for n in range(10):  # the same pair, pulled again: nothing recomputed, the new limit not yet applied
+        await node.pull(_tick(1 + n))
+        frame = node.outputs.slots._publish()
+        assert frame is not None and frame.timestamp == 1.5
         assert np.array_equal(np.asarray(frame.payload), first, equal_nan=True)
         assert not any(np.shares_memory(np.asarray(frame.payload), s) for s in seen)  # each write over its own array
         seen.append(np.asarray(frame.payload))
-    assert calls == []  # nothing recomputed
+    assert calls == []
+    moved = await _picked(node, blue_red, stamp=2.0, n=20)  # a new timestamp: decided again, with the new limit
+    assert len(calls) == 1 and [int(k) for k in moved[:, 0]] != [int(k) for k in first[:, 0]]
+
+
+def test_a_reload_refuses_a_new_count_extras_or_circular_whole_and_takes_the_rest_in_place() -> None:
+    node = _picker(count=2, extras=1)
+    node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, width=0.1, min_coverage=0.2,
+                                             stickiness=2.0, metadata={"a": "1"}))
+    assert node._metadata == {"a": "1"}
+    stamp = node._metadata
+    for change in ({"count": 3}, {"extras": 2}, {"circular": False}):
+        settings = {"count": 2, "extras": 1, "stickiness": 3.0, "metadata": {"b": "2"}} | change
+        with pytest.raises(ValueError, match="restart"):
+            node.update_config(SlotPickerNode.Config(id="pick", **settings))  # type: ignore[arg-type]
+        assert node._metadata == stamp  # refused whole: nothing taken
+
+
+def test_output_counts_needs_known_rows_that_leave_a_bin_and_equal_rows_on_both_inputs() -> None:
+    node = _picker(count=4, extras=1)
+    assert node.output_counts({"cover": InputSize(361, 1), "score": InputSize(361, 1)}) == {}
+    for inputs, port in (
+        ({"cover": InputSize(361, 1), "score": InputSize(362, 1)}, "score"),
+        ({"cover": InputSize(361, 1), "score": InputSize(None, 1)}, "score"),
+        ({"cover": InputSize(None, 1), "score": InputSize(361, 1)}, "cover"),
+        ({"cover": InputSize(1, 1), "score": InputSize(1, 1)}, "cover"),  # rows - extras: no bin
+    ):
+        with pytest.raises(InputCountError) as raised:
+            node.output_counts(inputs)
+        assert raised.value.port == port
+
+
+def test_a_config_whose_cover_and_score_differ_in_rows_does_not_load() -> None:
+    config = """graph {
+    node literal a matrix [[0.5], [0.2], [0.3]];
+    node literal b matrix [[0.5], [0.2], [0.3], [0.1]];
+    node SlotPicker pick { count 1; width 0.3; connect a cover; connect b score; }
+    node ConsoleSink show { fps 1; connect pick; }
+}
+"""
+    with pytest.raises(Exception, match="score"):
+        parse_config(config)
+    plan = parse_config(config.replace("connect b score", "connect a score"))
+    assert plan.input_counts[("show", "dmx")] == 1
+
+
+async def test_rows_that_differ_or_leave_no_bin_at_run_time_raise() -> None:
+    node = _picker(count=1, extras=1)
+    node.inputs.cover._write(_column([0.5, 0.5, 0.0], 0.0))
+    node.inputs.score._write(_column([0.5, 0.5], 0.0))
+    with pytest.raises(ValueError, match="pick"):
+        await node.pull(_tick(0))
+    node.inputs.cover._write(_column([0.5], 1.0))
+    node.inputs.score._write(_column([0.5], 1.0))
+    with pytest.raises(ValueError, match="pick"):
+        await node.pull(_tick(1))
+
+
+# --- The slots, the decision's timing and reloads --------------------------------------------------
 
 
 async def test_slots_rows_say_each_slots_kind_centre_and_width_in_turns() -> None:
@@ -513,7 +768,7 @@ async def test_stickiness_1_flips_the_slot_on_a_near_tie_and_the_default_holds_i
     assert await flips(1.2) == 0
     for bad in (0.99, 3.01):
         with pytest.raises(ValueError):
-            HueSlotsNode.Config(id="slots", stickiness=bad)
+            SlotPickerNode.Config(id="pick", stickiness=bad)
 
 
 async def test_a_reload_takes_new_settings_at_once_keeps_the_slots_and_refuses_a_new_count_whole() -> None:
@@ -521,34 +776,35 @@ async def test_a_reload_takes_new_settings_at_once_keeps_the_slots_and_refuses_a
     picture = _cells((BLUE, 74), (RED, 50), (GREEN, 20))
     before, shares = await d.pull(picture)
     assert shares[:, 0] == pytest.approx([74 / 124, 50 / 124, 0.0])
-    rows = list(d.node._rows)
-    d.node.update_config(HueSlotsNode.Config(id="slots", count=2, vividness=0.0, stickiness=2.0, metadata={"a": "1"}))
-    assert d.node._rows == rows and d.node._stickiness == 2.0  # same slots, the new stickiness
+    rows = d.node.held
+    d.node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, stickiness=2.0, metadata={"a": "1"}))
+    assert d.node.held == rows and d.node._stickiness == 2.0  # same slots, the new stickiness
     after, shares = await d.pull(_cells((BLUE, 70), (RED, 54), (GREEN, 20)))
     assert np.allclose(after, before, atol=0.02)  # same slots, same rows
-    d.node.update_config(HueSlotsNode.Config(id="slots", count=2, vividness=0.0, slice_width=1 / 3, metadata={"a": "1"}))
+    d.node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, width=1 / 3, metadata={"a": "1"}))
     _, shares = await d.pull(picture)
     assert float(shares[-1, 0]) == 0.0 and float(d.out("uncounted")[0, 0]) == 0.0  # a 120-degree slice takes green in
     assert d.out("slots")[:, 2].tolist() == [float(np.float32(120 / 360))] * 2
-    d.node.update_config(HueSlotsNode.Config(id="slots", count=2, vividness=0.0, min_coverage=0.5, metadata={"a": "1"}))
+    d.node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, min_coverage=0.5, metadata={"a": "1"}))
     _, shares = await d.pull(_cells((BLUE, 100), (RED, 44)))
     assert shares[:, 0] == pytest.approx([1.0, 0.0, 0.0])  # red (31%) under the new coverage limit
     stamp = d.node._metadata
     with pytest.raises(ValueError, match="restart"):
-        d.node.update_config(HueSlotsNode.Config(id="slots", count=3, vividness=2.0, metadata={"b": "2"}))
-    assert d.node._vividness == 0.0 and d.node._min_coverage == 0.5  # refused whole
+        d.node.update_config(SlotPickerNode.Config(id="pick", count=3, extras=1, stickiness=3.0, metadata={"b": "2"}))
+    assert d.node._stickiness == 1.2 and d.node._min_coverage == 0.5  # refused whole: not the new 3.0
     assert d.node._metadata == stamp  # metadata unchanged too
     colors, shares = await d.pull(picture)
     assert colors.shape == (3, 3) and shares.shape == (3, 1)
 
 
-def test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogram_slots_and_slice() -> None:
+def test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogram_and_the_slots_and_slice_nodes() -> None:
+    # HueSlots' nodes (2 SelectColumns, 3 Math, SlotPicker) and HueSlice's, as the shipped graph runs them
     rng = np.random.default_rng(1)
     pictures = [rng.random((144, 3), dtype=np.float32) for _ in range(50)]
 
     async def run(count: int) -> tuple[float, float]:
         histogram = HueHistogramNode(HueHistogramNode.Config(id="hist"))
-        slots = HueSlotsNode(HueSlotsNode.Config(id="slots", count=count))
+        slots = Decide(count=count)
         slice_ = Slice()
         spent = [0.0, 0.0]
         for n, data in enumerate(pictures * 4):
@@ -559,11 +815,10 @@ def test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogr
             middle = time.perf_counter()
             table = histogram.outputs.out._publish()
             assert table is not None
-            slots.inputs.table._write(table)
+            slots.write_table(table)
             slice_.write_table(table)
             middle2 = time.perf_counter()
-            await slots.pull(tick)
-            frame = slots.outputs.slots._publish()
+            frame = await slots.pull(tick)
             assert frame is not None
             await slice_.pull(tick, frame)
             spent[0] += middle - start
@@ -574,3 +829,11 @@ def test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogr
     histogram, decide = asyncio.run(run(4))
     assert histogram < 0.0005 and decide < 0.0007
     assert asyncio.run(run(64))[1] < 0.0015
+
+
+def test_the_docs_slot_picker_example_builds_on_a_linear_table() -> None:
+    docs = (Path(__file__).parents[2] / "docs" / "nodes.md").read_text()
+    example = docs.split("### SlotPicker", 1)[1].split("```nginx", 1)[1].split("```", 1)[0]
+    plan = parse_config("graph {\n" + example + "    node ConsoleSink show { fps 1; connect bright; }\n}\n")
+    picker = plan.nodes["bright"]
+    assert isinstance(picker, SlotPickerNode) and picker._circular is False

@@ -13,9 +13,10 @@ a hue table with one share for every value and it stays a valid table.
 
 This module is pure numpy: the dark limit, the neutral test, the hue binning, the layout,
 the distance between two tables, the colour of summed rows and every reading live here and
-nowhere else. The nodes that use them (``HueHistogram``, ``HueStats``, ``HueSlots``,
-``HueColor``, ``HueDistance``, ``Accent``) are adapters. Bins, windows and slots in general
-live in ``rasl.signal.bins``.
+nowhere else. The nodes that use them (``HueHistogram``, ``HueStats``, ``HueColor``,
+``HueDistance``, ``Accent``) are adapters. Bins, windows and slots in general live in
+``rasl.signal.bins``; the ``HueSlots`` and ``HueSlice`` graph types (``rasl:palette``) build
+the hue layer from generic nodes.
 
 Example:
     >>> import numpy as np

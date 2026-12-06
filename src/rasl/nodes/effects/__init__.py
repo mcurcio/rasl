@@ -14,6 +14,7 @@ This package contains nodes for generating animated effects:
     - ReshapeNode: Regroups a matrix's values into rows of a set width
     - SelectColumnsNode: Chosen columns of a matrix, as a plain matrix
     - PadRowsNode: A matrix with rows of one value appended
+    - SlotPickerNode: Which windows of bins (and extra rows) a binned table's main parts take, each keeping its row
     - SlotSumNode: A binned table's rows summed over slots
     - SharesNode: Parts of a whole as shares, with an off row for the rest
     - ThresholdNode: True once a matrix has stayed below a level for a set time
@@ -32,6 +33,7 @@ from rasl.nodes.effects.range_map import RangeMapNode
 from rasl.nodes.effects.reshape import ReshapeNode
 from rasl.nodes.effects.select_columns import SelectColumnsNode
 from rasl.nodes.effects.shares import SharesNode
+from rasl.nodes.effects.slot_picker import SlotPickerNode
 from rasl.nodes.effects.slot_sum import SlotSumNode
 from rasl.nodes.effects.threshold import ThresholdNode
 from rasl.nodes.effects.twinkle import TwinkleEffectNode
@@ -51,6 +53,7 @@ __all__ = [
     "ReshapeNode",
     "SelectColumnsNode",
     "SharesNode",
+    "SlotPickerNode",
     "SlotSumNode",
     "ThresholdNode",
     "TwinkleEffectNode",

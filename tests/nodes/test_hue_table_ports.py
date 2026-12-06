@@ -21,13 +21,14 @@ def test_every_hue_table_input_port_describes_the_table_layout() -> None:
     ports = _hue_table_inputs()
     names = {(node, port) for node, port, _ in ports}
     # The nodes that read tables today (the test must see them, or it proves nothing)
-    assert {("HueStatsNode", "input"), ("HueSlotsNode", "table")} <= names
+    assert {("HueStatsNode", "input")} <= names
     assert {("HueDistanceNode", "a"), ("HueDistanceNode", "b")} <= names
     missing = [(node, port) for node, port, description in ports if TABLE_LAYOUT not in description]
     assert missing == []
 
 
 def test_the_generic_slot_nodes_take_any_matrix_not_a_hue_table() -> None:
-    """``SlotSum`` and ``SelectColumns`` read a hue table as a plain matrix (lowest input type): no hue-table port."""
+    """``SlotPicker``, ``SlotSum`` and ``SelectColumns`` read a hue table as a plain matrix (lowest input type): no
+    hue-table port."""
     names = {node for node, _, _ in _hue_table_inputs()}
-    assert not names & {"SlotSumNode", "SelectColumnsNode", "PadRowsNode", "SharesNode", "HueColorNode"}
+    assert not names & {"SlotPickerNode", "SlotSumNode", "SelectColumnsNode", "PadRowsNode", "SharesNode", "HueColorNode"}

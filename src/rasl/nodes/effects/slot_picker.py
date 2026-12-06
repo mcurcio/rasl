@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Final
 
+import numpy as np
 from pydantic import Field
 
-from rasl.graph import InputSize
+from rasl.graph import InputCountError, InputSize
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import MatrixPayload
-from rasl.signal.bins import SLOT_COLUMNS, SLOTS_LAYOUT
+from rasl.signal import Frame, MatrixPayload
+from rasl.signal.bins import SLOT_COLUMNS, SLOTS_LAYOUT, Binning, assign, encode_slots, pick
 
 DEFAULT_WIDTH: Final = 22 / 360
 """Default window width, a fraction of the range: 22 degrees of hue, in turns."""
@@ -85,12 +86,33 @@ class SlotPickerNode(BaseNode):
 
     def __init__(self, config: Config) -> None:
         """Take the settings; ``slots`` declares ``count`` rows."""
-        raise NotImplementedError
+        super().__init__(config)
+        self._count = int(config.count)
+        self._extras = int(config.extras)
+        self._circular = bool(config.circular)
+        self.outputs = PortGroup.outputs(
+            slots=OutputPortSpec(
+                MatrixPayload, components=SLOT_COLUMNS, count=self._count, description=f"The slots ({SLOTS_LAYOUT})"
+            )
+        )
+        self._apply_settings(config)
+        self._topic = f"slot_picker.{self.id}"
+        self._binnings: dict[int, Binning] = {}  # by rows
+        self._pair: tuple[float, float] | None = None  # the input timestamps last decided on
+        self._stamp = 0.0  # the newer of them: the held slots' timestamp
+        self._held: list[int | None] = [None] * self._count
+        self._slots: MatrixPayload | None = None  # the held slots, written on every pull
+
+    def _apply_settings(self, config: Config) -> None:
+        """Take the settings a reload may change: ``width``, ``min_coverage`` and ``stickiness``."""
+        self._width = float(config.width)
+        self._min_coverage = float(config.min_coverage)
+        self._stickiness = float(config.stickiness)
 
     @property
     def held(self) -> tuple[int | None, ...]:
         """What each slot row holds now: a bin (a window's centre), ``bins + e`` (extra row e), or None."""
-        raise NotImplementedError
+        return tuple(self._held)
 
     def update_config(self, config: Config) -> None:
         """Take new ``width``, ``min_coverage`` and ``stickiness`` while running, keeping the slots.
@@ -99,7 +121,15 @@ class SlotPickerNode(BaseNode):
             ValueError: If ``count``, ``extras`` or ``circular`` changed: no setting is
                 taken; restart the node to change them.
         """
-        raise NotImplementedError
+        old = (self._count, self._extras, self._circular)
+        new = (int(config.count), int(config.extras), bool(config.circular))
+        if new != old:
+            raise ValueError(
+                f"SlotPicker {self.id}: count, extras and circular cannot change on a reload ({old} -> {new}); "
+                "no setting was applied; restart the node to change them"
+            )
+        self._apply_base_config(config)
+        self._apply_settings(config)
 
     def output_counts(self, inputs: Mapping[str, InputSize]) -> dict[str, InputSize]:
         """Check the inputs' rows when the plan is built; ``slots``' size is declared.
@@ -109,7 +139,18 @@ class SlotPickerNode(BaseNode):
                 (rows - ``extras`` under 1); on ``score``, when its rows are not known or
                 differ from ``cover``'s.
         """
-        raise NotImplementedError
+        cover, score = inputs.get("cover"), inputs.get("score")
+        rows = None if cover is None else cover.count
+        if rows is None:
+            raise InputCountError("cover", f"SlotPicker {self.id}: cover's rows must be known when the graph is built")
+        if rows - self._extras < 1:
+            raise InputCountError(
+                "cover", f"SlotPicker {self.id}: cover's {rows} rows with extras {self._extras} leave no bin"
+            )
+        if score is None or score.count != rows:
+            got = "not known" if score is None or score.count is None else f"{score.count}"
+            raise InputCountError("score", f"SlotPicker {self.id}: score has the rows of cover ({rows}), got {got}")
+        return {}
 
     async def pull(self, tick: TickContext) -> None:
         """On a new pair of input timestamps, move the slots; then write ``slots``. Nothing before both have come.
@@ -118,4 +159,40 @@ class SlotPickerNode(BaseNode):
             ValueError: If ``cover`` and ``score`` differ in rows, or leave no bin (rows the
                 graph could not check when it was built).
         """
-        raise NotImplementedError
+        cover, score = self.inputs.cover.read(), self.inputs.score.read()
+        if cover is not None and score is not None and (cover.timestamp, score.timestamp) != self._pair:
+            self._pair = (cover.timestamp, score.timestamp)
+            self._stamp = max(self._pair)
+            self._slots = self._decide(
+                np.asarray(cover.payload.data, dtype=np.float64), np.asarray(score.payload.data, dtype=np.float64)
+            )
+        if self._slots is None:
+            return
+        self.outputs.slots.write(
+            Frame(topic=self._topic, timestamp=self._stamp, payload=self._slots.detached(), metadata=self._metadata)
+        )
+
+    def _decide(self, cover: np.ndarray, score: np.ndarray) -> MatrixPayload:
+        """Move the held slots for a new pair of inputs (``bins.pick``, then ``bins.assign``); the slots matrix."""
+        rows = cover.shape[0]
+        try:
+            if score.shape[0] != rows:
+                raise ValueError(f"cover has {rows} rows and score {score.shape[0]}")
+            binning = self._binnings.get(rows)
+            if binning is None:
+                binning = self._binnings[rows] = Binning.from_rows(rows, self._extras, self._circular)
+            span = binning.span(self._width)
+            chosen = pick(
+                cover,
+                score,
+                binning,
+                count=self._count,
+                span=span,
+                min_coverage=self._min_coverage,
+                stickiness=self._stickiness,
+                shown=self._held,
+            )
+            self._held = assign(chosen, self._held, binning)
+        except ValueError as error:
+            raise ValueError(f"SlotPicker {self.id}: {error}") from error
+        return MatrixPayload(encode_slots(self._held, binning, span))

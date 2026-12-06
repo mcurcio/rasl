@@ -289,7 +289,7 @@ Gamma, saturation, brightness, and per-channel scale and offset.
 ### Hue tables and slots
 
 Several nodes below pass a picture around as a **hue table** (`HueHistogram` makes one; `HueSmooth`,
-`HueStats`, `HueSlots`, `HueDistance` and the `HueSlice` graph type read it). It is a matrix of its own type,
+`HueStats`, `HueDistance` and the `HueSlots` and `HueSlice` graph types read it). It is a matrix of its own type,
 362 x 7. Hue is in **turns**: a fraction 0..1 of the hue wheel, wrapping round (22 degrees is about 0.061). Rows
 0 to 359 are the table's **bins**, the last two its **extra rows** (rows that are summed or picked one by one,
 never as part of a window):
@@ -314,7 +314,7 @@ and the `n` column still sums to 1. A table port takes a hue table, or a plain 3
 on each frame (a frame whose `n` column does not sum to 1 fails the reading node on that frame). Each table
 port's description (`--describe`, the editor) names the rows and columns it reads.
 
-**Slots** are what `HueSlots` decides and `SlotSum` (inside `HueSlice`) counts: k x 3, one row per slot, plain
+**Slots** are what `SlotPicker` (inside `HueSlots`) decides and `SlotSum` (inside `HueSlice`) counts: k x 3, one row per slot, plain
 numbers (`rasl.signal.bins.SlotCol`). A slot is a window of bins (a range), one extra row, or nothing:
 
 | Column | Index | Meaning |
@@ -379,47 +379,6 @@ of its own.
 
 ```nginx
 node HueStats stats { connect table; }
-```
-
-### HueSlots
-
-Decides a hue table's `count` main colors (slots), each keeping its row: the decision, not the colors.
-The [`HueSlice`](#hueslice) graph type turns a table and the slots into colors and shares. A plain average of a picture turns grey; the
-slots keep its strong colors.
-
-- **Slices.** A hue slot is a slice of the hue wheel `slice_width` turns wide (rounded to whole bins of 1/360
-  turn), centred on one of the table's top hues. Each hue scores `cells x (1 + vividness x chroma / 0.2)`. The first slice goes where it holds the
-  highest score, the next where it holds the most without overlapping the first, and so on (centres at least
-  `slice_width` apart). So hues closer than `slice_width` share one slice: with the default 0.061 turn (22
-  degrees), pure blue and a pale tint of it (20 degrees apart) are one slot, while red and orange (24 degrees
-  apart) are two.
-  A slice counts only when it covers at least `min_coverage` of the whole picture. The neutral cells are one
-  more candidate. The best `count` candidates become the slots.
-- **Stickiness.** A slot already shown has an edge of `stickiness`: its score counts that many times over, it
-  stays down to `min_coverage / stickiness`, and its slice stays put until one within `slice_width` of it
-  scores `stickiness` times higher, so slots do not flash in and out and noise on a gradient does not move
-  them. If nothing reaches `min_coverage` but part of the picture is lit, the best one is taken anyway: a lit
-  picture is never all off.
-- **Rows.** A slot keeps its row while it lasts, whatever its rank; a new slot takes a row its own kind freed
-  in the same table (the nearest hue, or the neutral slot's row), or else the lowest free row. Decisions move
-  once per new table: re-reads change nothing.
-
-`slots` is `count` x 3 in the [slots layout](#hue-tables-and-slots), in turns, written on every pull once a table has
-come, stamped with that table's timestamp. `count` sets the output size when the graph is built, so a config
-reload that changes it is refused whole (the node keeps its old settings and logs the error); restart to change
-it. A reload keeps the slots and takes every other setting from the next table on: the slots move only on a
-new table.
-
-| Setting | Type | Default | Meaning |
-|---|---|---|---|
-| `count` | int, 1 to 64 | `4` | How many color slots: the rows of `slots`. |
-| `slice_width` | float, 5/360 (0.0139) to 1/3 | `0.061` (22/360) | Turns of hue each slot's slice covers, rounded to whole bins of 1/360 turn. Hues closer than this are one slot. Named sRGB hues sit 0.067 turn (24 degrees: red, orange) to 0.092 turn (33 degrees: yellow, green) apart, while a pale tint of pure blue drifts 0.056 turn (20 degrees). |
-| `min_coverage` | float, 0 to 1 | `0.03` | Least part of the whole picture a slice (or the neutral cells) must cover to take a slot: about 4 cells of 144. |
-| `vividness` | float, 0 to 4 | `1.0` | How much chroma raises a candidate's score; 0 ranks by coverage alone. |
-| `stickiness` | float, 1 to 3 | `1.2` | The edge a slot already shown has over a newcomer, a nearby better slice and the coverage limit: 1 follows at once (and flickers on noise), higher holds slots longer. |
-
-```nginx
-node HueSlots slots { count 4; vividness 1.5; connect table; }
 ```
 
 ### HueColor
@@ -504,6 +463,8 @@ connected.
 | `mix` | float | `0.5` | Mix factor, for `lerp`. |
 | `clamp` | bool | `true` | Clamp the output to 0 to 1. |
 
+A config reload takes every setting in place (Math holds no state).
+
 ```nginx
 node Math dim { operation multiply; constant_b 0.5; connect shuffle a; }
 ```
@@ -587,6 +548,53 @@ a setting restarts the node.
 
 ```nginx
 node PadRows colors { rows 1; connect color; }   # an off row, black
+```
+
+### SlotPicker
+
+Picks a binned table's `count` main parts (slots), each keeping its row: the decision, not the sums. Generic: a
+hue table is one binned table (the [`HueSlots`](#hueslots) graph type wires it), a brightness histogram another
+(`circular false`). `cover` and `score` are R x 1 on the same rows: the first R - `extras` are bins over
+positions 0 to 1, the rest extra rows ([slots layout](#hue-tables-and-slots)). Negative values count as 0.
+
+- **Windows.** A range slot is a window `width` wide (a fraction of the range, turns for hue), rounded to whole
+  bins (half to even). Each window's cover and score are the sums over its bins. The first window goes where it
+  holds the highest score, the next where it holds the most at least `width` from the first, and so on; among
+  windows of equal score, the one whose score sits nearest its centre wins. On a linear binning
+  (`circular false`) only windows that fit inside the bins are windows, and bins are `|a - b|` apart; on a
+  circular one, windows wrap.
+- **Extra rows.** Each extra row competes alone, with its own cover and score, never inside a window.
+- **Coverage and stickiness.** A slot needs `min_coverage` of cover. A slot already shown has an edge of
+  `stickiness`: its score counts that many times over, it stays down to `min_coverage / stickiness`, and its
+  window stays put until one within `width` of it scores `stickiness` times higher. When nothing reaches
+  `min_coverage`, the best one is taken anyway; when the cover sums to 0.000001 or less, every slot is empty.
+- **Rows.** A slot keeps its row while it lasts, whatever its rank. A new window takes the row a window freed
+  in the same decision nearest to it; a new extra row the row that held the same extra row, else one another
+  extra row freed; failing those, the lowest free row.
+
+`slots` is `count` x 3 in the [slots layout](#hue-tables-and-slots): a window as its centre bin's centre and
+its width, as fractions of the range; an extra row as its index. Decisions move once per new pair of input
+timestamps; `slots` is written on every pull once both inputs have come, stamped with the newer timestamp of the
+pair it was decided on; nothing before. The rows of `cover` must be known when the config loads and leave a bin,
+and `score` must have the same rows: otherwise the load fails on that connection. Its inputs are `cover` and
+`score`, so name the port.
+
+A config reload takes `width`, `min_coverage` and `stickiness` in place, from the next decision on, keeping the
+slots. One that changes `count`, `extras` or `circular` is refused whole (the node keeps its old settings and
+logs the error): restart to change them.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `count` | int, 1 to 64 | `4` | How many slots: the rows of `slots`. |
+| `extras` | int, 0 or more | `0` | Rows after the bins that are extra rows (each competes alone). |
+| `circular` | bool | `true` | Whether position 1 wraps to 0 (an angle, such as hue in turns), or the ends stop. |
+| `width` | float, 5/360 (0.0139) to 1/3 | `0.061` (22/360) | Each window's width, a fraction of the range, rounded to whole bins. |
+| `min_coverage` | float, 0 to 1 | `0.03` | Least cover a slot needs to be taken. |
+| `stickiness` | float, 1 to 3 | `1.2` | The edge a slot already shown has over a newcomer, a nearby better window and the coverage limit: 1 follows at once (and flickers on noise), higher holds slots longer. |
+
+```nginx
+node literal level matrix [[0.0], [0.1], [0.3], [0.1], [0.0], [0.0], [0.4], [0.1]];
+node SlotPicker bright { count 2; circular false; width 0.25; connect level cover; connect level score; }
 ```
 
 ### SlotSum
@@ -861,14 +869,14 @@ node Crossfade fade {
 rasl ships some [node types written as graphs](../README.md#node-types-written-as-graphs) in files of its own.
 `@include "rasl:<name>";` at the top level of a config reads one (no `.conf`: rasl adds it; the name is in lower
 case, with no folder or glob, and any other spelling fails the load). rasl never writes
-these files, and the editor locks their lines. `rasl:palette` holds four types, for a picture's main colors:
+these files, and the editor locks their lines. `rasl:palette` holds five types, for a picture's main colors:
 
 ```nginx
 @include "rasl:palette";
 ```
 
 A node of a graph type takes only the type's settings (below), and its inner nodes run under path ids
-(`tv/palette/slots`), which the log, `--describe` and the editor show. A reload that changes a setting
+(`tv/palette/slots/pick`), which the log, `--describe` and the editor show. A reload that changes a setting
 hands it to the inner node (or nodes) it goes to, which takes it in place and keeps its state (the slots, the
 smoothed table), as it would written directly.
 
@@ -903,6 +911,56 @@ setting); outputs `out` (the smoothed hue table, the default) and `drift` (1 x 1
 
 ```nginx
 node HueSmooth held { connect table tables; }
+```
+
+### HueSlots
+
+Decides a hue table's `count` main colors (slots), each keeping its row: the decision, not the colors.
+The [`HueSlice`](#hueslice) graph type turns a table and the slots into colors and shares. A plain average of a
+picture turns grey; the slots keep its strong colors. Inside, two `SelectColumns` take the table's `n` and
+`chroma` columns, three `Math` score each row `n + vividness x chroma / 0.2`, and a
+[`SlotPicker`](#slotpicker) (`extras 1`) picks the slots from rows 0 to 360 of both: the hue bins and the
+neutral row, which competes as one more candidate. The dark row is left out.
+
+- **Slices.** A hue slot is a slice of the hue wheel `slice_width` turns wide (rounded to whole bins of 1/360
+  turn), centred on one of the table's top hues. The first slice goes where it holds the highest score, the next
+  where it holds the most without overlapping the first, and so on (centres at least `slice_width` apart). So
+  hues closer than `slice_width` share one slice: with the default 0.061 turn (22 degrees), pure blue and a pale
+  tint of it (20 degrees apart) are one slot, while red and orange (24 degrees apart) are two. A slice counts
+  only when it covers at least `min_coverage` of the whole picture. The best `count` candidates become the
+  slots.
+- **Stickiness.** A slot already shown has an edge of `stickiness`: its score counts that many times over, it
+  stays down to `min_coverage / stickiness`, and its slice stays put until one within `slice_width` of it
+  scores `stickiness` times higher, so slots do not flash in and out and noise on a gradient does not move
+  them. If nothing reaches `min_coverage` but part of the picture is lit, the best one is taken anyway: a lit
+  picture is never all off.
+- **Rows.** A slot keeps its row while it lasts, whatever its rank; a new slot takes a row its own kind freed
+  in the same table (the nearest hue, or the neutral slot's row), or else the lowest free row. Decisions move
+  once per new table: re-reads change nothing.
+
+Input `table`; output `slots`, `count` x 3 in the [slots layout](#hue-tables-and-slots), in turns (a hue slot
+`[1, (bin + 0.5) / 360, bins / 360]`, the neutral slot `[2, 0, NaN]`), written on every pull once a table has
+come, stamped with that table's timestamp. A config reload that changes `count` is refused whole (restart to
+change it); one that changes any other setting is taken in place, keeping the slots, from the next table on.
+
+| Setting | Goes to | Default |
+|---|---|---|
+| `count` | `SlotPicker` `count` | `4` |
+| `slice_width` | `SlotPicker` `width`: turns of hue each slot's slice covers. Named sRGB hues sit 0.067 turn (24 degrees: red, orange) to 0.092 turn (33 degrees: yellow, green) apart, while a pale tint of pure blue drifts 0.056 turn (20 degrees). | `0.061` (22/360) |
+| `min_coverage` | `SlotPicker` `min_coverage`: about 4 cells of 144 by default | `0.03` |
+| `vividness` | `Math` `constant_b`: how much chroma raises a candidate's score; 0 ranks by coverage alone. No range is checked (a graph-type setting carries none); a negative score counts as 0. | `1.0` |
+| `stickiness` | `SlotPicker` `stickiness` | `1.2` |
+
+```nginx
+@include "rasl:palette";
+graph {
+    node SacnUniverse capture { universe 1; channels 432; }
+    node Reshape cells { components 3; connect capture; }
+    node HueHistogram table { connect cells; }
+    node HueSlots slots { count 4; vividness 1.5; connect table; }
+    node HueSlice colors { connect table table; connect slots slots; }
+    node ConsoleSink show { fps 1; connect colors.shares; }
+}
 ```
 
 ### HueSlice
@@ -970,14 +1028,15 @@ node ConsoleSink dark { fps 1; connect readings.dark; }
 | Setting | Goes to | Default |
 |---|---|---|
 | `count` | `HueSlots` `count` | `4` |
-| `slice_width`, `min_coverage`, `vividness`, `stickiness` | `HueSlots` | `0.061` (turns), `0.03`, `1.0`, `1.2` |
+| `slice_width` | `HueSlots` `slice_width`, in turns | `0.061` |
+| `min_coverage`, `vividness`, `stickiness` | `HueSlots` | `0.03`, `1.0`, `1.2` |
 | `uncounted` | `HueSlice` (its `Shares` `rest`) | `spread` |
 | `min_saturation` | `HueHistogram` and `Accent` (one value, so they agree on what has color) | `0.07` |
 | `smoothing` | `HueSmooth` `rest_period` | `1s` |
 | `response`, `drift_period` | `HueSmooth` | `40`, `160ms` |
 
 When pictures stop, the last result holds; to turn the lights off when the picture goes away, gate them on a
-`Threshold` of the cells (see `Crossfade`). A reload that changes `count` is refused whole, as on `HueSlots`;
+`Threshold` of the cells (see `Crossfade`). A reload that changes `count` is refused whole, as on `HueSlots` (its `SlotPicker`);
 restart to change it.
 
 ```nginx

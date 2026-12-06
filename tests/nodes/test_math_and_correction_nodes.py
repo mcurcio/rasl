@@ -66,6 +66,24 @@ class TestMathNodePull:
     async def test_no_input_writes_nothing(self) -> None:
         assert await _math(operation="add", constant_b=0.5) is None
 
+    async def test_a_reload_takes_every_setting_in_place(self) -> None:
+        node = MathNode(MathNode.Config(id="m", operation="multiply", constant_b=1.0, clamp=False))
+        node.inputs.a._write(_matrix([[0.4], [0.8]]))
+        node.update_config(
+            MathNode.Config(id="m", operation="lerp", constant_b=2.0, mix=0.25, clamp=True, metadata={"k": "v"})
+        )
+        await node.pull(TICK)
+        out = node.outputs.out._publish()
+        assert out is not None and node._metadata == {"k": "v"}
+        np.testing.assert_allclose(np.asarray(out.payload), [[0.8], [1.0]], atol=1e-6)  # 0.4 + 1.6 x 0.25; clamped
+        node.update_config(MathNode.Config(id="m", operation="subtract", constant_a=0.9, clamp=False))
+        node.inputs.a._clear()
+        node.inputs.b._write(_matrix([[0.4]]))
+        await node.pull(TICK)
+        out = node.outputs.out._publish()
+        assert out is not None
+        np.testing.assert_allclose(np.asarray(out.payload), [[0.5]], atol=1e-6)
+
 
 async def _correct(payload, **config):
     node = ColorCorrectionNode(ColorCorrectionNode.Config(id="c", **config))
