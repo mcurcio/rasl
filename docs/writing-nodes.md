@@ -549,8 +549,8 @@ All of them are guidance, not rules.
     rate (`rasl.units`), a count of things (`count`, `lights`, `rows`), an index into a layout (`columns`, an
     extra row's index), or a physical quantity with a unit of its own (OKLab chroma).
 
-*Cost:* a trivial node costs about 7 microseconds per tick. `Palette` is 21 working nodes (and 7 graph inputs
-that pass frames on); on a development machine one of its ticks takes about 0.45 ms with a new 144-cell
+*Cost:* a trivial node costs about 7 microseconds per tick. `Palette` is 22 working nodes (and 7 graph inputs
+that pass frames on); on a development machine one of its ticks took about 0.45 ms (measured at 21) with a new 144-cell
 picture every tick and about 0.27 ms with a still picture, under 3% of a 60 Hz frame. Count nodes by reuse, not
 by run time; make unchanged input free in the framework rather than merging nodes to save pulls.
 
@@ -569,7 +569,7 @@ summed each slot's rows and turned the sums into colors and shares. A brightness
 
 | Graph type | Inside | What is hue-only |
 |---|---|---|
-| `HueSlots` | `SelectColumns` (`n`), `SelectColumns` (`chroma`), three `Math` (the score), `SlotPicker` | the column indices, the 0.2 chroma scale, the neutral row as the one extra row, the dark row left out |
+| `HueSlots` | `SelectColumns` (`n`), `SelectColumns` (`chroma`), three `Math` (the score), a `Math` (the lit part, 1 - dark), `SlotPicker` | the column indices, the 0.2 chroma scale, the neutral row as the one extra row, the dark row left out of the slots and read as the lit part |
 | `HueSlice` | `SlotSum`, `HueColor`, `PadRows`, two `SelectColumns`, `Shares` | `extras 2`, the `n` column, the dark row as the off part, the color formula (`HueColor`) |
 
 A config still writes `node HueSlots` and `node HueSlice`, after `@include "rasl:palette";`, and `Palette`'s

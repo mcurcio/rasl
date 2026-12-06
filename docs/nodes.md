@@ -68,7 +68,7 @@ the port.
 
 `connect <source>;` with no port works only when the receiving node has one input. `Waveform` (`phase`,
 `speed`), `Math` (`a`, `b`), `Smooth` (`input`, `reset`, `rate`), `HueDistance` (`a`, `b`), `SlotPicker`
-(`cover`, `score`), `SlotSum` (`table`,
+(`cover`, `score`, `part`), `SlotSum` (`table`,
 `slots`), `HueColor` (`sums`, `slots`), `Shares` (`parts`, `off`), `Allocate` (`colors`, `shares`), `Crossfade`
 and `Compose` have more than one, so name the port:
 `connect m input;`. Without it the config fails with `No default port`. A node of a graph type reads its first
@@ -588,18 +588,21 @@ positions 0 to 1, the rest extra rows ([slots layout](#bins-slots-and-hue-tables
   `stickiness`: its score counts that many times over, it stays down to `min_coverage / stickiness`, and its
   window stays put until one within `width` of it scores `stickiness` times higher. When nothing reaches
   `min_coverage`, the best one is taken anyway; when the cover sums to 0.000001 or less, every slot is empty.
+- **Part.** `part` (optional, 1 x 1) is the part of the whole the rows stand for, when it is measured
+  elsewhere: a hue table's lit part, where `cover` leaves the dark row out. Connected, it is what is held to
+  0.000001 in place of the cover's sum. Either way a window or extra row needs cover over 0.000000001.
 - **Rows.** A slot keeps its row while it lasts, whatever its rank. A new window takes the row a window freed
   in the same decision nearest to it; a new extra row the row that held the same extra row, else one another
   extra row freed; failing those, the lowest free row.
 
 `slots` is `count` x 3 in the [slots layout](#bins-slots-and-hue-tables): a window as its centre bin's centre and
-its width, as fractions of the range; an extra row as its index. Decisions move once per new pair of input
-timestamps; `slots` is written on every pull once both inputs have come, stamped with the newer timestamp of the
-pair it was decided on; nothing before. The rows of `cover` must be known when the config loads and leave a bin,
+its width, as fractions of the range; an extra row as its index. Decisions move once per new set of input
+timestamps; `slots` is written on every pull once every connected input has come (`part` only when connected),
+stamped with the newest timestamp of the inputs it was decided on; nothing before. The rows of `cover` must be known when the config loads and leave a bin,
 `width` must round to at least one of those bins (the default 0.061 needs 9 bins or more; on a coarser table set
 a wider `width`), and `score` must have the same rows: otherwise the load fails on that connection. A decision
 that fails while running (rows the load could not check) writes nothing, and the same inputs are tried again on
-every pull. Its inputs are `cover` and `score`, so name the port.
+every pull. Its inputs are `cover`, `score` and `part`, so name the port; `part`, when connected, has one row.
 
 A config reload takes `width`, `min_coverage` and `stickiness` in place, from the next decision on, keeping the
 slots. One that changes `count`, `extras` or `circular` is refused whole (the node keeps its old settings and
@@ -942,7 +945,9 @@ The [`HueSlice`](#hueslice) graph type turns a table and the slots into colors a
 picture turns grey; the slots keep its strong colors. Inside, two `SelectColumns` take the table's `n` and
 `chroma` columns, three `Math` score each row `n + vividness x chroma / 0.2`, and a
 [`SlotPicker`](#slotpicker) (`extras 1`) picks the slots from rows 0 to 360 of both: the hue bins and the
-neutral row, which competes as one more candidate. The dark row is left out.
+neutral row, which competes as one more candidate. The dark row is left out of the slots; a fourth `Math`
+turns it into the lit part (1 - its `n`), which SlotPicker's `part` holds to 0.000001: a picture lit that
+little shows no slot.
 
 - **Slices.** A hue slot is a slice of the hue wheel `slice_width` turns wide (rounded to whole bins of 1/360
   turn), centred on one of the table's top hues. The first slice goes where it holds the highest score, the next

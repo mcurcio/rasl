@@ -334,6 +334,7 @@ def pick(
     min_coverage: float,
     stickiness: float,
     shown: Sequence[int | None],
+    part: float | None = None,
 ) -> list[Candidate]:
     """Up to ``count`` slots for one table, best first: windows of ``span`` bins and extra rows.
 
@@ -346,7 +347,8 @@ def pick(
     window whose score sits nearest its centre. No two centres are closer than ``span`` bins
     (``binning.gap``). A candidate needs cover ``min_coverage`` (a shown one ``min_coverage / stickiness``),
     and a shown one's score counts ``stickiness`` times. When none reaches ``min_coverage``, the best one is
-    taken anyway. ``[]`` when ``cover`` sums to ``PART_EPS`` or less. Computed in float64.
+    taken anyway. ``[]`` when ``part`` (else ``cover``'s sum) is ``PART_EPS`` or less, and when no window or
+    extra row holds cover over 1e-9. Computed in float64.
 
     Args:
         cover: R values, R = ``binning.bins`` + extras (extras >= 0, derived, never passed).
@@ -357,6 +359,8 @@ def pick(
         min_coverage: Least cover a new slot needs, 0..1.
         stickiness: A shown slot's edge, >= 1.
         shown: What each slot row held after the last table (``assign``'s result), ``count`` long.
+        part: The part of the whole the rows stand for, measured elsewhere (a picture's lit part, where cover
+            leaves a row out); None: ``cover``'s sum.
 
     Raises:
         ValueError: If ``cover`` and ``score`` differ in length, have fewer than ``binning.bins`` rows, or
@@ -370,7 +374,7 @@ def pick(
         raise ValueError(f"a table of {binning.bins} bins has at least {binning.bins} rows, got {cover.size}")
     if len(shown) != count:
         raise ValueError(f"shown names what each of the {count} slot rows held, got {len(shown)}")
-    if float(cover.sum()) <= PART_EPS:
+    if (float(cover.sum()) if part is None else float(part)) <= PART_EPS:
         return []
     chosen = _select(cover, score, binning, span, min_coverage, stickiness, shown, count)
     if not chosen:  # nothing reaches min_coverage: the best one anyway

@@ -290,6 +290,15 @@ def test_nothing_lit_picks_nothing_and_a_lit_part_under_the_limit_is_taken_anywa
     assert _pick(_rows(360, 2, e1=0.01), HUE, count=4) == [Candidate(361, None)]
 
 
+def test_a_part_measured_elsewhere_gates_in_place_of_the_cover_sum() -> None:
+    # 5e-7 of cover with a part of 0.5: the part decides, and the window is taken
+    assert _pick(_rows(360, 2, b100=5e-7), HUE, count=4, part=0.5) == [Candidate(100, None)]
+    # a part at or under PART_EPS empties every slot whatever the cover holds
+    assert _pick(_rows(360, 2, b100=0.5), HUE, count=4, part=PART_EPS) == []
+    # a lit part over the limit with no window over 1e-9 still picks nothing
+    assert _pick(np.zeros(362), HUE, count=4, part=0.5) == []
+
+
 def test_an_extra_row_competes_alone_with_its_own_score() -> None:
     cover = _rows(360, 2, b100=0.4, e0=0.5)
     assert _pick(cover, HUE, count=2) == [Candidate(360, None), Candidate(100, None)]

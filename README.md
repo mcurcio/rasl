@@ -334,7 +334,7 @@ defaults, and has a working example for each sink.
 | `Threshold` | True once the input (its largest or mean value) has stayed below a level for a set time; no new frames count as below | `input` | `below` |
 | `SelectColumns` | Chosen columns of every row, in the order given, as a plain matrix | `input` | `out` |
 | `PadRows` | Appends rows of one value after the last row, keeping the input's type where it can | `input` | `out` |
-| `SlotPicker` | Picks a binned table's few main parts (slots: windows of bins a fraction of the range wide, or extra rows), with hysteresis, each keeping its row | `cover`, `score` | `slots` |
+| `SlotPicker` | Picks a binned table's few main parts (slots: windows of bins a fraction of the range wide, or extra rows), with hysteresis, each keeping its row | `cover`, `score`, `part` (optional: the whole's part the rows stand for) | `slots` |
 | `SlotSum` | Sums a binned table's rows over slots (SlotPicker's or a literal), column by column | `table`, `slots` | `sums` |
 | `Shares` | Parts of a whole and its off part as shares summing to 1, the off row last, and the part no part counts | `parts`, `off` | `shares`, `uncounted` |
 | `HueHistogram` | Sums a picture's cells by hue into a hue table (one bin per 1/360 turn of hue, a neutral row, a dark row) | `input` | `out` |

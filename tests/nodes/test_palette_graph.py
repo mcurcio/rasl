@@ -529,6 +529,31 @@ async def test_a_90_percent_black_picture_lights_only_its_coloured_tenth(uncount
     assert dark == pytest.approx(0.9, abs=1e-3), "a HueStats on Palette's table reads the dark part"
 
 
+@pytest.mark.asyncio
+async def test_a_fade_to_black_keeps_its_slots_while_the_lit_part_is_over_part_eps() -> None:
+    """a577c2b's gate (errata E19): the slots empty when the smoothed table's lit part, 1 - its dark row's n read
+    in float32, is ``PART_EPS`` or less, or when no window or neutral row holds over 1e-9; never on the lit rows'
+    sum. On a long smoothed fade at 40 Hz the dark row stalls 1.19e-6 short of 1 in float32 while the lit rows keep
+    shrinking: the slots hold until the windows are empty (about 17 s), seconds after the lit rows' sum passed
+    ``PART_EPS``. The pull each tree empties on is compared by the parity run (P7)."""
+    clean = sunset()
+    async with _screen(_palette_config("count 4;", lights=GRADIENT_LIGHTS), 40) as screen:
+        readings = await screen.hold(lambda k: (clean * max(0.0, 1.0 - k / 80)).astype(np.float32), 20.0)
+    empty, lit, rows = [], [], []
+    for reading in readings:
+        table, slots = reading.out["table"], reading.out["slots"]
+        assert table is not None and slots is not None
+        empty.append(bool(np.all(np.nan_to_num(slots[:, 0]) == 0)))
+        lit.append(1.0 - float(table[361, 0]))  # hue_table.DARK_ROW, Col.N
+        rows.append(float(np.asarray(table[:361, 0], np.float64).sum()))
+    assert empty[-1], "the fade empties the slots"
+    first = empty.index(True)
+    assert not any(empty[:first]) and all(empty[first:])
+    # Every window of 22 bins at or under 1e-9 bounds the lit rows' sum by about 17 windows and the neutral row
+    assert lit[first] <= 1e-6 or rows[first] <= 2e-8, (first, lit[first], rows[first])
+    assert next(n for n, part in enumerate(rows) if part <= 1e-6) < first - 4 * FPS, "the lit rows' sum is not the gate"
+
+
 # --- 7. Build ------------------------------------------------------------------------------------
 
 

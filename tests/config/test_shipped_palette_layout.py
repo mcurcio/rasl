@@ -61,11 +61,23 @@ def test_hue_slots_select_columns_take_the_n_and_chroma_columns() -> None:
 def test_the_cover_and_score_slices_end_after_the_neutral_row_leaving_dark_out() -> None:
     plan = parse_config(CONFIG)
     edges = {e.target_port: e for edges in plan.adjacency.values() for e in edges if e.target == "y/pick"}
-    assert sorted(edges) == ["cover", "score"]
+    assert sorted(edges) == ["cover", "part", "score"]
     assert edges["cover"].source == "y/n" and edges["score"].source == "y/score"
-    for edge in edges.values():
+    for port in ("cover", "score"):
+        edge = edges[port]
         assert edge.source_slice is not None
         assert (edge.source_slice.start, edge.source_slice.end) == (0, NEUTRAL_ROW + 1)
+
+
+def test_the_part_slot_picker_holds_to_part_eps_is_1_minus_the_dark_row_of_n() -> None:
+    plan = parse_config(CONFIG)
+    part = [e for edges in plan.adjacency.values() for e in edges if (e.target, e.target_port) == ("y/pick", "part")]
+    assert len(part) == 1 and part[0].source == "y/lit"
+    dark = [e for edges in plan.adjacency.values() for e in edges if (e.target, e.target_port) == ("y/lit", "b")]
+    assert len(dark) == 1 and dark[0].source == "y/n" and dark[0].source_slice is not None
+    assert (dark[0].source_slice.start, dark[0].source_slice.end) == (DARK_ROW, DARK_ROW + 1)
+    lit = _settings("y/lit")
+    assert (lit.operation, lit.constant_a, lit.clamp) == ("subtract", 1.0, False)
 
 
 def test_slot_picker_takes_the_neutral_row_as_its_one_extra_row_on_a_circle() -> None:

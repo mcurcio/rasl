@@ -35,13 +35,17 @@ class SlotPickerNode(BaseNode):
     the most score, centres at least ``width`` apart; extra rows compete without a window. A
     slot needs ``min_coverage`` of cover; a shown one has an edge of ``stickiness``. When none
     reaches ``min_coverage``, the best one is taken anyway; when the cover sums to
-    ``bins.PART_EPS`` or less, every slot is empty (``bins.pick``). A slot keeps its row while
-    it lasts; a new one takes a row its kind freed (``bins.assign``).
+    ``bins.PART_EPS`` or less, every slot is empty (``bins.pick``). ``part`` (optional, 1 x 1)
+    is the part of the whole the rows stand for when it is measured elsewhere (a picture's lit
+    part, where cover leaves the dark row out): connected, it is what is held to
+    ``bins.PART_EPS`` in place of the cover's sum. A slot keeps its row while it lasts; a new
+    one takes a row its kind freed (``bins.assign``).
 
     ``slots`` (``count`` x 3, ``bins.SlotCol``, written by ``bins.encode_slots``): a window's
     centre bin centre and its width, as fractions; an extra row's index. Decisions move once
-    per new pair of input timestamps; ``slots`` is written on every pull once both inputs have
-    come, stamped with the newer timestamp of the inputs it was decided on; nothing before.
+    per new set of input timestamps; ``slots`` is written on every pull once every connected
+    input has come, stamped with the newest timestamp of the inputs it was decided on; nothing
+    before.
 
     A reload takes new ``width``, ``min_coverage`` and ``stickiness`` in place from the next
     decision on, keeping the slots; one that changes ``count``, ``extras`` or ``circular`` is
@@ -81,6 +85,15 @@ class SlotPickerNode(BaseNode):
         score=InputPortSpec(
             MatrixPayload, components=1, description="R x 1, >= 0 (negatives taken as 0): each row's score"
         ),
+        part=InputPortSpec(
+            MatrixPayload,
+            count=1,
+            components=1,
+            description=(
+                "Optional, 1 x 1: the part of the whole the rows stand for, when measured elsewhere; "
+                "at or under PART_EPS every slot is empty (else the cover's sum decides)"
+            ),
+        ),
     )
     outputs = PortGroup.outputs(
         slots=OutputPortSpec(MatrixPayload, components=SLOT_COLUMNS, description=f"The slots ({SLOTS_LAYOUT})")
@@ -100,7 +113,7 @@ class SlotPickerNode(BaseNode):
         self._apply_settings(config)
         self._topic = f"slot_picker.{self.id}"
         self._binnings: dict[int, Binning] = {}  # by rows: the tables built for or decided on
-        self._pair: tuple[float, float] | None = None  # the input timestamps last decided on
+        self._pair: tuple[float, ...] | None = None  # the input timestamps last decided on
         self._stamp = 0.0  # the newer of them: the held slots' timestamp
         self._held: list[int | None] = [None] * self._count
         self._slots: MatrixPayload | None = None  # the held slots, written on every pull
@@ -167,25 +180,35 @@ class SlotPickerNode(BaseNode):
         return {}
 
     async def pull(self, tick: TickContext) -> None:
-        """On a new pair of input timestamps, move the slots; then write ``slots``. Nothing before both have come.
+        """On new input timestamps, move the slots; then write ``slots``. Nothing before every connected input has
+        come (``part`` counts only when connected).
 
-        A pair whose decision raises is not taken: each later pull with it decides (and raises) again, and the
-        slots decided before are not written under its stamp.
+        Timestamps whose decision raises are not taken: each later pull with them decides (and raises) again, and
+        the slots decided before are not written under their stamp.
 
         Raises:
             ValueError: If ``cover`` and ``score`` differ in rows, leave no bin, or make ``width`` under one bin
                 (rows the graph could not check when it was built).
         """
         cover, score = self.inputs.cover.read(), self.inputs.score.read()
-        pair = None if cover is None or score is None else (cover.timestamp, score.timestamp)
-        if cover is not None and score is not None and pair != self._pair:
+        gated = self.inputs.part.connected
+        part = self.inputs.part.read() if gated else None
+        ready = cover is not None and score is not None and (part is not None or not gated)
+        stamps = None
+        if ready:
+            assert cover is not None and score is not None
+            stamps = (cover.timestamp, score.timestamp) + (() if part is None else (part.timestamp,))
+        if ready and stamps != self._pair:
+            assert cover is not None and score is not None and stamps is not None
             self._slots = self._decide(
-                np.asarray(cover.payload.data, dtype=np.float64), np.asarray(score.payload.data, dtype=np.float64)
+                np.asarray(cover.payload.data, dtype=np.float64),
+                np.asarray(score.payload.data, dtype=np.float64),
+                None if part is None else float(np.asarray(part.payload.data, dtype=np.float64).reshape(-1)[0]),
             )
-            # Taken only once decided: a pair whose decision raised is decided again on the next pull, and the
-            # old slots are never written under its stamp
-            self._pair = (cover.timestamp, score.timestamp)
-            self._stamp = max(self._pair)
+            # Taken only once decided: timestamps whose decision raised are decided again on the next pull, and
+            # the old slots are never written under their stamp
+            self._pair = stamps
+            self._stamp = max(stamps)
         if self._slots is None:
             return
         self.outputs.slots.write(
@@ -204,8 +227,8 @@ class SlotPickerNode(BaseNode):
             binning = self._binnings[rows] = Binning.from_rows(rows, self._extras, self._circular)
         return binning
 
-    def _decide(self, cover: np.ndarray, score: np.ndarray) -> MatrixPayload:
-        """Move the held slots for a new pair of inputs (``bins.pick``, then ``bins.assign``); the slots matrix."""
+    def _decide(self, cover: np.ndarray, score: np.ndarray, part: float | None) -> MatrixPayload:
+        """Move the held slots for new inputs (``bins.pick``, then ``bins.assign``); the slots matrix."""
         rows = cover.shape[0]
         try:
             if score.shape[0] != rows:
@@ -221,6 +244,7 @@ class SlotPickerNode(BaseNode):
                 min_coverage=self._min_coverage,
                 stickiness=self._stickiness,
                 shown=self._held,
+                part=part,
             )
             self._held = assign(chosen, self._held, binning)
         except ValueError as error:

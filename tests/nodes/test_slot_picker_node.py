@@ -654,6 +654,43 @@ async def test_nothing_is_written_before_both_inputs_and_the_stamp_is_the_newer_
     assert np.asarray(frame.payload)[:, 0].tolist() == [HUE, NEUTRAL]
 
 
+async def test_a_connected_part_is_held_to_part_eps_in_place_of_the_cover_sum() -> None:
+    node = _picker(count=2, extras=1)
+    node.inputs.part._has_upstream = True  # connected, as the runtime marks it
+    faint = [0.0] * 361
+    faint[100] = 5e-7  # under PART_EPS: alone, the cover's sum would empty every slot
+    node.inputs.cover._write(_column(faint, 1.0))
+    node.inputs.score._write(_column(faint, 1.0))
+    await node.pull(_tick(0))
+    assert node.outputs.slots._publish() is None  # nothing before the connected part has come
+    node.inputs.part._write(_column([0.5], 1.2))
+    await node.pull(_tick(1))
+    frame = node.outputs.slots._publish()
+    assert frame is not None and frame.timestamp == 1.2
+    assert np.asarray(frame.payload)[:, 0].tolist() == [HUE, EMPTY]  # a part of 0.5: the window is taken
+    full = [0.0] * 361
+    full[100] = 0.9
+    node.inputs.cover._write(_column(full, 2.0))
+    node.inputs.score._write(_column(full, 2.0))
+    node.inputs.part._write(_column([1e-6], 2.0))
+    await node.pull(_tick(2))
+    frame = node.outputs.slots._publish()
+    assert frame is not None and np.asarray(frame.payload)[:, 0].tolist() == [EMPTY, EMPTY]  # part at PART_EPS
+
+
+def test_a_part_of_more_than_one_row_does_not_load() -> None:
+    config = """graph {
+    node literal a matrix [[0.5], [0.2], [0.3]];
+    node literal p matrix [[0.5], [0.5]];
+    node SlotPicker pick { count 1; width 0.3; connect a cover; connect a score; connect p part; }
+    node ConsoleSink show { fps 1; connect pick; }
+}
+"""
+    with pytest.raises(Exception, match="part"):
+        parse_config(config)
+    assert parse_config(config.replace("[[0.5], [0.5]]", "[[0.5]]")).input_counts[("pick", "part")] == 1
+
+
 async def test_decisions_move_once_per_new_pair_of_timestamps_and_slots_are_written_on_every_pull(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

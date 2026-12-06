@@ -284,3 +284,12 @@ what the code shows, how it is resolved, and the cost.
   lengthen P7 until the slots empty, with the pass rule restated; or (b) restore a577c2b's gate, which needs the
   dark row (or a lit signal) wired into SlotPicker. The PR's parity claim says P7 does not reach the gate.
 - **Cost**: until decided, the parity claim covers the fade only up to 3 s.
+- **Resolved** (option b, chosen by the orchestrator: Palette's measured behaviour must not change): `SlotPicker`
+  takes an optional generic `part` input (1 x 1, the part of the whole its rows stand for when measured
+  elsewhere); connected, it is held to `PART_EPS` in place of the cover's sum (`bins.pick(part=...)`). The
+  `HueSlots` graph feeds it the lit part, `Math lit { operation subtract; constant_a 1; }` on the dark row's `n`,
+  which in float32 is exactly a577c2b's `1 - dark`. Measured: on the 40 Hz fade the dark row stalls at
+  1 - 1.19e-6, so neither tree's lit gate fires and both empty when no window holds over 1e-9; the frozen gate
+  emptied at pull 442 instead of 679. P7 now lasts 20 s; the baseline was re-recorded from the a577c2b tree, and
+  the parity run passes with the slots first empty on the same pull in both (679, 665, 1103 at 40, 60, 100 Hz).
+  Tested by `test_a_fade_to_black_keeps_its_slots_while_the_lit_part_is_over_part_eps`.
