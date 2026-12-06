@@ -12,6 +12,8 @@ Claude Code reads `CLAUDE.md` and not `AGENTS.md`. Edit this file; `CLAUDE.md` f
   runtime's web UI: `pnpm build` writes it into `src/rasl/app/ui/` (git-ignored), which the server serves.
 - `v2/`: Rust experiment.
 - `docs/`: reference documentation.
+- `.claude/skills/`: load `generic-nodes/SKILL.md` before adding, splitting or generalising a node or a graph
+  type, and `payload-types/SKILL.md` before adding a payload type, a column layout or a coercion.
 
 ## Build and test
 

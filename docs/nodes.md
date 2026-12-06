@@ -38,6 +38,17 @@ Value types used below:
 - **float**, **int**, **bool**, **string**: plain values. A setting whose name ends in `_ms` or `_s`, and
   `Crossfade`'s `seconds`, takes a plain number in that unit.
 
+### Units
+
+A position, width or share is a fraction 0 to 1: of its range (a position along a table's bins, a window's
+width) or of the whole (a share of a picture). Hue is in **turns**, a fraction of the hue wheel that wraps round:
+22 degrees is about 0.061 turn, and 0.5 turn is the opposite hue. A width over a table's bins is rounded to
+whole bins (half to even): `0.061` over 360 bins is 22 bins. A position given in a literal is best written at a
+bin's centre, `(b + 0.5) / bins`, so float32 rounding cannot move it into the next bin: `0.0819` is the centre
+of hue bin 29 of 360. How bins, slots and extra rows are laid out is in
+[Bins, slots and hue tables](#bins-slots-and-hue-tables). Times and rates have units of their own (above), and
+counts and indices are whole numbers.
+
 ### Settings every node takes
 
 | Setting | Type | Default | Meaning |
@@ -56,7 +67,8 @@ the port.
 ### Connecting to a node with more than one input
 
 `connect <source>;` with no port works only when the receiving node has one input. `Waveform` (`phase`,
-`speed`), `Math` (`a`, `b`), `Smooth` (`input`, `reset`, `rate`), `HueDistance` (`a`, `b`), `SlotSum` (`table`,
+`speed`), `Math` (`a`, `b`), `Smooth` (`input`, `reset`, `rate`), `HueDistance` (`a`, `b`), `SlotPicker`
+(`cover`, `score`), `SlotSum` (`table`,
 `slots`), `HueColor` (`sums`, `slots`), `Shares` (`parts`, `off`), `Allocate` (`colors`, `shares`), `Crossfade`
 and `Compose` have more than one, so name the port:
 `connect m input;`. Without it the config fails with `No default port`. A node of a graph type reads its first
@@ -286,13 +298,33 @@ Gamma, saturation, brightness, and per-channel scale and offset.
 | `r_scale`, `g_scale`, `b_scale` | float | `1.0` | Per-channel scale. |
 | `r_offset`, `g_offset`, `b_offset` | float | `0.0` | Per-channel offset. |
 
-### Hue tables and slots
+### Bins, slots and hue tables
 
-Several nodes below pass a picture around as a **hue table** (`HueHistogram` makes one; `HueSmooth`,
-`HueStats`, `HueDistance` and the `HueSlots` and `HueSlice` graph types read it). It is a matrix of its own type,
-362 x 7. Hue is in **turns**: a fraction 0..1 of the hue wheel, wrapping round (22 degrees is about 0.061). Rows
-0 to 359 are the table's **bins**, the last two its **extra rows** (rows that are summed or picked one by one,
-never as part of a window):
+A **binned table** is an R x C matrix whose first rows are **bins** over positions 0 to 1 (with `bins` bins,
+bin i covers positions i / bins to (i + 1) / bins) and whose last `extras` rows are **extra rows**: rows that
+are picked or summed one by one, never as part of a window (like a histogram's underflow and overflow bins). A
+binning is **circular** when position 1 wraps to 0, as an angle does, or linear when the ends stop. The bin count
+is never a setting: it is the table's rows less `extras`. `SlotPicker` and `SlotSum` take any binned table; a
+hue table is one.
+
+**Slots** are what `SlotPicker` decides and `SlotSum` counts: k x 3, one row per slot, plain numbers
+(`rasl.signal.bins.SlotCol`). A slot is a window of bins (a range), one extra row, or nothing:
+
+| Column | Index | Meaning |
+|---|---|---|
+| `kind` | 0 | 0 empty, 1 range (a window of bins; on a hue table, a slice of the hue wheel), 2 extra row |
+| `centre` | 1 | a range: its centre bin's centre as a fraction of the range, (bin + 0.5) / bins, 0 to under 1 (turns on a hue table); an extra row: its index, 0 for the first row after the bins; NaN when empty |
+| `width` | 2 | a range: its width, a whole number of bins over all the bins (over 0 and up to 1; turns on a hue table); NaN for any other kind |
+
+`SlotPicker` writes a range as `[1, (bin + 0.5) / bins, span / bins]`, an extra row e as `[2, e, NaN]` and an
+empty row as `[0, NaN, NaN]`. A range's window is `round(width x bins)` bins (half to even) centred on the bin
+its centre falls in; on a linear binning a window over an end is cut there. A row that is not one of these (a
+centre outside 0 to 1, a width over 1 or under one bin, an extra row the table does not have, a NaN) counts
+nothing: an old slots row in degrees, such as `[1, 29, 40]`, gives a black color and share 0.
+
+A **hue table** is the binned table `HueHistogram` makes of a picture (`HueSmooth`, `HueStats`, `HueDistance`
+and the `HueSlots` and `HueSlice` graph types read it). It is a matrix of its own type, 362 x 7: 360 bins round
+the hue wheel in turns (circular), then two extra rows:
 
 | Rows | Cells counted |
 |---|---|
@@ -314,27 +346,15 @@ and the `n` column still sums to 1. A table port takes a hue table, or a plain 3
 on each frame (a frame whose `n` column does not sum to 1 fails the reading node on that frame). Each table
 port's description (`--describe`, the editor) names the rows and columns it reads.
 
-**Slots** are what `SlotPicker` (inside `HueSlots`) decides and `SlotSum` (inside `HueSlice`) counts: k x 3, one row per slot, plain
-numbers (`rasl.signal.bins.SlotCol`). A slot is a window of bins (a range), one extra row, or nothing:
-
-| Column | Index | Meaning |
-|---|---|---|
-| `kind` | 0 | 0 empty, 1 range (a window of bins: a slice of the hue wheel), 2 extra row (the neutral row is extra row 0) |
-| `centre` | 1 | a range: its centre bin's centre in turns, (bin + 0.5) / 360, 0 to under 1; an extra row: its index, 0 for the first row after the bins; NaN when empty |
-| `width` | 2 | a range: its width in turns, a whole number of bins over 360 (over 0 and up to 1); NaN for any other kind |
-
-`HueSlots` writes a hue slot as `[1, (bin + 0.5) / 360, bins / 360]`, the neutral slot as `[2, 0, NaN]` and an
-empty row as `[0, NaN, NaN]`. A width is rounded to whole bins (half to even). A row that is not one of these
-(a centre outside 0 to 1, a width over 1 or under one bin, an extra row the table does not have, a NaN) counts
-nothing: an old slots row in degrees, such as `[1, 29, 40]`, gives a black color and share 0. A `literal` of
-that layout is a fixed hue meter: `[[1, 0.0819, 0.111], [1, 0.3958, 0.111], [1, 0.7347, 0.111]]` (bin
-centres, 40 bins wide) counts the red, green and blue parts of a picture. A literal holds no NaN, so write an
-extra row's unused width as any number: `[2, 0, 0]` counts the neutral cells.
+On a hue table a slot is a hue slot `[1, (bin + 0.5) / 360, bins / 360]` or the neutral slot `[2, 0, NaN]`. A
+`literal` of the slots layout is a fixed hue meter: `[[1, 0.0819, 0.111], [1, 0.3958, 0.111], [1, 0.7347,
+0.111]]` (bin centres, 40 bins wide) counts the red, green and blue parts of a picture. A literal holds no NaN,
+so write an extra row's unused width as any number: `[2, 0, 0]` counts the neutral cells.
 
 ### HueHistogram
 
 Sums a picture sent as a few hundred cells (for example a TV picture as a 16x9 grid) by hue into a
-[hue table](#hue-tables-and-slots).
+[hue table](#bins-slots-and-hue-tables).
 
 Each cell is dark, neutral or colored. Dark: largest sRGB channel under 0.11 (code 28 of 255), the same limit
 for every hue (deep blue 0, 0, 0.35 is as lit as grey 0.35), which takes in the black of limited-range video
@@ -385,7 +405,7 @@ node HueStats stats { connect table; }
 
 Turns k summed hue-table rows into k OKLab colors, each by its slot's kind: what makes `HueSlice`'s colors.
 `sums` is k x 7, each slot's hue-table rows summed (`SlotSum` over a hue table); `slots` are the same k slots, of
-which only `kind` is read ([slots layout](#hue-tables-and-slots)).
+which only `kind` is read ([slots layout](#bins-slots-and-hue-tables)).
 
 - A range slot (kind 1) keeps its saturation: lightness = summed `L` / summed `n`, chroma over lightness =
   summed `satw` / summed `chroma`, hue = the hue of the summed a and b. So a wide slot of two hues keeps their
@@ -555,7 +575,7 @@ node PadRows colors { rows 1; connect color; }   # an off row, black
 Picks a binned table's `count` main parts (slots), each keeping its row: the decision, not the sums. Generic: a
 hue table is one binned table (the [`HueSlots`](#hueslots) graph type wires it), a brightness histogram another
 (`circular false`). `cover` and `score` are R x 1 on the same rows: the first R - `extras` are bins over
-positions 0 to 1, the rest extra rows ([slots layout](#hue-tables-and-slots)). Negative values count as 0.
+positions 0 to 1, the rest extra rows ([slots layout](#bins-slots-and-hue-tables)). Negative values count as 0.
 
 - **Windows.** A range slot is a window `width` wide (a fraction of the range, turns for hue), rounded to whole
   bins (half to even). Each window's cover and score are the sums over its bins. The first window goes where it
@@ -572,7 +592,7 @@ positions 0 to 1, the rest extra rows ([slots layout](#hue-tables-and-slots)). N
   in the same decision nearest to it; a new extra row the row that held the same extra row, else one another
   extra row freed; failing those, the lowest free row.
 
-`slots` is `count` x 3 in the [slots layout](#hue-tables-and-slots): a window as its centre bin's centre and
+`slots` is `count` x 3 in the [slots layout](#bins-slots-and-hue-tables): a window as its centre bin's centre and
 its width, as fractions of the range; an extra row as its index. Decisions move once per new pair of input
 timestamps; `slots` is written on every pull once both inputs have come, stamped with the newer timestamp of the
 pair it was decided on; nothing before. The rows of `cover` must be known when the config loads and leave a bin,
@@ -599,7 +619,7 @@ node SlotPicker bright { count 2; circular false; width 0.25; connect level cove
 
 ### SlotSum
 
-Sums a binned table's rows over k [slots](#hue-tables-and-slots), column by column (a segment sum). `table` is
+Sums a binned table's rows over k [slots](#bins-slots-and-hue-tables), column by column (a segment sum). `table` is
 R x C: its first R - `extras` rows are bins over positions 0 to 1 (wrapping when `circular`), the rest extra
 rows. `slots` is k x 3. `sums` is k x C: row j is the sum of the table rows slot j names (its window of bins,
 or its one extra row), zeros for an empty or malformed slot. Slots may overlap: a row in two slots counts in
@@ -897,8 +917,8 @@ of earlier pictures: a single odd picture barely shows, while a scene cut speeds
 pictures. Every value moves by one share, so the output is still a hue table.
 
 `drift` is a control signal, not a reading of the picture: it measures each new picture against the lagging
-table shown. On a still picture with capture noise it is about 0.003; a slow pan of 10 degrees a second reads
-about 0.03.
+table shown. On a still picture with capture noise it is about 0.003; a slow pan of about 0.028 turn
+(10 degrees) a second reads about 0.03.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -926,9 +946,9 @@ neutral row, which competes as one more candidate. The dark row is left out.
   turn), centred on one of the table's top hues. The first slice goes where it holds the highest score, the next
   where it holds the most without overlapping the first, and so on (centres at least `slice_width` apart). So
   hues closer than `slice_width` share one slice: with the default 0.061 turn (22 degrees), pure blue and a pale
-  tint of it (20 degrees apart) are one slot, while red and orange (24 degrees apart) are two. A slice counts
-  only when it covers at least `min_coverage` of the whole picture. The best `count` candidates become the
-  slots.
+  tint of it (0.056 turn, about 20 degrees, apart) are one slot, while red and orange (0.067 turn, about 24
+  degrees, apart) are two. A slice counts only when it covers at least `min_coverage` of the whole picture.
+  The best `count` candidates become the slots.
 - **Stickiness.** A slot already shown has an edge of `stickiness`: its score counts that many times over, it
   stays down to `min_coverage / stickiness`, and its slice stays put until one within `slice_width` of it
   scores `stickiness` times higher, so slots do not flash in and out and noise on a gradient does not move
@@ -938,7 +958,7 @@ neutral row, which competes as one more candidate. The dark row is left out.
   in the same table (the nearest hue, or the neutral slot's row), or else the lowest free row. Decisions move
   once per new table: re-reads change nothing.
 
-Input `table`; output `slots`, `count` x 3 in the [slots layout](#hue-tables-and-slots), in turns (a hue slot
+Input `table`; output `slots`, `count` x 3 in the [slots layout](#bins-slots-and-hue-tables), in turns (a hue slot
 `[1, (bin + 0.5) / 360, bins / 360]`, the neutral slot `[2, 0, NaN]`), written on every pull once a table has
 come, stamped with that table's timestamp. A config reload that changes `count` is refused whole (restart to
 change it); one that changes any other setting is taken in place, keeping the slots, from the next table on.
@@ -966,7 +986,7 @@ graph {
 ### HueSlice
 
 Counts a hue table over k slots: each slot's color and share, then an off row. It holds no state, so any slots
-will do: `HueSlots`' or a `literal` hue meter ([slots layout](#hue-tables-and-slots)), k rows of 3. Inside,
+will do: `HueSlots`' or a `literal` hue meter ([slots layout](#bins-slots-and-hue-tables)), k rows of 3. Inside,
 `SlotSum` (`extras 2`) sums each slot's table rows, `HueColor` turns the sums into colors by slot kind, `PadRows`
 appends the off row (black), and `Shares` turns the slots' cells (`SelectColumns` of the sums' `n` column) and
 the dark part (the table's `n` at row 361) into shares. A range slot counts the bins of its window, an extra-row
@@ -1013,8 +1033,8 @@ for the brightness, and `Accent` on the cells with its own `Lift`. Inputs `cells
 | `shares` | `HueSlice` | `count + 1` x 1, each row's fraction of the picture. Feed `colors` and `shares` to `Allocate`. |
 | `brightness` | `HueStats` | 1 x 1, the lit cells' mean largest sRGB channel, smoothed. |
 | `accent` | `Lift` on `Accent` | 1 x 3 sRGB, the most colorful colored cell of the newest picture at full brightness; black when none is colored. |
-| `table` | `HueSmooth` | The smoothed [hue table](#hue-tables-and-slots), for readers. |
-| `slots` | `HueSlots` | The slots (`count` x 3, [slots layout](#hue-tables-and-slots), in turns), for readers. |
+| `table` | `HueSmooth` | The smoothed [hue table](#bins-slots-and-hue-tables), for readers. |
+| `slots` | `HueSlots` | The slots (`count` x 3, [slots layout](#bins-slots-and-hue-tables), in turns), for readers. |
 
 Any other reading is a node attached to `table` outside the Palette: a `HueStats` for the dark, neutral or
 colored part, the dark depth, the saturation or the hues; a `HueSlice` over other slots for another count.

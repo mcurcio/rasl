@@ -332,10 +332,14 @@ defaults, and has a working example for each sink.
 | `RandomMap` | Scatters the input's rows over the output at random, drawn once (a shuffle when the output has at most as many rows), optionally seeded | `input` | `out` |
 | `Smooth` | Smoothing and slew limiting over time, optionally sped up by a `rate` input or stepped once per new frame | `input`, `reset`, `rate` | `output` |
 | `Threshold` | True once the input (its largest or mean value) has stayed below a level for a set time; no new frames count as below | `input` | `below` |
-| `HueHistogram` | Sums a picture's cells by hue into a hue table (one row per degree, a neutral row, a dark row) | `input` | `out` |
-| `HueStats` | A hue table's readings, one port each: lit brightness, dark, neutral and coloured parts, dark depth, saturation, colored chroma per degree | `input` | `brightness`, `dark`, `neutral`, `coloured`, `dark_depth`, `saturation`, `hues` |
-| `HueSlots` | Decides a hue table's few main colors (each a slice of the hue wheel, or a neutral slot), each keeping its row | `table` | `slots` |
-| `HueSlice` | Counts a hue table over slots (HueSlots' or a literal): each slot's color and share, and an off row for the dark part | `table`, `slots` | `colors`, `shares`, `uncounted` |
+| `SelectColumns` | Chosen columns of every row, in the order given, as a plain matrix | `input` | `out` |
+| `PadRows` | Appends rows of one value after the last row, keeping the input's type where it can | `input` | `out` |
+| `SlotPicker` | Picks a binned table's few main parts (slots: windows of bins a fraction of the range wide, or extra rows), with hysteresis, each keeping its row | `cover`, `score` | `slots` |
+| `SlotSum` | Sums a binned table's rows over slots (SlotPicker's or a literal), column by column | `table`, `slots` | `sums` |
+| `Shares` | Parts of a whole and its off part as shares summing to 1, the off row last, and the part no part counts | `parts`, `off` | `shares`, `uncounted` |
+| `HueHistogram` | Sums a picture's cells by hue into a hue table (one bin per 1/360 turn of hue, a neutral row, a dark row) | `input` | `out` |
+| `HueStats` | A hue table's readings, one port each: lit brightness, dark, neutral and coloured parts, dark depth, saturation, colored chroma per hue bin | `input` | `brightness`, `dark`, `neutral`, `coloured`, `dark_depth`, `saturation`, `hues` |
+| `HueColor` | Summed hue-table rows (SlotSum's) as OKLab colors, each by its slot's kind | `sums`, `slots` | `out` |
 | `HueDistance` | How far apart two hue tables are (symmetric) | `a`, `b` | `out` |
 | `Lift` | Colors scaled to full brightness, hue kept | `input` | `out` |
 | `Accent` | A picture's most colorful colored cell; black when none is colored | `input` | `out` |
@@ -357,6 +361,8 @@ Graph types shipped with rasl, read with `@include "rasl:palette";` ([docs/nodes
 | Type | What it does | Inputs | Outputs |
 |---|---|---|---|
 | `HueSmooth` | Smooths hue tables: rests while the picture is still, follows faster as it moves (by `response`, a setting or a connected signal) | `tables`, `response` | `out`, `drift` |
+| `HueSlots` | Decides a hue table's few main colors (each a slice of the hue wheel `slice_width` turns wide, or the neutral slot), each keeping its row: a `SlotPicker` over the table's cells and chroma | `table` | `slots` (`count` x 3, centre and width in turns) |
+| `HueSlice` | Counts a hue table over slots (HueSlots' or a literal meter in turns): each slot's color and share, and an off row for the dark part | `table`, `slots` | `colors`, `shares`, `uncounted` |
 | `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell at full brightness, and the smoothed hue table and slots for readers | `cells`, `response` | `colors`, `shares`, `brightness`, `accent`, `table`, `slots` |
 | `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness; takes every Palette setting | `cells`, `response` | `out` |
 

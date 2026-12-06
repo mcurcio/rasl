@@ -223,3 +223,25 @@ what the code shows, how it is resolved, and the cost.
   parity scenarios P1-P9; an exact score tie may break differently because scores cross a float32 port". The
   re-recording shows two swapped pairs, not one: rows 3 and 4 (157 and 337 degrees) and rows 9 and 10 (112 and 269
   degrees). The `count 64, vividness 0` case stays recorded from a577c2b.
+
+## E16. Round 3 (slice 3): Palette's tick costs about 0.45 ms, not 0.15 ms
+
+- **Slice page** (round 3, slice 3): "Palette is now about 21 nodes, about 0.15 ms per tick; use the figures
+  slice 2 measured."
+- **Code**: slice 2 recorded no per-tick figure (its timing test bounds the decision alone: histogram under
+  0.5 ms, slots and slice under 0.7 ms at count 4). Measured for slice 3 through the runtime (`ticking`, one
+  `Palette` on a 144-cell picture, 2000 ticks, median, a development Mac): 21 working nodes and 7 graph inputs;
+  about 0.45 ms a tick with a new picture every tick, about 0.27 ms with a still one.
+- **Resolved**: the "Designing a node" cost note gives the measured figures (under 3% of a 60 Hz frame).
+- **Cost**: none; the claim was a design estimate.
+
+## E17. Round 3 (slice 3): the C3 probe cannot be caught by the C3 check
+
+- **Slice page** (round 3, slice 3, C3): "`rg -n "degree" ...` finds no degree used as the unit ... Probe: put
+  `slice_width 22;` back in an example; the rg check flags it."
+- **Code**: `slice_width 22;` holds no word "degree", so the rg check passes with it. What catches it is the
+  docs example's test: `SlotPicker`'s `width` is at most 1/3, so `test_the_docs_hue_slots_example_builds` fails
+  (probe run).
+- **Resolved**: C3 is checked by the rg (every remaining "degree" is a conversion beside a turn value, or the
+  warning that an old slots row in degrees counts nothing), and the probe is caught by the example test.
+- **Cost**: none.
