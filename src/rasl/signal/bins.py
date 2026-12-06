@@ -23,6 +23,7 @@ This module is pure numpy (no colour, no I/O): the one home of binning and slot 
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
@@ -68,6 +69,10 @@ SLOTS_LAYOUT: Final = (
 )
 """The layout of a slots matrix in words: what every slots port's description starts from."""
 
+_NO_ROWS: Final = np.zeros(0, dtype=np.intp)
+"""The rows an empty or malformed slot names: none (read-only, so no caller changes it)."""
+_NO_ROWS.setflags(write=False)
+
 
 @dataclass(frozen=True, slots=True)
 class Binning:
@@ -89,7 +94,8 @@ class Binning:
         Raises:
             ValueError: If ``bins`` is under 1.
         """
-        raise NotImplementedError
+        if self.bins < 1:
+            raise ValueError(f"a binning has at least 1 bin, got {self.bins!r}")
 
     @classmethod
     def from_rows(cls, rows: int, extras: int, circular: bool) -> "Binning":
@@ -98,11 +104,15 @@ class Binning:
         Raises:
             ValueError: If ``extras`` is negative or ``rows - extras`` is under 1.
         """
-        raise NotImplementedError
+        if extras < 0:
+            raise ValueError(f"extra rows are 0 or more, got {extras!r}")
+        if rows - extras < 1:
+            raise ValueError(f"a table of {rows} rows with {extras} extra rows leaves no bin")
+        return cls(rows - extras, circular)
 
     def bin(self, position: float) -> int:
         """The bin a position falls in: ``digitize`` of one position."""
-        raise NotImplementedError
+        return int(self.digitize(np.asarray([position], dtype=np.float64))[0])
 
     def digitize(self, positions: NDArray[np.float64]) -> NDArray[np.intp]:
         """The bin each position falls in: ``floor(position * bins)``, then mod ``bins`` (circular) or clipped
@@ -110,7 +120,10 @@ class Binning:
 
         The one rule from position to bin, so ``bin(centre(b)) == b`` for every bin, its centre held in float32.
         """
-        raise NotImplementedError
+        scaled = np.floor(np.asarray(positions, dtype=np.float64) * self.bins).astype(np.intp)
+        if self.circular:
+            return np.asarray(scaled % self.bins, dtype=np.intp)
+        return np.asarray(np.clip(scaled, 0, self.bins - 1), dtype=np.intp)
 
     def centre(self, b: int) -> float:
         """Bin ``b``'s centre, ``(b + 0.5) / bins``, in [0, 1): what a slot names it by.
@@ -118,7 +131,9 @@ class Binning:
         Raises:
             ValueError: If ``b`` is not in 0..bins - 1.
         """
-        raise NotImplementedError
+        if not 0 <= b < self.bins:
+            raise ValueError(f"bin {b!r} is not in 0..{self.bins - 1}")
+        return (b + 0.5) / self.bins
 
     def span(self, width: float) -> int:
         """Whole bins in a width (a fraction of the range): ``width * bins`` rounded half to even (Python
@@ -127,7 +142,12 @@ class Binning:
         Raises:
             ValueError: If ``width`` is not finite or the span is under 1.
         """
-        raise NotImplementedError
+        if not math.isfinite(width):
+            raise ValueError(f"a width is finite, got {width!r}")
+        span = min(round(width * self.bins), self.bins)
+        if span < 1:
+            raise ValueError(f"a width of {width!r} is under one of {self.bins} bins")
+        return span
 
     def width(self, span: int) -> float:
         """A span of bins as a width, ``span / bins``, in (0, 1]: what a slot writes.
@@ -135,7 +155,17 @@ class Binning:
         Raises:
             ValueError: If ``span`` is not in 1..bins.
         """
-        raise NotImplementedError
+        self._check_span(span)
+        return span / self.bins
+
+    def _check_span(self, span: int) -> None:
+        """Raise ``ValueError`` unless ``span`` is 1..bins."""
+        if not 1 <= span <= self.bins:
+            raise ValueError(f"a span is 1..{self.bins} bins, got {span!r}")
+
+    def _offsets(self, span: int) -> NDArray[np.intp]:
+        """A window's bins as offsets from its centre bin: ``-(span // 2)`` to ``span - span // 2 - 1``."""
+        return np.arange(-(span // 2), span - span // 2, dtype=np.intp)
 
     def rows(self, centre: float, width: float) -> NDArray[np.intp]:
         """The bins of the window ``span(width)`` bins wide centred on ``bin(centre)``, in order from its first.
@@ -147,12 +177,21 @@ class Binning:
         Raises:
             ValueError: As ``span`` does, or if ``centre`` is not finite.
         """
-        raise NotImplementedError
+        if not math.isfinite(centre):
+            raise ValueError(f"a centre is finite, got {centre!r}")
+        window = self.bin(centre) + self._offsets(self.span(width))
+        if self.circular:
+            return np.asarray(window % self.bins, dtype=np.intp)
+        return window[(window >= 0) & (window < self.bins)]
 
     def gap(self, a: NDArray[np.intp] | int, b: NDArray[np.intp] | int) -> NDArray[np.intp]:
         """Bins between bins ``a`` and ``b`` (broadcast): the short way round, 0..bins // 2 (circular), or
         ``|a - b|`` (linear)."""
-        raise NotImplementedError
+        d = np.abs(np.asarray(a, dtype=np.intp) - np.asarray(b, dtype=np.intp))
+        if not self.circular:
+            return d
+        d = d % self.bins
+        return np.minimum(d, self.bins - d)
 
     def window_sums(self, values: NDArray[np.float64], span: int) -> NDArray[np.float64]:
         """For each bin c, the sum of ``values`` over the window of ``span`` bins centred on c (``rows``'s offsets).
@@ -167,7 +206,18 @@ class Binning:
         Raises:
             ValueError: If ``values`` is not ``bins`` long or ``span`` is not in 1..bins.
         """
-        raise NotImplementedError
+        values = np.asarray(values, dtype=np.float64).reshape(-1)
+        if values.size != self.bins:
+            raise ValueError(f"window sums take {self.bins} values, one per bin, got {values.size}")
+        self._check_span(span)
+        before, after = span // 2, span - span // 2 - 1
+        ones = np.ones(span)
+        if self.circular:
+            padded = np.concatenate([values[self.bins - before :], values, values[:after]])
+            return np.asarray(np.convolve(padded, ones, mode="valid"), dtype=np.float64)
+        sums = np.full(self.bins, -np.inf)
+        sums[before : self.bins - after] = np.convolve(values, ones, mode="valid")
+        return sums
 
 
 def slot_kind(slot: NDArray[np.float64]) -> SlotKind:
@@ -175,7 +225,10 @@ def slot_kind(slot: NDArray[np.float64]) -> SlotKind:
 
     Reads ``KIND`` only. The one reading of the kind column (``slot_rows`` and ``HueColor`` use it).
     """
-    raise NotImplementedError
+    kind = float(slot[SlotCol.KIND])
+    if math.isfinite(kind) and round(kind) in (SlotKind.RANGE, SlotKind.EXTRA):
+        return SlotKind(round(kind))
+    return SlotKind.EMPTY
 
 
 def slot_rows(slot: NDArray[np.float64], binning: Binning, extras: int) -> NDArray[np.intp]:
@@ -190,7 +243,19 @@ def slot_rows(slot: NDArray[np.float64], binning: Binning, extras: int) -> NDArr
     The conformance boundary of the layout: ``SlotSum`` reads slots only through it, and
     ``slot_rows(encode_slots(...)[j], ...)`` is the window ``pick`` scored.
     """
-    raise NotImplementedError
+    kind = slot_kind(slot)
+    centre = float(slot[SlotCol.CENTRE])
+    if kind is SlotKind.EMPTY or not math.isfinite(centre):
+        return _NO_ROWS
+    if kind is SlotKind.EXTRA:
+        index = round(centre)
+        return np.asarray([binning.bins + index], dtype=np.intp) if 0 <= index < extras else _NO_ROWS
+    width = float(slot[SlotCol.WIDTH])
+    if not (math.isfinite(width) and 0.0 <= centre < 1.0 and 0.0 < width <= 1.0):
+        return _NO_ROWS
+    if round(width * binning.bins) < 1:
+        return _NO_ROWS
+    return binning.rows(centre, width)
 
 
 def encode_slots(held: Sequence[int | None], binning: Binning, span: int) -> NDArray[np.float32]:
@@ -202,7 +267,20 @@ def encode_slots(held: Sequence[int | None], binning: Binning, span: int) -> NDA
     Raises:
         ValueError: If ``span`` is not in 1..bins, or a held row is negative.
     """
-    raise NotImplementedError
+    width = binning.width(span)
+    slots = np.full((len(held), SLOT_COLUMNS), np.nan, dtype=np.float32)
+    slots[:, SlotCol.KIND] = SlotKind.EMPTY
+    for j, row in enumerate(held):
+        if row is None:
+            continue
+        if row < 0:
+            raise ValueError(f"a held row is 0 or more, got {row!r}")
+        if row < binning.bins:
+            slots[j] = (SlotKind.RANGE, binning.centre(row), width)
+        else:
+            slots[j, SlotCol.KIND] = SlotKind.EXTRA
+            slots[j, SlotCol.CENTRE] = row - binning.bins
+    return slots
 
 
 def slot_sums(table: NDArray[np.float64], slots: NDArray[np.float64], binning: Binning) -> NDArray[np.float64]:
@@ -218,7 +296,19 @@ def slot_sums(table: NDArray[np.float64], slots: NDArray[np.float64], binning: B
     Raises:
         ValueError: If ``table`` has fewer than ``binning.bins`` rows or ``slots`` is not k x 3.
     """
-    raise NotImplementedError
+    values = np.asarray(table, dtype=np.float64)
+    if values.ndim != 2 or values.shape[0] < binning.bins:
+        raise ValueError(f"a table of {binning.bins} bins is R x C with R >= {binning.bins}, got {values.shape!r}")
+    rows = np.asarray(slots, dtype=np.float64)
+    if rows.ndim != 2 or rows.shape[1] != SLOT_COLUMNS:
+        raise ValueError(f"slots are k x {SLOT_COLUMNS}, got {rows.shape!r}")
+    extras = values.shape[0] - binning.bins
+    sums = np.zeros((rows.shape[0], values.shape[1]), dtype=np.float64)
+    for j, slot in enumerate(rows):
+        named = slot_rows(slot, binning, extras)
+        if named.size:
+            sums[j] = values[named].sum(axis=0)
+    return sums
 
 
 @dataclass(frozen=True, slots=True)

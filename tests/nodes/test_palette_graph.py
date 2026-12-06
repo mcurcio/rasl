@@ -10,7 +10,7 @@ expansion record, ``Expansion.of_type``), and from nodes of the test's config ou
 graph type (the Allocate ``place`` beside a Palette). The only tests that name an inner
 node are those whose subject is the expansion: a setting reaching its inner node, and a
 reload handing a setting to it in place. Each inner node's behaviour is tested in its
-own file (``test_hue_slots_node.py``, ``test_hue_slice_node.py``, ...).
+own file (``test_hue_slots_node.py``, ``test_hue_slice_graph.py``, ...).
 """
 
 from __future__ import annotations
@@ -259,6 +259,7 @@ def test_the_graph_types_have_exactly_their_published_ports() -> None:
         name: ([p.name for p in t.inputs], [o.name for o in t.outputs]) for name, t in types.items()
     }
     assert ports == {
+        "HueSlice": (["table", "slots"], ["colors", "shares", "uncounted"]),
         "HueSmooth": (["tables", "response"], ["out", "drift"]),
         "Palette": (["cells", "response"], ["colors", "shares", "brightness", "accent", "table", "slots"]),
         "PaletteString": (["cells", "response"], ["out"]),
@@ -279,11 +280,11 @@ def test_palette_string_takes_every_setting_of_palette() -> None:
 # Each PaletteString setting, a value other than its default, and every inner setting it must reach
 FORWARDED = {
     "count": ("5", [("tv/palette/slots", "count", 5)]),
-    "slice_width": ("30", [("tv/palette/slots", "slice_width", 30)]),
+    "slice_width": ("0.08", [("tv/palette/slots", "slice_width", 0.08)]),
     "min_coverage": ("0.05", [("tv/palette/slots", "min_coverage", 0.05)]),
     "vividness": ("2", [("tv/palette/slots", "vividness", 2.0)]),
     "stickiness": ("1.5", [("tv/palette/slots", "stickiness", 1.5)]),
-    "uncounted": ('"off"', [("tv/palette/slice", "uncounted", "off")]),
+    "uncounted": ('"off"', [("tv/palette/slice/shares", "rest", "off")]),
     "min_saturation": ("0.1", [("tv/palette/hist", "min_saturation", 0.1), ("tv/palette/accent", "min_saturation", 0.1)]),
     "smoothing": ("2s", [("tv/palette/smooth/table", "smooth_period", 2.0)]),
     "response": ("80", [("tv/palette/smooth/gain", "constant_b", 80.0)]),

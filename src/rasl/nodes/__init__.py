@@ -9,6 +9,10 @@ nodes/
 │   ├── twinkle.py      - TwinkleEffectNode (TwinkleFOX-style modulation)
 │   ├── math.py         - MathNode (element-wise operations)
 │   ├── reshape.py      - ReshapeNode (regroup values into rows of N)
+│   ├── select_columns.py - SelectColumnsNode (chosen columns of a matrix)
+│   ├── pad_rows.py     - PadRowsNode (rows of one value appended)
+│   ├── slot_sum.py     - SlotSumNode (a binned table's rows summed over slots)
+│   ├── shares.py       - SharesNode (parts of a whole as shares, with an off row)
 │   ├── threshold.py    - ThresholdNode (true once below a level for a time)
 │   ├── bands.py        - BandsNode (colors as share-sized bands along the string)
 │   ├── allocate.py     - AllocateNode (lights shared out by shares, each keeping its color)
@@ -21,7 +25,7 @@ nodes/
 │   ├── hue_histogram.py - HueHistogramNode (a picture's hue table)
 │   ├── hue_stats.py    - HueStatsNode (a hue table's measurements)
 │   ├── hue_slots.py    - HueSlotsNode (which slices of the hue wheel a table's main colours take)
-│   ├── hue_slice.py    - HueSliceNode (a hue table counted over given slots)
+│   ├── hue_color.py    - HueColorNode (summed hue-table rows as OKLab colours, by slot kind)
 │   ├── hue_distance.py - HueDistanceNode (how far apart two hue tables are)
 │   ├── lift.py         - LiftNode (colours at full brightness)
 │   └── accent.py       - AccentNode (a picture's most colourful lit cell)
@@ -58,9 +62,9 @@ Example configuration::
 from rasl.nodes.color.accent import AccentNode
 from rasl.nodes.color.color_node import ColorNode
 from rasl.nodes.color.compose_node import ComposeNode
+from rasl.nodes.color.hue_color import HueColorNode
 from rasl.nodes.color.hue_distance import HueDistanceNode
 from rasl.nodes.color.hue_histogram import HueHistogramNode
-from rasl.nodes.color.hue_slice import HueSliceNode
 from rasl.nodes.color.hue_slots import HueSlotsNode
 from rasl.nodes.color.hue_stats import HueStatsNode
 from rasl.nodes.color.lift import LiftNode
@@ -73,11 +77,15 @@ from rasl.nodes.effects.crossfade import CrossfadeNode
 from rasl.nodes.effects.energy import EnergyNode
 from rasl.nodes.effects.math import MathNode
 from rasl.nodes.effects.matrix_multiply import MatrixMultiplyNode
+from rasl.nodes.effects.pad_rows import PadRowsNode
 from rasl.nodes.effects.propagate import PropagateNode
 from rasl.nodes.effects.random_map import RandomMapNode
 from rasl.nodes.effects.range_map import RangeMapNode
 from rasl.nodes.effects.reshape import ReshapeNode
 from rasl.nodes.effects.seeded_random import SeededRandomNode
+from rasl.nodes.effects.select_columns import SelectColumnsNode
+from rasl.nodes.effects.shares import SharesNode
+from rasl.nodes.effects.slot_sum import SlotSumNode
 from rasl.nodes.effects.smooth import SmoothNode
 from rasl.nodes.effects.threshold import ThresholdNode
 from rasl.nodes.effects.twinkle import TwinkleEffectNode
@@ -94,21 +102,25 @@ __all__ = [
     "CronNode",
     "CrossfadeNode",
     "EnergyNode",
+    "HueColorNode",
     "HueDistanceNode",
     "HueHistogramNode",
-    "HueSliceNode",
     "HueSlotsNode",
     "HueStatsNode",
     "LiftNode",
     "LiteralNode",
     "MathNode",
     "MatrixMultiplyNode",
+    "PadRowsNode",
     "PropagateNode",
     "RandomMapNode",
     "RangeMapNode",
     "ReshapeNode",
     "SeededRandomNode",
+    "SelectColumnsNode",
+    "SharesNode",
     "SineSourceNode",
+    "SlotSumNode",
     "SmoothNode",
     "ThresholdNode",
     "TwinkleEffectNode",

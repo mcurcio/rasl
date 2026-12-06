@@ -1,7 +1,7 @@
 """HueSlots: which slices of the hue wheel (and whether the neutral cells) a hue table's main colours take.
 
-The decisions are read through ``HueSlice`` (colours and shares, ``Pair``), as the shipped
-Palette wires them. The tables come from ``measure``; where a test needs pictures smoothed
+The decisions are read through the nodes of the ``HueSlice`` graph type (colours and shares,
+``Pair``, wired as ``rasl:palette`` wires them), as the shipped Palette reads them. The tables come from ``measure``; where a test needs pictures smoothed
 over time, an exponential average of the tables (what Smooth makes of them) stands in for
 smoothing. Colours are checked at full brightness, through a Lift node, as the shipped
 graph shows them.
@@ -17,13 +17,18 @@ import numpy as np
 import pytest
 
 from rasl.color import OklabColorPayload, RgbColorPayload, convert
-from rasl.color.hue_table import HueTablePayload, SlotKind, measure
+from rasl.color.hue_table import DARK_ROW, HueTablePayload, measure
 from rasl.graph.node import TickContext
+from rasl.nodes.color.hue_color import HueColorNode
 from rasl.nodes.color.hue_histogram import HueHistogramNode
-from rasl.nodes.color.hue_slice import HueSliceNode
 from rasl.nodes.color.hue_slots import HueSlotsNode
 from rasl.nodes.color.lift import LiftNode
-from rasl.signal import Frame
+from rasl.nodes.effects.pad_rows import PadRowsNode
+from rasl.nodes.effects.select_columns import SelectColumnsNode
+from rasl.nodes.effects.shares import SharesNode
+from rasl.nodes.effects.slot_sum import SlotSumNode
+from rasl.signal import Frame, MatrixPayload
+from rasl.signal.bins import SlotKind
 from tests.color.test_hue_table import _cells, _lch
 
 DT = 0.025
@@ -37,7 +42,7 @@ MAGENTA = (1.0, 0.0, 1.0)
 BLACK = (0.0, 0.0, 0.0)
 GREY = (0.5, 0.5, 0.5)
 
-HUE, NEUTRAL, EMPTY = SlotKind.HUE, SlotKind.NEUTRAL, SlotKind.EMPTY
+HUE, NEUTRAL, EMPTY = SlotKind.RANGE, SlotKind.EXTRA, SlotKind.EMPTY
 
 
 def _lab(srgb: np.ndarray) -> np.ndarray:
@@ -60,18 +65,64 @@ def _near(colors: np.ndarray, target: tuple[float, float, float], atol: float = 
     return bool(np.allclose(colors, target, atol=atol))
 
 
-_SLICE_PORTS = ("colors", "shares", "uncounted")
+class Slice:
+    """The nodes of the ``HueSlice`` graph type (``rasl:palette``), wired as it wires them, pulled in order.
+
+    ``SlotSum`` (extras 2) and ``HueColor`` read the slots; ``PadRows`` appends the off row; ``SelectColumns``
+    takes the n column of the sums and of the table, whose dark row ``Shares`` takes as its off part.
+    """
+
+    def __init__(self, uncounted: str = "spread") -> None:
+        self.sums = SlotSumNode(SlotSumNode.Config(id="sums", extras=2))
+        self.color = HueColorNode(HueColorNode.Config(id="color"))
+        self.colors = PadRowsNode(PadRowsNode.Config(id="colors", rows=1))
+        self.parts = SelectColumnsNode(SelectColumnsNode.Config(id="parts", columns=[0]))
+        self.n = SelectColumnsNode(SelectColumnsNode.Config(id="n", columns=[0]))
+        self.shares = SharesNode(SharesNode.Config(id="shares", rest=uncounted))
+
+    def write_table(self, frame: Frame) -> None:
+        """A new table on the ``table`` input."""
+        self.sums.inputs.table._write(frame)
+        self.n.inputs.input._write(frame)
+
+    async def pull(self, tick: TickContext, slots: Frame) -> dict[str, Frame | None]:
+        """One pull with ``slots`` on the ``slots`` input: each output (``colors``, ``shares``, ``uncounted``)."""
+        self.sums.inputs.slots._write(slots)
+        self.color.inputs.slots._write(slots)
+        await self.sums.pull(tick)
+        sums = self.sums.outputs.sums._publish()
+        assert sums is not None
+        self.color.inputs.sums._write(sums)
+        self.parts.inputs.input._write(sums)
+        await self.color.pull(tick)
+        color = self.color.outputs.out._publish()
+        assert color is not None
+        self.colors.inputs.input._write(color)
+        await self.colors.pull(tick)
+        await self.parts.pull(tick)
+        await self.n.pull(tick)
+        parts, n = self.parts.outputs.out._publish(), self.n.outputs.out._publish()
+        assert parts is not None and n is not None
+        self.shares.inputs.parts._write(parts)
+        dark = MatrixPayload(np.asarray(n.payload)[DARK_ROW : DARK_ROW + 1])  # n[361~362]
+        self.shares.inputs.off._write(n.with_payload(dark))
+        await self.shares.pull(tick)
+        return {
+            "colors": self.colors.outputs.out._publish(),
+            "shares": self.shares.outputs.shares._publish(),
+            "uncounted": self.shares.outputs.uncounted._publish(),
+        }
 
 
 class Pair:
-    """Feeds a HueSlots node and a HueSlice node the tables of pictures, smoothed by ``smoothing`` seconds.
+    """Feeds a HueSlots node and a HueSlice (its nodes, ``Slice``) the tables of pictures, smoothed by ``smoothing`` seconds.
 
     ``uncounted`` goes to HueSlice, every other setting to HueSlots. Colours are read through Lift.
     """
 
     def __init__(self, smoothing: float = 0.3, min_saturation: float = 0.07, uncounted: str = "spread", **settings: object) -> None:
         self.node = HueSlotsNode(HueSlotsNode.Config(id="slots", **settings))
-        self.slice = HueSliceNode(HueSliceNode.Config(id="slice", uncounted=uncounted))
+        self.slice = Slice(uncounted)
         self.lift = LiftNode(LiftNode.Config(id="lift"))
         self.smoothing, self.min_saturation = smoothing, min_saturation
         self.state: np.ndarray | None = None
@@ -100,14 +151,12 @@ class Pair:
         tick = TickContext(tick=self.pulls, t=self.t, dt=DT if self.pulls else 0.0, wall_time=self.t)
         if frame is not None:
             self.node.inputs.table._write(frame)
-            self.slice.inputs.table._write(frame)
+            self.slice.write_table(frame)
         await self.node.pull(tick)
         slots = self.node.outputs.slots._publish()
         assert slots is not None
-        self.slice.inputs.slots._write(slots)
-        await self.slice.pull(tick)
+        self.last = await self.slice.pull(tick, slots)
         self.pulls += 1
-        self.last = {port: getattr(self.slice.outputs, port)._publish() for port in _SLICE_PORTS}
         self.last["slots"] = slots
         colors = self.last["colors"]
         assert colors is not None and isinstance(colors.payload, OklabColorPayload)
@@ -154,10 +203,13 @@ async def test_a_hue_outside_every_slice_is_not_counted() -> None:
     assert shares[:, 0] == pytest.approx([120 / 144, 24 / 144])
     _, shares = await Pair(count=1, uncounted="off").pull(picture)
     assert shares[:, 0] == pytest.approx([100 / 144, 44 / 144])
-    colors, shares = await Pair(count=1, slice_width=40, uncounted="off").pull(picture)
+    colors, shares = await Pair(count=1, slice_width=40 / 360, uncounted="off").pull(picture)
     assert shares[:, 0] == pytest.approx([120 / 144, 24 / 144])  # a wider slice takes it in
     assert 29.0 < _hue_deg(colors[:1])[0] < 59.0
-    for bad in (4, 121):
+    assert HueSlotsNode.Config(id="slots").slice_width == pytest.approx(22 / 360)  # in turns: about 0.061
+    HueSlotsNode.Config(id="slots", slice_width=5 / 360)
+    HueSlotsNode.Config(id="slots", slice_width=1 / 3)
+    for bad in (4 / 360, 0.34, 22):  # under 5 degrees, over a third of the wheel, a width in degrees
         with pytest.raises(ValueError):
             HueSlotsNode.Config(id="slots", slice_width=bad)
 
@@ -421,18 +473,20 @@ async def test_decisions_move_once_per_new_table_and_slots_are_written_on_every_
     assert calls == []  # nothing recomputed
 
 
-async def test_slots_rows_say_each_slots_kind_centre_and_width() -> None:
+async def test_slots_rows_say_each_slots_kind_centre_and_width_in_turns() -> None:
     other = (0.0, 1.0, 0.0)
-    d = Pair(count=4, smoothing=0.0, vividness=0.0, slice_width=30)
+    d = Pair(count=4, smoothing=0.0, vividness=0.0, slice_width=30 / 360)
     await d.pull(_cells((RED, 100), (other, 30), (GREY, 14)))
     slots = d.out("slots")
     assert slots.shape == (4, 3) and slots.dtype == np.float32
     assert d.kinds() == [HUE, HUE, NEUTRAL, EMPTY]  # no off row
-    assert slots[0, 1] == pytest.approx(_hue_deg(np.asarray([RED]))[0], abs=1.0)
-    assert slots[1, 1] == pytest.approx(_hue_deg(np.asarray([other]))[0], abs=1.0)
-    assert slots[:2, 1].tolist() == [float(int(c)) for c in slots[:2, 1]]  # a centre row, as a float
-    assert slots[:2, 2].tolist() == [30.0, 30.0]
-    assert np.isnan(slots[2:, 1:]).all()
+    assert slots[0, 1] * 360 == pytest.approx(_hue_deg(np.asarray([RED]))[0], abs=1.0)
+    assert slots[1, 1] * 360 == pytest.approx(_hue_deg(np.asarray([other]))[0], abs=1.0)
+    centres = np.floor(slots[:2, 1].astype(np.float64) * 360).astype(int)  # each slot's centre bin
+    assert slots[:2, 1].tolist() == [float(np.float32((c + 0.5) / 360)) for c in centres]  # the bin's centre
+    assert slots[:2, 2].tolist() == [float(np.float32(30 / 360))] * 2  # span / 360
+    assert slots[2, 1] == 0.0 and np.isnan(slots[2, 2])  # the neutral slot: [2, 0, NaN], the first extra row
+    assert np.isnan(slots[3, 1:]).all()
     await d.pull(_cells((BLACK, 144)))  # nothing lit: every row empty
     assert d.kinds() == [EMPTY] * 4 and np.isnan(d.out("slots")[:, 1:]).all()
 
@@ -472,10 +526,10 @@ async def test_a_reload_takes_new_settings_at_once_keeps_the_slots_and_refuses_a
     assert d.node._rows == rows and d.node._stickiness == 2.0  # same slots, the new stickiness
     after, shares = await d.pull(_cells((BLUE, 70), (RED, 54), (GREEN, 20)))
     assert np.allclose(after, before, atol=0.02)  # same slots, same rows
-    d.node.update_config(HueSlotsNode.Config(id="slots", count=2, vividness=0.0, slice_width=120, metadata={"a": "1"}))
+    d.node.update_config(HueSlotsNode.Config(id="slots", count=2, vividness=0.0, slice_width=1 / 3, metadata={"a": "1"}))
     _, shares = await d.pull(picture)
     assert float(shares[-1, 0]) == 0.0 and float(d.out("uncounted")[0, 0]) == 0.0  # a 120-degree slice takes green in
-    assert d.out("slots")[:, 2].tolist() == [120.0, 120.0]
+    assert d.out("slots")[:, 2].tolist() == [float(np.float32(120 / 360))] * 2
     d.node.update_config(HueSlotsNode.Config(id="slots", count=2, vividness=0.0, min_coverage=0.5, metadata={"a": "1"}))
     _, shares = await d.pull(_cells((BLUE, 100), (RED, 44)))
     assert shares[:, 0] == pytest.approx([1.0, 0.0, 0.0])  # red (31%) under the new coverage limit
@@ -495,7 +549,7 @@ def test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogr
     async def run(count: int) -> tuple[float, float]:
         histogram = HueHistogramNode(HueHistogramNode.Config(id="hist"))
         slots = HueSlotsNode(HueSlotsNode.Config(id="slots", count=count))
-        slice_ = HueSliceNode(HueSliceNode.Config(id="slice"))
+        slice_ = Slice()
         spent = [0.0, 0.0]
         for n, data in enumerate(pictures * 4):
             tick = TickContext(tick=n, t=n * DT, dt=DT, wall_time=n * DT)
@@ -506,13 +560,12 @@ def test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogr
             table = histogram.outputs.out._publish()
             assert table is not None
             slots.inputs.table._write(table)
-            slice_.inputs.table._write(table)
+            slice_.write_table(table)
             middle2 = time.perf_counter()
             await slots.pull(tick)
             frame = slots.outputs.slots._publish()
             assert frame is not None
-            slice_.inputs.slots._write(frame)
-            await slice_.pull(tick)
+            await slice_.pull(tick, frame)
             spent[0] += middle - start
             spent[1] += time.perf_counter() - middle2
         return spent[0] / (len(pictures) * 4), spent[1] / (len(pictures) * 4)

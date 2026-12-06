@@ -177,3 +177,19 @@ what the code shows, how it is resolved, and the cost.
 - **Resolved** in slice 3: "Designing a payload type" and the payload-types skill name both: `coerce` for a
   type outside the matrix chain, `_from_data` for a matrix type with an invariant.
 - **Cost**: none.
+
+## E14. Round 3 (slice 1): a graph type's input does not carry its inner ports' width check to load time
+
+- **Errata E10 / old HueSlice node test**: HueSlice's `slots` declares `components=3`, so "a 3 x 1 or 1 x 4
+  slots source is now a load error".
+- **Code**: `HueSlice` is now a graph type. Its `slots` input is a `GraphInputNode`, whose output passes on what
+  feeds it (`same_as="in"`); `GraphBuilder._check_pass_through_types` checks a pass-through's type but not its
+  width ("a pass-through's width follows its input, unknown here"), so the inner `SlotSum.slots` and
+  `HueColor.slots` (`components=3`) never see the literal's width when the config loads.
+- **Resolved** in slice 1, without touching the builder (not this slice's files): `SlotSum` and `HueColor` alone
+  still refuse a slots source of another width at load (tested); through `HueSlice` the config loads and
+  `SlotSum` refuses every frame (`ValueError`, logged by the runtime), so no output is ever written (tested in
+  `test_hue_slice_graph.py`). The class fix, carrying a known source width through pass-through outputs in the
+  builder's width check, is left for its own bead.
+- **Cost**: a wrong-width slots literal into `HueSlice` (or any graph type input) fails silently at run time
+  instead of on its `connect` line.

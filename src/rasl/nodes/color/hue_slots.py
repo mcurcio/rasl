@@ -7,23 +7,19 @@ from numpy.typing import NDArray
 from pydantic import Field
 
 from rasl.color.hue_table import (
+    HUE_BINNING,
     HUE_ROWS,
     NEUTRAL_ROW,
-    PART_EPS,
     ROWS,
-    SLOT_COLUMNS,
-    SLOTS_LAYOUT,
     TABLE_LAYOUT,
     Col,
     HueTablePayload,
-    SlotCol,
-    SlotKind,
     lit,
-    slice_rows,
 )
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import Frame, MatrixPayload
+from rasl.signal.bins import PART_EPS, SLOT_COLUMNS, SLOTS_LAYOUT, encode_slots
 
 CHROMA_SCALE = 0.2
 """OKLCH chroma that doubles a candidate's score at vividness 1 (about a vivid sRGB colour)."""
@@ -50,26 +46,13 @@ def _circular_conv(values: NDArray[np.float64], kernel: NDArray[np.float64]) -> 
     return np.convolve(padded, kernel, mode="valid")
 
 
-def _circular_sum(values: NDArray[np.float64], offsets: NDArray[np.intp]) -> NDArray[np.float64]:
-    """For each hue row c, the sum of ``values`` over rows ``c + offsets`` (consecutive, from <= 0 to >= 0), wrapping."""
-    before, after = -int(offsets[0]), int(offsets[-1])
-    padded = np.concatenate([values[HUE_ROWS - before :], values, values[:after]])
-    return np.convolve(padded, np.ones(offsets.size), mode="valid")
-
-
-def _hue_gap(a: NDArray[np.intp] | int, b: NDArray[np.intp] | int) -> NDArray[np.intp]:
-    """Degrees between hue rows ``a`` and ``b`` the short way round the wheel, 0..180."""
-    d = np.abs(np.asarray(a) - np.asarray(b)) % HUE_ROWS
-    return np.minimum(d, HUE_ROWS - d)
-
-
 @node("HueSlotsNode", "HueSlots")
 class HueSlotsNode(BaseNode):
     """Picks a hue table's ``count`` main colours (slots), each keeping its row: the decision, not the colours.
 
-    A hue slot is a slice of the hue wheel ``slice_width`` degrees wide, centred on one of
-    the table's top hues; each hue row scores ``cells x (1 + vividness x mean chroma /
-    0.2)``. Slices go where they hold the most score, centres at least ``slice_width``
+    A hue slot is a slice of the hue wheel ``slice_width`` turns wide (rounded to whole
+    1/360-turn bins, ``HUE_BINNING.span``), centred on one of the table's top hues; each
+    hue row scores ``cells x (1 + vividness x mean chroma / 0.2)``. Slices go where they hold the most score, centres at least ``slice_width``
     apart, so hues closer than that share one slot. A slice counts only when it covers at
     least ``min_coverage`` of the whole picture. The neutral cells are one more candidate,
     scored and kept the same way. A slot already shown has an edge of ``stickiness``: its
@@ -82,12 +65,14 @@ class HueSlotsNode(BaseNode):
     same table (the nearest hue; the neutral slot's row), else the lowest free. Decisions
     move once per new table (a new timestamp): re-reads of a table change nothing.
 
-    ``slots`` (``count`` x 3, ``rasl.color.hue_table.SlotCol``): per row its kind
-    (``SlotKind``: 0 empty, 1 hue, 2 neutral), a hue slot's centre in degrees (its centre
-    row, 0..359; NaN for any other kind) and its width in degrees (``slice_width``; NaN for
-    any other kind). ``HueSlice`` turns a table and these rows into colours and shares; a
-    ``literal`` of the same layout is a fixed hue meter. Written on every pull once a table
-    has come, stamped with that table's timestamp; nothing before.
+    ``slots`` (``count`` x 3, ``rasl.signal.bins.SlotCol``, written by ``bins.encode_slots``):
+    a hue slot is ``[1, centre, width]`` (``SlotKind.RANGE``: its centre bin's centre in
+    turns, ``(c + 0.5) / 360``, and its span in turns, ``span / 360``), the neutral slot
+    ``[2, 0, NaN]`` (``SlotKind.EXTRA``, the table's first extra row) and an empty row
+    ``[0, NaN, NaN]``. The ``HueSlice`` graph type (``@include "rasl:palette";``) turns a
+    table and these rows into colours and shares; a ``literal`` of the same layout is a
+    fixed hue meter. Written on every pull once a table has come, stamped with that table's
+    timestamp; nothing before.
 
     A config reload takes new ``slice_width``, ``min_coverage``, ``vividness`` and
     ``stickiness`` from the next table on (the slots move only on a new table), keeping the
@@ -99,9 +84,10 @@ class HueSlotsNode(BaseNode):
             node SacnUniverse capture { universe 1; channels 432; }
             node Reshape cells { components 3; connect capture; }
             node HueHistogram table { connect cells; }
-            node HueSlots slots { count 4; slice_width 22; connect table; }
-            node HueSlice slice { connect table table; connect slots slots; }
-            node ConsoleSink show { fps 1; connect slice.shares; }
+            node HueSlots slots { count 4; slice_width 0.061; connect table; }
+            node SlotSum sums { extras 2; connect table table; connect slots slots; }
+            node HueColor colors { connect sums sums; connect slots slots; }
+            node ConsoleSink show { fps 1; connect colors; }
         }
     """
 
@@ -109,11 +95,14 @@ class HueSlotsNode(BaseNode):
         """Settings of a HueSlots node."""
 
         count: int = Field(4, ge=1, le=64, description="How many colour slots (rows of slots)")
-        slice_width: int = Field(
-            22,
-            ge=5,
-            le=120,
-            description="Degrees of hue each slot's slice covers, centred on its hue; slices never overlap",
+        slice_width: float = Field(
+            22 / 360,
+            ge=5 / 360,
+            le=1 / 3,
+            description=(
+                "Turns of hue (0..1 of the wheel) each slot's slice covers, centred on its hue, rounded to "
+                "whole 1/360-turn bins; slices never overlap"
+            ),
         )
         min_coverage: float = Field(
             0.03,
@@ -168,9 +157,7 @@ class HueSlotsNode(BaseNode):
         self._vividness = float(config.vividness)
         self._min_coverage = float(config.min_coverage)
         self._stickiness = float(config.stickiness)
-        self._width = int(config.slice_width)
-        middle = HUE_ROWS // 2
-        self._slice = slice_rows(middle, self._width) - middle  # a slice's rows, as offsets from its centre row
+        self._width = HUE_BINNING.span(float(config.slice_width))  # in bins
         half = self._width // 2
         self._triangle = (half + 1 - np.abs(np.arange(-half, half + 1))).astype(np.float64)
         self._near = np.arange(1 - self._width, self._width)  # centres closer than a slice width
@@ -204,8 +191,8 @@ class HueSlotsNode(BaseNode):
         sticky = self._stickiness
         hue = table[:HUE_ROWS]
         score = hue[:, Col.N] + self._vividness * hue[:, Col.CHROMA] / CHROMA_SCALE
-        cover = _circular_sum(hue[:, Col.N], self._slice)
-        slice_score = _circular_sum(score, self._slice)
+        cover = HUE_BINNING.window_sums(hue[:, Col.N], self._width)
+        slice_score = HUE_BINNING.window_sums(score, self._width)
         centred = _circular_conv(score, self._triangle)
         rank = slice_score * (1.0 + _TIE * centred / max(float(centred.max()), _EPS))
         usable = cover > _EPS
@@ -215,7 +202,7 @@ class HueSlotsNode(BaseNode):
         picked: list[tuple[float, int, int | None]] = []  # (rank score, centre, row held)
         shown = [(row, centre) for row, centre in enumerate(self._rows) if centre >= 0]
         for row, old in sorted(shown, key=lambda item: -slice_score[item[1]]):
-            near = np.flatnonzero(usable & ~blocked & (_hue_gap(everywhere, old) <= self._width))
+            near = np.flatnonzero(usable & ~blocked & (HUE_BINNING.gap(everywhere, old) <= self._width))
             centre = old
             if near.size:
                 best = int(near[rank[near].argmax()])
@@ -261,7 +248,9 @@ class HueSlotsNode(BaseNode):
                 continue
             own = [r for r in freed if (self._rows[r] == _NEUTRAL) == (centre == _NEUTRAL)]
             if own:
-                new_row = min(own, key=lambda r: (0 if centre == _NEUTRAL else int(_hue_gap(self._rows[r], centre)), r))
+                new_row = min(
+                    own, key=lambda r: (0 if centre == _NEUTRAL else int(HUE_BINNING.gap(self._rows[r], centre)), r)
+                )
                 freed.remove(new_row)
             else:
                 new_row = rows.index(_EMPTY)
@@ -279,15 +268,9 @@ class HueSlotsNode(BaseNode):
             if not chosen:  # nothing reaches min_coverage: the best one anyway
                 chosen = self._select(table, 0.0, 1)
         self._rows = self._assign(chosen)
-
-        slots = np.full((self._count, SLOT_COLUMNS), np.nan, dtype=np.float32)
-        slots[:, SlotCol.KIND] = SlotKind.EMPTY
-        for row, centre in enumerate(self._rows):
-            if centre == _NEUTRAL:
-                slots[row, SlotCol.KIND] = SlotKind.NEUTRAL
-            elif centre != _EMPTY:
-                slots[row] = (SlotKind.HUE, float(centre), float(self._width))
-        return MatrixPayload(slots)
+        # The neutral row is the table's first extra row, NEUTRAL_ROW (= HUE_BINNING.bins + 0)
+        held = [None if row == _EMPTY else NEUTRAL_ROW if row == _NEUTRAL else row for row in self._rows]
+        return MatrixPayload(encode_slots(held, HUE_BINNING, self._width))
 
     async def pull(self, tick: TickContext) -> None:
         """On a new table, move the slots; then write ``slots``. Nothing before a table has come."""

@@ -14,7 +14,9 @@ from rasl.signal import Frame, MatrixPayload
 class HueDistanceNode(BaseNode):
     """The distance between two hue tables, ``a`` and ``b`` (``hue_table.distance``).
 
-    The distance is symmetric: swapping ``a`` and ``b`` gives the same value. ``out`` is a
+    The distance is symmetric: swapping ``a`` and ``b`` gives the same value. Its hue part is
+    the circular earth mover's distance between the two hue distributions in turns / 0.5 (the
+    farthest two hues are half a turn apart), weighted by the smaller coloured part. ``out`` is a
     1 x 1 matrix >= 0, written on every pull once ``a`` has a frame, stamped with the newer
     of ``a``'s and ``b``'s timestamps; it is 0 while ``b`` has no frame (a warm-up: a
     feedback loop's ``b`` has none on its first tick). For a still picture against its

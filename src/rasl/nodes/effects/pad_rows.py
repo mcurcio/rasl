@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+import numpy as np
 from pydantic import Field
 
 from rasl.graph import InputSize
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
+from rasl.nodes._payload_utils import clone_payload_like
 from rasl.signal import MatrixPayload
 
 
@@ -23,6 +25,14 @@ class PadRowsNode(BaseNode):
 
     Computed on every pull once the input has a frame, stamped with its timestamp. Any
     setting change rebuilds the node (it holds no state).
+
+    Example config (an off row, black, after two colours):
+        graph {
+            node literal colours color:oklab [[0.7, 0.1, 0.05], [0.5, -0.05, -0.1]];
+            node PadRows padded { rows 1; connect colours; }
+            node Lift lift { connect padded; }
+            node ConsoleSink show { fps 1; connect lift; }
+        }
     """
 
     class Config(TransformNodeConfig):
@@ -40,12 +50,22 @@ class PadRowsNode(BaseNode):
 
     def __init__(self, config: Config) -> None:
         """Take the settings."""
-        raise NotImplementedError
+        super().__init__(config)
+        self._rows = int(config.rows)
+        self._value = float(config.value)
 
     def output_counts(self, inputs: Mapping[str, InputSize]) -> dict[str, InputSize]:
         """``out`` has the input's rows plus ``rows`` and its width, when the plan is built (None while unknown)."""
-        raise NotImplementedError
+        size = inputs.get("input")
+        if size is None:
+            return {"out": InputSize(None, None)}
+        return {"out": InputSize(None if size.count is None else size.count + self._rows, size.components)}
 
     async def pull(self, tick: TickContext) -> None:
         """Write the input with the rows appended; nothing before it has a frame."""
-        raise NotImplementedError
+        frame = self.inputs.input.read()
+        if frame is None:
+            return
+        data = frame.payload.data
+        padded = np.concatenate([data, np.full((self._rows, data.shape[1]), self._value, dtype=data.dtype)])
+        self.outputs.out.write(frame.with_payload(clone_payload_like(frame.payload, padded)))

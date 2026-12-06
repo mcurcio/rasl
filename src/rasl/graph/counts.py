@@ -6,11 +6,13 @@ so a port's length never depends on which of its sources have written. An output
 comes from, in order:
 
 - its spec's fixed ``count`` (a source declares it from its config);
-- the input its spec names in ``count_of`` or ``same_as`` (a node that keeps the number
-  of elements);
 - the node's ``output_counts(inputs)`` hook, given each input's ``InputSize`` (a node
   whose count is computed, such as one that regroups values), returning by output port
-  name a count, or an ``InputSize`` when it also knows the output's components.
+  name a count, or an ``InputSize`` when it also knows the output's components; its count
+  for a port counts when it is not None, so a ``same_as`` output can keep its input's type
+  and width and have a count of its own (``PadRows``);
+- the input its spec names in ``count_of`` or ``same_as`` (a node that keeps the number
+  of elements).
 
 An input's count is the furthest element its connections write: a target slice's end,
 ``start + repeat_until``, or ``start`` plus what the source supplies (its slice of the
@@ -246,10 +248,12 @@ class CountResolver:
             hooked = value if isinstance(value, InputSize) else InputSize(value, None)  # type: ignore[arg-type]
             if spec.fixed_count is not None:
                 self.outputs[key] = spec.fixed_count
+            elif hooked.count is not None:
+                self.outputs[key] = hooked.count
             elif follows is not None:
                 self.outputs[key] = follows.count
             else:
-                self.outputs[key] = hooked.count
+                self.outputs[key] = None
             components = spec.known_components
             if components is None and spec.same_as is not None and follows is not None:
                 components = follows.components

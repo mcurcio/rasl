@@ -328,3 +328,46 @@ class TestUnresolved:
         plan = builder.build()
         assert seen[-1] == InputSize(4, 3)
         assert plan.input_counts[("z", "in")] == 2
+
+
+class TestHookCountPrecedence:
+    """Errata E12: an output's count is its fixed ``count``, then its hook's count, then ``count_of`` / ``same_as``."""
+
+    def test_a_same_as_output_whose_hook_gives_a_count_gets_that_count_and_the_inputs_type(self) -> None:
+        from rasl.color import OklabColorPayload
+        from rasl.graph import PortTypeError
+        from rasl.nodes.color.hue_stats import HueStatsNode
+
+        class Grows(_Node):
+            def output_counts(self, inputs):
+                size = inputs["in"]
+                return {"out": InputSize(None if size.count is None else size.count + 2, size.components)}
+
+        def build(reader: object) -> object:
+            builder = GraphBuilder()
+            builder.add_node(_Node("a", OutputPortSpec(OklabColorPayload, count=3)))
+            builder.add_node(Grows("g", OutputPortSpec(MatrixPayload, same_as="in")))
+            builder.add_node(reader)  # type: ignore[arg-type]
+            builder.connect("a", "out", "g", "in")
+            builder.connect("g", "out", getattr(reader, "id"), "input" if isinstance(reader, HueStatsNode) else "in")
+            return builder.build()
+
+        plan = build(_Node("z", OutputPortSpec(MatrixPayload, count=1)))
+        assert plan.output_counts[("g", "out")] == 5  # the hook's count, not the input's 3
+        assert plan.input_counts[("z", "in")] == 5
+        with pytest.raises(PortTypeError, match=r"g\.out passes on OklabColorPayload"):  # the input's type
+            build(HueStatsNode(HueStatsNode.Config(id="stats")))
+
+    def test_a_hook_count_of_none_leaves_same_as_its_inputs_count_and_a_fixed_count_wins(self) -> None:
+        class Unknown(_Node):
+            def output_counts(self, inputs):
+                return {"out": None}
+
+        builder = GraphBuilder()
+        builder.add_node(_Node("a", OutputPortSpec(MatrixPayload, count=3)))
+        builder.add_node(Unknown("u", OutputPortSpec(MatrixPayload, same_as="in")))
+        builder.add_node(Unknown("f", OutputPortSpec(MatrixPayload, same_as="in", count=7)))
+        builder.connect("a", "out", "u", "in")
+        builder.connect("u", "out", "f", "in")
+        plan = builder.build()
+        assert plan.output_counts[("u", "out")] == 3 and plan.output_counts[("f", "out")] == 7

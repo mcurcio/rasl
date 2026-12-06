@@ -25,7 +25,8 @@ class HueHistogramNode(BaseNode):
 
     Each cell is dark (largest sRGB channel under 0.11), neutral (lit, with OKLCH chroma
     under ``min_saturation`` times its lightness: grey, white, a faint tint) or coloured,
-    in the hue row of its OKLCH hue, one per degree.
+    in the hue bin of its OKLCH hue in turns (0..1 round the wheel): 360 bins, bin i for
+    hues i/360 to (i + 1)/360 turn (``hue_table.HUE_BINNING``).
 
     The input is a color payload of any model, or a plain matrix of N x 3 rows taken as
     sRGB (values outside 0..1 are clipped, NaN read as 0). A new picture is one whose

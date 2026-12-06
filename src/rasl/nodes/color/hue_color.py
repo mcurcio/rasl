@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
+import numpy as np
+
 from rasl.color import OklabColorPayload
-from rasl.color.hue_table import COLUMNS
-from rasl.graph import InputSize
+from rasl.color.hue_table import COLUMNS, slot_colors
+from rasl.graph import InputCountError, InputSize
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import MatrixPayload
-from rasl.signal.bins import SLOT_COLUMNS, SLOTS_LAYOUT
+from rasl.signal import Frame, MatrixPayload
+from rasl.signal.bins import SLOT_COLUMNS, SLOTS_LAYOUT, slot_kind
 
 
 @node("HueColorNode", "HueColor")
@@ -26,7 +28,18 @@ class HueColorNode(BaseNode):
     (``hue_table.slot_colors``).
 
     Computed on every pull once both inputs have a frame, stamped with the newer of their
-    timestamps; nothing before.
+    timestamps; nothing before. It holds no state and has no settings of its own.
+
+    Example config:
+        graph {
+            node literal pic color:srgb [[1, 0, 0], [1, 0, 0], [0, 0, 1], [0.5, 0.5, 0.5], [0, 0, 0]];
+            node HueHistogram table { connect pic; }
+            node literal meter matrix [[1, 0.0819, 0.111], [1, 0.7347, 0.111], [2, 0, 0]];
+            node SlotSum sums { extras 2; connect table table; connect meter slots; }
+            node HueColor colors { connect sums sums; connect meter slots; }
+            node Lift lift { connect colors; }
+            node ConsoleSink show { fps 1; connect lift; }
+        }
     """
 
     class Config(TransformNodeConfig):
@@ -48,7 +61,8 @@ class HueColorNode(BaseNode):
 
     def __init__(self, config: Config) -> None:
         """Take the settings."""
-        raise NotImplementedError
+        super().__init__(config)
+        self._topic = f"hue_color.{self.id}"
 
     def output_counts(self, inputs: Mapping[str, InputSize]) -> dict[str, InputSize]:
         """Check that ``sums`` and ``slots`` have one row count when the plan is built; ``out`` follows ``sums``.
@@ -56,7 +70,13 @@ class HueColorNode(BaseNode):
         Raises:
             InputCountError: On ``slots``, when both counts are known and differ.
         """
-        raise NotImplementedError
+        sums, slots = inputs.get("sums"), inputs.get("slots")
+        count = None if sums is None else sums.count
+        if count is not None and slots is not None and slots.count is not None and slots.count != count:
+            raise InputCountError(
+                "slots", f"HueColor {self.id}: sums has {count} rows and slots {slots.count}; they are one row per slot"
+            )
+        return {"out": InputSize(count, 3)}
 
     async def pull(self, tick: TickContext) -> None:
         """Write each slot's colour (``hue_table.slot_colors``); nothing before both inputs have a frame.
@@ -65,4 +85,24 @@ class HueColorNode(BaseNode):
             ValueError: If ``sums`` is not k x 7 or ``slots`` not k x 3 with the same k (shapes
                 the graph could not check when it was built).
         """
-        raise NotImplementedError
+        sums, slots = self.inputs.sums.read(), self.inputs.slots.read()
+        if sums is None or slots is None:
+            return
+        values, kinds = sums.payload.data, slots.payload.data
+        if kinds.ndim != 2 or kinds.shape[1] != SLOT_COLUMNS or kinds.shape[0] != values.shape[0]:
+            raise ValueError(
+                f"HueColor {self.id}: slots are k x {SLOT_COLUMNS} for k x {COLUMNS} sums, "
+                f"got {kinds.shape} for {values.shape}"
+            )
+        try:
+            colors = slot_colors(values.astype(np.float64), [slot_kind(slot) for slot in kinds])
+        except ValueError as error:
+            raise ValueError(f"HueColor {self.id}: {error}") from error
+        self.outputs.out.write(
+            Frame(
+                topic=self._topic,
+                timestamp=max(sums.timestamp, slots.timestamp),
+                payload=OklabColorPayload(colors.astype(np.float32)),
+                metadata=self._metadata,
+            )
+        )

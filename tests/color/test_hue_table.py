@@ -18,6 +18,7 @@ from rasl.color.hue_table import (
     HueTablePayload,
 )
 from rasl.signal import Frame, MatrixPayload, PayloadCoercionError
+from rasl.signal.bins import SlotKind
 
 RED, BLUE, GREY, BLACK = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.5, 0.5, 0.5), (0.0, 0.0, 0.0)
 
@@ -372,21 +373,55 @@ def test_is_coloured_is_the_rule_measure_sorts_by() -> None:
             assert ht.coloured(table) == pytest.approx(ht.is_coloured(picture, min_saturation).mean(), abs=1e-6)
 
 
-# --- slice_rows ------------------------------------------------------------------------------------
+# --- Hue in turns ---------------------------------------------------------------------------------
 
 
-def test_slice_rows_centres_w_rows_on_the_centre_row_one_more_after_it_when_even() -> None:
-    assert ht.slice_rows(100.0, 5.0).tolist() == [98, 99, 100, 101, 102]
-    assert ht.slice_rows(100.9, 4.0).tolist() == [98, 99, 100, 101]  # floor of the centre; even: one more after
-    assert ht.slice_rows(3.0, 22.0).tolist() == [352, 353, 354, 355, 356, 357, 358, 359, *range(0, 14)]
-    assert ht.slice_rows(-1.0, 3.0).tolist() == [358, 359, 0]  # any finite centre, read mod 360
-    assert ht.slice_rows(725.0, 1.0).tolist() == [5]
-    assert ht.slice_rows(10.0, 21.6).size == 22 and ht.slice_rows(10.0, 0.6).tolist() == [10]
-    whole = ht.slice_rows(10.0, 1000.0)
-    assert sorted(whole.tolist()) == list(range(360)) and whole.dtype == np.intp
+def test_measure_puts_a_cell_of_hue_h_degrees_in_bin_floor_h_over_the_whole_wheel() -> None:
+    picture = _lch(0.75, 0.12, np.arange(3600) / 10.0)  # every tenth of a degree
+    lab = convert(picture, "srgb", "oklab").astype(np.float64)  # the cells' own hue, after sRGB in float32
+    expected = np.floor(np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360.0).astype(int) % 360
+    got = [int(np.flatnonzero(ht.measure(cell[None, :], 0.07).data[:HUE_ROWS, Col.N])[0]) for cell in picture]
+    assert got == expected.tolist()
+    assert ht.HUE_BINNING.bins == HUE_ROWS and ht.HUE_BINNING.circular
 
 
-@pytest.mark.parametrize(("centre", "width"), [(np.nan, 22.0), (np.inf, 22.0), (10.0, np.nan), (10.0, -np.inf), (10.0, 0.4), (10.0, -3.0)])
-def test_slice_rows_refuses_a_centre_or_width_that_is_not_finite_or_a_width_under_one_row(centre: float, width: float) -> None:
+def test_the_hue_layout_is_in_turns() -> None:
+    assert "turn" in ht.TABLE_LAYOUT and "degree" not in ht.TABLE_LAYOUT
+
+
+# --- slot_colors -----------------------------------------------------------------------------------
+
+
+def _sums(picture: np.ndarray, rows: list[np.ndarray]) -> np.ndarray:
+    table = ht.measure(picture, 0.07).data.astype(np.float64)
+    return np.stack([table[r].sum(axis=0) for r in rows])
+
+
+def test_a_wide_range_slot_of_two_hues_keeps_its_chroma() -> None:
+    # Two hues 100 degrees apart in one slot: the mean a, b would lose a third of the chroma; the slot keeps it
+    picture = _cells((_lch(0.7, 0.12, 40.0), 10), (_lch(0.7, 0.12, 140.0), 10))
+    sums = _sums(picture, [np.arange(0, 180)])
+    lab = ht.slot_colors(sums, [SlotKind.RANGE])[0]
+    cells = convert(picture, "srgb", "oklab").astype(np.float64)
+    kept = float(np.mean(np.hypot(cells[:, 1], cells[:, 2]) ** 2 / cells[:, 0]) / np.mean(np.hypot(cells[:, 1], cells[:, 2])))
+    assert np.hypot(lab[1], lab[2]) / lab[0] == pytest.approx(kept, rel=1e-6)  # summed satw / summed chroma
+    assert np.degrees(np.arctan2(lab[2], lab[1])) == pytest.approx(90.0, abs=1.0)
+    assert lab[0] == pytest.approx(cells[:, 0].mean(), rel=1e-6)
+    mean = ht.slot_colors(sums, [SlotKind.EXTRA])[0]  # the plain mean, for contrast: paler
+    assert np.hypot(mean[1], mean[2]) < 0.7 * np.hypot(lab[1], lab[2])
+
+
+def test_an_extra_slot_is_the_mean_colour_and_an_empty_or_cell_less_slot_is_black() -> None:
+    picture = _cells((GREY, 3), ((0.45, 0.5, 0.55), 3), (RED, 2))
+    table = ht.measure(picture, 0.07).data.astype(np.float64)
+    sums = np.stack([table[NEUTRAL_ROW], table[NEUTRAL_ROW], np.zeros(COLUMNS), table[:HUE_ROWS].sum(axis=0)])
+    colors = ht.slot_colors(sums, [SlotKind.EXTRA, SlotKind.EMPTY, SlotKind.RANGE, SlotKind.RANGE])
+    np.testing.assert_allclose(colors[0], table[NEUTRAL_ROW, Col.L : Col.B + 1] / table[NEUTRAL_ROW, Col.N])
+    assert np.array_equal(colors[1:3], np.zeros((2, 3)))  # empty; and a range with no cells
+    tiny = table[NEUTRAL_ROW] * 1e-10  # n under 1e-9
+    assert np.array_equal(ht.slot_colors(tiny[None, :], [SlotKind.EXTRA]), np.zeros((1, 3)))
+    assert ht.slot_colors(np.zeros((0, COLUMNS)), []).shape == (0, 3)
     with pytest.raises(ValueError):
-        ht.slice_rows(centre, width)
+        ht.slot_colors(sums[:, :6], [SlotKind.RANGE] * 4)
+    with pytest.raises(ValueError):
+        ht.slot_colors(sums, [SlotKind.RANGE] * 3)

@@ -38,8 +38,8 @@ class HueStatsNode(BaseNode):
     - ``coloured`` (0..1): the part that is coloured, so ``dark + neutral + coloured == 1``.
     - ``dark_depth`` (0..0.11): the dark cells' mean largest sRGB channel; 0 when none is dark.
     - ``saturation`` (>= 0): the coloured cells' chroma-weighted mean of chroma over lightness.
-    - ``hues`` (360 x 1): the coloured cells' chroma share per degree, summing to the
-      coloured part, so ``sum(hues) == coloured``.
+    - ``hues`` (360 x 1): the coloured cells' chroma share per 1/360 turn of hue (row i for
+      hues i/360 to (i + 1)/360 turn), summing to the coloured part, so ``sum(hues) == coloured``.
 
     Each reading is clipped only to its own range. Every output is written on every pull once
     a table has come, stamped with the table's timestamp; nothing before. An output nothing
@@ -88,7 +88,7 @@ class HueStatsNode(BaseNode):
             MatrixPayload,
             components=1,
             count=HUE_ROWS,
-            description="360 x 1, each 0..1: the coloured cells' chroma share per degree, summing to coloured",
+            description="360 x 1, each 0..1: the coloured cells' chroma share per 1/360 turn of hue, summing to coloured",
         ),
     )
 
