@@ -141,3 +141,39 @@ what the code shows, how it is resolved, and the cost.
   where one is a subclass of another (rule 4: `(MatrixPayload, ColorPayload)` is `MatrixPayload`), and the twelve
   ports that declared one declare the base class alone.
 - **Cost**: a new optional field on the input spec; a 3 x 1 or 1 x 4 slots source is now a load error.
+
+## E11. Round 3 (interfaces): a node with `update_config` cannot ask to be rebuilt on a structural setting
+
+- **Design** (round 3, §Proposed nodes): "Tuning settings are taken in place (`update_config`). Structural
+  settings (`count`, `extras`, `columns`, `rows`) rebuild the node."
+- **Code**: `ConfigSession.reload` (`src/rasl/config/reload.py`) hands every settings change of a node whose
+  class defines `update_config` to that method; a class without it is rebuilt. A node cannot take some
+  settings in place and ask to be rebuilt for others. `HueSlots` raises `ValueError` on a new `count`, which
+  refuses the reload whole.
+- **Resolved**: the stateless nodes (`SlotSum`, `SelectColumns`, `Shares`, `PadRows`, `HueColor`) define no
+  `update_config`, so any change of theirs (`columns`, `rows`, `extras`) rebuilds them. `SlotPicker` takes
+  `width`, `min_coverage` and `stickiness` in place and refuses a reload that changes `count`, `extras` or
+  `circular` (`ValueError`), as `HueSlots` refuses a new `count` today.
+- **Cost**: changing `count` on a running Palette still needs a restart (unchanged from today).
+
+## E12. Round 3 (interfaces): `PadRows` keeps its input's type but not its count, which `same_as` could not express
+
+- **Design** (round 3, PadRows): `out` keeps the input's type (`clone_payload_like`) and has `rows` more rows.
+- **Code**: `rasl.graph.counts` gives a `same_as` output its input's count unless a fixed `count` wins; a node's
+  `output_counts` hook is read only for outputs with neither, and `count_of` cannot join `same_as`. No node
+  today has both `same_as` and an `output_counts` value for the same port.
+- **Resolved** in slice 1: the precedence becomes fixed `count`, then the hook's count for that port (when not
+  None), then `count_of` / `same_as`. `OutputPortSpec`'s docstring and the `counts` module docstring say so;
+  `tests/graph/test_counts.py` gains a test. `PadRows` declares `same_as="input"` and returns R + `rows`.
+- **Cost**: one more rule in the count resolver.
+
+## E13. Round 3 (review dispositions): `_from_data` exists; it is the matrix type's coercion hook
+
+- **Design** (round 3, disposition B P1-5): "`_from_data` does not exist; the hook is `coerce`
+  (`signal/payload.py`), and the outline now names it."
+- **Code**: `FramePayload.coerce` (`src/rasl/signal/payload.py`) is the port's entry; `MatrixPayload.coerce`
+  (`src/rasl/signal/matrix.py`) checks the width and calls `_from_data`, which a matrix type overrides to check
+  its invariant (`HueTablePayload._from_data` raises `PayloadCoercionError`).
+- **Resolved** in slice 3: "Designing a payload type" and the payload-types skill name both: `coerce` for a
+  type outside the matrix chain, `_from_data` for a matrix type with an invariant.
+- **Cost**: none.

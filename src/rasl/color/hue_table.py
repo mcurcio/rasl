@@ -25,6 +25,7 @@ Example:
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from enum import IntEnum
 from typing import ClassVar, Final
 
@@ -32,7 +33,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from rasl.color.convert import convert
-from rasl.signal import MatrixPayload, PayloadCoercionError, payload
+from rasl.signal import MatrixPayload, PayloadCoercionError, bins, payload
 
 HUE_ROWS: Final = 360
 """Rows of coloured cells: one per degree of OKLCH hue, row i holding hues i to i + 1 degrees."""
@@ -347,6 +348,20 @@ def hues(table: HueTablePayload) -> NDArray[np.float64]:
     if coloured < PART_EPS or total <= 0.0:
         return np.zeros(HUE_ROWS, dtype=np.float64)
     return chroma * (coloured / total)
+
+def slot_colors(sums: NDArray[np.float64], kinds: Sequence[bins.SlotKind]) -> NDArray[np.float64]:
+    """The OKLab colour of each of k summed slots: k x 3, each at its own lightness.
+
+    ``sums`` row j is slot j's table rows summed (``Col`` columns; ``bins.slot_sums``) and
+    ``kinds[j]`` its kind (``bins.slot_kind``). A ``RANGE`` slot keeps its saturation:
+    lightness = sum L / sum n, chroma over lightness = sum SATW / sum CHROMA (1e-9 at least),
+    hue = atan2(sum b, sum a). An ``EXTRA`` slot is the mean colour: (sum L, sum a, sum b) / sum n.
+    An ``EMPTY`` slot, and any whose sum n is 1e-9 or less, is black (0, 0, 0).
+
+    Raises:
+        ValueError: If ``sums`` is not k x ``COLUMNS`` or ``kinds`` is not k long.
+    """
+    raise NotImplementedError
 
 
 
