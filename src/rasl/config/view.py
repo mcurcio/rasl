@@ -30,7 +30,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from rasl.config.build import build_plan, make_node
+from rasl.config.build import build_plan, connect_lines, make_node
 from rasl.config.connect import parse_connect_directive
 from rasl.config.document import (
     ConfigError,
@@ -67,6 +67,7 @@ from rasl.config.structure import (
     read_graph_lines,
     required_settings,
 )
+from rasl.graph import GraphBuilder
 from rasl.graph.node import BaseNode, ensure_nodes_loaded, get_inputs, get_outputs
 
 
@@ -363,7 +364,35 @@ def _place(directive: Directive) -> Place:
     return Place(str(directive.origin.place.resolved_path), line_of(directive))
 
 
-def _ports(group: Any) -> tuple[PortView, ...]:
+_Shape = tuple[type | None, int | None]
+"""An output port's payload type and width as the graph's connections resolve them (None where unknown)."""
+
+_Shapes = Mapping[str, Mapping[str, _Shape]]
+"""The shapes of each plan node's output ports, by plan id, then port name."""
+
+
+def _shapes(builds: Mapping[str, tuple[BaseNode | None, str | None]], expansion: Expansion, tree: Rendered) -> _Shapes:
+    """Each built plan node's output ports through the graph's connections (``GraphBuilder.output_shapes``): the
+    type and width a pass-through output carries (``PadRows``, ``Smooth``, a graph type's input), a width an
+    ``output_counts`` hook gives. Lines that do not connect are left out; none when the graph cannot be followed."""
+    builder = GraphBuilder()
+    for node, _ in builds.values():
+        if node is not None:
+            builder.add_node(node)
+    try:
+        connect_lines(builder, expansion, tree, skip_errors=True)
+        found = builder.output_shapes()
+    except (ConfigError, KeyError, ValueError, TypeError):
+        return {}
+    shapes: dict[str, dict[str, _Shape]] = {}
+    for (node_id, port), shape in found.items():
+        shapes.setdefault(node_id, {})[port] = shape
+    return shapes
+
+
+def _ports(group: Any, shapes: Mapping[str, _Shape] | None = None) -> tuple[PortView, ...]:
+    """The ports of ``group``; an output's type and width as ``shapes`` (its node's, by port) resolve them, where
+    they do, else as its spec declares."""
     try:
         default = group.get_default()[0]
     except ValueError:
@@ -375,6 +404,11 @@ def _ports(group: Any) -> tuple[PortView, ...]:
             resolved_out = spec.resolve_payload_types()
             types = (type_name(resolved_out[0]),) if resolved_out else (spec.type_name,)
             components = spec.known_components
+            carried, width = (shapes or {}).get(port.name, (None, None))
+            if carried is not None:
+                types = (type_name(carried),)
+            if width is not None:
+                components = width
         else:
             types = tuple(type_name(t) for t in spec.resolve_payload_types())
             components = spec.known_components
@@ -487,11 +521,14 @@ _Builds = dict[str, _Build]
 """Plan nodes built on their own, by plan id."""
 
 
-def _built_view(line: NodeLine, build: _Build, plan_nodes: tuple[str, ...]) -> NodeView:
-    """A plain node's line as the editor shows it, with the ports of its plan node ``build``."""
+def _built_view(
+    line: NodeLine, build: _Build, plan_nodes: tuple[str, ...], shapes: Mapping[str, _Shape] | None = None
+) -> NodeView:
+    """A plain node's line as the editor shows it, with the ports of its plan node ``build`` (its outputs as
+    ``shapes`` resolve them)."""
     built, error = build
     inputs = _ports(get_inputs(built)) if built is not None else ()
-    outputs = _ports(get_outputs(built)) if built is not None else ()
+    outputs = _ports(get_outputs(built), shapes) if built is not None else ()
     return _node_view(line, inputs, outputs, error, plan_nodes)
 
 
@@ -500,17 +537,7 @@ def _plain_view(line: NodeLine, node: ExpandedNode, tree: Rendered) -> NodeView:
     return _built_view(line, _built(node, tree), (node.path_id,))
 
 
-def _build_inner(found: NodeOfType, expansion: Expansion, tree: Rendered) -> _Builds:
-    """Every plan node under a node of a graph type, built on its own (never started)."""
-    builds: _Builds = {}
-    for inner_id in found.inner:
-        inner = expansion.node(inner_id)
-        assert inner is not None  # the record names plan nodes
-        builds[inner_id] = _built(inner, tree)
-    return builds
-
-
-def _type_view(found: NodeOfType, builds: _Builds) -> NodeView:
+def _type_view(found: NodeOfType, builds: _Builds, shapes: _Shapes) -> NodeView:
     """A node of a graph type: an ordinary node with its type's inputs and outputs, from
     the plan nodes under it (``builds``) for the ports they read and for errors. Its error
     is the first required setting it misses, else the first of the plan nodes under it."""
@@ -528,12 +555,12 @@ def _type_view(found: NodeOfType, builds: _Builds) -> NodeView:
         port = next(iter(_ports(get_inputs(node))), None) if node is not None else None
         if port is not None:
             inputs.append(replace(port, name=name, default=index == 0))
-    outputs = _output_ports(found.outputs, built, keep_unknown=False)
+    outputs = _output_ports(found.outputs, built, shapes, keep_unknown=False)
     return _node_view(found.line, tuple(inputs), outputs, error, found.inner)
 
 
 def _output_ports(
-    outputs: Mapping[str, OutputTarget], built: Mapping[str, BaseNode], *, keep_unknown: bool
+    outputs: Mapping[str, OutputTarget], built: Mapping[str, BaseNode], shapes: _Shapes, *, keep_unknown: bool
 ) -> tuple[PortView, ...]:
     """The output ports of a node of a graph type, or of the type itself, by name in
     written order (the first is the default): each with the types and counts of the plan
@@ -544,7 +571,7 @@ def _output_ports(
         node = built.get(target.path_id)
         found = None
         if node is not None:
-            read = _ports(get_outputs(node))
+            read = _ports(get_outputs(node), shapes.get(target.path_id))
             port_name = target.port if target.port is not None else _default_port(read)
             found = next((p for p in read if p.name == port_name), None)
         if found is None and not keep_unknown:
@@ -581,7 +608,7 @@ def _applied_settings(node: ExpandedNode, locked: str) -> tuple[SettingView, ...
     return tuple(views)
 
 
-def _inner_view(found: NodeOfType, expansion: Expansion, builds: _Builds) -> InnerView:
+def _inner_view(found: NodeOfType, expansion: Expansion, builds: _Builds, shapes: _Shapes) -> InnerView:
     """The inner graph of the running graph's node of a graph type ``found``: every depth,
     by path id, from the plan nodes under it (``builds``)."""
     nodes: list[NodeView] = []
@@ -592,7 +619,7 @@ def _inner_view(found: NodeOfType, expansion: Expansion, builds: _Builds) -> Inn
         node, error = builds[plan_id]
         if node is None:
             return (), (), error
-        return _ports(get_inputs(node)), _ports(get_outputs(node)), None
+        return _ports(get_inputs(node)), _ports(get_outputs(node), shapes.get(plan_id)), None
 
     def walk(record: NodeOfType) -> None:
         locked = _inner_lock(record.id, record.type.name)
@@ -623,7 +650,7 @@ def _inner_view(found: NodeOfType, expansion: Expansion, builds: _Builds) -> Inn
             nested = expansion.of_type.get(inner_id)
             if nested is not None:
                 view = replace(
-                    _type_view(nested, builds),
+                    _type_view(nested, builds, shapes),
                     id=inner_id,
                     locked=locked,
                     settings=tuple(replace(s, locked=locked) for s in _settings(line.directive)),
@@ -689,17 +716,17 @@ def describe_config(path: str | Path) -> ConfigView:
     except ConfigError as caught:
         return ConfigView(path=str(Path(path)), version=version, nodes=(), edges=(), error=caught)
 
+    builds: _Builds = {node.path_id: _built(node, tree) for node in expansion.nodes}
+    shapes = _shapes(builds, expansion, tree)
     nodes = []
     chains = []
     for line in lines.nodes:
         found = expansion.of_type.get(line.id)
         if found is not None:
-            builds = _build_inner(found, expansion, tree)
-            view = replace(_type_view(found, builds), inner=_inner_view(found, expansion, builds))
+            view = replace(_type_view(found, builds, shapes), inner=_inner_view(found, expansion, builds, shapes))
         else:
-            planned = expansion.node(line.id)
-            assert planned is not None  # a plain node is its own plan node
-            view = _plain_view(line, planned, tree)
+            assert expansion.node(line.id) is not None  # a plain node is its own plan node
+            view = _built_view(line, builds[line.id], (line.id,), shapes.get(line.id))
         chain = include_chain(line.directive)
         chains.append(chain)
         nodes.append(replace(view, frame=frame_id(chain)))
@@ -735,13 +762,14 @@ def _graph_type_view(graph_type: GraphType, lines: GraphLines, tree: Rendered) -
     expanded = expand_type(lines, graph_type)
     expansion = expanded.expansion
     builds: _Builds = {node.path_id: _built(node, tree) for node in expansion.nodes}
+    shapes = _shapes(builds, expansion, tree)
     nodes: list[NodeView] = []
     for line in graph_type.nodes:
         nested = expansion.of_type.get(line.id)
         if nested is not None:
-            nodes.append(replace(_type_view(nested, builds), plan_nodes=()))
+            nodes.append(replace(_type_view(nested, builds, shapes), plan_nodes=()))
         else:
-            nodes.append(_built_view(line, builds[line.id], ()))
+            nodes.append(_built_view(line, builds[line.id], (), shapes.get(line.id)))
     error = next((problem.message for problem in expanded.problems), None)
     if error is None:
         error = next((f"{node.id}: {node.error}" for node in nodes if node.error is not None), None)
@@ -773,7 +801,7 @@ def _graph_type_view(graph_type: GraphType, lines: GraphLines, tree: Rendered) -
             for param in graph_type.params
         ),
         inputs=tuple(inputs),
-        outputs=_output_ports(expanded.outputs, built, keep_unknown=True),
+        outputs=_output_ports(expanded.outputs, built, shapes, keep_unknown=True),
         nodes=tuple(nodes),
         edges=edges,
         used_by=lines.used_by(graph_type.name),

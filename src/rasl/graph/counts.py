@@ -184,21 +184,29 @@ class CountResolver:
                 connection writes past the end of its target port, or a back-edge ends
                 at a port whose count is unknown without it.
         """
+        self.settle()
+        for node_id in self._order:
+            self._resolve_node(node_id, final=True)
+        for node_id in self._order:
+            for edge in self._incoming.get(node_id, ()):
+                self._check_edge(edge)
+
+    def settle(self) -> None:
+        """Work out every count and width the graph fixes, checking nothing: ``resolve`` without its errors.
+
+        A node's ``output_counts`` hook that refuses its inputs gives no counts here (``resolve``'s last pass
+        raises it); one that raises any other error propagates.
+        """
         # Repeated until nothing changes: a cycle's order and its back-edge need not agree,
         # so one pass can meet a node before what feeds it is counted
         # A node's hook may see partial counts in an early pass (a back-edge not counted
-        # yet), so its errors count only in a last pass over the settled counts
+        # yet), so its errors count only in resolve's last pass over the settled counts
         for _ in range(len(self._order) + 1):
             before = (dict(self.inputs), dict(self.outputs), dict(self._out_components))
             for node_id in self._order:
                 self._resolve_node(node_id, final=False)
             if (self.inputs, self.outputs, self._out_components) == before:
                 break
-        for node_id in self._order:
-            self._resolve_node(node_id, final=True)
-        for node_id in self._order:
-            for edge in self._incoming.get(node_id, ()):
-                self._check_edge(edge)
 
     def _resolve_node(self, node_id: str, *, final: bool) -> None:
         node = self._nodes[node_id]

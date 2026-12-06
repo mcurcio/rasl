@@ -834,6 +834,54 @@ class GraphBuilder:
         cols = spec.known_components or max([1, *widths])
         return rows * cols
 
+    def _ordering(
+        self,
+    ) -> tuple[Dict[str, List[Edge]], List[str], List[List[str]], Set[Tuple[str, str, str, str]]]:
+        """The edges out of each node, the node order, the cycles found and the back edges.
+
+        Feedback ports (``InputPortSpec.feedback``): an edge into one is always a back edge, so it neither orders
+        the nodes nor makes a cycle to warn about.
+        """
+        adjacency: Dict[str, List[Edge]] = {node_id: [] for node_id in self._nodes}
+        for edge in self._edges:
+            adjacency[edge.source].append(edge)
+        feedback: Set[Tuple[str, str]] = {
+            (node_id, port.name)
+            for node_id, node in self._nodes.items()
+            for port in get_inputs(node)
+            if port.spec.feedback
+        }
+        forward = [edge for edge in self._edges if (edge.target, edge.target_port) not in feedback]
+        order, cycles = toposort_with_cycles(list(self._nodes), forward)
+        return adjacency, order, cycles, find_back_edges(adjacency, feedback)
+
+    def output_shapes(self) -> Dict[Tuple[str, str], Tuple[Optional[Type[FramePayload]], Optional[int]]]:
+        """Each output port's payload type and width as the edges added so far resolve them, checking nothing.
+
+        A pass-through output (``OutputPortSpec.same_as``) carries the type of what feeds it (``_output_type``);
+        a width is the spec's, the input's that a ``same_as`` output follows, or the node's ``output_counts``
+        hook's (``CountResolver.settle``); None where unknown. For a view of a graph that may not build (the
+        editor's); ``build`` is the check.
+
+        Raises:
+            ValueError: If a node's ``output_counts`` hook raises other than ``InputCountError``.
+        """
+        incoming_by_node: Dict[str, List[Edge]] = {node_id: [] for node_id in self._nodes}
+        for edge in self._edges:
+            incoming_by_node[edge.target].append(edge)
+        _, order, _, back_edges = self._ordering()
+        counts = CountResolver(self._nodes, incoming_by_node, order, back_edges)
+        counts.settle()
+        resolved: Dict[tuple[str, str], Optional[Type[FramePayload]]] = {}
+        return {
+            (node_id, port.name): (
+                self._output_type(node_id, port.name, incoming_by_node, resolved, set()),
+                counts.components(node_id, port.name),
+            )
+            for node_id, node in self._nodes.items()
+            for port in get_outputs(node)
+        }
+
     def build(self, allow_cycles: bool = True) -> ExecutionPlan:
         """Validate the graph and compile it into an ExecutionPlan.
 
@@ -865,20 +913,7 @@ class GraphBuilder:
                 resolved width its target does not take (placed on the edge into the outermost
                 graph-type input it came through).
         """
-        adjacency: Dict[str, List[Edge]] = {node_id: [] for node_id in self._nodes}
-        for edge in self._edges:
-            adjacency[edge.source].append(edge)
-
-        # Feedback ports (InputPortSpec.feedback): an edge into one is always a back edge,
-        # so it neither orders the nodes nor makes a cycle to warn about
-        feedback: Set[Tuple[str, str]] = {
-            (node_id, port.name)
-            for node_id, node in self._nodes.items()
-            for port in get_inputs(node)
-            if port.spec.feedback
-        }
-        forward = [edge for edge in self._edges if (edge.target, edge.target_port) not in feedback]
-        order, cycles = toposort_with_cycles(list(self._nodes), forward)
+        adjacency, order, cycles, back_edges = self._ordering()
 
         if cycles:
             cycle_strs = [
@@ -907,7 +942,6 @@ class GraphBuilder:
             if hasattr(node, "validate_connections"):
                 node.validate_connections(incoming_by_node[node_id])
 
-        back_edges = find_back_edges(adjacency, feedback)
         # Every connected port's element count, fixed now (rasl-00l)
         counts = CountResolver(self._nodes, incoming_by_node, order, back_edges)
         try:
