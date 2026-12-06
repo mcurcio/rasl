@@ -317,6 +317,24 @@ def test_a_shown_window_stays_until_a_near_one_beats_it_by_stickiness_or_goes() 
     assert _pick(gone, HUE, shown=[100]) == [Candidate(300, None)]  # nothing near: gone, and a new one comes
 
 
+def test_a_shown_window_whose_place_a_stronger_slot_took_moves_keeping_its_row() -> None:
+    sixteen = Binning(16, True)
+    cover = _rows(16, 0, b11=0.3, b14=0.4)  # a span of 3: window c holds bins c - 1..c + 1
+    # Rows 0 (at 10) and 1 (at 12) both hold 0.3; row 0 goes first and moves to 13 (0.4 > 1.2 x 0.3), which
+    # blocks 11..15. Row 1's own place is blocked, so it moves to the best place left near it (10: bins 9..11),
+    # keeping its row, though no window beats it by stickiness
+    got = _pick(cover, sixteen, span=3, count=2, shown=[10, 12])
+    assert got == [Candidate(13, 0), Candidate(10, 1)]
+
+
+def test_a_linear_tie_break_counts_nothing_past_the_ends() -> None:
+    # A span of 2: window c holds bins c - 1..c. Windows 6 and 7 both hold bin 6's 1; the triangle around 7 reaches
+    # past the last bin, where a linear binning has nothing (wrapping would add bin 0's 2 and take 7)
+    values = np.array([2, 0, 0, 0, 0, 0, 1, 0], dtype=np.float64)
+    got = _pick(values, Binning(8, False), span=2, count=2, min_coverage=0.0)
+    assert got == [Candidate(1, None), Candidate(6, None)]
+
+
 @pytest.mark.parametrize("extras", [0, 1])
 def test_a_linear_binning_takes_only_windows_that_fit_and_nothing_wraps(extras: int) -> None:
     eight = Binning(8, False)

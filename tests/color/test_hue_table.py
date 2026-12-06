@@ -39,6 +39,19 @@ def _lch(lightness: float, chroma: float, hue: np.ndarray | float) -> np.ndarray
     return np.clip(convert(lab.astype(np.float32), "oklab", "srgb"), 0.0, 1.0)
 
 
+def _edge_gap(srgb: np.ndarray) -> float:
+    """The least distance, in degrees, from a coloured cell's OKLCH hue to a whole degree (a hue bin's edge).
+
+    A cell within float32 noise of an edge (about 1e-4 degrees) lands in either bin depending on the CPU's
+    float32 maths, so a fixture whose decisions are asserted exactly keeps every cell well clear of one.
+    Cells of chroma 0.01 or less (greys) have no hue to bin and are skipped.
+    """
+    lab = convert(np.asarray(srgb, dtype=np.float32).reshape(-1, 3), "srgb", "oklab").astype(np.float64)
+    coloured = np.hypot(lab[:, 1], lab[:, 2]) > 0.01
+    degrees = np.degrees(np.arctan2(lab[coloured, 2], lab[coloured, 1]))
+    return float(np.abs(degrees - np.round(degrees)).min(initial=0.5))
+
+
 def _sunset(n: int, shift: float = 0.0) -> np.ndarray:
     """A still gradient of ``n`` cells, hue 20 to 90 degrees (plus ``shift``), as sRGB."""
     k = np.linspace(0.0, 1.0, n)

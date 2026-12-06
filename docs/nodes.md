@@ -596,12 +596,14 @@ positions 0 to 1, the rest extra rows ([slots layout](#bins-slots-and-hue-tables
 its width, as fractions of the range; an extra row as its index. Decisions move once per new pair of input
 timestamps; `slots` is written on every pull once both inputs have come, stamped with the newer timestamp of the
 pair it was decided on; nothing before. The rows of `cover` must be known when the config loads and leave a bin,
-and `score` must have the same rows: otherwise the load fails on that connection. Its inputs are `cover` and
-`score`, so name the port.
+`width` must round to at least one of those bins (the default 0.061 needs 9 bins or more; on a coarser table set
+a wider `width`), and `score` must have the same rows: otherwise the load fails on that connection. A decision
+that fails while running (rows the load could not check) writes nothing, and the same inputs are tried again on
+every pull. Its inputs are `cover` and `score`, so name the port.
 
 A config reload takes `width`, `min_coverage` and `stickiness` in place, from the next decision on, keeping the
 slots. One that changes `count`, `extras` or `circular` is refused whole (the node keeps its old settings and
-logs the error): restart to change them.
+logs the error): restart to change them. So is one whose `width` is under one bin of the table.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|

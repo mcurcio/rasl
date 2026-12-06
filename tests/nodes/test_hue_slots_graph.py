@@ -23,7 +23,7 @@ from rasl.config.structure import read_graph_lines
 from rasl.graph.node import ensure_nodes_loaded
 from rasl.runtime import Runtime
 from rasl.signal.bins import SlotKind
-from tests.color.test_hue_table import _cells
+from tests.color.test_hue_table import _cells, _edge_gap
 from tests.runtime.ticking import ticking
 
 RED = (1.0, 0.0, 0.0)
@@ -35,10 +35,11 @@ MAGENTA = (1.0, 0.0, 1.0)
 GREY = (0.5, 0.5, 0.5)
 
 
-def _sunset(n: int = 144) -> np.ndarray:
-    """A sunset gradient of ``n`` cells: OKLCH hue 20 to 90 degrees, lightness 0.55 to 0.85."""
+def _sunset(n: int = 141) -> np.ndarray:
+    """A sunset gradient of ``n`` cells: OKLCH hue 20.25 to 90.25 degrees (0.5 degrees apart, so every cell sits a
+    quarter degree from a bin edge), lightness 0.55 to 0.85."""
     k = np.linspace(0.0, 1.0, n)
-    h = np.radians(20.0 + 70.0 * k)
+    h = np.radians(20.25 + 70.0 * k)
     chroma = 0.17 - 0.03 * k
     lab = np.column_stack([0.55 + 0.3 * k, chroma * np.cos(h), chroma * np.sin(h)])
     return np.clip(convert(lab.astype(np.float32), "oklab", "srgb"), 0.0, 1.0)
@@ -102,6 +103,12 @@ async def test_slots_are_the_ones_a577c2b_decided(name: str) -> None:
             await ticker.tick(n / 40)
     slots = np.asarray(runtime.executor.latest[_slots_port(config)].payload)
     np.testing.assert_array_equal(slots, _expected(recorded))
+
+
+@pytest.mark.parametrize("name", sorted(PICTURES))
+def test_no_picture_puts_a_cell_on_a_bin_edge(name: str) -> None:
+    # The slots are asserted exactly, so no cell may sit where float32 noise picks its bin (CI's CPUs differ)
+    assert _edge_gap(PICTURES[name][0]) > 0.01
 
 
 def test_a_reload_of_vividness_or_stickiness_is_taken_in_place(tmp_path: Path) -> None:

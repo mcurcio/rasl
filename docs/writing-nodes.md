@@ -594,7 +594,11 @@ How a graph type is written (`param`, `input`, `output`, `@include "rasl:..."` a
 
 **What stays domain-only, and why.** `HueColor`, `HueHistogram` and `HueDistance` stay hue nodes: their formulas
 (a slot's color from summed `L`, `a`, `b`, `chroma` and `satw`; a cell's bin by OKLCH hue; an earth mover's
-distance round the hue wheel) mean nothing on other data, which is rule 3's break.
+distance round the hue wheel) mean nothing on other data. Their ports still follow rule 3, each taking the lowest
+type its formula needs: `HueColor` a plain matrix 7 wide (`MatrixPayload`, `components=7`), `HueHistogram` any
+color, and only `HueDistance` the `HueTablePayload` whose invariant it relies on. What keeps a node a hue node is
+the meaning its formula gives the columns and rows (step 1 of the `generic-nodes` skill asks which columns and
+which invariant), not the type of its ports.
 
 **What a graph type costs.** A graph type is not a node, and three limits follow:
 

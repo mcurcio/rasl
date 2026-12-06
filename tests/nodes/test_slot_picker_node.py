@@ -36,7 +36,7 @@ from rasl.nodes.effects.slot_picker import DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, 
 from rasl.nodes.effects.slot_sum import SlotSumNode
 from rasl.signal import Frame, MatrixPayload
 from rasl.signal.bins import SlotKind
-from tests.color.test_hue_table import _cells, _lch
+from tests.color.test_hue_table import _cells, _edge_gap, _lch
 
 DT = 0.025
 
@@ -388,37 +388,44 @@ async def test_count_goes_up_to_64_and_unused_rows_get_share_0() -> None:
 
 
 def _sixteen_hues() -> np.ndarray:
-    """16 hues 22.5 degrees apart, equal in lightness, chroma and cells (9 each)."""
-    angles = np.radians(np.arange(16) * 22.5)
+    """16 hues 22.5 degrees apart from 0.25 degrees (each a quarter degree or more from a bin edge), equal in
+    lightness, chroma and cells (9 each)."""
+    angles = np.radians(np.arange(16) * 22.5 + 0.25)
     lab = np.column_stack([np.full(16, 0.7), 0.08 * np.cos(angles), 0.08 * np.sin(angles)])
     return np.repeat(convert(lab.astype(np.float32), "oklab", "srgb"), 9, axis=0)
 
 
+_SIXTEEN_SLOTS = [(0, 22), (22, 22), (45, 22), (67, 22), (90, 22), (112, 22), (135, 22), (157, 22),
+                  (180, 22), (202, 22), (225, 22), (247, 22), (270, 22), (292, 22), (315, 22), (337, 22)]
+
 SIXTEEN = {
-    # (settings, the slots for _sixteen_hues: (centre degree, width degrees) per row)
-    "count 64, vividness 0": (
-        {"count": 64, "vividness": 0.0},
-        [(0, 22), (22, 22), (45, 22), (67, 22), (89, 22), (112, 22), (134, 22), (157, 22),
-         (180, 22), (202, 22), (225, 22), (247, 22), (269, 22), (292, 22), (314, 22), (337, 22)],
-    ),
-    "count 16": (
-        {"count": 16},
-        [(22, 22), (0, 22), (67, 22), (157, 22), (337, 22), (89, 22), (134, 22), (247, 22),
-         (45, 22), (112, 22), (269, 22), (180, 22), (202, 22), (292, 22), (314, 22), (225, 22)],
-    ),
+    # (settings, the slots for _sixteen_hues: (centre degree, width degrees) per row, whether the row order counts)
+    "count 64, vividness 0": ({"count": 64, "vividness": 0.0}, _SIXTEEN_SLOTS, True),
+    "count 16": ({"count": 16}, _SIXTEEN_SLOTS, False),
 }
-"""Equal hues, so the order is decided by exact score ties. ``count 64, vividness 0`` is recorded from a577c2b's
-HueSlots node: the score is the cell count alone, exact in float32. ``count 16`` is recorded from the graph (erratum
-E15): the score crosses a float32 port, so two pairs of rows (3 and 4, 9 and 10) break the float64 tie otherwise
-than a577c2b did. Decisions match a577c2b on the parity scenarios P1-P9; an exact score tie may break differently."""
+"""Equal hues, so the order is decided by exact score ties. Both are recorded from a577c2b's HueSlots node.
+``count 64, vividness 0``: the score is the cell count alone, exact in float32, so the ties break by the triangle
+term and then the lowest bin, the same on every machine, and the rows are compared in order. ``count 16``: the
+score adds chroma, whose last float32 bits differ between the hues and between CPUs (and cross a float32 port,
+erratum E15), so which tied window ranks first is noise; each hue still takes one window, and the slots are
+compared as a set (erratum E18)."""
 
 
 @pytest.mark.parametrize("case", sorted(SIXTEEN))
 async def test_sixteen_equal_hues_22_5_degrees_apart_take_the_recorded_slots(case: str) -> None:
-    settings, recorded = SIXTEEN[case]
+    settings, recorded, ordered = SIXTEEN[case]
     d = Pair(smoothing=0.0, **settings)
     await d.pull(_sixteen_hues())
-    np.testing.assert_array_equal(d.out("slots"), _slots_of(recorded, int(settings["count"])))  # type: ignore[call-overload]
+    expected = _slots_of(recorded, int(settings["count"]))  # type: ignore[call-overload]
+    slots = d.out("slots")
+    if not ordered:  # the row order is float32 noise: compare the slots as a set
+        slots, expected = (m[np.lexsort((m[:, 1], m[:, 0]))] for m in (slots, expected))
+    np.testing.assert_array_equal(slots, expected)
+
+
+def test_the_sixteen_hues_sit_clear_of_bin_edges() -> None:
+    # The slots are asserted exactly, so no cell may sit where float32 noise picks its bin (CI's CPUs differ)
+    assert _edge_gap(_sixteen_hues()) > 0.01
 
 
 async def test_count_64_on_a_picture_of_three_cells() -> None:
@@ -697,6 +704,57 @@ def test_output_counts_needs_known_rows_that_leave_a_bin_and_equal_rows_on_both_
         with pytest.raises(InputCountError) as raised:
             node.output_counts(inputs)
         assert raised.value.port == port
+
+
+def test_a_width_under_one_bin_of_cover_is_a_load_error_on_cover() -> None:
+    # The default width (22/360) is under one bin of an 8-bin table: refused when the graph is built, not on every pull
+    for circular in (True, False):
+        node = _picker(count=1, circular=circular)
+        with pytest.raises(InputCountError, match="under one of 8 bins") as raised:
+            node.output_counts({"cover": InputSize(8, 1), "score": InputSize(8, 1)})
+        assert raised.value.port == "cover"
+        assert _picker(count=1, circular=circular, width=1 / 8).output_counts(
+            {"cover": InputSize(8, 1), "score": InputSize(8, 1)}
+        ) == {}
+    assert _picker(count=1, extras=1).output_counts({"cover": InputSize(13, 1), "score": InputSize(13, 1)}) == {}
+    config = """graph {
+    node literal c matrix [[0.1], [0.2], [0.1], [0.1], [0.2], [0.1], [0.1], [0.1]];
+    node SlotPicker p { circular false; connect c cover; connect c score; }
+    node ConsoleSink show { fps 1; connect p; }
+}
+"""
+    with pytest.raises(Exception, match="under one of 8 bins"):
+        parse_config(config)
+    assert parse_config(config.replace("circular false;", "circular false; width 0.125;")).input_counts[("show", "dmx")] == 4
+
+
+async def test_a_pair_whose_decision_fails_is_decided_again_and_never_written_as_the_old_slots() -> None:
+    node = _picker(count=2, width=0.25, min_coverage=0.0)  # 8 bins: a span of 2
+    table = [0.5, 0, 0, 0, 0.5, 0, 0, 0]
+    await _picked(node, table, stamp=0.0, n=0)
+    node.inputs.cover._write(_column(table, 1.0))
+    node.inputs.score._write(_column(table + [0.0], 1.0))  # rows the graph could not check: 9 against 8
+    for n in (1, 2, 3):  # every pull with the failed pair fails again, and writes nothing
+        with pytest.raises(ValueError, match="8 rows and score 9"):
+            await node.pull(_tick(n))
+        assert node.outputs.slots._publish() is None
+    node.inputs.score._write(_column(table, 1.0))
+    await node.pull(_tick(4))  # a good pair: decided and stamped
+    frame = node.outputs.slots._publish()
+    assert frame is not None and frame.timestamp == 1.0
+
+
+async def test_a_reload_whose_width_is_under_one_bin_of_a_table_seen_is_refused_whole() -> None:
+    node = _picker(count=2, width=0.25, min_coverage=0.0)
+    assert node.output_counts({"cover": InputSize(16, 1), "score": InputSize(16, 1)}) == {}  # built for 16 rows
+    with pytest.raises(ValueError, match="under one of 16 bins"):
+        node.update_config(SlotPickerNode.Config(id="pick", count=2, width=0.03, stickiness=2.0))
+    await _picked(node, [0.5, 0, 0, 0, 0.5, 0, 0, 0])  # and decided on 8
+    with pytest.raises(ValueError, match="under one of 8 bins"):
+        node.update_config(SlotPickerNode.Config(id="pick", count=2, width=0.05, stickiness=2.0))
+    assert node._width == 0.25 and node._stickiness == 1.2  # nothing taken
+    node.update_config(SlotPickerNode.Config(id="pick", count=2, width=0.125, stickiness=2.0))  # 2 of 16, 1 of 8
+    assert node._width == 0.125 and node._stickiness == 2.0
 
 
 def test_a_config_whose_cover_and_score_differ_in_rows_does_not_load() -> None:

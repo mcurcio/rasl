@@ -30,7 +30,8 @@ class SlotPickerNode(BaseNode):
 
     ``cover`` and ``score`` are R x 1 on the same rows: the first R - ``extras`` are bins over
     0..1 (wrapping when ``circular``), the rest extra rows (``rasl.signal.bins``). A slot is a
-    window ``width`` wide (rounded to whole bins) or one extra row. Windows go where they hold
+    window ``width`` wide (rounded to whole bins, at least one: checked at load against
+    ``cover``'s rows) or one extra row. Windows go where they hold
     the most score, centres at least ``width`` apart; extra rows compete without a window. A
     slot needs ``min_coverage`` of cover; a shown one has an edge of ``stickiness``. When none
     reaches ``min_coverage``, the best one is taken anyway; when the cover sums to
@@ -44,7 +45,8 @@ class SlotPickerNode(BaseNode):
 
     A reload takes new ``width``, ``min_coverage`` and ``stickiness`` in place from the next
     decision on, keeping the slots; one that changes ``count``, ``extras`` or ``circular`` is
-    refused whole (the held rows name bins of the old layout).
+    refused whole (the held rows name bins of the old layout), and so is one whose ``width`` is
+    under one bin of a table it was built for or has decided on.
     """
 
     class Config(TransformNodeConfig):
@@ -97,7 +99,7 @@ class SlotPickerNode(BaseNode):
         )
         self._apply_settings(config)
         self._topic = f"slot_picker.{self.id}"
-        self._binnings: dict[int, Binning] = {}  # by rows
+        self._binnings: dict[int, Binning] = {}  # by rows: the tables built for or decided on
         self._pair: tuple[float, float] | None = None  # the input timestamps last decided on
         self._stamp = 0.0  # the newer of them: the held slots' timestamp
         self._held: list[int | None] = [None] * self._count
@@ -119,7 +121,8 @@ class SlotPickerNode(BaseNode):
 
         Raises:
             ValueError: If ``count``, ``extras`` or ``circular`` changed: no setting is
-                taken; restart the node to change them.
+                taken; restart the node to change them. Also if the new ``width`` is under one
+                bin of a table this node was built for or has decided on: no setting is taken.
         """
         old = (self._count, self._extras, self._circular)
         new = (int(config.count), int(config.extras), bool(config.circular))
@@ -128,6 +131,11 @@ class SlotPickerNode(BaseNode):
                 f"SlotPicker {self.id}: count, extras and circular cannot change on a reload ({old} -> {new}); "
                 "no setting was applied; restart the node to change them"
             )
+        for binning in self._binnings.values():
+            try:
+                binning.span(float(config.width))
+            except ValueError as error:
+                raise ValueError(f"SlotPicker {self.id}: {error}; no setting was applied") from error
         self._apply_base_config(config)
         self._apply_settings(config)
 
@@ -135,9 +143,9 @@ class SlotPickerNode(BaseNode):
         """Check the inputs' rows when the plan is built; ``slots``' size is declared.
 
         Raises:
-            InputCountError: On ``cover``, when its rows are not known or leave no bin
-                (rows - ``extras`` under 1); on ``score``, when its rows are not known or
-                differ from ``cover``'s.
+            InputCountError: On ``cover``, when its rows are not known, leave no bin
+                (rows - ``extras`` under 1) or leave ``width`` under one bin (``Binning.span``);
+                on ``score``, when its rows are not known or differ from ``cover``'s.
         """
         cover, score = inputs.get("cover"), inputs.get("score")
         rows = None if cover is None else cover.count
@@ -147,6 +155,12 @@ class SlotPickerNode(BaseNode):
             raise InputCountError(
                 "cover", f"SlotPicker {self.id}: cover's {rows} rows with extras {self._extras} leave no bin"
             )
+        try:
+            self._binning(rows).span(self._width)
+        except ValueError as error:
+            raise InputCountError(
+                "cover", f"SlotPicker {self.id}: {error}: set width to 1 bin or more for cover's {rows} rows"
+            ) from error
         if score is None or score.count != rows:
             got = "not known" if score is None or score.count is None else f"{score.count}"
             raise InputCountError("score", f"SlotPicker {self.id}: score has the rows of cover ({rows}), got {got}")
@@ -155,22 +169,40 @@ class SlotPickerNode(BaseNode):
     async def pull(self, tick: TickContext) -> None:
         """On a new pair of input timestamps, move the slots; then write ``slots``. Nothing before both have come.
 
+        A pair whose decision raises is not taken: each later pull with it decides (and raises) again, and the
+        slots decided before are not written under its stamp.
+
         Raises:
-            ValueError: If ``cover`` and ``score`` differ in rows, or leave no bin (rows the
-                graph could not check when it was built).
+            ValueError: If ``cover`` and ``score`` differ in rows, leave no bin, or make ``width`` under one bin
+                (rows the graph could not check when it was built).
         """
         cover, score = self.inputs.cover.read(), self.inputs.score.read()
-        if cover is not None and score is not None and (cover.timestamp, score.timestamp) != self._pair:
-            self._pair = (cover.timestamp, score.timestamp)
-            self._stamp = max(self._pair)
+        pair = None if cover is None or score is None else (cover.timestamp, score.timestamp)
+        if cover is not None and score is not None and pair != self._pair:
             self._slots = self._decide(
                 np.asarray(cover.payload.data, dtype=np.float64), np.asarray(score.payload.data, dtype=np.float64)
             )
+            # Taken only once decided: a pair whose decision raised is decided again on the next pull, and the
+            # old slots are never written under its stamp
+            self._pair = (cover.timestamp, score.timestamp)
+            self._stamp = max(self._pair)
         if self._slots is None:
             return
         self.outputs.slots.write(
             Frame(topic=self._topic, timestamp=self._stamp, payload=self._slots.detached(), metadata=self._metadata)
         )
+
+    def _binning(self, rows: int) -> Binning:
+        """The binning of a table of ``rows`` rows (``Binning.from_rows``), kept per rows: what a reload's
+        ``width`` is checked against.
+
+        Raises:
+            ValueError: If ``rows`` less ``extras`` leaves no bin.
+        """
+        binning = self._binnings.get(rows)
+        if binning is None:
+            binning = self._binnings[rows] = Binning.from_rows(rows, self._extras, self._circular)
+        return binning
 
     def _decide(self, cover: np.ndarray, score: np.ndarray) -> MatrixPayload:
         """Move the held slots for a new pair of inputs (``bins.pick``, then ``bins.assign``); the slots matrix."""
@@ -178,9 +210,7 @@ class SlotPickerNode(BaseNode):
         try:
             if score.shape[0] != rows:
                 raise ValueError(f"cover has {rows} rows and score {score.shape[0]}")
-            binning = self._binnings.get(rows)
-            if binning is None:
-                binning = self._binnings[rows] = Binning.from_rows(rows, self._extras, self._circular)
+            binning = self._binning(rows)
             span = binning.span(self._width)
             chosen = pick(
                 cover,

@@ -245,3 +245,42 @@ what the code shows, how it is resolved, and the cost.
 - **Resolved**: C3 is checked by the rg (every remaining "degree" is a conversion beside a turn value, or the
   warning that an old slots row in degrees counts nothing), and the probe is caught by the example test.
 - **Cost**: none.
+
+## E18. Round 3 (CI): the exact-slot fixtures put cells on hue bin edges, where the CPU's float32 maths picks the bin
+
+- **Slice page** (round 3, slice 2): "a new test of 16 equal hues 22.5 degrees apart at width 22/360, whose
+  expected slots are recorded from a577c2b's HueSlots"; B10: the HueSlots graph's slots "equal values recorded
+  from a577c2b on three pictures" (one of them the sunset, hue 20 to 90 degrees).
+- **Code**: both fixtures put cells exactly on whole degrees: the 16 hues at 0, 22.5, 45, ... degrees (half of them
+  on an edge), the sunset's first and last cells at 20 and 90 degrees (measured 20.00002). The picture crosses a
+  float32 OKLab conversion, so such a cell falls in either bin by a last bit, and that bit depends on the CPU
+  (numpy picks its float32 kernels by CPU). One cell moved shifts a window sum by 1/144, far more than the
+  sunset's 6.5e-4 margin between windows. CI's Linux runners failed the sunset and both 16-hue cases on one leg
+  and passed them on the other (PR 29, runs 47624430063 and 47625145500); the development Mac passed them. And at
+  `count 16` the score adds chroma, whose last float32 bits order the tied windows (E15): that order is noise
+  wherever the cells sit.
+- **Resolved**: the sunset fixture is 141 cells 0.5 degrees apart from 20.25 degrees and the 16 hues start at
+  0.25 degrees, so every cell sits a quarter degree from an edge; a test per fixture checks every coloured cell
+  is over 0.01 degrees from one (`_edge_gap`). Re-recorded from a577c2b's HueSlots node (the parity tree): the
+  sunset's slots are unchanged (31, 53, 75, 97 degrees), the 16 hues' are 0, 22, 45, 67, 90, ... 337. `count 64,
+  vividness 0` is compared row by row; `count 16` is compared as a set (each hue takes one window, in any row).
+- **Cost**: the `count 16` case no longer pins which tied window takes which row; nothing in the product changed.
+
+## E19. Round 3 (verification): the fade-to-black gate is not a577c2b's, and P7 never reaches it
+
+- **Design** (round 3, §interfaces and §gate): `pick` returns `[]` "when the sum of cover <= PART_EPS (today's lit
+  gate: cover holds every row but dark)"; "A fade-to-black test: the slots empty when a577c2b's do (lit ≤ 1e-6)".
+  Slice 2 freezes "Return [] when cover.sum() ≤ PART_EPS"; slice 1's A21 requires that in P7 "the slots empty on
+  exactly the pulls the baseline's do".
+- **Code**: `pick` follows slice 2. a577c2b's gate was `1 - dark > PART_EPS`, with `dark` read in float32, and
+  then each window needed cover over 1e-9. The two are not the same gate: in float32, `1 - dark` stops at about
+  1.19e-6 on a long smoothed fade, while the lit rows keep shrinking. Measured by verification (Palette count 4,
+  the sunset scaled by max(0, 1 - k/80), 30 s, smoothing 1 s): at 40 Hz the graph empties the slots at pull 442
+  and a577c2b at pull 679 (about 5.9 s later); at 100 Hz, pulls 1105 and 1103; with smoothing 0 both agree. P7
+  lasts 3 s, so neither tree empties its slots in it and "slots empty on 0 pulls in both" passes without testing
+  the gate. The lit part left at that point is about 1e-6, so the lights do not differ; the exported slots do.
+- **Not resolved**: the frozen gate stays (a frozen page changes by a re-cut, not here). For the owner of the
+  design: (a) keep the new gate as intended (it is the sounder one: a577c2b's could stall above PART_EPS) and
+  lengthen P7 until the slots empty, with the pass rule restated; or (b) restore a577c2b's gate, which needs the
+  dark row (or a lit signal) wired into SlotPicker. The PR's parity claim says P7 does not reach the gate.
+- **Cost**: until decided, the parity claim covers the fade only up to 3 s.
