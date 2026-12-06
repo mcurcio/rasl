@@ -609,7 +609,8 @@ which invariant), not the type of its ports.
   reaches `SlotPicker` rounded to float32, so two windows whose scores differ by less than float32 resolves
   rank as a tie and may be ordered otherwise than one node computing in float64 would order them.
 - A graph-type setting carries no range: `HueSlots`' `vividness` goes to a `Math` constant, and a negative score
-  counts as 0.
+  counts as 0; its `slice_width` is checked only against `SlotPicker`'s generic `width` range (over 0 up to 1,
+  at least one bin), not against limits that suit hue.
 
 ## Designing a payload type
 

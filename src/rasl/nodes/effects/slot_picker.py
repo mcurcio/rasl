@@ -15,13 +15,7 @@ from rasl.signal import Frame, MatrixPayload
 from rasl.signal.bins import SLOT_COLUMNS, SLOTS_LAYOUT, Binning, assign, encode_slots, pick
 
 DEFAULT_WIDTH: Final = 22 / 360
-"""Default window width, a fraction of the range: 22 degrees of hue, in turns."""
-
-MIN_WIDTH: Final = 5 / 360
-"""Least window width: 5 degrees of hue, in turns."""
-
-MAX_WIDTH: Final = 1 / 3
-"""Most window width: a third of the range (120 degrees of hue)."""
+"""Default window width, a fraction of the range: 22 degrees of hue, in turns (the HueSlots graph's default)."""
 
 
 @node("SlotPickerNode", "SlotPicker")
@@ -61,9 +55,12 @@ class SlotPickerNode(BaseNode):
         circular: bool = Field(True, description="Whether position 1 wraps to 0 (an angle, such as hue)")
         width: float = Field(
             DEFAULT_WIDTH,
-            ge=MIN_WIDTH,
-            le=MAX_WIDTH,
-            description="Each window's width, a fraction of the range (turns for hue), rounded to whole bins",
+            gt=0.0,
+            le=1.0,
+            description=(
+                "Each window's width, a fraction of the range (turns for hue) over 0 up to 1, rounded to whole "
+                "bins: at least one bin of cover's, checked at load"
+            ),
         )
         min_coverage: float = Field(
             0.03, ge=0.0, le=1.0, description="Least cover (sum of cover over its rows) a slot needs to be taken"

@@ -613,7 +613,7 @@ logs the error): restart to change them. So is one whose `width` is under one bi
 | `count` | int, 1 to 64 | `4` | How many slots: the rows of `slots`. |
 | `extras` | int, 0 or more | `0` | Rows after the bins that are extra rows (each competes alone). |
 | `circular` | bool | `true` | Whether position 1 wraps to 0 (an angle, such as hue in turns), or the ends stop. |
-| `width` | float, 5/360 (0.0139) to 1/3 | `0.061` (22/360) | Each window's width, a fraction of the range, rounded to whole bins. |
+| `width` | float, over 0 up to 1 | `0.061` (22/360) | Each window's width, a fraction of the range, rounded to whole bins; it must come to at least one bin of `cover`'s (checked at load). |
 | `min_coverage` | float, 0 to 1 | `0.03` | Least cover a slot needs to be taken. |
 | `stickiness` | float, 1 to 3 | `1.2` | The edge a slot already shown has over a newcomer, a nearby better window and the coverage limit: 1 follows at once (and flickers on noise), higher holds slots longer. |
 
@@ -973,7 +973,7 @@ change it); one that changes any other setting is taken in place, keeping the sl
 | Setting | Goes to | Default |
 |---|---|---|
 | `count` | `SlotPicker` `count` | `4` |
-| `slice_width` | `SlotPicker` `width`: turns of hue each slot's slice covers. Named sRGB hues sit 0.067 turn (24 degrees: red, orange) to 0.092 turn (33 degrees: yellow, green) apart, while a pale tint of pure blue drifts 0.056 turn (20 degrees). | `0.061` (22/360) |
+| `slice_width` | `SlotPicker` `width`: turns of hue each slot's slice covers. Named sRGB hues sit 0.067 turn (24 degrees: red, orange) to 0.092 turn (33 degrees: yellow, green) apart, while a pale tint of pure blue drifts 0.056 turn (20 degrees). Checked only against `SlotPicker`'s range (over 0 up to 1 turn, at least one bin of 1/360): a graph-type setting carries no range of its own. | `0.061` (22/360) |
 | `min_coverage` | `SlotPicker` `min_coverage`: about 4 cells of 144 by default | `0.03` |
 | `vividness` | `Math` `constant_b`: how much chroma raises a candidate's score; 0 ranks by coverage alone. No range is checked (a graph-type setting carries none); a negative score counts as 0. | `1.0` |
 | `stickiness` | `SlotPicker` `stickiness` | `1.2` |

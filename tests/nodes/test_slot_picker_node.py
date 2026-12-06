@@ -32,7 +32,7 @@ from rasl.nodes.effects.math import MathNode
 from rasl.nodes.effects.pad_rows import PadRowsNode
 from rasl.nodes.effects.select_columns import SelectColumnsNode
 from rasl.nodes.effects.shares import SharesNode
-from rasl.nodes.effects.slot_picker import DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, SlotPickerNode
+from rasl.nodes.effects.slot_picker import DEFAULT_WIDTH, SlotPickerNode
 from rasl.nodes.effects.slot_sum import SlotSumNode
 from rasl.signal import Frame, MatrixPayload
 from rasl.signal.bins import SlotKind
@@ -288,12 +288,6 @@ async def test_a_hue_outside_every_slice_is_not_counted() -> None:
     assert shares[:, 0] == pytest.approx([120 / 144, 24 / 144])  # a wider slice takes it in
     assert 29.0 < _hue_deg(colors[:1])[0] < 59.0
     assert SlotPickerNode.Config(id="pick").width == pytest.approx(22 / 360)  # in turns: about 0.061
-    assert (DEFAULT_WIDTH, MIN_WIDTH, MAX_WIDTH) == (22 / 360, 5 / 360, 1 / 3)
-    SlotPickerNode.Config(id="pick", width=5 / 360)
-    SlotPickerNode.Config(id="pick", width=1 / 3)
-    for bad in (4 / 360, 0.34, 22):  # under 5 degrees, over a third of the wheel, a width in degrees
-        with pytest.raises(ValueError):
-            SlotPickerNode.Config(id="pick", width=bad)
 
 
 async def test_two_hues_closer_than_a_slice_width_share_one_slice_and_both_count() -> None:
@@ -741,6 +735,25 @@ def test_output_counts_needs_known_rows_that_leave_a_bin_and_equal_rows_on_both_
         with pytest.raises(InputCountError) as raised:
             node.output_counts(inputs)
         assert raised.value.port == port
+
+
+def test_width_is_any_fraction_of_the_range_over_0_up_to_all_of_it() -> None:
+    """A generic range: 0 < width <= 1 (a fraction of the bins); at least one bin is checked at load."""
+    assert DEFAULT_WIDTH == 22 / 360
+    for good in (1e-6, 4 / 360, 0.34, 0.5, 1.0):
+        assert SlotPickerNode.Config(id="pick", width=good).width == good
+    for bad in (0.0, -0.1, 1.0001, 22):  # nothing, negative, over the whole range, a width in degrees
+        with pytest.raises(ValueError):
+            SlotPickerNode.Config(id="pick", width=bad)
+
+
+@pytest.mark.parametrize("circular", [True, False])
+async def test_a_window_as_wide_as_the_range_takes_every_bin(circular: bool) -> None:
+    node = _picker(count=2, circular=circular, width=1.0, min_coverage=0.0)
+    slots = await _picked(node, [0.1, 0.0, 0.3, 0.0, 0.0, 0.2, 0.0, 0.4])
+    assert slots[0, 0] == HUE and slots[0, 2] == 1.0  # one window of all 8 bins
+    assert slots[1, 0] == EMPTY  # no second centre a whole range from the first
+    assert _picker(width=1.0).output_counts({"cover": InputSize(8, 1), "score": InputSize(8, 1)}) == {}
 
 
 def test_a_width_under_one_bin_of_cover_is_a_load_error_on_cover() -> None:
