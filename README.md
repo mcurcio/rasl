@@ -364,7 +364,7 @@ Graph types shipped with rasl, read with `@include "rasl:palette";` ([docs/nodes
 | `HueSlots` | Decides a hue table's few main colors (each a slice of the hue wheel `slice_width` turns wide, or the neutral slot), each keeping its row: a `SlotPicker` over the table's cells and chroma | `table` | `slots` (`count` x 3, centre and width in turns) |
 | `HueSlice` | Counts a hue table over slots (HueSlots' or a literal meter in turns): each slot's color and share, and an off row for the dark part | `table`, `slots` | `colors`, `shares`, `uncounted` |
 | `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell at full brightness, and the smoothed hue table and slots for readers | `cells`, `response` | `colors`, `shares`, `brightness`, `accent`, `table`, `slots` |
-| `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness; takes every Palette setting | `cells`, `response` | `out` |
+| `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness, each easing to a new color in OKLab (`easing`); takes every Palette setting | `cells`, `response` | `out` |
 
 `uv run rasl --describe <file>` prints the nodes, their ports and the edges of a config as JSON.
 

@@ -303,3 +303,24 @@ what the code shows, how it is resolved, and the cost.
   (`TestAWidthThroughAGraphTypeInput`, one and two graph-type inputs deep) and `test_hue_slice_graph.py`. Knock-on:
   a plain 1-wide matrix through `Smooth` into a color port, which loaded and failed on its first frame since
   6e890e4, is now refused at load (`test_types.py`).
+
+## E20. PaletteString easing (2026-12-08): `level` is not OKLab, and the easing slows the scene-cut target
+
+- **Brief**: "`level`'s output is OKLab (HueSlice colors are color:oklab, Lift, Allocate passes type, Math
+  multiplies by brightness)"; insert `node Smooth ease { smooth_period 300ms; connect level input; }` between
+  `level` and `lit`.
+- **Code**: `Lift` turns HueSlice's OKLab into sRGB (`OutputPortSpec(RgbColorPayload)`, `nodes/color/lift.py:85`,
+  written at :105); `Allocate` keeps that type (`same_as="colors"`, `nodes/effects/allocate.py:122`, written with
+  `clone_payload_like` at :205); `Math` writes a plain `MatrixPayload` (`nodes/effects/math.py:73`, written at
+  :127). So `level` is a plain matrix holding sRGB values times the brightness, which `Color lit rgb` reads back as
+  sRGB. A Smooth wired to `level` would fade in sRGB, and `Color lab oklab` on `level` would take the sRGB values
+  as OKLab (a plain matrix is taken as the target model, `nodes/color/color_node.py`, `pull`).
+- **Resolved**: `level` → `Color srgb rgb` (reads the plain matrix as the sRGB it holds) → `Color lab oklab` →
+  `Smooth ease` → `Color lit rgb`. The brightness stays multiplied in sRGB, before the fade, as before; the fade
+  then eases brightness changes too, in OKLab. Tested by
+  `test_a_light_given_a_new_colour_eases_there_in_oklab_by_the_pull_time` (a mutation that fades in sRGB fails it).
+- **Cost, not resolved here**: PR 29's body states "Scene cut: time to move 90% of lights ... at most 0.25 s".
+  With the default `easing 300ms` that is 0.30, 0.35 and 0.32 s at 40, 60 and 100 Hz (half the lights at 0.28
+  to 0.29 s); with `easing 0ms`, 0.15 to 0.18 s as before. The scene-cut tests now set `easing 0ms` (they time
+  the palette); docs/nodes.md states the added time. Whether the 0.25 s target binds the eased output is the
+  owner's call.

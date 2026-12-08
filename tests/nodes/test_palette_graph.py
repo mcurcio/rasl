@@ -25,7 +25,7 @@ import numpy as np
 import pytest
 from pydantic import Field
 
-from rasl.color import convert
+from rasl.color import RgbColorPayload, convert
 from rasl.config.build import build_plan, parse_config
 from rasl.config.document import SHIPPED_DIR, is_shipped, load_document, load_written, parse_document
 from rasl.config.expand import expand
@@ -275,7 +275,7 @@ def test_palette_string_takes_every_setting_of_palette() -> None:
         "count", "slice_width", "min_coverage", "vividness", "stickiness", "uncounted",
         "min_saturation", "smoothing", "response", "drift_period",
     }
-    assert string == palette | {"lights", "seed"}
+    assert string == palette | {"lights", "seed", "easing"}
 
 
 # Each PaletteString setting, a value other than its default, and every inner setting it must reach
@@ -292,6 +292,7 @@ FORWARDED = {
     "drift_period": ("300ms", [("tv/palette/smooth/drift", "smooth_period", 0.3)]),
     "lights": ("77", [("tv/place", "count", 77)]),
     "seed": ("11", [("tv/place", "seed", 11)]),
+    "easing": ("1s", [("tv/ease", "smooth_period", 1.0)]),
 }
 
 
@@ -347,7 +348,8 @@ async def test_a_one_picture_flash_does_not_show(hz: int) -> None:
 
 async def _cut(config: str, hz: int, *, settle: float = 2.0) -> tuple[float, float, list[Reading]]:
     """2 s of green, then half red and half blue for ``settle`` s: when half and 90% of the lights show the
-    new hues (seconds after the cut's picture), and the readings from the 90% point on."""
+    new hues (seconds after the cut's picture), and the readings from the 90% point on. The cut tests time the
+    palette, so their strings set ``easing 0ms``; the easing tests (section 12) time the fade it adds."""
     green, new = _cells((GREEN, 144)), _cells((RED, 72), (BLUE, 72))
     async with _screen(config, hz) as screen:
         await screen.hold(_still(green), 2.0)
@@ -371,7 +373,7 @@ async def _cut(config: str, hz: int, *, settle: float = 2.0) -> tuple[float, flo
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hz", RATES)
 async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second(hz: int) -> None:
-    t50, t90, readings = await _cut(_string_config(2), hz)
+    t50, t90, readings = await _cut(_string_config(2, "easing 0ms; "), hz)
     assert t50 <= 0.20 + 1e-9, f"half the lights at {t50:.3f} s"
     assert t90 <= 0.25 + 1e-9, f"90% of the lights at {t90:.3f} s"
     red_hue = float(_hue_deg(np.asarray([RED]))[0])
@@ -388,12 +390,98 @@ async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second(hz: int) 
 async def test_a_signal_into_response_sets_how_fast_a_cut_shows() -> None:
     # response 0 leaves only the 1 s rest: the cut is slow. A 1 x 1 signal of 40 into PaletteString's response
     # input (handed on to Palette's, then HueSmooth's) wins over the setting: the cut is as fast as the default.
-    slow = _string_config(2, "response 0; ")
+    slow = _string_config(2, "response 0; easing 0ms; ")
     _, t90_slow, _ = await _cut(slow, 40)
     assert t90_slow > 0.5, f"response 0 still showed the cut at {t90_slow:.3f} s"
-    driven = _string_config(2, "response 0; connect fast response; ", nodes="    node literal fast matrix [[40]];\n")
+    driven = _string_config(2, "response 0; easing 0ms; connect fast response; ", nodes="    node literal fast matrix [[40]];\n")
     _, t90, _ = await _cut(driven, 40)
     assert t90 <= 0.25 + 1e-9, f"the connected response showed the cut at {t90:.3f} s"
+
+
+# --- 12. Easing: each light fades to its colour in OKLab -------------------------------------------
+
+
+EASED = 0.3
+"""PaletteString's default ``easing``, seconds."""
+
+UNEASED = (
+    "    node Palette pal { count 2; connect pic cells; }\n"
+    f"    node Allocate spots {{ count {LIGHTS}; seed 7; connect pal.colors colors; connect pal.shares shares; }}\n"
+    "    node Math dim { operation multiply; connect spots a; connect pal.brightness b; }\n"
+    "    node Color old rgb { connect dim; }\n"
+    "    node ConsoleSink old_out { fps 30; connect old; }\n"
+)
+"""PaletteString as it was before easing, built by hand beside the string: the colour each light eases to."""
+
+
+async def _eased_cut(hz: int, extra: str = "") -> tuple[list[Any], list[np.ndarray]]:
+    """1 s of green, then half red and half blue for 2 s, into a PaletteString (``count 2`` plus ``extra``) and
+    the uneased chain beside it: the string's ``out`` frame and the uneased lights at every pull from the cut."""
+    green, new = _cells((GREEN, 144)), _cells((RED, 72), (BLUE, 72))
+    config = _string_config(2, extra, nodes=UNEASED)
+    async with _screen(config, hz) as screen:
+        await screen.hold(_still(green), 1.0)
+        start = screen.picture + 1
+        out = screen.outputs["out"]
+        frames, targets = [], []
+        for _ in range(2 * hz):
+            await screen.pull(lambda k: new if k >= start else green)
+            latest = screen.runtime.executor.latest
+            frames.append(latest[out])
+            targets.append(np.asarray(latest[("old", "color")].payload).copy())
+    return frames, targets
+
+
+def _lab(srgb: np.ndarray) -> np.ndarray:
+    return convert(np.asarray(srgb, dtype=np.float32).reshape(-1, 3), "srgb", "oklab").astype(np.float64)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hz", [40, 100])
+async def test_a_light_given_a_new_colour_eases_there_in_oklab_by_the_pull_time(hz: int) -> None:
+    frames, targets = await _eased_cut(hz)
+    lights = [np.asarray(frame.payload) for frame in frames]
+    first = next(i for i in range(1, hz) if not np.allclose(targets[i], targets[i - 1], atol=1e-6))
+    changed = np.abs(targets[first] - targets[first - 1]).max(axis=1) > 0.1  # lights the cut first gave a new colour
+    assert changed.sum() >= 10
+    # Before the cut reaches the lights, the string shows what the uneased chain shows
+    assert lights[first - 1] == pytest.approx(targets[first - 1], abs=1e-4)
+    # The pull the new colour arrives on moves a light only part of the way: one pull's share of the jump
+    jump = np.linalg.norm(_lab(targets[first]) - _lab(lights[first - 1]), axis=1)[changed]
+    left = np.linalg.norm(_lab(targets[first]) - _lab(lights[first]), axis=1)[changed]
+    assert left / jump == pytest.approx(np.full(len(jump), math.exp(-1 / (hz * EASED))), abs=0.01)
+    # On every pull whose target held still, what is left shrinks by exp(-dt / easing): the fade is in OKLab
+    # (Smooth moves each OKLab coordinate by one share) and depends on time, not on the pull rate
+    ratios = []
+    for i in range(first + 1, len(lights)):
+        held = np.abs(targets[i] - targets[i - 1]).max(axis=1) < 1e-6
+        before = np.linalg.norm(_lab(targets[i]) - _lab(lights[i - 1]), axis=1)
+        after = np.linalg.norm(_lab(targets[i]) - _lab(lights[i]), axis=1)
+        keep = held & (before > 0.02)
+        ratios.extend((after[keep] / before[keep]).tolist())
+    assert len(ratios) > LIGHTS
+    assert np.asarray(ratios) == pytest.approx(np.full(len(ratios), math.exp(-1 / (hz * EASED))), abs=0.01)
+    # Two seconds after the cut every light is close to the uneased chain's colour: the palette's own 1 s smoothing
+    # still moves it a little, and the eased light trails a moving colour by about its speed times the easing
+    gaps = np.linalg.norm(_lab(targets[-1]) - _lab(lights[-1]), axis=1)
+    assert float(gaps.max()) < 0.01, float(gaps.max())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hz", [40, 100])
+async def test_easing_0ms_shows_each_new_colour_on_the_pull_it_arrives(hz: int) -> None:
+    frames, targets = await _eased_cut(hz, "easing 0ms; ")
+    for frame, target in zip(frames, targets, strict=True):
+        assert np.asarray(frame.payload) == pytest.approx(target, abs=1e-4)
+
+
+@pytest.mark.asyncio
+async def test_the_eased_lights_stay_finite_srgb_rows() -> None:
+    frames, _ = await _eased_cut(40)
+    for frame in frames:
+        assert isinstance(frame.payload, RgbColorPayload)
+        lights = np.asarray(frame.payload)
+        assert lights.shape == (LIGHTS, 3) and np.isfinite(lights).all()
 
 
 # --- 3, 5, 6. A still gradient, noisy or clean, and a slow pan -----------------------------------

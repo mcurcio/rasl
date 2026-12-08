@@ -1075,14 +1075,23 @@ node Palette screen { count 4; vividness 1.5; connect cells; }
 
 A string of lights showing a picture's main colors: a `Palette` into `Allocate`, each color taking as many
 lights as its share at places drawn at random once, then every light dimmed by the picture's brightness
-(`Math`) and read back as sRGB (`Color`). Inputs `cells` (the default) and `response`, both handed to the
-`Palette`; output `out`, `lights` rows of sRGB.
+(`Math`), eased to its color in OKLab (`Smooth`) and read back as sRGB (`Color`). Inputs `cells` (the default)
+and `response`, both handed to the `Palette`; output `out`, `lights` rows of sRGB.
+
+Each light fades to a new color instead of jumping to it, whether the color of its slot changed or `Allocate`
+moved it to another color: on every pull the light covers the share `1 - exp(-dt / easing)` of what is left
+(`dt` the time since the last pull), so after one `easing` period it has gone about 63% of the way, after
+three about 95%, at any pull rate. The fade runs through OKLab, so a light passes through the colors between
+the two rather than through a dull or dark sRGB mix. `easing 0ms` turns it off: each light shows its new color
+on the pull it arrives. The fade adds to the time a scene cut takes to show (with the default, 0.30 to 0.35 s for
+90% of the lights where `0ms` takes 0.15 to 0.18 s).
 
 | Setting | Goes to | Default |
 |---|---|---|
 | `count`, `slice_width`, `min_coverage`, `vividness`, `stickiness`, `uncounted`, `min_saturation`, `smoothing`, `response`, `drift_period` | `Palette` (every one of its settings) | as on `Palette` |
 | `lights` | `Allocate` `count` | required |
 | `seed` | `Allocate` `seed` | unset |
+| `easing` | `Smooth` `smooth_period`: how long a light takes to fade to a new color (duration; `0ms` is off) | `300ms` |
 
 ```nginx
 @include "rasl:palette";
