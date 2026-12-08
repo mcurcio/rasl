@@ -2,8 +2,10 @@
 
 ``MODEL_COLUMNS`` is the one home of these facts. ``MODELS`` and ``MODEL_COMPONENTS`` are read
 from it, conversions keep their results inside it (``clamp_to_model``), and nodes ask it which
-columns are hue angles (``hue_columns``: ``Smooth`` fades them the short way round the wheel)
-and how to keep a result inside a model (``clamp_to_model``: ``Math``'s ``clamp``).
+columns are hue angles (``hue_columns``), how far one colour is from another with each hue taken
+the short way round the wheel (``difference``: what ``Smooth``, ``Crossfade`` and ``Math``'s
+``lerp`` step by), how to put hue angles back on the wheel (``wrap_hues``), and how to keep a
+result inside a model (``clamp_to_model``: ``Math``'s ``clamp``).
 """
 
 from __future__ import annotations
@@ -125,15 +127,65 @@ def clamp_to_model(data: ArrayLike, model: str) -> NDArray[np.float32]:
             columns.
     """
     name = normalize_model(model)
-    rows = np.array(data, dtype=np.float32, copy=True)
     low, high = _BOUNDS[name]
-    if rows.ndim != 2 or rows.shape[1] != low.size:
-        raise ValueError(f"{name} values are k x {low.size}, got shape {rows.shape!r}")
-    hues = list(_HUE_COLUMNS[name])
-    wrapped = np.mod(rows[:, hues], 1.0) if hues else None
+    shape = np.shape(data)
+    if len(shape) != 2 or shape[1] != low.size:
+        raise ValueError(f"{name} values are k x {low.size}, got shape {shape!r}")
+    rows = wrap_hues(data, name)  # a hue's range is 0..1, so the clip leaves a wrapped hue as it is
     np.clip(rows, low, high, out=rows)
-    if wrapped is not None:
-        rows[:, hues] = wrapped
+    return rows
+
+
+def _hue_mask(model: str | None, width: int) -> NDArray[np.bool_]:
+    """Which of ``width`` columns hold a hue angle in ``model`` (none for None).
+
+    Raises:
+        ValueError: If ``model`` is unknown, or ``width`` is not its number of components.
+    """
+    mask = np.zeros(width, dtype=np.bool_)
+    if model is None:
+        return mask
+    name = normalize_model(model)
+    if width != MODEL_COMPONENTS[name]:
+        raise ValueError(f"{name} values are k x {MODEL_COMPONENTS[name]}, got {width} columns")
+    mask[list(_HUE_COLUMNS[name])] = True
+    return mask
+
+
+def difference(to: ArrayLike, from_: ArrayLike, model: str | None) -> NDArray[np.float32]:
+    """``to - from_`` column by column, with each hue column of ``model`` taken the short way round.
+
+    A hue column (``hue_columns``) gives ``((to - from_ + 0.5) mod 1) - 0.5`` turns, in -0.5..0.5
+    (exactly half a turn gives -0.5); every other column, and every column when ``model`` is None
+    (plain numbers), the plain difference. So ``from_ + t * difference(to, from_, model)`` moves a
+    fraction ``t`` of the way from one colour to the other, the hue the short way round; put the
+    hue back on the wheel with ``wrap_hues``. The one home of the short-way rule. NaN stays NaN.
+    The two broadcast as numpy does (one row against many); the result is a new float32 array.
+
+    Raises:
+        ValueError: If ``model`` is unknown, or the last axis is not its number of components.
+    """
+    a = np.asarray(to, dtype=np.float32)
+    b = np.asarray(from_, dtype=np.float32)
+    delta = np.subtract(a, b, dtype=np.float32)
+    mask = _hue_mask(model, int(delta.shape[-1]) if delta.ndim else 1)
+    if mask.any():
+        delta[..., mask] = np.mod(delta[..., mask] + 0.5, 1.0) - 0.5
+    return delta
+
+
+def wrap_hues(data: ArrayLike, model: str | None) -> NDArray[np.float32]:
+    """``data`` with each hue column of ``model`` wrapped into 0..1 (1.25 turns becomes 0.25), as a
+    new float32 array; every other column, and every column when ``model`` is None, unchanged
+    (nothing clipped, unlike ``clamp_to_model``). NaN stays NaN.
+
+    Raises:
+        ValueError: If ``model`` is unknown, or the last axis is not its number of components.
+    """
+    rows = np.array(data, dtype=np.float32, copy=True)
+    mask = _hue_mask(model, int(rows.shape[-1]) if rows.ndim else 1)
+    if mask.any():
+        rows[..., mask] = np.mod(rows[..., mask], 1.0)
     return rows
 
 

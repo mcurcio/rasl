@@ -222,16 +222,32 @@ async def test_rows_of_one_model_merged_into_a_matrix_port_keep_the_model_throug
     assert type(runtime.executor.latest[("soft", "output")].payload) is OklabColorPayload
 
 
+@pytest.mark.parametrize(
+    "other",
+    ["node literal b color:srgb [[0, 0, 1]];", "node literal b matrix [[0, 0, 1]];"],
+)
+def test_colours_of_two_models_or_a_colour_and_plain_rows_into_a_port_a_pass_through_follows_are_refused_at_build(
+    other: str,
+) -> None:
+    config = _graph(
+        _hsl("a", 0.1, 1, 0.5),
+        other,
+        "node Smooth soft { smooth_period 0ms; connect a input[0~1]; connect b input[1~2]; }",
+        SINK.format(source="soft"),
+    )
+    with pytest.raises(ConfigError, match=r"b\.out brings .* to soft\.input.*one model only"):
+        parse_config(config)
+
+
 @pytest.mark.asyncio
-async def test_rows_of_two_models_merged_into_a_matrix_port_arrive_as_a_plain_matrix() -> None:
+async def test_rows_of_two_models_merged_into_a_port_that_reads_plain_numbers_arrive_as_a_plain_matrix() -> None:
     runtime = await _ticked(
         _graph(
             _hsl("a", 0.1, 1, 0.5),
             "node literal b color:srgb [[0, 0, 1]];",
-            "node Smooth soft { smooth_period 0ms; connect a input[0~1]; connect b input[1~2]; }",
-            SINK.format(source="soft"),
+            "node ConsoleSink soft { fps 10; connect a dmx[0~1]; connect b dmx[1~2]; }",
         )
     )
-    frame = runtime.plan.nodes["soft"].inputs.input.read()
+    frame = runtime.plan.nodes["soft"].inputs.dmx.read()
     assert frame is not None and type(frame.payload) is MatrixPayload
     np.testing.assert_allclose(np.asarray(frame.payload), [[0.1, 1, 0.5], [0, 0, 1]], atol=1e-6)

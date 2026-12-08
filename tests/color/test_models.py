@@ -60,3 +60,42 @@ def test_a_conversion_keeps_its_result_inside_the_target_model() -> None:
     assert convert(convert(lab, "oklab", "oklch"), "oklch", "oklab")[0, 1] < 0.0
     srgb = convert(lab, "oklab", "srgb")
     assert srgb.min() >= 0.0 and srgb.max() <= 1.0
+
+
+def test_difference_takes_each_hue_column_the_short_way_and_the_rest_plainly() -> None:
+    from rasl.color import difference
+
+    # OKLCH: L and C subtract plainly; the hue 0.95 -> 0.05 is +0.1 turn through 0, not -0.9
+    np.testing.assert_allclose(difference([[0.6, 0.1, 0.05]], [[0.5, 0.2, 0.95]], "oklch"), [[0.1, -0.1, 0.1]], atol=1e-6)
+    # HSL: the hue is column 0; 0.1 -> 0.8 is -0.3 turn
+    np.testing.assert_allclose(difference([[0.8, 0.5, 0.5]], [[0.1, 0.5, 0.25]], "hsl"), [[-0.3, 0.0, 0.25]], atol=1e-6)
+    # No hue column, or no model: plain subtraction, broadcast one row against many
+    np.testing.assert_allclose(difference([[0.95, -0.4, 0.3]], [[0.05, 0.5, 0.3], [0.0, 0.0, 0.0]], "oklab"), [[0.9, -0.9, 0.0], [0.95, -0.4, 0.3]], atol=1e-6)
+    np.testing.assert_allclose(difference([[0.95]], [[0.05]], None), [[0.9]], atol=1e-6)
+
+
+def test_difference_of_exactly_half_a_turn_is_minus_half_and_keeps_nan() -> None:
+    from rasl.color import difference
+
+    out = difference([[0.75, 0.5, np.nan]], [[0.25, 0.5, 0.5]], "hsl")
+    assert out[0, 0] == pytest.approx(-0.5) and np.isnan(out[0, 2])
+
+
+def test_difference_and_wrap_hues_refuse_a_width_the_model_does_not_have() -> None:
+    from rasl.color import difference, wrap_hues
+
+    with pytest.raises(ValueError, match="k x 3"):
+        difference(np.zeros((1, 4)), np.zeros((1, 4)), "oklch")
+    with pytest.raises(ValueError, match="k x 4"):
+        wrap_hues(np.zeros((1, 3)), "hsbk")
+
+
+def test_wrap_hues_puts_hues_back_on_the_wheel_and_clips_nothing_else() -> None:
+    from rasl.color import wrap_hues
+
+    data = np.array([[1.25, -0.5, 1.5], [-0.25, 2.0, -1.0]], np.float32)
+    out = wrap_hues(data, "hsl")
+    np.testing.assert_allclose(out, [[0.25, -0.5, 1.5], [0.75, 2.0, -1.0]], atol=1e-6)
+    assert not np.shares_memory(out, data)
+    np.testing.assert_allclose(wrap_hues(data, None), data)
+    np.testing.assert_allclose(wrap_hues(data, "srgb"), data)

@@ -635,6 +635,56 @@ class GraphBuilder:
             except ConnectTypeError as error:
                 raise PortTypeError(edge, error.message) from error
 
+    def _check_pass_through_models(self, incoming_by_node: Dict[str, List[Edge]]) -> None:
+        """Refuse colours of different models, or colours with other rows, sharing a port whose type an output passes on.
+
+        A port that a pass-through output follows (``OutputPortSpec.same_as``) hands the type of what feeds it
+        on: rows of one model stay that model, but rows of two models (or a colour beside plain rows) share none,
+        so the frame would go on as a plain matrix that the next colour port reads as sRGB. Refused here, when
+        the graph is built, so the colours are converted to one model first (a ``Color`` node). A port that
+        reads its rows as plain numbers (an sACN universe's channels) takes any mix. A colour type is one that
+        names its model (a ``model_name``); a source of the generic colour type has no model known yet, and
+        the port checks its frames (``CoercionError``).
+
+        Raises:
+            PortTypeError: ``TYPE``, on the first edge whose type differs from an earlier colour source's.
+        """
+        resolved: Dict[tuple[str, str], Optional[Type[FramePayload]]] = {}
+        for node_id, node in self._nodes.items():
+            followed = {port.spec.same_as for port in get_outputs(node) if port.spec.same_as is not None}
+            for port_name in sorted(followed):
+                edges = [e for e in incoming_by_node[node_id] if e.target_port == port_name]
+                if len(edges) < 2:
+                    continue
+                typed = [
+                    (e, self._output_type(e.source, e.source_port, incoming_by_node, resolved, set())) for e in edges
+                ]
+                colour = next(
+                    ((e, t) for e, t in typed if t is not None and getattr(t, "model_name", None) is not None), None
+                )
+                if colour is None:
+                    continue
+                first_edge, first_type = colour
+                # A source whose model is not known yet (no type, or the generic colour type) is checked as it runs
+                clash = next(
+                    (
+                        (e, t)
+                        for e, t in typed
+                        if t is not None and t is not first_type and getattr(t, "model_name", 0) is not None
+                    ),
+                    None,
+                )
+                if clash is None:
+                    continue
+                edge, other = clash
+                what = other.__name__
+                raise PortTypeError(
+                    edge,
+                    f"Type mismatch: {edge.source}.{edge.source_port} brings {what} to {node_id}.{port_name}, which "
+                    f"{first_edge.source}.{first_edge.source_port} feeds {first_type.__name__}; one port whose type "
+                    f"{node_id} passes on takes colours of one model only: convert them with a Color node",
+                )
+
     def _check_pass_through_widths(
         self, incoming_by_node: Dict[str, List[Edge]], counts: CountResolver
     ) -> None:
@@ -903,7 +953,8 @@ class GraphBuilder:
             ValueError: If allow_cycles is False and the graph contains a cycle,
                 or if any node's connection requirements are not satisfied.
             PortTypeError: If a pass-through output carries a type its target does
-                not accept (``TYPE``), or a non-matrix into a slice, a repeat or a
+                not accept (``TYPE``), colours of different models (or a colour beside other
+                rows) feed one port a pass-through output follows (``TYPE``), or a non-matrix into a slice, a repeat or a
                 port another edge feeds (``NOT_SLICEABLE``).
             PortValuesError: If a port declaring ``values_multiple_of`` is supplied a
                 total number of values that is not a multiple of it (``MULTIPLE``).
@@ -935,6 +986,7 @@ class GraphBuilder:
             incoming_by_node[edge.target].append(edge)
 
         self._check_pass_through_types(incoming_by_node)
+        self._check_pass_through_models(incoming_by_node)
         self._check_pass_through_sliceable(incoming_by_node)
         self._check_value_multiples(incoming_by_node)
 
