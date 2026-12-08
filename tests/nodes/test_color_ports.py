@@ -2,9 +2,12 @@
 
 Owner, 2026-12-05 (guidance): "Parent types may be implicitly coerced into a more specific
 type that inherits from it": a plain matrix feeds every "any color" port, 3 columns wide
-(errata E6). A frame a port builds from several sources keeps the sources' model, and
-colors of different models cannot share a port (errata E7). Each test builds a config
-with ``parse_config`` and ticks it as rasl runs it (``tests.runtime.ticking``).
+(errata E6). A frame a port builds from several sources keeps the sources' model, at any
+port, and colors of different models cannot share a color port (errata E7). A port may take
+a few models (owner, 2026-12-08: "an input type can enumerate multiple types. It's ok for an
+input to say something like rgb|oklab"): a color of one of them feeds it, any other is refused
+when the graph is built. Each test builds a config with ``parse_config`` and ticks it as rasl
+runs it (``tests.runtime.ticking``).
 """
 
 from __future__ import annotations
@@ -12,12 +15,32 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from rasl.color import HslColorPayload, RgbColorPayload
+from rasl.color import ColorPayload, HslColorPayload, OklabColorPayload, RgbColorPayload
 from rasl.config.build import parse_config
 from rasl.config.document import ConfigError
 from rasl.graph.errors import CoercionError
+from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
+from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.runtime import Runtime
+from rasl.signal import MatrixPayload
 from tests.runtime.ticking import ticking
+
+
+@node("TestRgbOrOklab")
+class _RgbOrOklab(BaseNode):
+    """A node whose input takes sRGB or OKLab colours (rgb|oklab) and passes them on as they came."""
+
+    class Config(TransformNodeConfig):
+        """No settings."""
+
+    inputs = PortGroup.inputs(input=InputPortSpec((RgbColorPayload, OklabColorPayload)))
+    outputs = PortGroup.outputs(out=OutputPortSpec(ColorPayload, same_as="input"))
+
+    async def pull(self, tick: TickContext) -> None:
+        """Write the input frame as it came."""
+        frame = self.inputs.input.read()
+        if frame is not None:
+            self.outputs.out.write(frame.detach())
 
 MATRIX = "node literal m matrix [[1, 0, 0], [0, 0, 1]];"
 SELECT = "node literal sel matrix [[0]];"
@@ -138,3 +161,77 @@ async def test_a_color_merged_with_a_plain_matrix_into_a_color_port_is_refused()
     program = runtime.plan.input_programs[("fade", "input0")]
     with pytest.raises(CoercionError, match=r"cannot share fade\.input0"):
         program.populate(tick=9, resolve=runtime.executor._resolve)
+
+
+@pytest.mark.asyncio
+async def test_a_port_of_some_models_takes_a_literal_and_a_color_node_of_one_of_them() -> None:
+    runtime = await _ticked(
+        _graph(
+            "node literal lab color:oklab [[0.5, 0.1, 0.0]];",
+            "node literal pic color:hsl [[0.5, 1, 0.5]];",
+            "node Color rgb rgb { connect pic; }",
+            "node TestRgbOrOklab a { connect lab; }",
+            "node TestRgbOrOklab b { connect rgb; }",
+            SINK.format(source="a"),
+            SINK.format(source="b").replace("out", "out2", 1),
+        )
+    )
+    for name, want in (("a", OklabColorPayload), ("b", RgbColorPayload)):
+        frame = runtime.plan.nodes[name].inputs.input.read()
+        assert frame is not None and type(frame.payload) is want
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "node literal src color:hsl [[0.5, 1, 0.5]];",
+        "node literal pic color:srgb [[1, 0, 0]]; node Color src hsl { connect pic; }",
+        "node literal src matrix [[1, 0, 0]];",
+    ],
+)
+def test_a_port_of_some_models_refuses_any_other_model_and_a_plain_matrix_at_build(source: str) -> None:
+    with pytest.raises(ConfigError, match="does not accept"):
+        parse_config(_graph(source, "node TestRgbOrOklab a { connect src; }"))
+
+
+@pytest.mark.asyncio
+async def test_rows_of_one_model_sliced_into_a_port_of_some_models_keep_the_model() -> None:
+    runtime = await _ticked(
+        _graph(
+            "node literal lab color:oklab [[0.5, 0.1, 0.0], [0.7, 0.0, 0.2]];",
+            "node TestRgbOrOklab a { connect lab[1~2] input[0~1]; connect lab[0~1] input[1~2]; }",
+            SINK.format(source="a"),
+        )
+    )
+    frame = runtime.plan.nodes["a"].inputs.input.read()
+    assert frame is not None and type(frame.payload) is OklabColorPayload
+    np.testing.assert_allclose(np.asarray(frame.payload), [[0.7, 0.0, 0.2], [0.5, 0.1, 0.0]], atol=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_rows_of_one_model_merged_into_a_matrix_port_keep_the_model_through_a_pass_through() -> None:
+    runtime = await _ticked(
+        _graph(
+            "node literal lab color:oklab [[0.5, 0.1, 0.0], [0.7, 0.0, 0.2]];",
+            "node Smooth soft { smooth_period 0ms; connect lab[1~2] input[0~1]; connect lab[0~1] input[1~2]; }",
+            SINK.format(source="soft"),
+        )
+    )
+    frame = runtime.plan.nodes["soft"].inputs.input.read()
+    assert frame is not None and type(frame.payload) is OklabColorPayload
+    assert type(runtime.executor.latest[("soft", "output")].payload) is OklabColorPayload
+
+
+@pytest.mark.asyncio
+async def test_rows_of_two_models_merged_into_a_matrix_port_arrive_as_a_plain_matrix() -> None:
+    runtime = await _ticked(
+        _graph(
+            _hsl("a", 0.1, 1, 0.5),
+            "node literal b color:srgb [[0, 0, 1]];",
+            "node Smooth soft { smooth_period 0ms; connect a input[0~1]; connect b input[1~2]; }",
+            SINK.format(source="soft"),
+        )
+    )
+    frame = runtime.plan.nodes["soft"].inputs.input.read()
+    assert frame is not None and type(frame.payload) is MatrixPayload
+    np.testing.assert_allclose(np.asarray(frame.payload), [[0.1, 1, 0.5], [0, 0, 1]], atol=1e-6)

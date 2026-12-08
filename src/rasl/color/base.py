@@ -177,20 +177,7 @@ class ColorPayload(MatrixPayload):
             return (f"{float(v):.3f}".rstrip("0").rstrip("."))
 
         model = self._model
-        model_channels = {
-            "srgb": 3,
-            "rgb": 3,
-            "hsl": 3,
-            "oklch": 3,
-            "oklab": 3,
-            "okhsl": 3,
-            "okhsv": 3,
-            "linear": 3,
-            "rec709_rgb_prime": 3,
-            "rgbw": 4,
-            "hsbk": 4,
-        }
-        channels_per_pixel = model_channels.get(model)
+        channels_per_pixel = MODEL_COMPONENTS.get(model)
         if channels_per_pixel is None:
             if data.ndim == 2:
                 channels_per_pixel = data.shape[1]

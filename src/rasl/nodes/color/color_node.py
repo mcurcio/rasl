@@ -127,6 +127,9 @@ class ColorNode(BaseNode):
                 MatrixPayload, values_multiple_of=width if isinstance(width, int) else None
             )
         )
+        # The output declares its model's own type, so a port that takes only some models
+        # (rgb|oklab) judges it when the graph is built
+        self.outputs = PortGroup.outputs(color=OutputPortSpec(self._frame_cls))
 
     def output_counts(self, inputs: Mapping[str, InputSize]) -> dict[str, int | None]:
         """The output's element count, when the plan is built: the input's, or, for a

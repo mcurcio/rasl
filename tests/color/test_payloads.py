@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 
@@ -17,6 +19,8 @@ from rasl.color import (
     Rec709RgbPrimeColorPayload,
     RgbColorPayload,
     RgbwColorPayload,
+    as_model,
+    convert,
     picture_cells,
 )
 from rasl.signal import MatrixPayload, PayloadCoercionError
@@ -96,7 +100,7 @@ def test_picture_cells_reads_a_plain_k_x_3_matrix_as_srgb_clipped_with_nan_as_0(
 
 
 def test_picture_cells_converts_any_model_and_reads_a_nan_row_as_0_without_a_warning() -> None:
-    import warnings
+
 
     srgb = np.array([[1.0, 0.0, 0.0], [0.0, 0.5, 1.0]], dtype=np.float32)
     oklab = OklabColorPayload(RgbColorPayload(srgb).to_model(OklabColorPayload).data)
@@ -110,3 +114,39 @@ def test_picture_cells_converts_any_model_and_reads_a_nan_row_as_0_without_a_war
 def test_picture_cells_refuses_a_plain_matrix_that_is_not_3_wide() -> None:
     with pytest.raises(PayloadCoercionError, match="4 columns"):
         picture_cells(MatrixPayload(np.zeros((2, 4), np.float32)))
+
+
+def test_as_model_hands_back_a_payload_already_of_the_model_itself() -> None:
+    lab = OklabColorPayload(np.array([[0.5, 0.1, -0.1], [np.nan, 0, 0]], np.float32))
+    assert as_model(lab, OklabColorPayload) is lab
+
+
+def test_as_model_retypes_a_generic_color_of_the_model_without_converting() -> None:
+    generic = ColorPayload(np.array([[0.5, 0.1, -0.1]], np.float32), model="oklab")
+    out = as_model(generic, OklabColorPayload)
+    assert type(out) is OklabColorPayload
+    assert np.shares_memory(out.data, generic.data)
+
+
+def test_as_model_converts_any_other_model_and_keeps_a_nan_row_nan_without_a_warning() -> None:
+    srgb = np.array([[1.0, 0.0, 0.0], [np.nan, 0.5, 0.5], [0.2, 0.4, 0.6]], np.float32)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        out = as_model(RgbColorPayload(srgb), OklchColorPayload)
+    assert type(out) is OklchColorPayload
+    assert np.isnan(out.data[1]).all()
+    want = convert(srgb[[0, 2]], "srgb", "oklch")
+    np.testing.assert_allclose(out.data[[0, 2]], want, atol=1e-6)
+
+
+def test_as_model_reads_a_plain_k_x_3_matrix_as_srgb() -> None:
+    out = as_model(MatrixPayload(np.array([[0.0, 0.0, 1.0]], np.float32)), OklabColorPayload)
+    np.testing.assert_allclose(out.data, convert(np.array([[0, 0, 1]], np.float32), "srgb", "oklab"), atol=1e-6)
+
+
+def test_as_model_refuses_the_generic_type_and_a_plain_matrix_not_3_wide() -> None:
+    with pytest.raises(TypeError, match="concrete"):
+        as_model(RgbColorPayload(np.zeros((1, 3), np.float32)), ColorPayload)
+    with pytest.raises(PayloadCoercionError):
+        as_model(MatrixPayload(np.zeros((2, 1), np.float32)), OklabColorPayload)
+

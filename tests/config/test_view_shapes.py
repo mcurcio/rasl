@@ -52,7 +52,8 @@ def test_a_plain_pass_through_node_shows_what_feeds_it(tmp_path: Path) -> None:
     path = tmp_path / "rasl.conf"
     path.write_text(PALETTE)
     nodes = describe_config(path).nodes
-    assert _port(_node(nodes, "padded").outputs, "out") == _port(_node(nodes, "lab").outputs, "out") == (("color",), 3)
+    # A colour literal declares its model's own type, and the pass-through shows it
+    assert _port(_node(nodes, "padded").outputs, "out") == _port(_node(nodes, "lab").outputs, "out") == (("color:oklab",), 3)
 
 
 def test_a_graph_types_own_outputs_follow_its_inner_connections(tmp_path: Path) -> None:

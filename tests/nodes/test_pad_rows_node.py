@@ -57,8 +57,8 @@ def test_the_count_is_the_inputs_plus_rows_when_the_plan_is_built() -> None:
 
 
 def test_the_output_keeps_the_inputs_type_when_the_plan_is_built() -> None:
-    # The colour passes on (same_as): a hue-table port refuses it by name
-    with pytest.raises(ConfigError, match=r"pad\.out passes on ColorPayload"):
+    # The colour passes on (same_as), as the literal's own model: a hue-table port refuses it by name
+    with pytest.raises(ConfigError, match=r"pad\.out passes on OklabColorPayload"):
         parse_config(
             "graph { node literal c color:oklab [[0.5, 0.1, 0]]; node PadRows pad { rows 361; connect c; }"
             " node HueStats stats { connect pad; } }"

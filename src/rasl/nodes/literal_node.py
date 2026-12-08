@@ -25,10 +25,10 @@ from typing import Literal as TypingLiteral
 import numpy as np
 from pydantic import Field
 
-from rasl.color import ColorPayload
+from rasl.color import ColorPayload, normalize_model
 from rasl.graph.node import BaseNode, SourceNodeConfig, node
 from rasl.graph.ports import OutputPortSpec, PortGroup
-from rasl.signal import Frame, FramePayload, MatrixPayload
+from rasl.signal import Frame, FramePayload, MatrixPayload, get_payload_type
 
 if TYPE_CHECKING:
     from rasl.graph.node import TickContext
@@ -97,8 +97,12 @@ def build_payload(kind: str, subtype: str | None, value: Any) -> FramePayload:
         arr = np.asarray(value, dtype=np.float32)
         if arr.ndim == 1:
             arr = arr.reshape(1, -1)
-        model = subtype or "srgb"
-        return ColorPayload(arr, model=model)
+        # The model's own type (RgbColorPayload for srgb), so the output port declares it and a
+        # port that takes only some models (rgb|oklab) judges the literal when the graph is built
+        model = normalize_model(subtype or "srgb")
+        color_type = get_payload_type(f"color:{model}")
+        assert color_type is not None and issubclass(color_type, ColorPayload)  # rasl.color registers each model
+        return color_type(arr)
     
     elif kind == "matrix":
         # Matrix payload - pass through as-is

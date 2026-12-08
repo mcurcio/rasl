@@ -216,9 +216,12 @@ class InputPortProgram:
         passthrough_is_back_edge: True if the passthrough edge closes a cycle.
         ops: The copy and repeat operations, in edge order. Where two write the same rows, the
             later one wins.
-        buffer_type: The type a frame built in the buffer is handed on as: a plain matrix
-            when the port takes one, else the more specific type the port retypes a matrix
-            as (``InputPortSpec.coercion_target``).
+        buffer_type: The type a frame built in the buffer from plain sources is handed on
+            as: a plain matrix when the port takes one, else the more specific type the port
+            retypes a matrix as (``InputPortSpec.coercion_target``).
+        takes_plain: The port takes a plain matrix as it is (``MatrixPayload`` is among its
+            types): a frame built from sources of different models is handed on plain, not
+            refused.
         coercions: What each payload type that reached the port becomes, worked out on
             its first frame: None to pass it on as it is, a type to retype it as, or
             ``_REFUSED``.
@@ -227,9 +230,11 @@ class InputPortProgram:
             the model's own registered type (``"<domain>:<model>"``).
 
     A frame built in the buffer from sources that all carry one model (colors of one model,
-    errata E7) is handed on in that model, not as ``buffer_type``; sources of different
-    models, or a model-tagged source with a plain one, into a port that retypes plain data
-    raise ``CoercionError``. Plain sources alone are handed on as ``buffer_type``.
+    errata E7) is handed on in that model, not as ``buffer_type``, whatever the port's type:
+    slicing or merging rows of one model keeps the model (into a ``MatrixPayload`` port too).
+    Sources of different models, or a model-tagged source with a plain one, are handed on as
+    a plain matrix to a port that takes one (``takes_plain``), and raise ``CoercionError`` at
+    any other. Plain sources alone are handed on as ``buffer_type``.
 
     A frame whose type the port does not accept as it is is retyped as the more specific
     type the port takes (owner, 2026-11-16: any type coerces to a more specific type of
@@ -244,6 +249,7 @@ class InputPortProgram:
     passthrough_is_back_edge: bool
     ops: Tuple[EdgeOp, ...]
     buffer_type: type = MatrixPayload
+    takes_plain: bool = True
     coercions: dict = field(default_factory=dict)
     models: dict = field(default_factory=dict)
 
@@ -323,7 +329,6 @@ class InputPortProgram:
         rows = int(self.fixed_rows) if self.fixed_rows is not None else 0
         cols = int(self.fixed_cols) if self.fixed_cols is not None else 1
         sources: list[tuple[EdgeOp, np.ndarray]] = []
-        typed = self.buffer_type is not MatrixPayload
         kept: type | None = None  # the one model the sources carry, as its own type
         mixed: EdgeOp | None = None  # a source of another model, or a plain one beside a model
         plain: EdgeOp | None = None
@@ -352,14 +357,13 @@ class InputPortProgram:
                 continue
             # Each source must be one the port takes, as is or retyped
             self._retype(frame.payload, op.source, op.source_port)
-            if typed:
-                model_type = self._model_type(frame.payload)
-                if model_type is None:
-                    plain = plain or op
-                elif kept is None:
-                    kept = model_type
-                elif model_type is not kept:
-                    mixed = mixed or op
+            model_type = self._model_type(frame.payload)
+            if model_type is None:
+                plain = plain or op
+            elif kept is None:
+                kept = model_type
+            elif model_type is not kept:
+                mixed = mixed or op
             rows = max(rows, op.required_rows(int(src.shape[0])))
             if self.fixed_cols is None:
                 cols = max(cols, int(src.shape[1]))
@@ -367,7 +371,7 @@ class InputPortProgram:
 
         if kept is not None:
             clash = mixed or plain
-            if clash is not None:
+            if clash is not None and not self.takes_plain:
                 node, port = self.endpoint
                 raise CoercionError(
                     Endpoint(node, port),
@@ -375,7 +379,9 @@ class InputPortProgram:
                     f"colours of different models (or a colour and a plain matrix) cannot share "
                     f"{node}.{port}: convert them to one model with a Color node",
                 )
-            if isinstance(kept.components, int):
+            if clash is not None:
+                kept = None  # a port that takes a plain matrix gets one: the rows share no model
+            elif isinstance(kept.components, int):
                 cols = kept.components
 
         if first is None or rows <= 0 or cols <= 0:
@@ -587,6 +593,7 @@ def compile_input_programs(
                 passthrough_is_back_edge=False,
                 ops=tuple(ops),
                 buffer_type=_buffer_type(port.spec),
+                takes_plain=port.spec.accepts_payload_type(MatrixPayload),
             )
 
     return programs

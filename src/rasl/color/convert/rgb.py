@@ -8,21 +8,31 @@ from numpy.typing import NDArray
 
 
 def _srgb_to_linear(rgb: NDArray) -> NDArray:
-    """Decode gamma-encoded sRGB in 0..1 to linear light (sRGB transfer function), as float32."""
+    """Decode gamma-encoded sRGB to linear light (sRGB transfer function), unclipped: negatives
+    stay on the linear segment, values above 1 follow the curve. float64 in gives float64 out;
+    anything else float32."""
+    rgb = np.asarray(rgb)
     return np.where(
         rgb <= 0.04045,
         rgb / 12.92,
-        np.power((rgb + 0.055) / 1.055, 2.4),
-    ).astype(np.float32)
+        np.power(np.maximum((rgb + 0.055) / 1.055, 0.0), 2.4),
+    ).astype(_float_type(rgb))
 
 
 def _linear_to_srgb(linear: NDArray) -> NDArray:
-    """Encode linear light as gamma-encoded sRGB, as float32. Unclipped; negatives stay linear."""
+    """Encode linear light as gamma-encoded sRGB. Unclipped; negatives stay linear. float64 in
+    gives float64 out; anything else float32."""
+    linear = np.asarray(linear)
     return np.where(
         linear <= 0.0031308,
         12.92 * linear,
         1.055 * np.power(np.maximum(linear, 0), 1 / 2.4) - 0.055,
-    ).astype(np.float32)
+    ).astype(_float_type(linear))
+
+
+def _float_type(values: NDArray) -> type:
+    """float64 for float64 values, else float32 (the precision conversions work in)."""
+    return np.float64 if values.dtype == np.float64 else np.float32
 
 
 _REC709_LEVEL_MIN = 16.0 / 255.0
