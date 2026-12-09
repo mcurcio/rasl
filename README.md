@@ -352,7 +352,7 @@ defaults, and has a working example for each sink.
 | **Sinks** | | | |
 | `ConsoleSink` | Prints frames to the log | `dmx` | |
 | `SacnUniverse` | Sends one sACN universe when `dmx` is connected (see Sources) | `dmx` | |
-| `DdpSink` | Sends pixels over DDP; takes rgb only, so put a `Color` node before it | `input` | |
+| `DdpSink` | Sends pixels over DDP; converts colors to rgb on input, sends a plain matrix as it is | `input` | |
 | `LifxSink` | Sets LIFX bulbs | `color` | |
 | `GoveeLight` | Sets a Govee light over its LAN API | `light` | |
 
@@ -363,7 +363,7 @@ Graph types shipped with rasl, read with `@include "rasl:palette";` ([docs/nodes
 | `HueSmooth` | Smooths hue tables: rests while the picture is still, follows faster as it moves (by `response`, a setting or a connected signal) | `tables`, `response` | `out`, `drift` |
 | `HueSlots` | Decides a hue table's few main colors (each a slice of the hue wheel `slice_width` turns wide, or the neutral slot), each keeping its row: a `SlotPicker` over the table's cells and chroma | `table` | `slots` (`count` x 3, centre and width in turns) |
 | `HueSlice` | Counts a hue table over slots (HueSlots' or a literal meter in turns): each slot's color and share, and an off row for the dark part | `table`, `slots` | `colors`, `shares`, `uncounted` |
-| `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell at full brightness (colors and accent are OKLab: a `DdpSink` needs a `Color rgb` node after them), and the smoothed hue table and slots for readers | `cells`, `response` | `colors`, `shares`, `brightness`, `accent`, `table`, `slots` |
+| `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell at full brightness (colors and accent are OKLab), and the smoothed hue table and slots for readers | `cells`, `response` | `colors`, `shares`, `brightness`, `accent`, `table`, `slots` |
 | `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness, each easing to a new color (`easing`), all OKLab with no conversion inside; takes every Palette setting | `cells`, `response` | `out` |
 
 `uv run rasl --describe <file>` prints the nodes, their ports and the edges of a config as JSON.

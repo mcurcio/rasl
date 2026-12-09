@@ -491,8 +491,9 @@ All of them are guidance, not rules.
    runtime errors. A port takes one of three kinds of type: a base matrix (raw numbers, any model ignored: `Allocate`,
    `SacnUniverse`), the base color (any model; the node converts inside only if its maths needs it), or a model
    or a union of models (`rgb`, or `rgb|oklab`) that the node can use as it is, where the port refuses every
-   other model and the user adds a `Color` node upstream (`DdpSink` takes rgb, `Lift` the models whose light
-   it scales exactly). *Example:* color readers (`Accent`, `HueHistogram`, `Bands`) declare `ColorPayload`: a plain
+   other model and the user adds a `Color` node upstream (`Lift` takes the models whose light it scales
+   exactly). A sink converts colors to its device's model on input (`DdpSink` takes any matrix and converts a
+   color to rgb). *Example:* color readers (`Accent`, `HueHistogram`, `Bands`) declare `ColorPayload`: a plain
    k x 3 matrix feeds them as sRGB, and a hue table (362 x 7, not a color) is refused at load. Table readers
    (`HueStats`, `HueDistance`) declare `HueTablePayload` because they rely on its `n` column summing to 1.
    `SlotPicker` and `SlotSum` declare `MatrixPayload`: a hue table is one binned table among others, and the
@@ -519,8 +520,8 @@ All of them are guidance, not rules.
    defined in (`Bands` mixes in OKLab, so reads OKLab and writes OKLab; `ColorCorrection` works in linear RGB), and
    write that model, so a chain converts as little as it can. Where the maths holds in several models, take all
    of them and pass the model through (`Lift` takes five and writes the one it got). *Why:* every conversion is
-   a cost and a place for the color to move. *Cost:* a sink that takes one format needs a `Color` node before it
-   (`DdpSink` takes rgb), and the user sees a model change only where they put a node. *Example:* `Lift` takes
+   a cost and a place for the color to move. *Cost:* a node that takes only some models needs a `Color` node before it
+   (`Lift` takes five), and the user sees a model change only where they put a node. *Example:* `Lift` takes
    a `level`, scales each color so its largest sRGB channel is `level` in linear light in its own model, and
    gives the same model back; `PaletteString` is `Lift`, `Allocate` and `Smooth` in OKLab with no `Color`
    node. A node that fades hue columns uses `rasl.color.difference` and `wrap_hues`, not a plain subtraction.

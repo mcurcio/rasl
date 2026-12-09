@@ -770,8 +770,7 @@ def test_the_docs_palette_string_example_builds() -> None:
     assert example.lstrip().startswith('@include "rasl:palette";')
     plan = parse_config(example)
     out = _public_outputs(example, plan, "tv")["out"]
-    assert [(e.source_port, e.target) for e in plan.adjacency[out[0]]] == [(out[1], "rgb_tv")]
-    assert [e.target for e in plan.adjacency["rgb_tv"]] == ["string"]
+    assert [(e.source_port, e.target) for e in plan.adjacency[out[0]]] == [(out[1], "string")]
 
 
 def _docs_example() -> str:
@@ -790,7 +789,6 @@ def test_the_docs_example_builds_with_allocated_lights_lifted_to_the_brightness(
     assert (*screen["colors"], "lights", "colors") in edges and (*screen["shares"], "lights", "shares") in edges
     assert ("lights", "out", "lit", "input") in edges and (*screen["brightness"], "lit", "level") in edges
     assert (*screen["accent"], "sparkle", "input") in edges and ("motion", "energy", "sparkle", "level") in edges
-    assert ("lit", "out", "lit_rgb", "color") in edges
     assert isinstance(plan.nodes["lights"], AllocateNode) and plan.output_types[("lit", "out")] is OklabColorPayload
 
 

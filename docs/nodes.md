@@ -82,13 +82,13 @@ so a chain of nodes converts as little as it can. A port's input type says which
 
 | Input type | Takes | Example |
 |---|---|---|
-| a matrix | any matrix, read as raw numbers (colors too, with their model ignored) | `Allocate` `colors`, `SacnUniverse` |
+| a matrix | any matrix, read as raw numbers (colors too, with their model ignored, except where a sink converts colors to its device's model) | `Allocate` `colors`, `SacnUniverse`, `DdpSink` |
 | a color | a color of any model; the node converts inside only if its maths needs it | `Accent`, `Bands`, `Crossfade`, `LifxSink`, `GoveeLight` |
-| a model, or a union | only those models, such as `rgb`, or `srgb`, `linear`, `oklab`, `oklch` and `rec709_rgb_prime` on `Lift`; any other model is refused when the config loads | `DdpSink` (rgb), `Lift` |
+| a model, or a union | only those models, such as `rgb`, or `srgb`, `linear`, `oklab`, `oklch` and `rec709_rgb_prime` on `Lift`; any other model is refused when the config loads | `Lift` |
 
 Ports never convert between models: a color of a model the port does not take is refused, and the fix is a
-`Color` node before it. The `Palette` `colors` output is OKLab, so a `DdpSink` fed from it needs
-`node Color rgb rgb { connect palette.colors; }` between them.
+`Color` node before it. A sink is the exception: it converts colors to its device's model on input, so
+the `Palette`'s OKLab `colors` feed a `DdpSink` directly.
 
 ### A matrix into a color port
 
@@ -308,7 +308,7 @@ node Color rgb rgb { connect hsl; }
 Gamma, saturation, brightness, and per-channel scale and offset. It takes colors of any model (converted to
 linear RGB on input) and writes plain device levels: a k x 3 matrix with no color model, at every `gamma`,
 including 1. Encoding for the LED driver is this node's purpose, so it does convert its output. Its output is
-meant for `SacnUniverse` and `DdpSink` (which reads it as rgb), sinks that send the levels as they are. Do not feed
+meant for `SacnUniverse` and `DdpSink`, sinks that send a plain matrix's levels as they are. Do not feed
 it to `LifxSink` or `GoveeLight`: they read a plain matrix as sRGB and convert it again, so the gamma would be
 applied twice. `Lift` refuses it (a plain matrix). A one-column matrix is refused when the config loads.
 
@@ -1085,7 +1085,7 @@ for the brightness, and `Accent` on the cells with its own `Lift`. Inputs `cells
 
 | Output | From | Meaning |
 |---|---|---|
-| `colors` (default) | `Lift` on `HueSlice` | `count + 1` rows of OKLab: the slot colors at full brightness, then the off row (black). The output is OKLab, not rgb: a `DdpSink` fed from it needs a `Color rgb` node between. |
+| `colors` (default) | `Lift` on `HueSlice` | `count + 1` rows of OKLab: the slot colors at full brightness, then the off row (black). The output is OKLab; a sink converts it to its device's model on input. |
 | `shares` | `HueSlice` | `count + 1` x 1, each row's fraction of the picture. Feed `colors` and `shares` to `Allocate`. |
 | `brightness` | `HueStats` | 1 x 1, the lit cells' mean largest sRGB channel, smoothed. |
 | `accent` | `Lift` on `Accent` | 1 x 3 OKLab, the most colorful colored cell of the newest picture at full brightness; black when none is colored. |
@@ -1126,7 +1126,7 @@ brightness (`Lift`, so each color's largest sRGB channel is the `Palette`'s `bri
 light), then `Allocate`, each color taking as many lights as its share at places drawn at random once, and
 every light eased to its color (`Smooth`). Everything is OKLab, as the `Palette`'s colors are, with no
 conversion inside. Inputs `cells` (the default) and `response`, both handed to the `Palette`; output `out`,
-`lights` rows of OKLab. A sink that takes one format needs a `Color` node after it (a `DdpSink` takes rgb).
+`lights` rows of OKLab. A sink converts them to its device's model on input (a `DdpSink` to rgb).
 
 Each light fades to a new color instead of jumping to it, whether the color of its slot changed or `Allocate`
 moved it to another color: on every pull the light covers the share `1 - exp(-dt / easing)` of what is left
@@ -1149,8 +1149,7 @@ graph {
     node SacnUniverse capture { universe 1; channels 432; }
     node Reshape cells { components 3; connect capture; }
     node PaletteString tv { count 4; lights 300; seed 7; connect cells; }
-    node Color rgb_tv rgb { connect tv; }
-    node DdpSink string { target "192.0.2.20"; connect rgb_tv; }
+    node DdpSink string { target "192.0.2.20"; connect tv; }
 }
 ```
 
@@ -1179,16 +1178,15 @@ graph {
         connect screen.colors colors;
         connect screen.shares shares;
     }
-    # All lights follow the picture's brightness (Lift keeps them OKLab); the string's sink takes rgb.
+    # All lights follow the picture's brightness (Lift keeps them OKLab).
     node Lift lit { connect lights input; connect screen.brightness level; }
-    node Color lit_rgb rgb { connect lit; }
 
     # Energy sets the accent's brightness: a still picture dims the sparkle, motion brightens it.
     node Lift sparkle { connect screen.accent input; connect motion.energy level; }
 }
 ```
 
-`lit` is the string's color (OKLab) and `lit_rgb` the same as rgb, for a sink such as `DdpSink`; `sparkle` is
+`lit` is the string's color (OKLab), ready for a sink such as `DdpSink`, which converts it to rgb; `sparkle` is
 the accent at the brightness `Energy` gives, as a color, ready to feed a
 `TwinkleEffect`, a `Crossfade` or a second string. `motion.cut` is true for a moment at a scene cut, so it can
 drive a `Crossfade` selector to flash to the new colors. When the picture stops, Palette holds its last
@@ -1225,9 +1223,10 @@ Sends pixels over DDP, for example to WLED.
 | `push_every_packet` | bool | `false` | Set the DDP push flag on every packet, not only the last. |
 | `input_port` | string | `input` | Name of the input port. |
 
-It sends one format, DDP type 0x00 (8-bit RGB), so its input takes rgb only and never converts: a color of any
-other model is refused when the config loads. Put a `Color` node before it (`node Color rgb rgb { connect
-palette.colors; }`), as the `Palette` and `PaletteString` outputs are OKLab. A plain k x 3 matrix is read as rgb.
+It sends one format, DDP type 0x00 (8-bit RGB), each value as clip(0..1) x 255. Its input takes any matrix: a
+color of any model is converted to rgb on input (an rgb color is sent as it is), so the OKLab `Palette` and
+`PaletteString` outputs feed it directly. A plain matrix, with no color model, is sent raw at any width (a
+flat channel array, or rows of 4).
 
 ```nginx
 graph {
@@ -1239,11 +1238,10 @@ graph {
         fill saturation 1;
         fill lightness 0.5;
     }
-    node Color rgb rgb { connect hsl; }
     node DdpSink leds {
         target "192.168.1.50";
         fps 30;
-        connect rgb;
+        connect hsl;
     }
 }
 ```
