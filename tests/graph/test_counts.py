@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from rasl.color import RgbColorPayload
 from rasl.config import ConfigError
 from rasl.config.build import parse_config
 from rasl.graph import GraphBuilder, InputSize, Slice
-from rasl.graph.node import NodeContext
+from rasl.graph.node import BaseNode, NodeContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import MatrixPayload
 
@@ -371,3 +372,41 @@ class TestHookCountPrecedence:
         builder.connect("u", "out", "f", "in")
         plan = builder.build()
         assert plan.output_counts[("u", "out")] == 3 and plan.output_counts[("f", "out")] == 7
+
+
+@node("TestCountsRgbIn")
+class _RgbIn(BaseNode):
+    """A node whose one input takes sRGB rows (3 wide)."""
+
+    class Config(TransformNodeConfig):
+        """No settings."""
+
+    inputs = PortGroup.inputs(input=InputPortSpec(RgbColorPayload))
+
+    async def pull(self, tick) -> None:
+        """Read nothing."""
+
+
+class TestHookWidthBeatsFollowedInput:
+    def test_a_pass_through_is_as_wide_as_its_hook_says_not_as_the_input_it_follows(self) -> None:
+        # Math's a is 1 wide and its b 3 wide: its output is 3 wide (the hook), though it follows a first
+        plan = _plan(
+            """
+            node literal one matrix [[0.5]];
+            node literal rows matrix [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]];
+            node Math m { operation add; connect one a; connect rows b; }
+            node TestCountsRgbIn t { connect m; }
+            """
+        )
+        assert plan.output_counts[("m", "out")] == 2
+
+    def test_two_wide_rows_into_a_three_wide_port_are_still_refused(self) -> None:
+        error = _error(
+            """
+            node literal one matrix [[0.5]];
+            node literal rows matrix [[0.1, 0.2], [0.4, 0.5]];
+            node Math m { operation add; connect one a; connect rows b; }
+            node TestCountsRgbIn t { connect m; }
+            """
+        )
+        assert "Component mismatch" in str(error)

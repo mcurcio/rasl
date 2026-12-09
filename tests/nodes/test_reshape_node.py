@@ -6,13 +6,24 @@ import numpy as np
 import pytest
 from pydantic import Field
 
+from rasl.color import OklabColorPayload, RgbColorPayload
 from rasl.config.build import parse_config
 from rasl.config.document import ConfigError
 from rasl.graph import ConnectProblem
-from rasl.graph.node import BaseNode, SourceNodeConfig, TickContext, get_inputs, get_outputs, node
-from rasl.graph.ports import OutputPortSpec, PortGroup
+from rasl.graph.node import (
+    BaseNode,
+    SourceNodeConfig,
+    TickContext,
+    TransformNodeConfig,
+    get_inputs,
+    get_outputs,
+    node,
+)
+from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.nodes.effects.reshape import ReshapeNode
-from rasl.signal import Frame, MatrixPayload
+from rasl.runtime import Runtime
+from rasl.signal import BoolPayload, Frame, MatrixPayload
+from tests.runtime.ticking import ticking
 
 
 class _FixedRowsConfig(SourceNodeConfig):
@@ -142,3 +153,75 @@ class TestAtLoad:
         with pytest.raises(ConfigError, match="components: Input should be greater than or equal to 1") as caught:
             parse_config(_graph("node Reshape rgb {", "    components 0;", "}"))
         assert caught.value.line == 3
+
+
+# --- the colour model survives a reshape that keeps the width ---
+
+@node("TestReshapeBoolRows")
+class _BoolRows(BaseNode):
+    """Writes a 2 x 3 BoolPayload every tick."""
+
+    class Config(SourceNodeConfig):
+        """No settings."""
+
+    outputs = PortGroup.outputs(out=OutputPortSpec(BoolPayload, count=2, components=3))
+
+    async def pull(self, tick: TickContext) -> None:
+        """Write the mask."""
+        self.outputs.out.write(Frame(topic="t", timestamp=0.0, payload=BoolPayload(np.array([[1, 0, 1], [0, 1, 0]]))))
+
+
+@node("TestReshapeRgbIn")
+class _RgbIn(BaseNode):
+    """A node whose input takes sRGB rows."""
+
+    class Config(TransformNodeConfig):
+        """No settings."""
+
+    inputs = PortGroup.inputs(input=InputPortSpec(RgbColorPayload))
+
+    async def pull(self, tick: TickContext) -> None:
+        """Read nothing."""
+
+
+async def _reshaped(components: int, source: str) -> tuple[Runtime, object]:
+    config = (
+        "graph {\n"
+        f"    {source}\n"
+        f"    node Reshape r {{ components {components}; connect src; }}\n"
+        "    node ConsoleSink out { fps 10; connect r; }\n"
+        "}\n"
+    )
+    runtime = Runtime(parse_config(config))
+    async with ticking(runtime) as ticker:
+        await ticker.tick(0.0)
+        await ticker.tick(0.1)
+    return runtime, runtime.executor.latest[("r", "output")].payload
+
+
+LAB_ROWS = "node literal src color:oklab [[0.5, -0.1, 0.2], [0.7, 0.1, -0.05]];"
+
+
+async def test_an_oklab_matrix_reshaped_to_its_own_width_stays_oklab() -> None:
+    runtime, out = await _reshaped(3, LAB_ROWS)
+    assert type(out) is OklabColorPayload and runtime.plan.output_types[("r", "output")] is OklabColorPayload
+    np.testing.assert_allclose(np.asarray(out), [[0.5, -0.1, 0.2], [0.7, 0.1, -0.05]], atol=1e-6)
+
+
+async def test_a_reshape_to_another_width_is_a_plain_matrix() -> None:
+    runtime, out = await _reshaped(1, LAB_ROWS)
+    assert type(out) is MatrixPayload and runtime.plan.output_types[("r", "output")] is MatrixPayload
+
+
+async def test_a_mask_reshaped_to_its_own_width_is_a_plain_matrix() -> None:
+    runtime, out = await _reshaped(3, "node TestReshapeBoolRows src;")
+    assert type(out) is MatrixPayload and runtime.plan.output_types[("r", "output")] is MatrixPayload
+
+
+def test_a_reshape_to_one_column_into_a_k_x_3_colour_port_is_refused_at_load() -> None:
+    config = (
+        "graph {\n    " + LAB_ROWS + "\n    node Reshape r { components 1; connect src; }\n"
+        "    node TestReshapeRgbIn t { connect r; }\n}\n"
+    )
+    with pytest.raises(ConfigError, match="Component mismatch"):
+        parse_config(config)

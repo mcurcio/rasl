@@ -158,6 +158,66 @@ class TestOutputPortSpec:
         assert OutputPortSpec(MatrixPayload, same_as="a", count=3).count_follows == "a"
 
 
+class TestCarriedType:
+    """``OutputPortSpec.carried_type``: the one rule for the type an output carries."""
+
+    KEEP_COLORS = OutputPortSpec(MatrixPayload, same_as=("a", "b"), keeps="color")
+
+    def test_follows_types_and_the_count_follow_the_first_name(self) -> None:
+        assert OutputPortSpec(MatrixPayload).follows_types == ()
+        assert OutputPortSpec(MatrixPayload, same_as="x").follows_types == ("x",)
+        spec = OutputPortSpec(MatrixPayload, same_as=("a", "b"))
+        assert spec.follows_types == ("a", "b") and spec.count_follows == "a"
+
+    def test_a_repeated_or_empty_name_list_and_keeps_without_same_as_are_refused(self) -> None:
+        for bad in (("a", "a"), ()):
+            with pytest.raises(ValueError, match="same_as"):
+                OutputPortSpec(MatrixPayload, same_as=bad)
+        with pytest.raises(ValueError, match="keeps"):
+            OutputPortSpec(MatrixPayload, keeps="color")
+
+    def test_one_name_without_keeps_gives_the_fed_type_as_today(self) -> None:
+        spec = OutputPortSpec(MatrixPayload, same_as="x")
+        assert spec.carried_type({"x": RgbColorPayload}) is RgbColorPayload
+        assert spec.carried_type({}) is MatrixPayload  # nothing feeds it
+        assert spec.carried_type({"x": None}) is MatrixPayload  # sources that differ
+
+    def test_the_first_input_a_model_type_feeds_sets_the_type(self) -> None:
+        from rasl.color import HslColorPayload
+
+        assert self.KEEP_COLORS.carried_type({"a": RgbColorPayload, "b": HslColorPayload}) is RgbColorPayload
+        assert self.KEEP_COLORS.carried_type({"b": HslColorPayload}) is HslColorPayload
+
+    def test_a_plain_or_generic_feed_is_passed_over_and_an_unknown_one_ends_the_search(self) -> None:
+        from rasl.color import ColorPayload, HslColorPayload
+
+        assert self.KEEP_COLORS.carried_type({"a": MatrixPayload, "b": HslColorPayload}) is HslColorPayload
+        assert self.KEEP_COLORS.carried_type({"a": ColorPayload, "b": HslColorPayload}) is HslColorPayload
+        assert self.KEEP_COLORS.carried_type({"a": None, "b": HslColorPayload}) is MatrixPayload
+        assert self.KEEP_COLORS.carried_type({"a": MatrixPayload}) is MatrixPayload
+
+    def test_components_must_match_the_carried_class(self) -> None:
+        from rasl.color import RgbwColorPayload
+
+        spec = OutputPortSpec(MatrixPayload, same_as="x", keeps="color", components=3)
+        assert spec.carried_type({"x": RgbColorPayload}) is RgbColorPayload
+        assert spec.carried_type({"x": RgbwColorPayload}) is MatrixPayload  # 4 wide
+
+    def test_an_unregistered_produced_type_with_nothing_fed_gives_none(self) -> None:
+        assert OutputPortSpec("no-such-type", same_as="x").carried_type({}) is None
+
+
+class TestOutputPortCarries:
+    def test_it_is_the_produced_type_until_the_runtime_binds_one(self) -> None:
+        from rasl.graph.ports import OutputPort
+
+        port = OutputPort("out", OutputPortSpec(MatrixPayload, same_as="x"))
+        assert port.carries is MatrixPayload
+        port.bind(RgbColorPayload)
+        assert port.carries is RgbColorPayload
+        assert OutputPort("out", OutputPortSpec("no-such-type")).carries is None
+
+
 class TestOutputPortBuffers:
     """acquire/commit/write and the framework's publish (rasl-pd0.12)."""
 

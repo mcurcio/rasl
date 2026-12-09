@@ -1012,3 +1012,64 @@ class TestFeedbackPorts:
                 await ticker.tick(n * 0.02)
         assert out.seen_in == [0.0, 1.0, 2.0]
         assert runtime.monitor.get_stats("c").failure_count == 3
+
+
+class _ColourSource(BaseNode):
+    """Writes one colour row of ``payload_type`` every pull."""
+
+    def __init__(self, node_id: str, payload_type) -> None:
+        self.id = node_id
+        self.inputs = PortGroup.inputs()
+        self.outputs = PortGroup.outputs(out=OutputPortSpec(payload_type, count=1))
+        self.payload_type = payload_type
+
+    async def pull(self, tick: TickContext) -> None:
+        self.outputs.out.write(
+            Frame(topic="c", timestamp=0.0, payload=self.payload_type(np.array([[0.5, 0.2, 0.1]], dtype=np.float32)))
+        )
+
+
+class TestOutputsCarryThePlansTypes:
+    """The Runtime binds each output's type from the plan, at start and at every plan update."""
+
+    @staticmethod
+    def _math_plan(math, sink, source, other):
+        builder = GraphBuilder()
+        for node in (source, other, math, sink):
+            builder.add_node(node)
+        builder.connect(source.id, "out", math.id, "a")
+        builder.connect(math.id, "out", sink.id, "in")
+        return builder.build()
+
+    def test_an_output_carries_its_produced_type_until_a_plan_is_bound(self) -> None:
+        from rasl.nodes.effects.math import MathNode
+
+        math = MathNode(MathNode.Config(id="m", constant_b=1.0))
+        assert math.outputs.out.carries is MatrixPayload
+
+    async def test_the_runtime_binds_the_plans_types_and_a_plan_update_rebinds_them(self) -> None:
+        from rasl.color import HslColorPayload, OklabColorPayload
+        from rasl.nodes.effects.math import MathNode
+        from rasl.runtime import PlanUpdate
+
+        lab, hsl = _ColourSource("lab", OklabColorPayload), _ColourSource("hsl", HslColorPayload)
+        math = MathNode(MathNode.Config(id="m", operation="multiply", constant_b=1.0))
+        sink = Sink("sink", 20.0)
+        first = self._math_plan(math, sink, lab, hsl)
+        runtime = Runtime(first)
+        assert math.outputs.out.carries is OklabColorPayload  # bound when the runtime was built
+        async with ticking(runtime) as ticker:
+            await ticker.tick(0.00)
+            await ticker.tick(0.05)
+            assert type(runtime.executor.latest[("m", "out")].payload) is OklabColorPayload
+
+            # the next plan feeds the same Math node from the HSL source instead
+            second = self._math_plan(math, sink, hsl, lab)
+            assert second.output_types[("m", "out")] is HslColorPayload
+            runtime._plan = second
+            runtime._derive_from_plan()
+            await runtime._swap_nodes(PlanUpdate(plan=second, tree=None), first)
+            assert math.outputs.out.carries is HslColorPayload
+            await ticker.tick(0.10)
+            await ticker.tick(0.15)
+            assert type(runtime.executor.latest[("m", "out")].payload) is HslColorPayload

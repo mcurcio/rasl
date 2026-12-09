@@ -579,9 +579,9 @@ class GraphBuilder:
     ) -> Optional[Type[FramePayload]]:
         """The payload type an output carries, following pass-through outputs upstream.
 
-        A pass-through output (``OutputPortSpec.same_as``) carries the type of what
-        feeds the named input. With nothing feeding it, with sources of different
-        types, or inside a cycle, it carries its declared type.
+        A pass-through output (``OutputPortSpec.same_as``) carries what its inputs feed it, by
+        ``OutputPortSpec.carried_type``, the one rule. An input's feed is the one type all its
+        sources carry; None when they differ, or inside a cycle.
         """
         key = (node_id, port)
         if key in resolved:
@@ -589,17 +589,20 @@ class GraphBuilder:
         spec = get_outputs(self._nodes[node_id]).get(port)
         if spec is None:
             return None
-        declared = self._get_primary_type(spec.spec)
         if spec.spec.same_as is None or key in resolving:
-            return declared
+            return self._get_primary_type(spec.spec)
         resolving.add(key)
-        feeding = {
-            self._output_type(e.source, e.source_port, incoming_by_node, resolved, resolving)
-            for e in incoming_by_node[node_id]
-            if e.target_port == spec.spec.same_as
-        }
+        feeds: Dict[str, Optional[Type[FramePayload]]] = {}
+        for name in spec.spec.follows_types:
+            feeding = {
+                self._output_type(e.source, e.source_port, incoming_by_node, resolved, resolving)
+                for e in incoming_by_node[node_id]
+                if e.target_port == name
+            }
+            if feeding:
+                feeds[name] = feeding.pop() if len(feeding) == 1 else None
         resolving.discard(key)
-        result = feeding.pop() if len(feeding) == 1 and None not in feeding else declared
+        result = spec.spec.carried_type(feeds)
         resolved[key] = result
         return result
 
@@ -623,7 +626,7 @@ class GraphBuilder:
                 continue
             message = (
                 f"Type mismatch: {edge.source}.{edge.source_port} passes on "
-                f"{src_type.__name__} from its '{src_spec.spec.same_as}' input, but "
+                f"{src_type.__name__} from its '{'/'.join(src_spec.spec.follows_types)}' input, but "
                 f"{edge.target}.{edge.target_port} does not accept it"
             )
             try:
@@ -651,7 +654,7 @@ class GraphBuilder:
         """
         resolved: Dict[tuple[str, str], Optional[Type[FramePayload]]] = {}
         for node_id, node in self._nodes.items():
-            followed = {port.spec.same_as for port in get_outputs(node) if port.spec.same_as is not None}
+            followed = {name for port in get_outputs(node) for name in port.spec.follows_types}
             for port_name in sorted(followed):
                 edges = [e for e in incoming_by_node[node_id] if e.target_port == port_name]
                 if len(edges) < 2:
@@ -701,6 +704,7 @@ class GraphBuilder:
                 the type it coerces to) does not take.
         """
         resolved: Dict[tuple[str, str], Optional[Type[FramePayload]]] = {}
+        self._check_carried_widths(incoming_by_node, counts, resolved)
         for edge in self._edges:
             src_spec = get_outputs(self._nodes[edge.source]).get(edge.source_port)
             tgt_spec = get_inputs(self._nodes[edge.target]).get(edge.target_port)
@@ -725,7 +729,7 @@ class GraphBuilder:
                 else:
                     supplies = (
                         f"{edge.source}.{edge.source_port} passes on {width} columns from its "
-                        f"'{src_spec.spec.same_as}' input"
+                        f"'{'/'.join(src_spec.spec.follows_types)}' input"
                     )
                 raise PortTypeError(
                     origin,
@@ -734,6 +738,50 @@ class GraphBuilder:
                     supplied=error.supplied,
                     takes=error.takes,
                 ) from error
+
+    def _check_carried_widths(
+        self,
+        incoming_by_node: Dict[str, List[Edge]],
+        counts: CountResolver,
+        resolved: Dict[tuple[str, str], Optional[Type[FramePayload]]],
+    ) -> None:
+        """Refuse a pass-through that carries a colour type of one width over rows of another.
+
+        An output that carries a type other than the one it produces, whose class fixes its columns
+        (a colour model), must be as wide as its inputs make it (``Math``: an OKLab ``a`` beside a plain ``b`` of 4
+        columns would be 4 wide, not OKLab's 3).
+
+        Raises:
+            PortTypeError: ``COMPONENTS``, on the first edge into the input the type came from.
+        """
+        for node_id, node in self._nodes.items():
+            for port in get_outputs(node):
+                spec = port.spec
+                if not spec.follows_types:
+                    continue
+                carried = self._output_type(node_id, port.name, incoming_by_node, resolved, set())
+                fixed = getattr(carried, "components", None)
+                width = counts.components(node_id, port.name)
+                if carried is self._get_primary_type(spec) or not isinstance(fixed, int):
+                    continue
+                if width is None or width == fixed:
+                    continue
+                for name in spec.follows_types:
+                    edge = next((e for e in incoming_by_node[node_id] if e.target_port == name), None)
+                    if edge is not None and self._output_type(
+                        edge.source, edge.source_port, incoming_by_node, resolved, set()
+                    ) is carried:
+                        break
+                else:
+                    continue
+                raise PortTypeError(
+                    edge,
+                    f"Component mismatch: {node_id}.{port.name} carries {carried.__name__} ({fixed} wide) from its "
+                    f"'{name}' input, but its inputs make it {width} wide",
+                    problem=ConnectProblem.COMPONENTS,
+                    supplied=width,
+                    takes=fixed,
+                )
 
     def _width_origin(
         self, edge: Edge, incoming_by_node: Dict[str, List[Edge]], counts: CountResolver, width: int
@@ -905,6 +953,17 @@ class GraphBuilder:
         order, cycles = toposort_with_cycles(list(self._nodes), forward)
         return adjacency, order, cycles, find_back_edges(adjacency, feedback)
 
+    def _output_types(self, incoming_by_node: Dict[str, List[Edge]]) -> Dict[Tuple[str, str], Type[FramePayload]]:
+        """The type every output carries, where it resolves (``ExecutionPlan.output_types``)."""
+        resolved: Dict[tuple[str, str], Optional[Type[FramePayload]]] = {}
+        types = {}
+        for node_id, node in self._nodes.items():
+            for port in get_outputs(node):
+                carried = self._output_type(node_id, port.name, incoming_by_node, resolved, set())
+                if carried is not None:
+                    types[(node_id, port.name)] = carried
+        return types
+
     def output_shapes(self) -> Dict[Tuple[str, str], Tuple[Optional[Type[FramePayload]], Optional[int]]]:
         """Each output port's payload type and width as the edges added so far resolve them, checking nothing.
 
@@ -1017,6 +1076,7 @@ class GraphBuilder:
             back_edges=frozenset(back_edges),
             input_counts=dict(counts.inputs),
             output_counts={k: v for k, v in counts.outputs.items() if v is not None},
+            output_types=self._output_types(incoming_by_node),
         )
 
 

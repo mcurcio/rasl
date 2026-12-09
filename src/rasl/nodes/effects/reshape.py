@@ -26,7 +26,8 @@ class ReshapeNode(BaseNode):
             multiple of ``components``. Checked when the graph is built where the rows
             and width are known, else on each frame.
         output ``output``: a matrix of ``components`` columns and ``values / components``
-            rows.
+            rows; the input's colour model when its width is already ``components`` (a
+            k x 3 colour reshaped to 3 stays that colour), else a plain matrix.
 
     Example config::
 
@@ -51,7 +52,7 @@ class ReshapeNode(BaseNode):
             input=InputPortSpec(MatrixPayload, values_multiple_of=self._components)
         )
         self.outputs = PortGroup.outputs(
-            output=OutputPortSpec(MatrixPayload, components=self._components)
+            output=OutputPortSpec(MatrixPayload, same_as="input", keeps="color", components=self._components)
         )
 
     def output_counts(self, inputs: Mapping[str, InputSize]) -> dict[str, int | None]:
@@ -91,4 +92,6 @@ class ReshapeNode(BaseNode):
                 f"{self._components} components"
             )
         regrouped = np.array(values, dtype=np.float32, copy=True).reshape(-1, self._components)
-        self.outputs.output.write(frame.with_payload(MatrixPayload(regrouped)))
+        carried = self.outputs.output.carries
+        payload = carried(regrouped) if getattr(carried, "model_name", None) is not None else MatrixPayload(regrouped)
+        self.outputs.output.write(frame.with_payload(payload))

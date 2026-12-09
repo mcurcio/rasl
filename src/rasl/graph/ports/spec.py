@@ -5,6 +5,7 @@ Payload types are named by class or by registered name (see ``rasl.signal.regist
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Optional, Tuple, Type, Union
 
@@ -314,10 +315,11 @@ class OutputPortSpec:
             ValueError.
         count: Count specification, as for ``InputPortSpec.count``.
         description: Optional human-readable description of the port.
-        same_as: The name of one of the node's input ports, for an output that passes on
-            the payload type and width it receives there (a filter that keeps colors
-            colors). When the graph is built, the output is typed as whatever feeds that
-            input; when nothing does, or its sources disagree, as ``produces``. Its element
+        same_as: The name of one of the node's input ports, or a tuple of them in order of
+            preference, for an output that passes on the payload type and width it receives
+            there (a filter that keeps colors colors). When the graph is built, the output is
+            typed by ``carried_type`` from what feeds those inputs: the first input with a
+            source gives its type; when none does, or its sources disagree, ``produces``. Its element
             count is that input's (owner, 2026-11-21, rasl-00l), unless ``count`` fixes it
             or the node's ``output_counts`` hook gives one for this port (in that order,
             ``rasl.graph.counts``): ``same_as`` with a fixed ``count`` is an output whose
@@ -328,6 +330,10 @@ class OutputPortSpec:
             (``rasl.nodes._payload_utils.clone_payload_like``): the port it feeds retypes
             each frame, and refuses one that is not valid there. None for an output that
             always emits ``produces``.
+        keeps: With ``same_as``, the family a carried type must belong to, as a proper
+            subclass of it (``"color"``: a colour model's own type, never the generic colour
+            type); a fed type outside it is passed over. None: any type. ``ValueError``
+            without ``same_as``.
         count_of: The name of one of the node's input ports whose element count this
             output has, when its type is its own (a node that converts to a color model
             keeps the number of elements), unless the node's ``output_counts`` hook gives a
@@ -347,15 +353,20 @@ class OutputPortSpec:
     produces: ProducesSpec
     count: CountSpec = None
     description: str = ""
-    same_as: str | None = None
+    same_as: str | tuple[str, ...] | None = None
     components: int | None = None
     pushed: bool = False
     count_of: str | None = None
+    keeps: ProducesSpec | None = None
 
     def __post_init__(self) -> None:
         _parse_count_spec(self.count)
         if isinstance(self.produces, tuple):
             raise ValueError("OutputPortSpec.produces must be a single type")
+        if isinstance(self.same_as, tuple) and (not self.same_as or len(set(self.same_as)) != len(self.same_as)):
+            raise ValueError(f"OutputPortSpec.same_as must name each input once, got {self.same_as!r}")
+        if self.keeps is not None and self.same_as is None:
+            raise ValueError("OutputPortSpec.keeps needs same_as")
         if self.count_of is not None and (self.same_as is not None or self.count is not None):
             raise ValueError(
                 "OutputPortSpec.count_of is never given with same_as (which implies it) or a fixed count "
@@ -373,11 +384,51 @@ class OutputPortSpec:
         return getattr(self.produces, "domain", self.produces.__name__)
 
     @property
+    def follows_types(self) -> tuple[str, ...]:
+        """The inputs whose type this output passes on, in order: none for None, one for a name, else ``same_as``."""
+        if self.same_as is None:
+            return ()
+        return (self.same_as,) if isinstance(self.same_as, str) else self.same_as
+
+    @property
     def count_follows(self) -> str | None:
-        """The input port whose element count this output has (``count_of``, else
+        """The input port whose element count this output has (``count_of``, else the first of
         ``same_as``), or None. A fixed ``count``, then a count the node's ``output_counts``
         hook gives, win over it (``rasl.graph.counts``)."""
-        return self.count_of or self.same_as
+        return self.count_of or (self.follows_types[0] if self.follows_types else None)
+
+    def carried_type(self, feeds: Mapping[str, Type | None]) -> Type | None:
+        """The payload type this output carries: the one rule for it, whether built or running.
+
+        ``feeds`` maps an input in ``follows_types`` to the one type all its sources carry, or
+        None when that is not known when the graph is built (sources of different types, a
+        cycle, an unregistered type); an input with no source is absent. Walks ``follows_types``
+        in order: an absent input is passed over; None ends the walk with the produced type; a
+        type that fits (a proper subclass of ``keeps`` when given, and of ``components`` columns
+        when declared) is the answer; any other type is passed over. The end of the walk gives
+        the produced type, None when it is not registered. A single name with neither ``keeps``
+        nor ``components`` passes the fed type on as it is.
+        """
+        keep = None
+        if self.keeps is not None:
+            keep = self.keeps
+            if isinstance(keep, str):
+                from rasl.signal import get_payload_type
+
+                keep = get_payload_type(keep)
+        for name in self.follows_types:
+            if name not in feeds:
+                continue
+            fed = feeds[name]
+            if fed is None:
+                break
+            if keep is not None and not (issubclass(fed, keep) and fed is not keep):
+                continue
+            if self.components is not None and getattr(fed, "components", None) != self.components:
+                continue
+            return fed
+        resolved = self.resolve_payload_types()
+        return resolved[0] if resolved else None
 
     @property
     def known_components(self) -> int | None:

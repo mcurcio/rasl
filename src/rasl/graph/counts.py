@@ -268,10 +268,10 @@ class CountResolver:
             else:
                 self.outputs[key] = None
             components = spec.known_components
-            if components is None and spec.same_as is not None and follows is not None:
-                components = follows.components
             if components is None:
                 components = hooked.components
+            if components is None and spec.same_as is not None and follows is not None:
+                components = follows.components
             self._out_components[key] = components
 
     def _raise_hook_error(

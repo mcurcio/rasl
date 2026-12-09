@@ -4,8 +4,10 @@ import warnings
 
 import pytest
 
+from rasl.color import RgbColorPayload
 from rasl.graph import CycleWarning, Edge, ExecutionPlan, GraphBuilder
-from rasl.graph.node import NodeContext
+from rasl.graph.node import BaseNode, NodeContext, TransformNodeConfig
+from rasl.graph.node import node as register_node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import Frame, MatrixPayload
 
@@ -699,3 +701,85 @@ class TestFeedbackPorts:
             builder.build()
         message = str(caught[0].message)
         assert "x" in message and "a →" not in message
+
+
+@register_node("TestBuilderRgbOnly")
+class _RgbOnly(BaseNode):
+    """A node whose one input takes sRGB colours only."""
+
+    class Config(TransformNodeConfig):
+        """No settings."""
+
+    inputs = PortGroup.inputs(input=InputPortSpec(RgbColorPayload))
+
+    async def pull(self, tick) -> None:
+        """Read nothing."""
+
+
+class TestOutputTypes:
+    """The plan fixes each output's type once (``ExecutionPlan.output_types``)."""
+
+    LAB = "node literal lab color:oklab [[0.5, 0.1, 0.0], [0.7, 0.0, 0.2]];"
+
+    @staticmethod
+    def _plan(*lines: str) -> ExecutionPlan:
+        from rasl.config.build import parse_config
+
+        return parse_config("graph {\n" + "\n".join(lines) + "\n}\n")
+
+    def test_every_output_whose_type_resolves_has_one_and_a_pass_through_has_what_feeds_it(self) -> None:
+        from rasl.color import OklabColorPayload
+
+        plan = self._plan(
+            self.LAB,
+            "node Smooth s { connect lab input; }",
+            "node Math m { operation multiply; constant_b 0.5; connect s a; }",
+            "node ConsoleSink out { fps 10; connect m; }",
+        )
+        assert plan.output_types[("lab", "out")] is OklabColorPayload
+        assert plan.output_types[("s", "output")] is OklabColorPayload
+        assert plan.output_types[("m", "out")] is OklabColorPayload
+
+    def test_sources_of_different_types_into_one_input_leave_the_declared_type(self) -> None:
+        plan = self._plan(
+            "node literal x matrix [[0.1, 0.2]];",
+            "node literal y matrix [[0.3, 0.4]];",
+            "node Math m { operation add; connect x a; connect y b; }",
+            "node ConsoleSink out { fps 10; connect m; }",
+        )
+        assert plan.output_types[("m", "out")] is MatrixPayload
+
+    def test_colours_of_two_models_into_one_math_input_are_refused_naming_the_node(self) -> None:
+        from rasl.config.document import ConfigError
+
+        with pytest.raises(ConfigError, match="one port whose type m passes on takes colours of one model only"):
+            self._plan(
+                self.LAB,
+                "node literal hsl color:hsl [[0.1, 0.2, 0.3]];",
+                "node Math m { operation add; connect lab a[0~2]; connect hsl a[2~3]; }",
+            )
+
+    def test_a_refusal_names_every_input_the_type_comes_from(self) -> None:
+        from rasl.config.document import ConfigError
+
+        with pytest.raises(ConfigError, match="passes on OklabColorPayload from its 'a/b' input"):
+            self._plan(
+                self.LAB,
+                "node literal one matrix [[1]];",
+                "node Math m { operation multiply; connect lab a; connect one b; }",
+                "node TestBuilderRgbOnly t { connect m; }",
+            )
+
+    def test_a_pass_through_wider_than_the_type_it_carries_is_refused_naming_both_widths(self) -> None:
+        from rasl.config.document import ConfigError
+
+        with pytest.raises(ConfigError, match=r"m\.out carries OklabColorPayload \(3 wide\) from its 'a' input.*4 wide"):
+            self._plan(
+                self.LAB,
+                "node literal four matrix [[1, 2, 3, 4], [1, 2, 3, 4]];",
+                "node Math m { operation add; connect lab a; connect four b; }",
+            )
+
+    def test_a_pass_through_as_wide_as_the_type_it_carries_loads(self) -> None:
+        plan = self._plan(self.LAB, "node Math m { operation add; constant_b 0.1; connect lab a; }")
+        assert plan.output_counts[("m", "out")] == 2

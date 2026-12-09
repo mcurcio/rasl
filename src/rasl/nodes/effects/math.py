@@ -13,10 +13,11 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field
 
+from rasl.color import ColorPayload, as_model, clamp_to_model, difference
 from rasl.graph import InputCountError, InputSize
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import MatrixPayload
+from rasl.signal import FramePayload, MatrixPayload
 
 Operation = Literal["multiply", "add", "subtract", "min", "max", "screen", "lerp"]
 
@@ -36,6 +37,13 @@ class MathNode(BaseNode):
         - max: max(a, b)
         - screen: 1 - (1-a) * (1-b)  (additive blend)
         - lerp: a + (b - a) * mix  (linear interpolation)
+
+    Colours: the output carries the colour model of the first of ``a`` and ``b`` that a model's type feeds
+    (the plan fixes it when the graph is built: ``OutputPort.carries``), so OKLab times a number is OKLab. A
+    colour operand of another model is converted to it on input; plain rows are numbers. The operations work
+    value by value, except ``lerp``, which steps a hue column the short way round the hue wheel
+    (``rasl.color.difference``). With ``clamp``, the result is clamped to the model's range (a hue wraps, OKLab
+    ``a`` and ``b`` are unlimited), else to 0..1. A Bool or a hue table never sets the type.
 
     Example config:
         graph {
@@ -64,13 +72,13 @@ class MathNode(BaseNode):
         constant_a: float | None = Field(None, description="Constant value for input a if not connected")
         constant_b: float | None = Field(None, description="Constant value for input b if not connected")
         mix: float = Field(0.5, ge=0.0, le=1.0, description="Mix factor for lerp operation")
-        clamp: bool = Field(True, description="Clamp output to [0, 1]")
+        clamp: bool = Field(True, description="Keep the result inside the output's range: a colour's model range (hue wrapped, OKLab a and b unlimited), else 0..1")
 
     inputs = PortGroup.inputs(
         a=InputPortSpec(MatrixPayload),
         b=InputPortSpec(MatrixPayload),
     )
-    outputs = PortGroup.outputs(out=OutputPortSpec(MatrixPayload))
+    outputs = PortGroup.outputs(out=OutputPortSpec(MatrixPayload, same_as=("a", "b"), keeps="color"))
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
@@ -96,8 +104,10 @@ class MathNode(BaseNode):
         """Combine the two inputs element by element and write the result."""
         frame_a = self.inputs.a.read()
         frame_b = self.inputs.b.read()
-        a = None if frame_a is None else np.asarray(frame_a.payload, dtype=np.float32)
-        b = None if frame_b is None else np.asarray(frame_b.payload, dtype=np.float32)
+        carried = self.outputs.out.carries
+        model_type = carried if getattr(carried, "model_name", None) is not None else None
+        a = None if frame_a is None else self._numbers(frame_a.payload, model_type)
+        b = None if frame_b is None else self._numbers(frame_b.payload, model_type)
 
         # A constant stands in for an input that is not there, at the other's shape
         if a is None and self._constant_a is not None and b is not None:
@@ -117,14 +127,23 @@ class MathNode(BaseNode):
         assert a is not None and b is not None
 
         a, b = self._align(a, b)
-        result = self._apply_operation(a, b)
+        model = None if model_type is None else model_type.model_name
+        result = self._apply_operation(a, b, model)
 
         if self._clamp:
-            result = np.clip(result, 0.0, 1.0)
+            result = clamp_to_model(result, model) if model is not None else np.clip(result, 0.0, 1.0)
 
         frame = frame_a if frame_a is not None else frame_b
         assert frame is not None
-        self.outputs.out.write(frame.with_payload(MatrixPayload(result.astype(np.float32, copy=False))))
+        result = result.astype(np.float32, copy=False)
+        self.outputs.out.write(frame.with_payload(MatrixPayload(result) if model_type is None else model_type(result)))
+
+    @staticmethod
+    def _numbers(payload: FramePayload, model_type: type[ColorPayload] | None) -> NDArray[np.float32]:
+        """An operand's numbers: a colour read in the carried model (converted on input), plain rows as they are."""
+        if model_type is not None and isinstance(payload, ColorPayload):
+            payload = as_model(payload, model_type)
+        return np.asarray(payload, dtype=np.float32)
 
     def output_counts(self, inputs: Mapping[str, InputSize]) -> dict[str, InputSize]:
         """The output's element count, when the plan is built (owner, 2026-11-21).
@@ -170,7 +189,7 @@ class MathNode(BaseNode):
             return a, np.resize(b, a.shape)
 
     def _apply_operation(
-        self, a: NDArray[np.float32], b: NDArray[np.float32]
+        self, a: NDArray[np.float32], b: NDArray[np.float32], model: str | None = None
     ) -> NDArray[np.float32]:
         """Apply the configured operation."""
         op = self._operation
@@ -189,8 +208,8 @@ class MathNode(BaseNode):
             # Screen blend: 1 - (1-a) * (1-b)
             return 1.0 - (1.0 - a) * (1.0 - b)
         elif op == "lerp":
-            # Linear interpolation: a + (b - a) * mix
-            return a + (b - a) * self._mix
+            # Linear interpolation: a + (b - a) * mix, a hue the short way round
+            return a + difference(b, a, model) * self._mix
         else:
             # Default to multiply
             return a * b
