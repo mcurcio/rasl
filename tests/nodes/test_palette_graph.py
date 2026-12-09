@@ -359,7 +359,7 @@ async def test_a_one_picture_flash_does_not_show(hz: int) -> None:
 async def _cut(config: str, hz: int, *, settle: float = 2.0) -> tuple[float, float, list[Reading]]:
     """2 s of green, then half red and half blue for ``settle`` s: when half and 90% of the lights show the
     new hues (seconds after the cut's picture), and the readings from the 90% point on. The cut tests time the
-    palette, so their strings set ``easing 0ms``; the easing tests (section 12) time the fade it adds."""
+    real output, the palette and the default fade together; the easing tests (section 12) time the fade alone."""
     green, new = _cells((GREEN, 144)), _cells((RED, 72), (BLUE, 72))
     async with _screen(config, hz) as screen:
         await screen.hold(_still(green), 2.0)
@@ -383,16 +383,22 @@ async def _cut(config: str, hz: int, *, settle: float = 2.0) -> tuple[float, flo
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hz", RATES)
 async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second(hz: int) -> None:
-    t50, t90, readings = await _cut(_string_config(2, "easing 0ms; "), hz)
+    t50, t90, readings = await _cut(_string_config(2), hz)
     assert t50 <= 0.20 + 1e-9, f"half the lights at {t50:.3f} s"
     assert t90 <= 0.25 + 1e-9, f"90% of the lights at {t90:.3f} s"
     red_hue = float(_hue_deg(np.asarray([RED]))[0])
-    reds = []
+    rows = []
     for reading in readings:
         assert reading.lights is not None
-        reds.append(tuple(_hue_gap(_lab_hue(reading.lights), red_hue) < 60.0))
-    assert reds and len(set(reds)) == 1, "no light changes colour once the new hues show"
-    assert sum(reds[-1]) == pytest.approx(LIGHTS / 2, abs=0.01 * LIGHTS)
+        rows.append(_hue_gap(_lab_hue(reading.lights), red_hue) < 60.0)
+    reds = np.asarray(rows)
+    # No light is reassigned to another colour once the new hues show. The fade finishes after the 90% point, so a
+    # light easing towards red may cross into red a few pulls later: each light changes at most once, not-red to red,
+    # and once the fade has settled (3 easing periods) the red lights stay the same.
+    assert len(reds) > 0 and (np.diff(reds.astype(np.int8), axis=0) >= 0).all(), "a light left red after t90"
+    settled = reds[math.ceil(3 * EASED * hz):]
+    assert len(settled) > 0 and (settled == settled[0]).all(), "the red lights changed after the fade settled"
+    assert int(reds[-1].sum()) == pytest.approx(LIGHTS / 2, abs=0.01 * LIGHTS)
     assert readings[-1].lights is not None and (readings[-1].lights[:, 0] > 0).all()
 
 
@@ -400,10 +406,10 @@ async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second(hz: int) 
 async def test_a_signal_into_response_sets_how_fast_a_cut_shows() -> None:
     # response 0 leaves only the 1 s rest: the cut is slow. A 1 x 1 signal of 40 into PaletteString's response
     # input (handed on to Palette's, then HueSmooth's) wins over the setting: the cut is as fast as the default.
-    slow = _string_config(2, "response 0; easing 0ms; ")
+    slow = _string_config(2, "response 0; ")
     _, t90_slow, _ = await _cut(slow, 40)
     assert t90_slow > 0.5, f"response 0 still showed the cut at {t90_slow:.3f} s"
-    driven = _string_config(2, "response 0; easing 0ms; connect fast response; ", nodes="    node literal fast matrix [[40]];\n")
+    driven = _string_config(2, "response 0; connect fast response; ", nodes="    node literal fast matrix [[40]];\n")
     _, t90, _ = await _cut(driven, 40)
     assert t90 <= 0.25 + 1e-9, f"the connected response showed the cut at {t90:.3f} s"
 
@@ -411,7 +417,7 @@ async def test_a_signal_into_response_sets_how_fast_a_cut_shows() -> None:
 # --- 12. Easing: each light fades to its colour in OKLab -------------------------------------------
 
 
-EASED = 0.3
+EASED = 0.1
 """PaletteString's default ``easing``, seconds."""
 
 UNEASED = (
