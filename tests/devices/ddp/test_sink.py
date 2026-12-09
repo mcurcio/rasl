@@ -115,3 +115,18 @@ async def test_a_color_correction_at_gamma_1_drives_it_as_it_is(fake_client: typ
     runtime, sent = await _sent(config)
     levels = np.asarray(runtime.executor.latest[("src", "out")].payload)
     np.testing.assert_array_equal(sent, _bytes(levels))
+
+
+@pytest.mark.asyncio
+async def test_colours_of_two_models_merged_into_the_port_each_arrive_as_srgb(fake_client: type[_FakeClient]) -> None:
+    """Each colour source is converted to rgb on input before the rows are merged; a plain one beside them is raw."""
+    lab_red = OklabColorPayload(np.array([[0.628, 0.2249, 0.1258]], dtype=np.float32))
+    config = _graph(
+        "node literal a color:srgb [[0, 0, 1]];",
+        "node literal b color:oklab [[0.628, 0.2249, 0.1258]];",
+        "node literal p matrix [[0.2, 0.4, 0.6]];",
+    ).replace("connect src;", "connect a pixels[0~1]; connect b pixels[1~2]; connect p pixels[2~3]; input_port pixels;")
+    _, sent = await _sent(config)
+    red = np.asarray(lab_red.to_model(RgbColorPayload).data)
+    np.testing.assert_array_equal(sent, _bytes(np.concatenate([[[0.0, 0.0, 1.0]], red, [[0.2, 0.4, 0.6]]])))
+    assert sent[3] >= 250 and sent[4] <= 5  # pixel 1 is red, not the OKLab numbers x 255

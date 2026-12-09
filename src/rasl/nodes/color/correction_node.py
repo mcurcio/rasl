@@ -4,7 +4,7 @@ This module provides ColorCorrectionNode, which applies per-LED-type
 color corrections including gamma, saturation, brightness, and RGB
 channel scaling. Corrections are applied in linear RGB space for
 physically correct results, and the output is device levels for an LED
-driver (a plain k x 3 matrix, no colour model).
+driver (a k x 3 ``LevelsPayload``, no colour model).
 
 Pull-based: Reads input, applies correction, writes output.
 
@@ -29,7 +29,7 @@ from pydantic import Field
 from rasl.color import ColorPayload, LinearRgbColorPayload, as_model
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import MatrixPayload
+from rasl.signal import LevelsPayload
 
 
 @node("ColorCorrectionNode", "ColorCorrection")
@@ -50,12 +50,12 @@ class ColorCorrectionNode(BaseNode):
 
     Output encoding for an LED driver is this node's purpose (``gamma`` is the
     "Output gamma curve"), so its output is converted by design. A power-curve
-    result is no colour model, so ``out`` is plain device levels (a k x 3
-    ``MatrixPayload``) at every gamma: gamma 1 gives the linear-light result.
+    result is no colour model, so ``out`` is device levels (a k x 3
+    ``LevelsPayload``) at every gamma: gamma 1 gives the linear-light result.
     It is meant for SacnUniverse and DdpSink, which send device levels as they
-    are. LifxSink, GoveeLight and a Color node read a plain k x 3 matrix as
-    sRGB and convert it again, so do not feed them this output; Lift refuses a
-    plain matrix. The input takes colours of any
+    are, and for nodes that take any matrix. Every colour port (LifxSink,
+    GoveeLight, Lift) and the Color node refuse it when the config loads: none
+    of them could read it right. The input takes colours of any
     model; a plain k x 3 matrix is taken as sRGB, and a matrix of another width
     is refused when the graph is built.
 
@@ -124,12 +124,12 @@ class ColorCorrectionNode(BaseNode):
     )
     outputs = PortGroup.outputs(
         out=OutputPortSpec(
-            MatrixPayload,
+            LevelsPayload,
             count_of="input",
             components=3,
             description=(
                 "k x 3 device levels for an LED driver (gamma-encoded, no colour model); "
-                "DdpSink sends them as they are"
+                "DdpSink and SacnUniverse send them as they are, colour ports and Color refuse them"
             ),
         )
     )
@@ -195,4 +195,4 @@ class ColorCorrectionNode(BaseNode):
             rgb = np.power(rgb, 1.0 / self._gamma)
         
         # Device levels: gamma-encoded for the driver, no colour model
-        self.outputs.out.write(frame.with_payload(MatrixPayload(rgb.astype(np.float32))))
+        self.outputs.out.write(frame.with_payload(LevelsPayload(rgb.astype(np.float32))))

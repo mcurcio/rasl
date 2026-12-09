@@ -581,8 +581,11 @@ class GraphBuilder:
 
         A pass-through output (``OutputPortSpec.same_as``) carries what its inputs feed it, by
         ``OutputPortSpec.carried_type``, the one rule. An input's feed is the one type all its
-        sources carry; None when they differ, or when a source's own type follows this output back
-        round a cycle (whichever output the walk starts from, so the answer does not depend on it).
+        sources carry, as the input hands it to the node (a plain matrix into a colour port is
+        sRGB, ``InputPortSpec.received_type``); None when they differ. A source whose own type
+        follows this output back round a cycle is left out, as a port with no source is (whichever
+        output the walk starts from, and whichever input the cycle enters, so the answer depends
+        on neither).
         """
         key = (node_id, port)
         if key in resolved:
@@ -596,13 +599,13 @@ class GraphBuilder:
             return None
         resolving.add(key)
         feeds: Dict[str, Optional[Type[FramePayload]]] = {}
+        inputs = get_inputs(self._nodes[node_id])
         for name in spec.spec.follows_types:
+            port = inputs.get(name)
             feeding = {
-                None
-                if self._type_follows_back(e.source, e.source_port, key, incoming_by_node)
-                else self._output_type(e.source, e.source_port, incoming_by_node, resolved, resolving)
+                self._received(port, self._output_type(e.source, e.source_port, incoming_by_node, resolved, resolving))
                 for e in incoming_by_node[node_id]
-                if e.target_port == name
+                if e.target_port == name and not self._type_follows_back(e.source, e.source_port, key, incoming_by_node)
             }
             if feeding:
                 feeds[name] = feeding.pop() if len(feeding) == 1 else None
@@ -610,6 +613,15 @@ class GraphBuilder:
         result = spec.spec.carried_type(feeds)
         resolved[key] = result
         return result
+
+    @staticmethod
+    def _received(port: object, fed: Optional[Type[FramePayload]]) -> Optional[Type[FramePayload]]:
+        """``fed`` as ``port`` hands it to its node (``InputPortSpec.received_type``): a plain
+        matrix into a colour port is sRGB. None stays None."""
+        spec = getattr(port, "spec", None)
+        if fed is None or not isinstance(spec, InputPortSpec):
+            return fed
+        return spec.received_type(fed)
 
     def _type_follows_back(
         self,

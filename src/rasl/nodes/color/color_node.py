@@ -35,7 +35,7 @@ from rasl.color import (
 from rasl.graph import InputSize
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import MatrixPayload
+from rasl.signal import LevelsPayload, MatrixPayload
 
 # Map model names to payload classes
 FRAME_CLASSES: dict[str, type[ColorPayload]] = {
@@ -85,7 +85,9 @@ class ColorNode(BaseNode):
         node Color toRgb { model srgb; }
 
     Attributes:
-        inputs: Single 'color' port accepting array or color payloads.
+        inputs: Single 'color' port: a color of any model, converted; a plain matrix,
+            labelled with the model as it is. Device levels (``LevelsPayload``) are refused
+            when the graph is built: no model reads them right.
         outputs: Single 'color' port emitting the converted color payload.
     """
 
@@ -106,7 +108,7 @@ class ColorNode(BaseNode):
             return {"model": words[0]} if words else {}
 
     # Class-level ports
-    inputs = PortGroup.inputs(color=InputPortSpec(MatrixPayload))
+    inputs = PortGroup.inputs(color=InputPortSpec(MatrixPayload, refuses=(LevelsPayload,)))
     outputs = PortGroup.outputs(color=OutputPortSpec(ColorPayload))
 
     def __init__(self, config: Config) -> None:
@@ -122,9 +124,13 @@ class ColorNode(BaseNode):
         # values must divide by the model's width (checked at load when known). A plain
         # matrix of other widths must already be as wide as the model (checked per frame)
         width = getattr(self._frame_cls, "components", None)
+        # A plain matrix is labelled with this model, as it is: device levels (ColorCorrection's)
+        # are no colour in any model, so they are refused rather than mislabelled
         self.inputs = PortGroup.inputs(
             color=InputPortSpec(
-                MatrixPayload, values_multiple_of=width if isinstance(width, int) else None
+                MatrixPayload,
+                values_multiple_of=width if isinstance(width, int) else None,
+                refuses=(LevelsPayload,),
             )
         )
         # The output declares its model's own type, so a port that takes only some models

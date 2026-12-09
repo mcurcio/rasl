@@ -79,6 +79,18 @@ class ColorPayload(MatrixPayload):
         return super().coerce(payload)
 
     @classmethod
+    def coerced_type(cls, other: type) -> type:
+        """What ``coerce`` makes of a payload of type ``other``: for the generic type, a plain
+        matrix's one reading as a color, ``RgbColorPayload`` (``_from_data``); else this type."""
+        if cls.model_name is None and not issubclass(other, ColorPayload):
+            from rasl.signal import get_payload_type
+
+            srgb = get_payload_type("color:srgb")
+            assert srgb is not None  # rasl.color registers it
+            return srgb
+        return cls
+
+    @classmethod
     def _from_data(cls, data: "NDArray[np.float32]") -> "ColorPayload":
         """This color type built from bare data: a concrete type in its own model; the
         generic ``ColorPayload`` as sRGB, an ``RgbColorPayload`` (the one reading of a plain
@@ -122,7 +134,9 @@ class ColorPayload(MatrixPayload):
         if self._model == target_model and isinstance(self, target):
             return self
 
-        source_components = getattr(type(self), "components", None)
+        # The generic class holds any model: its width is the model's (rgbw and hsbk have four)
+        source_components = MODEL_COMPONENTS.get(self._model) if type(self) is ColorPayload else None
+        source_components = source_components or getattr(type(self), "components", None)
         target_components = getattr(target, "components", None)
         if not isinstance(source_components, int) or source_components <= 0:
             raise ValueError(f"{type(self).__name__} must define 'components' for conversion")

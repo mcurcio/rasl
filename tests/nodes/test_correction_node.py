@@ -10,7 +10,7 @@ from rasl.config.build import parse_config
 from rasl.config.document import ConfigError
 from rasl.graph.node import TickContext, get_outputs
 from rasl.nodes.color.correction_node import ColorCorrectionNode
-from rasl.signal import Frame, MatrixPayload
+from rasl.signal import Frame, LevelsPayload, MatrixPayload
 
 TICK = TickContext(tick=0, t=0.0, dt=0.0, wall_time=0.0)
 
@@ -33,7 +33,7 @@ class TestColorCorrectionPull:
     async def test_any_number_of_pixels(self, pixels: int) -> None:
         data = np.full((pixels, 3), 0.5, dtype=np.float32)
         out = await _correct(LinearRgbColorPayload(data), gamma=2.0)
-        assert type(out) is MatrixPayload
+        assert type(out) is LevelsPayload
         np.testing.assert_allclose(out.data, np.full((pixels, 3), 0.5**0.5), atol=1e-5)
 
     async def test_channel_scale_and_brightness_apply_in_linear_light(self) -> None:
@@ -72,7 +72,7 @@ class TestColorCorrectionPull:
         srgb = RgbColorPayload(np.array([[0.5, 0.25, 1.0], [0.1, 0.9, 0.0]], dtype=np.float32))
         linear = color_rows(srgb, LinearRgbColorPayload)
         out = await _correct(srgb, gamma=gamma)
-        assert type(out) is MatrixPayload  # no colour model: not an sRGB label at gamma 1
+        assert type(out) is LevelsPayload  # no colour model: not an sRGB label at gamma 1
         np.testing.assert_allclose(out.data, np.clip(linear, 0, 1) ** (1 / gamma), atol=1e-6)
 
     @pytest.mark.parametrize(
@@ -99,7 +99,7 @@ graph {
 """
     )
     spec = get_outputs(plan.nodes["cc"]).get("out").spec
-    assert spec.resolve_payload_types() == (MatrixPayload,) and spec.components == 3
+    assert spec.resolve_payload_types() == (LevelsPayload,) and spec.components == 3
     assert plan.output_counts[("cc", "out")] == 2
 
 
@@ -114,3 +114,35 @@ graph {
 }
 """
         )
+
+
+@pytest.mark.parametrize(
+    "reader",
+    [
+        "node Color c oklab { connect cc; }",
+        "node Color c hsl { connect cc; }",
+        "node Lift c { connect cc; }",
+        "node LifxSink c { target \"192.0.2.9\"; connect cc; }",
+    ],
+    ids=["Color oklab", "Color hsl", "Lift", "LifxSink"],
+)
+def test_its_device_levels_are_refused_at_load_by_every_node_that_would_read_them_as_a_colour(reader: str) -> None:
+    """A Color node labels a plain matrix with its model, and a colour port reads one as sRGB: device levels are
+    neither, so the chain is refused when the config loads, never sent with wrong colours."""
+    with pytest.raises(ConfigError, match=r"cc\.out emits LevelsPayload, but c\.\w+ does not accept it"):
+        parse_config(
+            "graph {\n    node literal pic color:srgb [[0.8, 0.2, 0.1], [0.1, 0.5, 0.9]];\n"
+            f"    node ColorCorrection cc {{ gamma 1; connect pic; }}\n    {reader}\n"
+            "    node ConsoleSink out { fps 10; connect c; }\n}\n"
+        )
+
+
+def test_its_device_levels_feed_a_node_that_takes_any_matrix_and_a_plain_matrix_still_feeds_color() -> None:
+    plan = parse_config(
+        "graph {\n    node literal pic color:srgb [[0.8, 0.2, 0.1]];\n    node literal m matrix [[0.8, 0.2, 0.1]];\n"
+        "    node ColorCorrection cc { gamma 1; connect pic; }\n"
+        "    node Math x { operation multiply; constant_b 1; connect cc a; }\n"
+        "    node Color c oklab { connect m; }\n"
+        "    node ConsoleSink out { fps 10; connect x; }\n    node ConsoleSink out2 { fps 10; connect c; }\n}\n"
+    )
+    assert plan.output_types[("c", "color")].__name__ == "OklabColorPayload"

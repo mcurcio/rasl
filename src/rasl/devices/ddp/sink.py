@@ -19,7 +19,7 @@ from typing import Any, Optional
 import numpy as np
 from pydantic import Field, field_validator
 
-from rasl.color import ColorPayload, RgbColorPayload
+from rasl.color import RgbColorPayload
 from rasl.devices.ddp.client import DDPClient
 from rasl.graph.node import BaseNode, NodeContext, SinkNodeConfig, TickContext, node, pull_rate
 from rasl.graph.ports import InputPortSpec, PortGroup
@@ -37,9 +37,11 @@ class DdpSinkNode(BaseNode):
     LED installations.
 
     The input takes any matrix. A colour of any model is converted to sRGB on
-    input (the device's model: the client always sends DDP data type 0x00, RGB,
-    3 bytes per pixel); an rgb colour is sent as it is. A plain matrix, with no
-    colour model, is sent raw at any width (a flat channel array, 4-wide rows).
+    input (the device's model, the port's ``device_model``: the client always sends
+    DDP data type 0x00, RGB, 3 bytes per pixel), each source on its own, so colours
+    of several models merged into the port each arrive right; an rgb colour is sent
+    as it is. A plain matrix, with no colour model, is sent raw at any width (a flat
+    channel array, 4-wide rows).
 
     The input port is dynamically named based on the `input_port` config,
     allowing flexible connection syntax in config files.
@@ -106,6 +108,7 @@ class DdpSinkNode(BaseNode):
                         "any matrix, sent as clip(0..1) x 255: a colour of any model is converted to sRGB "
                         "on input; a plain matrix is sent raw at any width"
                     ),
+                    device_model=RgbColorPayload,
                 )
             }
         )
@@ -242,10 +245,7 @@ class DdpSinkNode(BaseNode):
         if frame is None:
             return
 
-        payload: FramePayload = frame.payload
-        if isinstance(payload, ColorPayload):
-            payload = payload.to_model(RgbColorPayload)
-
+        payload: FramePayload = frame.payload  # a colour arrives as rgb (the port's device_model)
         data_obj: Any
         if hasattr(payload, "flatten"):
             data_obj = payload.flatten()

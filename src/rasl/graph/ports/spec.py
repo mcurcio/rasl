@@ -105,6 +105,16 @@ class InputPortSpec:
             cycle search (``rasl.graph.order``), so a loop closed through it has this one
             fixed late edge whatever the node order. A control input that a node's own
             output drives, through other nodes, is one (``Smooth``'s ``rate``).
+        device_model: For a sink's port, the colour type of its device (``RgbColorPayload``): a
+            source tagged with a model (a colour) is converted to it on input, each source on its
+            own before rows are merged (``rasl.graph.routing``), so colours of several models
+            sharing the port all arrive in the device's model; a plain matrix is passed on raw.
+            None (the default) for a port that converts nothing. The one home of the rule
+            "sinks convert to their device's model on input" (owner, 2026-12-08).
+        refuses: Types the port refuses although ``accepts`` takes them, with their subclasses:
+            when the graph is built (a ``ConnectError`` with ``TYPE``) and on each frame. For a
+            type whose reading at this port would be wrong (``Color`` labels a plain matrix with
+            its model, so it refuses ``LevelsPayload``, which is no colour).
 
     Examples:
         >>> from rasl.signal import MatrixPayload
@@ -121,6 +131,8 @@ class InputPortSpec:
     values_multiple_of: int | None = None
     feedback: bool = False
     components: int | None = None
+    device_model: Type | None = None
+    refuses: Tuple[Type, ...] = ()
 
     def __post_init__(self) -> None:
         """Check the count, the multiple and the width, and that no accepted class repeats another.
@@ -273,7 +285,9 @@ class InputPortSpec:
         return self.validate_index(end - 1)
 
     def accepts_payload_type(self, payload_type: Type) -> bool:
-        """Check if this port accepts the given payload type."""
+        """Check if this port accepts the given payload type (never one of ``refuses``)."""
+        if self._refused(payload_type):
+            return False
         resolved_types = self.resolve_payload_types()
         if not resolved_types:
             return True
@@ -293,14 +307,29 @@ class InputPortSpec:
         A port that does not accept ``payload_type`` as it is takes it by coercion when
         exactly one of the types it accepts is a more specific type that coerces from
         it (``FramePayload.coerces_from``). With none, or with two (which one is meant
-        is not known), it does not.
+        is not known), or for a type it ``refuses``, it does not.
         """
+        if self._refused(payload_type):
+            return None
         candidates = [
             accepted
             for accepted in self.resolve_payload_types()
             if hasattr(accepted, "coerces_from") and accepted.coerces_from(payload_type)
         ]
         return candidates[0] if len(candidates) == 1 else None
+
+    def received_type(self, payload_type: Type) -> Type:
+        """The type a frame of ``payload_type`` reaches the node as: itself when the port takes it
+        as it is (or refuses it), else the type the port retypes it as (``coercion_target``'s
+        ``coerced_type``: a plain matrix at a port of any colour is sRGB)."""
+        if self.accepts_payload_type(payload_type):
+            return payload_type
+        target = self.coercion_target(payload_type)
+        return payload_type if target is None else target.coerced_type(payload_type)
+
+    def _refused(self, payload_type: Type) -> bool:
+        """Whether ``payload_type`` is one of ``refuses`` or a subclass of one."""
+        return any(issubclass(payload_type, refused) for refused in self.refuses)
 
 
 ProducesSpec = Union[str, Type]
@@ -402,9 +431,10 @@ class OutputPortSpec:
         """The payload type this output carries: the one rule for it, whether built or running.
 
         ``feeds`` maps an input in ``follows_types`` to the one type all its sources carry, or
-        None when that is not known when the graph is built (sources of different types, a
-        cycle, an unregistered type); an input with no source is absent. Walks ``follows_types``
-        in order: an absent input is passed over; None ends the walk with the produced type; a
+        None when that is not known when the graph is built (sources of different types, an
+        unregistered type); an input with no source is absent, and so is one whose only
+        sources' types follow this output back round a cycle (they are left out). Walks
+        ``follows_types`` in order: an absent input is passed over; None ends the walk with the produced type; a
         type that fits (one of ``keeps`` when it is a tuple, else a proper subclass of it when
         given, and of ``components`` columns
         when declared) is the answer; any other type is passed over. The end of the walk gives

@@ -477,6 +477,8 @@ _TWINKLE_SOURCES = {
     "srgb": "node literal src color:srgb [[0.8, 0.2, 0.1], [0.1, 0.6, 0.3], [0.2, 0.3, 0.9]];",
     "hsl": "node literal src color:hsl [[0.1, 0.8, 0.5], [0.4, 0.6, 0.4], [0.7, 0.7, 0.5]];",
     "matrix": "node literal src matrix [[0.8, 0.2, 0.1], [0.1, 0.6, 0.3], [0.2, 0.3, 0.9]];",
+    "rgbw": "node literal src color:rgbw [[0.2, 0.4, 0.6, 0.1], [0.6, 0.1, 0.2, 0.0], [0.1, 0.5, 0.1, 0.3]];",
+    "hsbk": "node literal src color:hsbk [[0.1, 0.8, 0.6, 3500], [0.5, 0.6, 0.4, 4000], [0.8, 0.7, 0.5, 2700]];",
 }
 
 
@@ -516,6 +518,8 @@ graph {{
         ("brightness", "srgb", "RgbColorPayload"),
         ("brightness", "hsl", "RgbColorPayload"),
         ("brightness", "matrix", "RgbColorPayload"),
+        ("brightness", "rgbw", "RgbColorPayload"),
+        ("brightness", "hsbk", "RgbColorPayload"),
         ("whiteness", "oklab", "OkhslColorPayload"),
         ("whiteness", "srgb", "OkhslColorPayload"),
     ],

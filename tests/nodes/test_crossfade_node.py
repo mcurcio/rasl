@@ -208,14 +208,18 @@ async def test_oklab_input0_takes_srgb_input1_converted_and_ends_at_it_in_oklab(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("model", "expected"), [("hsl", HslColorPayload), ("oklab", OklabColorPayload), ("rgb", RgbColorPayload)])
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [("hsl", HslColorPayload), ("oklab", OklabColorPayload), ("rgb", RgbColorPayload), ("plain", RgbColorPayload)],
+)
 async def test_in_a_graph_the_built_output_type_is_the_type_it_writes(model: str, expected: type) -> None:
+    a = "node literal a matrix [[1, 0.5, 0], [0.2, 0.2, 0.9]];" if model == "plain" else f"node Color a {model} {{ connect warm; }}"
     config = f"""
 graph {{
     node literal warm color:srgb [[1, 0.5, 0], [0.2, 0.2, 0.9]];
     node literal cool color:srgb [[0, 0.5, 1], [0.9, 0.1, 0.1]];
-    node Color a {model} {{ connect warm; }}
-    node Color b {model} {{ connect cool; }}
+    {a}
+    node Color b {model if model != "plain" else "oklab"} {{ connect cool; }}
     node literal sel matrix [[1]];
     node Crossfade fade {{ seconds 1; connect a input0; connect b input1; connect sel selector; }}
     node ConsoleSink out {{ fps 10; connect fade; }}

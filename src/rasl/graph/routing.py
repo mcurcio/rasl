@@ -228,13 +228,18 @@ class InputPortProgram:
         models: For a frame built in the buffer, the type each (payload type, model) of a
             model-tagged source (a color) is handed on as, worked out on its first frame:
             the model's own registered type (``"<domain>:<model>"``).
+        device_model: The port's ``InputPortSpec.device_model`` (a sink's): each colour
+            source is converted to it before anything else, in a passthrough too, so
+            sources of several models merge as that one model.
 
     A frame built in the buffer from sources that all carry one model (colors of one model,
     errata E7) is handed on in that model, not as ``buffer_type``, whatever the port's type:
     slicing or merging rows of one model keeps the model (into a ``MatrixPayload`` port too).
     Sources of different models, or a model-tagged source with a plain one, are handed on as
     a plain matrix to a port that takes one (``takes_plain``), and raise ``CoercionError`` at
-    any other. Plain sources alone are handed on as ``buffer_type``.
+    any other. At a port with a ``device_model`` (a sink's) every colour source is converted
+    to that model first, so colours merge as it and only plain rows stay raw. Plain sources
+    alone are handed on as ``buffer_type``.
 
     A frame whose type the port does not accept as it is is retyped as the more specific
     type the port takes (owner, 2026-11-16: any type coerces to a more specific type of
@@ -250,6 +255,7 @@ class InputPortProgram:
     ops: Tuple[EdgeOp, ...]
     buffer_type: type = MatrixPayload
     takes_plain: bool = True
+    device_model: type | None = None
     coercions: dict = field(default_factory=dict)
     models: dict = field(default_factory=dict)
 
@@ -281,7 +287,8 @@ class InputPortProgram:
     ) -> Frame | None:
         """Build and publish this pull's frame on the target port; return it.
 
-        A passthrough publishes its source's frame unchanged (retyped if the port needs it).
+        A passthrough publishes its source's frame unchanged (retyped if the port needs it,
+        and a colour converted to the port's ``device_model`` if it has one).
         Otherwise each op's source is written, in op order, into the zero-filled back buffer
         of the target port, which is committed and published only once every op ran and
         every source passed its type check. A source with no frame, a payload with no
@@ -308,7 +315,7 @@ class InputPortProgram:
             if frame is None:
                 target._clear()
                 return None
-            payload = self._retype(frame.payload, src_node, src_port)
+            payload = self._on_input(self._retype(frame.payload, src_node, src_port))
             if payload is not frame.payload:
                 frame = Frame(
                     topic=frame.topic,
@@ -344,10 +351,13 @@ class InputPortProgram:
                 continue
             if first is None:
                 first = frame
+            # Each source must be one the port takes, as is or retyped
+            self._retype(frame.payload, op.source, op.source_port)
+            payload = self._on_input(frame.payload)
 
             if profile:
                 t_asarray = time.perf_counter()
-            src = np.asarray(frame.payload.data, dtype=np.float32)
+            src = np.asarray(payload.data, dtype=np.float32)
             if profile:
                 asarray_time += time.perf_counter() - t_asarray
 
@@ -355,9 +365,7 @@ class InputPortProgram:
                 src = src.reshape(-1, 1)
             if src.ndim != 2:
                 continue
-            # Each source must be one the port takes, as is or retyped
-            self._retype(frame.payload, op.source, op.source_port)
-            model_type = self._model_type(frame.payload)
+            model_type = self._model_type(payload)
             if model_type is None:
                 plain = plain or op
             elif kept is None:
@@ -459,6 +467,13 @@ class InputPortProgram:
                 takes=error.takes,
             ) from error
 
+    def _on_input(self, payload: FramePayload) -> FramePayload:
+        """``payload`` as the port reads it: a colour converted to the port's device model
+        (``InputPortSpec.device_model``, a sink's), anything else as it is."""
+        if self.device_model is None or getattr(payload, "model", None) is None:
+            return payload
+        return payload.to_model(self.device_model)  # type: ignore[attr-defined]
+
     def _model_type(self, payload: FramePayload) -> type | None:
         """The type a buffer-built frame from ``payload`` keeps: for a payload tagged with a
         model (a color), that model's own registered type; None for a plain one."""
@@ -545,6 +560,7 @@ def compile_input_programs(
                         passthrough=passthrough,
                         passthrough_is_back_edge=passthrough_is_back,
                         ops=(),
+                        device_model=port.spec.device_model,
                     )
                     continue
 
@@ -594,6 +610,7 @@ def compile_input_programs(
                 ops=tuple(ops),
                 buffer_type=_buffer_type(port.spec),
                 takes_plain=port.spec.accepts_payload_type(MatrixPayload),
+                device_model=port.spec.device_model,
             )
 
     return programs

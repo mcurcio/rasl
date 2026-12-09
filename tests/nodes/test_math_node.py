@@ -205,18 +205,24 @@ class TestMathKeepsColours:
         _built_type_is_the_run_type(runtime, out)
 
     @pytest.mark.parametrize(
-        "seed", ["matrix [[0.5, 0.5, 0.5]]", "color:oklab [[0.5, 0.05, 0.02]]"], ids=["plain-b", "oklab-b"]
+        ("seed", "carried"),
+        [("matrix [[0.5, 0.5, 0.5]]", MatrixPayload), ("color:oklab [[0.5, 0.05, 0.02]]", OklabColorPayload)],
+        ids=["plain-seed", "oklab-seed"],
     )
+    @pytest.mark.parametrize("cycle_port", ["a", "b"], ids=["cycle-into-a", "cycle-into-b"])
     @pytest.mark.parametrize("math_first", [False, True], ids=["smooth-first", "math-first"])
-    async def test_an_operand_that_closes_a_cycle_leaves_a_plain_matrix_in_plan_and_frame(
-        self, seed: str, math_first: bool
+    async def test_an_operand_that_closes_a_cycle_is_passed_over_whichever_port_it_enters(
+        self, seed: str, carried: type, cycle_port: str, math_first: bool
     ) -> None:
-        # Math's output feeds Smooth, whose output feeds Math's a: that operand's type is not known when built, so
-        # the walk ends there with a plain matrix and never reaches b's colour type, whichever node is built first
-        smooth, math = "node Smooth s { connect m input; }", "node Math m { operation add; connect s a; connect seed b; }"
+        # Math's output feeds Smooth, whose output feeds one of Math's operands: that operand's type follows Math's
+        # own, so it is passed over as an operand with no source is, and the seed's type is carried, whichever
+        # node is built first and whichever operand the cycle enters (add is commutative)
+        seed_port = "b" if cycle_port == "a" else "a"
+        smooth = "node Smooth s { connect m input; }"
+        math = f"node Math m {{ operation add; connect s {cycle_port}; connect seed {seed_port}; }}"
         with pytest.warns(CycleWarning):
             runtime, out = await _run_graph(f"node literal seed {seed};", *((math, smooth) if math_first else (smooth, math)))
-        assert type(out) is MatrixPayload
+        assert type(out) is carried
         _built_type_is_the_run_type(runtime, out)
 
 
