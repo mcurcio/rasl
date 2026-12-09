@@ -447,3 +447,42 @@ async def test_a_frame_of_another_model_restarts_the_state() -> None:
     node.inputs.input._write(_frame(plain))
     await node.pull(_tick(0.1))
     np.testing.assert_array_equal(node.outputs.output._publish().payload.data, plain.data)
+
+
+async def test_with_steps_tick_an_output_that_moves_between_input_frames_reads_as_new_downstream() -> None:
+    """A node that reads only new stamps (HueHistogram) sees every step of a tick-eased output, not only the first."""
+    from rasl.color import RgbColorPayload
+    from rasl.nodes.color.hue_histogram import HueHistogramNode
+
+    smooth = SmoothNode(SmoothNode.Config(id="s", smooth_period="200ms", steps="tick"))
+    histogram = HueHistogramNode(HueHistogramNode.Config(id="h"))
+    red, blue = (RgbColorPayload(np.tile(np.float32(c), (4, 1))) for c in ([1, 0, 0], [0, 0, 1]))
+    stamps, tables = [], []
+    for n in range(40):  # 40 Hz; the blue picture is written once, at the second tick
+        smooth.inputs.input._write(_at(red if n == 0 else blue, 0.0 if n == 0 else 0.025))
+        tick = TickContext(tick=n, t=n * 0.025, dt=0.025 if n else 0.0, wall_time=100.0 + n * 0.025)
+        await smooth.pull(tick)
+        out = smooth.outputs.output._publish()
+        assert out is not None
+        stamps.append(out.timestamp)
+        histogram.inputs.input._write(out)
+        await histogram.pull(tick)
+        table = histogram.outputs.out._publish()
+        assert table is not None
+        tables.append(np.asarray(table.payload).tobytes())
+    assert stamps[:2] == [0.0, 0.025]  # a new input frame's own stamp
+    assert stamps[2:] == [100.0 + n * 0.025 for n in range(2, 40)]  # moved on its own: the tick's time
+    assert len(set(tables)) >= 30  # the histogram follows the fade
+
+
+async def test_an_output_that_holds_keeps_its_stamp() -> None:
+    for steps in ("tick", "frame"):
+        node = SmoothNode(SmoothNode.Config(id="s", smooth_period="200ms", steps=steps))
+        stamps = []
+        for n in range(3):
+            node.inputs.input._write(_at(_col(0.5), 7.0))  # one frame, nothing to move towards
+            await node.pull(TickContext(tick=n, t=n * 0.025, dt=0.025, wall_time=100.0 + n))
+            out = node.outputs.output._publish()
+            assert out is not None
+            stamps.append(out.timestamp)
+        assert stamps == [7.0, 7.0, 7.0]

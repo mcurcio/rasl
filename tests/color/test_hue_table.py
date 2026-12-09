@@ -7,7 +7,7 @@ import warnings
 import numpy as np
 import pytest
 
-from rasl.color import OklabColorPayload, RgbColorPayload, convert
+from rasl.color import OklabColorPayload, OklchColorPayload, RgbColorPayload, convert
 from rasl.color import hue_table as ht
 from rasl.color.hue_table import (
     COLUMNS,
@@ -164,6 +164,30 @@ def test_an_out_of_gamut_oklab_cell_is_binned_by_its_own_hue_not_its_clipped_one
     table = ht.measure(ht.read_cells(OklabColorPayload(cell)), 0.07)
     own = int(np.floor(np.arctan2(0.05, -0.3) / (2 * np.pi) % 1.0 * HUE_ROWS))
     assert np.flatnonzero(table.data[:HUE_ROWS, Col.N]).tolist() == [own]
+
+
+@pytest.mark.parametrize(
+    ("kind", "row"),
+    [
+        (OklabColorPayload, [0.6, 1e30, 0.0]),
+        (OklabColorPayload, [0.6, np.inf, 0.0]),
+        (OklabColorPayload, [0.6, -np.inf, 1e30]),
+        (OklchColorPayload, [0.6, 1e30, 0.25]),
+        (OklchColorPayload, [0.6, np.inf, 0.25]),
+    ],
+    ids=["a 1e30", "a inf", "a -inf b 1e30", "chroma 1e30", "chroma inf"],
+)
+def test_an_infinite_or_huge_chroma_is_held_with_its_hue_and_the_table_stays_finite(kind: type, row: list) -> None:
+    """OKLab's a and b and OKLCH's chroma have no upper bound: a fault upstream must not stop the histogram."""
+    good = [0.7, 0.1, 0.05] if kind is OklabColorPayload else [0.7, 0.11, 0.07]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")  # no overflow on the way either
+        table = ht.measure(ht.read_cells(kind(np.array([row, good], np.float32))), 0.07)
+    assert np.isfinite(table.data).all() and float(table.data[:, Col.N].sum()) == pytest.approx(1.0)
+    lab = convert(np.array([row], np.float32), kind.model_name, "oklab")[0] if np.isfinite(row).all() else None
+    if lab is not None:  # a finite one stays in the row of its own hue
+        own = int(np.floor(np.arctan2(lab[2], lab[1]) / (2 * np.pi) % 1.0 * HUE_ROWS))
+        assert table.data[own, Col.N] == pytest.approx(0.5)
 
 
 # --- validity --------------------------------------------------------------------------------------

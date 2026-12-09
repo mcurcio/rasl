@@ -12,7 +12,7 @@ from rasl.color import ColorPayload, difference, wrap_hues
 from rasl.graph.node import BaseNode, PlanWarning, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.nodes._payload_utils import clone_payload_like
-from rasl.signal import MatrixPayload, share
+from rasl.signal import Frame, MatrixPayload, share
 from rasl.units import Duration
 
 if TYPE_CHECKING:
@@ -38,7 +38,8 @@ class SmoothNode(BaseNode):
       can never fade faster than black to full in two seconds.
     - ``steps``: ``tick`` moves the output on every pull; ``frame`` only when the
       input frame is new (a new timestamp), by the tick time since the last new
-      one, so the output holds still between frames.
+      one, so the output holds still between frames. With ``tick``, an output that
+      moved between input frames is stamped with the tick's time, so it reads as new.
 
     The optional ``rate`` input (per second, one value for all or one per value)
     adds to the baseline ``1 / smooth_period`` and makes the output follow faster;
@@ -117,6 +118,7 @@ class SmoothNode(BaseNode):
         self._state: NDArray[np.float32] | None = None
         self._model: str | None = None  # the colour model of the state; None for plain numbers
         self._last_stamp: float | None = None
+        self._out_stamp: float | None = None  # the timestamp last written
         self._since = 0.0  # steps frame: tick time since the last new input frame, seconds
 
     def _apply_settings(self, config: Config) -> None:
@@ -160,8 +162,10 @@ class SmoothNode(BaseNode):
         (``rasl.color.difference`` and ``wrap_hues``). The step is ``tick.dt`` with
         ``steps tick``; with ``steps frame`` it is the tick time since the last new input frame
         (a new timestamp), and a pull with no new frame writes the held state unchanged. The
-        output keeps the input's payload type and timestamp. Writes nothing when ``input`` has
-        no frame.
+        output keeps the input's payload type, and the timestamp of the last new input frame,
+        except that with ``steps tick`` an output that moved with no new input frame is stamped
+        with the tick's ``wall_time`` (and keeps that stamp while it holds), so a node that
+        reads only new stamps sees every change. Writes nothing when ``input`` has no frame.
 
         Raises:
             ValueError: A ``rate`` frame with neither one value nor one per input value.
@@ -196,13 +200,26 @@ class SmoothNode(BaseNode):
             if new or initialized:
                 self._since = 0.0
 
+        moved_alone = False  # steps tick: the output moved with no new input frame
         if (initialized and not reset_applied) or (self._steps == "frame" and not new):
             output_matrix = state.copy()
-        else:
+        elif new:
             output_matrix = self._blend(state, data, step, rate)
+        else:
+            before = state.copy()
+            output_matrix = self._blend(state, data, step, rate)
+            moved_alone = not np.array_equal(output_matrix, before)
 
-        new_payload = clone_payload_like(payload, output_matrix)
-        self.outputs.output.write(frame.with_payload(new_payload))
+        # A new input frame's stamp is passed on; an output that moved on its own is stamped with
+        # the tick's time, so a reader that waits for a new stamp sees it; one that held keeps its stamp
+        if new or self._out_stamp is None:
+            self._out_stamp = frame.timestamp
+        elif moved_alone:
+            self._out_stamp = tick.wall_time
+        out = frame.with_payload(clone_payload_like(payload, output_matrix))
+        if out.timestamp != self._out_stamp:
+            out = Frame(topic=out.topic, timestamp=self._out_stamp, payload=out.payload, metadata=out.metadata)
+        self.outputs.output.write(out)
 
     def _read_rate(self, shape: tuple[int, ...]) -> float | NDArray[np.float32]:
         """The extra follow rate per second: 0 with no ``rate`` frame, one number for a

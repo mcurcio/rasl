@@ -112,6 +112,10 @@ COLUMNS: Final = len(Col)
 _SUM_TOLERANCE = 1e-4
 """How far the ``n`` column of a valid table may sum from 1 (float32 rounding of averaged tables)."""
 
+_CHROMA_LIMIT = 1.0
+"""Largest OKLab chroma a cell is read with (``read_cells``): over twice any real colour's
+(sRGB's largest is about 0.32), so it changes only a fault's values."""
+
 _ZERO_CHROMA = 1e-9
 """OKLCH chroma at or under which a lit cell has no hue: it is neutral at any ``min_saturation``."""
 
@@ -183,7 +187,9 @@ def read_cells(payload: FramePayload) -> Cells:
     """A picture's cells as the hue table reads them: the one reading of a picture.
 
     The payload is read as a colour (``ColorPayload.coerce``: a plain N x 3 matrix is sRGB),
-    each NaN value read as 0 and the rows kept inside their own model (``clamp_to_model``).
+    each NaN value read as 0 and the rows kept inside their own model (``clamp_to_model``), and
+    an OKLab chroma over ``_CHROMA_LIMIT`` (an infinite or huge a, b or OKLCH chroma) held to it,
+    hue kept.
     ``lab`` is those rows in OKLab (read as they are for an OKLab picture, so an out-of-gamut
     cell keeps its own hue), ``peak`` each cell's largest sRGB channel, from its linear light
     (``peak_light``) clipped to 0..1. For an sRGB picture that is the picture clipped to 0..1,
@@ -198,6 +204,14 @@ def read_cells(payload: FramePayload) -> Cells:
     clean = color.detached()
     clean.data[...] = clamp_to_model(np.nan_to_num(np.asarray(color.data), nan=0.0), color.model)
     lab = np.asarray(as_model(clean, OklabColorPayload).data, dtype=np.float64)
+    # OKLab's a and b, and OKLCH's chroma, have no upper bound: a fault upstream (inf, which
+    # nan_to_num made the largest float, or 1e30) is held to _CHROMA_LIMIT with its hue kept,
+    # so the table's squares stay finite
+    chroma = np.hypot(lab[:, 1], lab[:, 2])
+    over = chroma > _CHROMA_LIMIT
+    if over.any():
+        lab[over, 1:] *= (_CHROMA_LIMIT / chroma[over])[:, None]
+        clean = OklabColorPayload(lab.astype(np.float32))
     return Cells(lab, np.clip(srgb_encode(peak_light(clean)), 0.0, 1.0))
 
 
