@@ -120,9 +120,12 @@ leaves out `outputs`.
   source port's payload type is not accepted. A port accepts its own type and its subclasses, so a tuple that
   lists a class and its subclass raises `ValueError`: `(MatrixPayload, ColorPayload)` is `MatrixPayload`.
   - `MatrixPayload` accepts every matrix, so colors and bools too.
-  - `ColorPayload` accepts any color model, and a plain k x 3 matrix as sRGB (the port coerces it). A node that
-    needs one model converts with `payload.to_model(...)` in `pull`, as the built-in sinks do.
-  - A specific model such as `RgbColorPayload` accepts only that model.
+  - `ColorPayload` accepts any color model, and a plain k x 3 matrix as sRGB (the port coerces it). A node
+    whose maths needs one model converts inside with `color_rows(payload, OklabColorPayload)` or
+    `payload.to_model(...)`, and only then (see rule 6 under Designing a node).
+  - A specific model such as `RgbColorPayload` accepts only that model: any other is refused at load, never
+    converted by the port. A tuple of models (`(RgbColorPayload, OklabColorPayload)`, the `rgb|oklab` of the
+    owner's wording) accepts any of them; `Lift` builds its tuple from `rasl.color.LIGHT_MODELS`.
   - `BoolPayload` accepts only bools.
 - `count` is the number of elements: an `int` (fixed), `(min,)`, `(min, max)`, or `None` (any).
 - `values_multiple_of`, when set, is a number the total values supplied (rows × components) must be a
@@ -138,7 +141,7 @@ leaves out `outputs`.
   source published by the end of the previous tick, even outside a loop (one tick of lag), and its source is
   pulled after the node on every tick the node runs. Use it for a control input that may close a loop.
 
-`OutputPortSpec(produces, count=None, description="", same_as=None, count_of=None)` takes exactly one payload
+`OutputPortSpec(produces, count=None, description="", same_as=None, count_of=None, keeps=None)` takes exactly one payload
 class or name; a tuple raises `ValueError`. Declare what the port really emits: a node whose output type depends
 on its settings (like `Compose`'s `output_type`) sets `self.outputs` in `__init__` with the resolved class.
 
@@ -146,7 +149,13 @@ on its settings (like `Compose`'s `output_type`) sets `self.outputs` in `__init_
 arrive at the named input, as a filter that keeps colors colors does (`Smooth`, `RangeMap`). When the graph is
 built, the output is typed as whatever feeds that input, followed through chains of such nodes, so
 `Color → Smooth → LifxSink` loads and `Waveform → Smooth → LifxSink` is refused. With nothing feeding the input,
-or sources of different types, the output has its `produces` type.
+or sources of different types, the output has its `produces` type. The plan fixes each output's type once
+(`ExecutionPlan.output_types`) and the runtime binds it onto the port (`OutputPort.carries`), so a node writes
+the carried type and the type the plan reported is the type the frame has. `same_as` may name several inputs
+(`same_as=("a", "b")`, as `Math` does): the first one a type feeds sets it. `keeps="color"` makes the output
+follow only a feed that is a color type, so a plain matrix or a bool beside a color does not set it (`Math`,
+`Reshape`). A node that passes a type through writes it with `clone_payload_like(payload, rows)`
+(`rasl.nodes._payload_utils`).
 
 A name that no payload is registered under makes the connection fail with a list of the registered names.
 
@@ -442,6 +451,14 @@ behind them:
 - On node size (2026-12-05, PR #29): "nodes should be as minimal as possible to maximize reuse. More nodes = more
   extensibility".
 - On input types (2026-12-05, PR #29): "nodes should take the lowest input type needed. Eg matrix > color > rgb".
+- On converting colors (2026-12-08, PR #29): "Nodes should not convert output colors by default. They should only
+  do that when that is a nodes primary purpose or if some config parameter explicitly demands it. By default,
+  nodes should convert on the input side and output whatever they used internally. The goal is to minimize
+  conversions. Also: nodes should generally try to work with whatever input type they receive. So a color node
+  should ideally work equally well with rgb/hsl/oklab/etc and only convert when it needs to."
+- On input types, refined (2026-12-08, PR #29): an input type can enumerate several types, such as `rgb|oklab`;
+  "Lifx and govee make sense to accept raw Color as each Lifx and govee output device accepts a different color
+  format, so those nodes have to manage conversions dynamically."
 - On hue (2026-12-05, PR #29): "is hue represented as 0..1 or 0..360? My preference is to normalize to 0..1".
 
 All of them are guidance, not rules.
@@ -471,7 +488,11 @@ All of them are guidance, not rules.
    inherits from (matrix, then color, then a color of one model), checked by width: declare the width
    (`components`, or a type that fixes it) so a wrong wire fails when the config loads, not on every tick.
    *Why:* a narrow type blocks generic nodes, and a shapeless broad type turns a wiring mistake into a stream of
-   runtime errors. *Example:* color readers (`Lift`, `Accent`, `HueHistogram`) declare `ColorPayload`: a plain
+   runtime errors. A port takes one of three kinds of type: a base matrix (raw numbers, any model ignored: `Allocate`,
+   `SacnUniverse`), the base color (any model; the node converts inside only if its maths needs it), or a model
+   or a union of models (`rgb`, or `rgb|oklab`) that the node can use as it is, where the port refuses every
+   other model and the user adds a `Color` node upstream (`DdpSink` takes rgb, `Lift` the models whose light
+   it scales exactly). *Example:* color readers (`Accent`, `HueHistogram`, `Bands`) declare `ColorPayload`: a plain
    k x 3 matrix feeds them as sRGB, and a hue table (362 x 7, not a color) is refused at load. Table readers
    (`HueStats`, `HueDistance`) declare `HueTablePayload` because they rely on its `n` column summing to 1.
    `SlotPicker` and `SlotSum` declare `MatrixPayload`: a hue table is one binned table among others, and the
@@ -482,15 +503,29 @@ All of them are guidance, not rules.
 4. **Read a type in one place.** How a plain matrix becomes a color is the coercion's rule
    (`ColorPayload.coerce`), not a branch in each `pull`. A port of a type takes its subclasses, so
    `(MatrixPayload, ColorPayload)` is `MatrixPayload`; `InputPortSpec` refuses such a tuple. *Why:* per-node
-   readings drift apart in how they handle clipping, NaN and width. *Example:* `picture_cells`, `Lift` and
-   `Allocate` once each read "a matrix is sRGB" their own way; they now take what the port hands them.
+   readings drift apart in how they handle clipping, NaN and width. *Example:* `Accent`, `HueHistogram` and
+   `Allocate` once each read "a matrix is sRGB" their own way; they now take what the port hands them, and
+   `Accent` and `HueHistogram` read an OKLab picture through `rasl.color.hue_table.read_cells` as it is.
 
 5. **A node that only moves or selects rows keeps the input's type and width.** Only a node that computes in a
    color space converts. *Why:* routing commutes with conversion, and converting inside a router hides a
    decision and limits reuse. *Example:* `Allocate` gathers rows of any width and type (single numbers, RGBW,
    OKLab) and hands them on as they are.
 
-6. **Setting or input: who changes it, and when?** A value is an input when another node's signal could
+6. **Convert on input only when the maths needs it, and write the model you worked in.** A node does not
+   convert its output unless converting is its purpose (`Color`, `ColorCorrection`'s device levels) or a setting
+   asks for it. Work with whatever model arrives where the maths allows (`Smooth` and `Crossfade` blend in the
+   input's model, `Math` keeps its color operand's model), convert an input only to the model the maths is
+   defined in (`Bands` mixes in OKLab, so reads OKLab and writes OKLab; `ColorCorrection` works in linear RGB), and
+   write that model, so a chain converts as little as it can. Where the maths holds in several models, take all
+   of them and pass the model through (`Lift` takes five and writes the one it got). *Why:* every conversion is
+   a cost and a place for the color to move. *Cost:* a sink that takes one format needs a `Color` node before it
+   (`DdpSink` takes rgb), and the user sees a model change only where they put a node. *Example:* `Lift` takes
+   a `level`, scales each color so its largest sRGB channel is `level` in linear light in its own model, and
+   gives the same model back; `PaletteString` is `Lift`, `Allocate` and `Smooth` in OKLab with no `Color`
+   node. A node that fades hue columns uses `rasl.color.difference` and `wrap_hues`, not a plain subtraction.
+
+7. **Setting or input: who changes it, and when?** A value is an input when another node's signal could
    plausibly drive it each tick. It is a setting when it fixes structure (port counts, types, random-number
    identity, a mode) or is a human tuning value. When it is both, give the setting and the input the same name:
    the setting is the default and a connected input wins. A constant that sets the trade between two goals

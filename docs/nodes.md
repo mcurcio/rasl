@@ -74,6 +74,22 @@ and `Compose` have more than one, so name the port:
 `connect m input;`. Without it the config fails with `No default port`. A node of a graph type reads its first
 input by default (`cells` on `Palette`); `HueSlice` has two (`table`, `slots`), so name the port there too.
 
+### What a port takes, and what a node writes
+
+A node does not change a color's model unless that is its job (`Color`, `ColorCorrection`) or a setting asks
+for it. It converts what it reads only if its maths needs another model, and it writes the model it worked in,
+so a chain of nodes converts as little as it can. A port's input type says which colors it takes:
+
+| Input type | Takes | Example |
+|---|---|---|
+| a matrix | any matrix, read as raw numbers (colors too, with their model ignored) | `Allocate` `colors`, `SacnUniverse` |
+| a color | a color of any model; the node converts inside only if its maths needs it | `Accent`, `Bands`, `Crossfade`, `LifxSink` |
+| a model, or a union | only those models, such as `rgb`, or `srgb`, `linear`, `oklab`, `oklch` and `rec709_rgb_prime` on `Lift`; any other model is refused when the config loads | `DdpSink` (rgb), `Lift` |
+
+Ports never convert between models: a color of a model the port does not take is refused, and the fix is a
+`Color` node before it. The `Palette` `colors` output is OKLab, so a `DdpSink` fed from it needs
+`node Color rgb rgb { connect palette.colors; }` between them.
+
 ### A matrix into a color port
 
 A port that takes colors of any model also takes a plain matrix of k rows of 3 values, read as sRGB: a
@@ -289,7 +305,10 @@ node Color rgb rgb { connect hsl; }
 
 ### ColorCorrection
 
-Gamma, saturation, brightness, and per-channel scale and offset.
+Gamma, saturation, brightness, and per-channel scale and offset. It takes colors of any model (converted to
+linear RGB on input) and writes plain device levels: a k x 3 matrix with no color model, at every `gamma`,
+including 1. Encoding for the LED driver is this node's purpose, so it does convert its output. A plain k x 3 matrix
+feeds `SacnUniverse` or, read as rgb, `DdpSink`. A one-column matrix is refused when the config loads.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -383,7 +402,7 @@ A hue table's readings, one output port each: wire the ones you need, and the ot
 1 x 1 unless said otherwise, and each is clipped only to its own range:
 
 - `brightness` (0..1): the lit cells' mean largest sRGB channel; 0 when none is lit. It undoes the lift to
-  full brightness: multiply full-brightness colors by it and they show the screen's level (full red gives 1,
+  full brightness: give it to `Lift`'s `level` and the colors show the screen's level (full red gives 1,
   grey 0.5 gives 0.5).
 - `dark` (0..1): the part of the picture that is dark.
 - `neutral` (0..1): the part that is lit and neutral.
@@ -444,25 +463,35 @@ node HueDistance change { connect table a; connect held b; }
 
 ### Lift
 
-Scales each color until its largest sRGB channel is 1: the same light at full brightness. The scaling is done
-in linear light with no clip above 1, so a color inside the sRGB gamut keeps its OKLCH hue and chroma over
-lightness exactly; negative (out of gamut) channels go to 0 first, which can move the hue a little. A black
-row, or one holding NaN, stays black. The input is a color payload of any model, or a plain k x 3 matrix taken
-as sRGB; the output is k x 3 sRGB, stamped with the input's timestamp. No settings.
+Scales each color to a given brightness: the same color, lit to a level. Brightness is the largest sRGB channel
+(as `Palette`'s `brightness` measures it), and the scaling is done in linear light, in the color's own model,
+with no clip above 1. A color inside the sRGB gamut keeps its OKLCH hue and chroma over lightness exactly, and
+an out-of-gamut color keeps its hue and its negative channels, scaled. A black row, or one holding NaN, stays
+black. A color lifted to full brightness and then lifted to its old brightness is the color it was.
+
+Inputs: `input` (the default port, so a bare `connect x;` feeds it) takes colors of `srgb`, `linear`,
+`rec709_rgb_prime`, `oklab` or `oklch`, the models whose light scales exactly in their own space. The output is
+in the same model, stamped with the input's timestamp; Lift never converts. Another model, or a plain matrix, is
+refused when the config loads: put a `Color` node before it. `level` (1 x 1, 0 to 1) is the largest sRGB channel
+each color is scaled to; with nothing connected it is 1 (full brightness). It replaces a `Math` multiply, which
+scaled encoded values and so changed the color. No settings.
 
 ```nginx
-node Lift full { connect slice.colors; }
+node Lift full { connect slice.colors; }                                    # full brightness
+node Lift dim { connect slice.colors input; connect screen.brightness level; }  # at the picture's brightness
 ```
 
 ### Accent
 
-The most colorful colored cell of a picture (the cell of highest OKLCH chroma), as it came in (1 x 3 sRGB);
-black when no cell is colored. A cell is colored by the test `HueHistogram` sorts cells by (not dark, chroma at
-least `min_saturation` times its lightness), so with the same `min_saturation` the accent is black exactly when
-the picture's table has no colored part: an all-grey or all-dark picture never gets a made-up grey accent. It
-reads the newest picture, not smoothed, and takes its input as `HueHistogram` does. Written on every pull once
-a picture has come, stamped with that picture's timestamp. A config reload takes a new `min_saturation` from
-the next picture on.
+The most colorful colored cell of a picture (the cell of highest OKLCH chroma), as 1 x 3 OKLab: one of the
+picture's own rows, not clipped, so the accent of an OKLab picture is exactly that cell. Black when no cell is
+colored. A cell is colored by the test `HueHistogram` sorts cells by (not dark, chroma at least `min_saturation`
+times its lightness), so with the same `min_saturation` the accent is black exactly when the picture's table has
+no colored part: an all-grey or all-dark picture never gets a made-up grey accent. It reads the newest picture,
+not smoothed, and takes its input as `HueHistogram` does; an OKLab picture is read as it is, without the clip to
+the sRGB gamut that an sRGB picture gets, so an out-of-gamut cell is binned by its own hue. Written on every
+pull once a picture has come, stamped with that picture's timestamp. A config reload takes a new
+`min_saturation` from the next picture on.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -483,6 +512,13 @@ connected.
 | `constant_a`, `constant_b` | float | unset | Value used for `a` or `b` when it is not connected. |
 | `mix` | float | `0.5` | Mix factor, for `lerp`. |
 | `clamp` | bool | `true` | Clamp the output to 0 to 1. |
+
+Colors: the output is in the model of the first of `a` and `b` that is a color, so OKLab times a number is
+OKLab, and a color of another model on the other input is converted to that model on input. Plain rows are
+numbers. Operations work value by value, except `lerp`, which steps a hue column the short way round the
+wheel. `clamp` keeps the result in the model's own range (a hue wraps, OKLab `a` and `b` keep their negative
+values), and 0 to 1 for plain rows. A color beside plain rows on one input is refused when the config loads. A
+bool or a hue table never sets the type.
 
 A config reload takes every setting in place (Math holds no state).
 
@@ -520,7 +556,8 @@ node RangeMap rm { ranges [0, 1] [0, 1] [0, 1]; connect rnd; }
 Regroups a matrix's values into rows of `components`, reading and writing row by row: 510 single
 channels become 170 RGB triplets with `components 3`, and 170 triplets become 510 channels with
 `components 1`. Nothing is reordered. The input is `input` and the output `output`, a plain matrix of
-`components` columns.
+`components` columns, except that an input already `components` wide keeps its type (a k x 3 OKLab matrix
+reshaped to 3 stays OKLab, a mask stays a plain matrix).
 
 The input's total values (rows × columns) must be a multiple of `components`. When every source's rows
 and width are known at load, a total that is not is refused there, on the `connect` line: 512 channels
@@ -687,7 +724,9 @@ appear more often than others). The output keeps the input's payload type.
 ### Smooth
 
 Smoothing and slew limiting over time. Its inputs are `input`, `reset` and `rate`, so name the port when you
-connect it. The output keeps the input's payload type (a color stays a color, a hue table a hue table).
+connect it. The output keeps the input's payload type (a color stays a color in its own model, a hue table a hue table).
+Hue columns (HSL, OkHSL, OkHSV and HSBK column 0, OKLCH column 2) fade the short way round the wheel, so hues
+0.95 and 0.05 meet at 0 instead of crossing the whole wheel. A frame of another model restarts the smoothing.
 
 - `reset`: a boolean or mask that clears the smoothing, all of it or the values it marks, so the next frame
   passes through unchanged.
@@ -741,7 +780,8 @@ node Threshold tv_off { level 0.05; below_for 30s; above_for 2s; connect picture
 
 Lays `colors` along a string as bands as wide as their `shares`. `colors` is k colors (a color payload, or a
 plain matrix taken as sRGB) and `shares` is k numbers (k x 1); only their ratio matters, so 3:1 gives a band of
-three quarters of the string and one of a quarter. The bands follow the input order from the first light to the
+three quarters of the string and one of a quarter. The output is `count` rows of OKLab, the model the bands
+are mixed in; a sink that takes one format needs a `Color` node after it. The bands follow the input order from the first light to the
 last. A share below `min_share` of the total is dropped and the others fill the string (if every share is that
 small, the largest is kept). Negative or non-number shares count as 0, and if the inputs differ in length the
 extra rows of the longer one are ignored.
@@ -755,7 +795,7 @@ extra rows of the longer one are ignored.
 - `drift` scrolls the pattern by that many lights per second toward higher light numbers (negative toward
   lower), counted from the tick time so it does not depend on the pull rate. A config reload keeps the offset.
 - With no frame on an input, or shares that are all 0, it writes nothing. Otherwise it writes `count` rows of
-  sRGB on every pull.
+  OKLab on every pull.
 - `count` is fixed when the graph is built: a reload that changes it is refused whole (the node keeps all its
   old settings and logs the error); restart to change it. A color that is not a number reads as black.
 
@@ -861,7 +901,8 @@ node Propagate wave { spread 3s; connect stripes input; }
 
 ### TwinkleEffect
 
-Per-pixel twinkle over a color input.
+Per-pixel twinkle over a color input. It writes the model it computes in: `brightness` mode writes rgb,
+`whiteness` mode OkHSL.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -875,7 +916,9 @@ Per-pixel twinkle over a color input.
 
 Fades between `input0` and `input1` when the `selector` changes: false shows `input0`, true shows `input1`.
 The inputs take colors of any model, or a plain k x 3 matrix as sRGB
-([a matrix into a color port](#a-matrix-into-a-color-port)). The blend is done in HSL and the output is HSL.
+([a matrix into a color port](#a-matrix-into-a-color-port)). The blend is done in `input0`'s model and the output is in that model: `input1` is converted to it on
+arrival, and nothing is converted on the way out. Hue columns fade the short way round the wheel, so hues 0.95
+and 0.05 meet at 0, and two sRGB inputs blend in sRGB.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -1037,10 +1080,10 @@ for the brightness, and `Accent` on the cells with its own `Lift`. Inputs `cells
 
 | Output | From | Meaning |
 |---|---|---|
-| `colors` (default) | `Lift` on `HueSlice` | `count + 1` rows of OKLab: the slot colors at full brightness, then the off row (black). |
+| `colors` (default) | `Lift` on `HueSlice` | `count + 1` rows of OKLab: the slot colors at full brightness, then the off row (black). The output is OKLab, not rgb: a `DdpSink` fed from it needs a `Color rgb` node between. |
 | `shares` | `HueSlice` | `count + 1` x 1, each row's fraction of the picture. Feed `colors` and `shares` to `Allocate`. |
 | `brightness` | `HueStats` | 1 x 1, the lit cells' mean largest sRGB channel, smoothed. |
-| `accent` | `Lift` on `Accent` | 1 x 3 sRGB, the most colorful colored cell of the newest picture at full brightness; black when none is colored. |
+| `accent` | `Lift` on `Accent` | 1 x 3 OKLab, the most colorful colored cell of the newest picture at full brightness; black when none is colored. |
 | `table` | `HueSmooth` | The smoothed [hue table](#bins-slots-and-hue-tables), for readers. |
 | `slots` | `HueSlots` | The slots (`count` x 3, [slots layout](#bins-slots-and-hue-tables), in turns), for readers. |
 
@@ -1176,6 +1219,10 @@ Sends pixels over DDP, for example to WLED.
 | `max_count` | int | unset | Most elements (pixels) to send. |
 | `push_every_packet` | bool | `false` | Set the DDP push flag on every packet, not only the last. |
 | `input_port` | string | `input` | Name of the input port. |
+
+It sends one format, DDP type 0x00 (8-bit RGB), so its input takes rgb only and never converts: a color of any
+other model is refused when the config loads. Put a `Color` node before it (`node Color rgb rgb { connect
+palette.colors; }`), as the `Palette` and `PaletteString` outputs are OKLab. A plain k x 3 matrix is read as rgb.
 
 ```nginx
 graph {

@@ -324,8 +324,8 @@ defaults, and has a working example for each sink.
 | **Transforms** | | | |
 | `Compose` | Interleaves named inputs into one payload, such as a color | the names in `ports { }` | `out` |
 | `Color` | Converts to a color model, e.g. `node Color rgb rgb { ... }` | `color` | `color` |
-| `ColorCorrection` | Gamma, saturation, brightness and per-channel scale and offset | `input` | `out` |
-| `Math` | Element-wise multiply, add, subtract, min, max, screen or lerp | `a`, `b` | `out` |
+| `ColorCorrection` | Gamma, saturation, brightness and per-channel scale and offset; any color in, plain device levels out | `input` | `out` |
+| `Math` | Element-wise multiply, add, subtract, min, max, screen or lerp; a color operand's model is kept | `a`, `b` | `out` |
 | `MatrixMultiply` | Applies a fixed matrix to each channel vector | `input` | `out` |
 | `RangeMap` | Maps each channel to its own range | `input` | `out` |
 | `Reshape` | Regroups values into rows of N components, e.g. DMX channels into RGB pixels | `input` | `output` |
@@ -341,18 +341,18 @@ defaults, and has a working example for each sink.
 | `HueStats` | A hue table's readings, one port each: lit brightness, dark, neutral and coloured parts, dark depth, saturation, colored chroma per hue bin | `input` | `brightness`, `dark`, `neutral`, `coloured`, `dark_depth`, `saturation`, `hues` |
 | `HueColor` | Summed hue-table rows (SlotSum's) as OKLab colors, each by its slot's kind | `sums`, `slots` | `out` |
 | `HueDistance` | How far apart two hue tables are (symmetric) | `a`, `b` | `out` |
-| `Lift` | Colors scaled to full brightness, hue kept | `input` | `out` |
-| `Accent` | A picture's most colorful colored cell; black when none is colored | `input` | `out` |
+| `Lift` | Colors scaled to a brightness `level` (default full), hue kept, in the color's own model (srgb, linear, rec709_rgb_prime, oklab or oklch) | `input`, `level` | `out` |
+| `Accent` | A picture's most colorful colored cell, as OKLab; black when none is colored | `input` | `out` |
 | `Bands` | Lays a few colors along a string as bands sized by their shares, blended in OKLab | `colors`, `shares` | `out` |
 | `Allocate` | Shares a string's lights out among a few rows (colors, or rows of any type and width) by their shares, at random places drawn once; each light keeps its row and only as many lights change as the shares require | `colors`, `shares` | `out` |
 | `Energy` | How fast the input picture is changing (0 to 1), and a flag for a hard scene cut | `input` | `energy`, `cut` |
 | `Propagate` | Delays each row more than the one before, so a change travels along the rows as a wave | `input` | `out` |
-| `TwinkleEffect` | Per-pixel twinkle over a color input | `input` | `out` |
-| `Crossfade` | Fades between two colors when a selector changes | `input0`, `input1`, `selector` | `out` |
+| `TwinkleEffect` | Per-pixel twinkle over a color input (writes rgb, or OkHSL in `whiteness` mode) | `input` | `out` |
+| `Crossfade` | Fades between two colors when a selector changes, in the first input's model | `input0`, `input1`, `selector` | `out` |
 | **Sinks** | | | |
 | `ConsoleSink` | Prints frames to the log | `dmx` | |
 | `SacnUniverse` | Sends one sACN universe when `dmx` is connected (see Sources) | `dmx` | |
-| `DdpSink` | Sends pixels over DDP | `input` | |
+| `DdpSink` | Sends pixels over DDP; takes rgb only, so put a `Color` node before it | `input` | |
 | `LifxSink` | Sets LIFX bulbs | `color` | |
 | `GoveeLight` | Sets a Govee light over its LAN API | `light` | |
 
@@ -363,8 +363,8 @@ Graph types shipped with rasl, read with `@include "rasl:palette";` ([docs/nodes
 | `HueSmooth` | Smooths hue tables: rests while the picture is still, follows faster as it moves (by `response`, a setting or a connected signal) | `tables`, `response` | `out`, `drift` |
 | `HueSlots` | Decides a hue table's few main colors (each a slice of the hue wheel `slice_width` turns wide, or the neutral slot), each keeping its row: a `SlotPicker` over the table's cells and chroma | `table` | `slots` (`count` x 3, centre and width in turns) |
 | `HueSlice` | Counts a hue table over slots (HueSlots' or a literal meter in turns): each slot's color and share, and an off row for the dark part | `table`, `slots` | `colors`, `shares`, `uncounted` |
-| `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell at full brightness, and the smoothed hue table and slots for readers | `cells`, `response` | `colors`, `shares`, `brightness`, `accent`, `table`, `slots` |
-| `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness, each easing to a new color in OKLab (`easing`); takes every Palette setting | `cells`, `response` | `out` |
+| `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell at full brightness (colors and accent are OKLab: a `DdpSink` needs a `Color rgb` node after them), and the smoothed hue table and slots for readers | `cells`, `response` | `colors`, `shares`, `brightness`, `accent`, `table`, `slots` |
+| `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness, each easing to a new color (`easing`), all OKLab with no conversion inside; takes every Palette setting | `cells`, `response` | `out` |
 
 `uv run rasl --describe <file>` prints the nodes, their ports and the edges of a config as JSON.
 
