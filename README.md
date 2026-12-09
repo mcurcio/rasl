@@ -324,7 +324,7 @@ defaults, and has a working example for each sink.
 | **Transforms** | | | |
 | `Compose` | Interleaves named inputs into one payload, such as a color | the names in `ports { }` | `out` |
 | `Color` | Converts to a color model, e.g. `node Color rgb rgb { ... }` | `color` | `color` |
-| `ColorCorrection` | Gamma, saturation, brightness and per-channel scale and offset; any color in, plain device levels out | `input` | `out` |
+| `ColorCorrection` | Gamma, saturation, brightness and per-channel scale and offset; any color in, device levels out (for a sink that takes a matrix) | `input` | `out` |
 | `Math` | Element-wise multiply, add, subtract, min, max, screen or lerp; a color operand's model is kept | `a`, `b` | `out` |
 | `MatrixMultiply` | Applies a fixed matrix to each channel vector | `input` | `out` |
 | `RangeMap` | Maps each channel to its own range | `input` | `out` |

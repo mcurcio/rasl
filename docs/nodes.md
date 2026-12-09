@@ -82,19 +82,22 @@ so a chain of nodes converts as little as it can. A port's input type says which
 
 | Input type | Takes | Example |
 |---|---|---|
-| a matrix | any matrix, read as raw numbers (colors too, with their model ignored, except where a sink converts colors to its device's model) | `Allocate` `colors`, `SacnUniverse`, `DdpSink` |
+| a matrix | any matrix, read as raw numbers (colors too, with their model ignored), except at a sink, which converts colors to its device's model and sends a plain matrix raw | `Allocate` `colors`, `SacnUniverse`, `DdpSink` |
 | a color | a color of any model; the node converts inside only if its maths needs it | `Accent`, `Bands`, `Crossfade`, `LifxSink`, `GoveeLight` |
 | a model, or a union | only those models, such as `rgb`, or `srgb`, `linear`, `oklab`, `oklch` and `rec709_rgb_prime` on `Lift`; any other model is refused when the config loads | `Lift` |
 
 Ports never convert between models: a color of a model the port does not take is refused, and the fix is a
 `Color` node before it. A sink is the exception: it converts colors to its device's model on input, so
-the `Palette`'s OKLab `colors` feed a `DdpSink` directly.
+the `Palette`'s OKLab `colors` feed a `DdpSink` or a `SacnUniverse` directly (both send sRGB). Each source is
+converted on its own before the rows are merged, so colors of several models on one sink's port each arrive
+right, and a plain matrix beside them is sent raw.
 
 ### A matrix into a color port
 
 A port that takes colors of any model also takes a plain matrix of k rows of 3 values, read as sRGB: a
-`Reshape`'s RGB triplets, a `Math` result or a `literal matrix` feed `Lift`, `Accent`, `HueHistogram`,
-`Crossfade` or a sink's color input with no `Color` node between. It is one rule for every color port, not a
+`Reshape`'s RGB triplets, a `Math` result or a `literal matrix` feed `Accent`, `HueHistogram`, `Crossfade` or a
+sink's color input with no `Color` node between. A port that takes a union of a few models (`Lift`'s) refuses a
+plain matrix, since no one model of the union reads it: put a `Color` node before it. It is one rule for every color port, not a
 reading of each node: a more general type is taken where a port needs a more specific one that inherits from it
 (a matrix, then a color, then a color of one model), and a port of one model reads the matrix in that model. The
 width is checked: a source of a known other width (a 4-wide matrix, a 1-wide waveform, a hue table) is refused
@@ -229,8 +232,9 @@ holds it until it ends its stream or is silent for 2.5 s.
 | `sync` | int, 0 to 63999 | `0` | Synchronization universe of packets sent; 0 for none. |
 
 **Sending.** `fps` times a second the node sends its input's latest frame as one packet: values row by
-row, clipped to 0..1, times 255 (truncated), cut or padded to `channels` slots. Nothing is sent before the
-first frame. Nodes sending on the same `bind` and `send_port` share one socket, under one sACN
+row, clipped to 0..1, times 255 (truncated), cut or padded to `channels` slots. A plain matrix is sent raw;
+a color of any model is converted to sRGB on input, each source on its own, so the OKLab `Bands`, `Palette`
+and `PaletteString` outputs feed it directly. Nothing is sent before the first frame. Nodes sending on the same `bind` and `send_port` share one socket, under one sACN
 source id (CID) per rasl. When no node sends a universe any more, three stream-terminated packets go out; a
 live reload that keeps the universe sends none. Two nodes sending the same universe to the same place load
 with a warning: their packets interleave.
@@ -293,7 +297,9 @@ node Compose hsl {
 
 ### Color
 
-Converts its input to a color model, given on the node's line.
+Converts its input to a color model, given on the node's line. A color of another model is converted; a plain
+matrix is labelled with the model as it is (raw sACN levels tagged `rec709_rgb_prime`, say). Device levels
+(`ColorCorrection`'s output) are refused when the config loads: they are no color in any model.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -306,11 +312,13 @@ node Color rgb rgb { connect hsl; }
 ### ColorCorrection
 
 Gamma, saturation, brightness, and per-channel scale and offset. It takes colors of any model (converted to
-linear RGB on input) and writes plain device levels: a k x 3 matrix with no color model, at every `gamma`,
+linear RGB on input) and writes device levels (`levels`): a k x 3 matrix with no color model, at every `gamma`,
 including 1. Encoding for the LED driver is this node's purpose, so it does convert its output. Its output is
-meant for `SacnUniverse` and `DdpSink`, sinks that send a plain matrix's levels as they are. Do not feed
-it to `LifxSink` or `GoveeLight`: they read a plain matrix as sRGB and convert it again, so the gamma would be
-applied twice. `Lift` refuses it (a plain matrix). A one-column matrix is refused when the config loads.
+meant for `SacnUniverse` and `DdpSink`, sinks that send a matrix's levels as they are. Device levels are no
+color, so every color port (`LifxSink`, `GoveeLight`, `Lift`) and the `Color` node refuse them when the config
+loads: a color port would read them as sRGB and apply the gamma twice, and `Color` would label them with its
+model. A node that takes any matrix (`Math`, `Smooth`) takes them. A one-column matrix is refused when the
+config loads.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -645,8 +653,9 @@ that fails while running (rows the load could not check) writes nothing, and the
 every pull. Its inputs are `cover`, `score` and `part`, so name the port; `part`, when connected, has one row.
 
 A config reload takes `width`, `min_coverage` and `stickiness` in place, from the next decision on, keeping the
-slots. One that changes `count`, `extras` or `circular` is refused whole (the node keeps its old settings and
-logs the error): restart to change them. So is one whose `width` is under one bin of the table.
+slots. One that changes `count`, `extras` or `circular` restarts the node (a new one is built with them, and
+decides afresh). One whose `width` is under one bin of the table is refused whole (the node keeps its old
+settings and logs the error).
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -783,7 +792,7 @@ node Threshold tv_off { level 0.05; below_for 30s; above_for 2s; connect picture
 Lays `colors` along a string as bands as wide as their `shares`. `colors` is k colors (a color payload, or a
 plain matrix taken as sRGB) and `shares` is k numbers (k x 1); only their ratio matters, so 3:1 gives a band of
 three quarters of the string and one of a quarter. The output is `count` rows of OKLab, the model the bands
-are mixed in; a sink that takes one format needs a `Color` node after it. The bands follow the input order from the first light to the
+are mixed in; a sink converts it to its device's model on input (`DdpSink` and `SacnUniverse` to sRGB). The bands follow the input order from the first light to the
 last. A share below `min_share` of the total is dropped and the others fill the string (if every share is that
 small, the largest is kept). Negative or non-number shares count as 0, and if the inputs differ in length the
 extra rows of the longer one are ignored.
@@ -798,8 +807,7 @@ extra rows of the longer one are ignored.
   lower), counted from the tick time so it does not depend on the pull rate. A config reload keeps the offset.
 - With no frame on an input, or shares that are all 0, it writes nothing. Otherwise it writes `count` rows of
   OKLab on every pull.
-- `count` is fixed when the graph is built: a reload that changes it is refused whole (the node keeps all its
-  old settings and logs the error); restart to change it. A color that is not a number reads as black.
+- `count` is fixed when the graph is built: a reload that changes it restarts the node with the new count. A color that is not a number reads as black.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -836,8 +844,7 @@ share divided by their sum. A black row (Palette's off row) turns its lights off
   hovers between two counts moves no light.
 - **Startup.** On the first frame every light is free and is placed at random. The random picks come from one
   generator seeded with `seed` when the node is built (unset: a new draw each start). A config reload keeps
-  the assignment: `count` and `seed` cannot change on a reload (it is refused whole and logged); restart to
-  draw again.
+  the assignment, unless it changes `count` or `seed`: that restarts the node, which draws the lights again.
 - Shares that are negative or not numbers count as 0, and a row holding a value that is not a finite number
   reads as 0 (black for a color). If the inputs differ in length the extra rows of the longer one are ignored,
   and the lights of a row that is gone are shared out again. With every share 0 every light is 0. With no frame
@@ -1016,8 +1023,8 @@ little shows no slot.
 
 Input `table`; output `slots`, `count` x 3 in the [slots layout](#bins-slots-and-hue-tables), in turns (a hue slot
 `[1, (bin + 0.5) / 360, bins / 360]`, the neutral slot `[2, 0, NaN]`), written on every pull once a table has
-come, stamped with that table's timestamp. A config reload that changes `count` is refused whole (restart to
-change it); one that changes any other setting is taken in place, keeping the slots, from the next table on.
+come, stamped with that table's timestamp. A config reload that changes `count` restarts its `SlotPicker` with
+the new count; one that changes any other setting is taken in place, keeping the slots, from the next table on.
 
 | Setting | Goes to | Default |
 |---|---|---|
@@ -1112,8 +1119,7 @@ node ConsoleSink dark { fps 1; connect readings.dark; }
 | `response`, `drift_period` | `HueSmooth` | `40`, `160ms` |
 
 When pictures stop, the last result holds; to turn the lights off when the picture goes away, gate them on a
-`Threshold` of the cells (see `Crossfade`). A reload that changes `count` is refused whole, as on `HueSlots` (its `SlotPicker`);
-restart to change it.
+`Threshold` of the cells (see `Crossfade`). A reload that changes `count` restarts the `SlotPicker` inside (as on `HueSlots`).
 
 ```nginx
 node Palette screen { count 4; vividness 1.5; connect cells; }
@@ -1131,10 +1137,14 @@ conversion inside. Inputs `cells` (the default) and `response`, both handed to t
 Each light fades to a new color instead of jumping to it, whether the color of its slot changed or `Allocate`
 moved it to another color: on every pull the light covers the share `1 - exp(-dt / easing)` of what is left
 (`dt` the time since the last pull), so after one `easing` period it has gone about 63% of the way, after
-three about 95%, at any pull rate. The fade runs through OKLab, so a light passes through the colors between
-the two rather than through a dull or dark sRGB mix. `easing 0ms` turns it off: each light shows its new color
-on the pull it arrives. The fade adds to the time a scene cut takes to show (with the default, 0.20 to 0.23 s for
-90% of the lights where `0ms` takes 0.15 to 0.18 s).
+three about 95%, at any pull rate. The fade is a straight line in OKLab: it keeps the lightness even, and
+between near hues it passes through the colors between them, but between opposite hues (red and cyan, blue and
+yellow) its middle is a pale grey. `easing 0ms` turns it off: each light shows its new color on the pull it
+arrives. A reload that changes `count` restarts the `SlotPicker` inside, and one that changes
+`lights` or `seed` restarts the `Allocate`, which draws the lights again. The fade adds to the time a scene cut takes. With the default, 90% of the lights are
+visibly on their way (a hue more than 40 degrees from the old one, about half way) 0.20 to 0.23 s after the cut,
+and have arrived (within 0.05 of their color in OKLab) 0.38 to 0.42 s after it; with `0ms` both take 0.15 to
+0.18 s.
 
 | Setting | Goes to | Default |
 |---|---|---|
@@ -1156,10 +1166,10 @@ graph {
 ### Example: a screen-reactive string
 
 The nodes above together, for a picture sent as a 16x9 grid of RGB cells (`PaletteString` is the short form of
-its first half). Each of the picture's main colors
+its first half, `screen` to `ease`). Each of the picture's main colors
 takes as many lights as its share, at places drawn at random once, at startup, and each light keeps its color
-until the shares change; the dark part of the picture turns its share of the lights off, and the lit lights
-follow the picture's brightness. A sparkle in the most colorful cell brightens with the picture's motion.
+until the shares change; the dark part of the picture turns its share of the lights off, the lit lights
+follow the picture's brightness, and each light fades to a new color over 100 ms. A sparkle in the most colorful cell brightens with the picture's motion.
 
 ```nginx
 @include "rasl:palette";
@@ -1178,19 +1188,20 @@ graph {
         connect screen.colors colors;
         connect screen.shares shares;
     }
-    # All lights follow the picture's brightness (Lift keeps them OKLab).
+    # All lights follow the picture's brightness (Lift keeps them OKLab), and fade to a new color in OKLab.
     node Lift lit { connect lights input; connect screen.brightness level; }
+    node Smooth ease { smooth_period 100ms; connect lit input; }
 
     # Energy sets the accent's brightness: a still picture dims the sparkle, motion brightens it.
     node Lift sparkle { connect screen.accent input; connect motion.energy level; }
 }
 ```
 
-`lit` is the string's color (OKLab), ready for a sink such as `DdpSink`, which converts it to rgb; `sparkle` is
+`ease` is the string's color (OKLab), ready for a sink such as `DdpSink`, which converts it to rgb; `sparkle` is
 the accent at the brightness `Energy` gives, as a color, ready to feed a
 `TwinkleEffect`, a `Crossfade` or a second string. `motion.cut` is true for a moment at a scene cut, so it can
 drive a `Crossfade` selector to flash to the new colors. When the picture stops, Palette holds its last
-colors: to turn the string off with the TV, crossfade `lit` to black on a `Threshold` of `cells`.
+colors: to turn the string off with the TV, crossfade `ease` to black on a `Threshold` of `cells`.
 
 ## Sinks
 
@@ -1224,8 +1235,9 @@ Sends pixels over DDP, for example to WLED.
 | `input_port` | string | `input` | Name of the input port. |
 
 It sends one format, DDP type 0x00 (8-bit RGB), each value as clip(0..1) x 255. Its input takes any matrix: a
-color of any model is converted to rgb on input (an rgb color is sent as it is), so the OKLab `Palette` and
-`PaletteString` outputs feed it directly. A plain matrix, with no color model, is sent raw at any width (a
+color of any model is converted to rgb on input (an rgb color is sent as it is), each source on its own
+before the rows are merged, so the OKLab `Palette` and `PaletteString` outputs feed it directly, also beside
+colors of other models on one port. A plain matrix, with no color model, is sent raw at any width (a
 flat channel array, or rows of 4).
 
 ```nginx

@@ -324,3 +324,22 @@ what the code shows, how it is resolved, and the cost.
   to 0.29 s); with `easing 0ms`, 0.15 to 0.18 s as before. The scene-cut tests now set `easing 0ms` (they time
   the palette); docs/nodes.md states the added time. Whether the 0.25 s target binds the eased output is the
   owner's call.
+
+## E21. PR 29 review (2026-12-08): supersedes E20; E11's rebuild now exists
+
+- **Supersedes E20.** E20 describes a design that did not ship. As shipped: `Lift` keeps its input's model
+  (`OutputPortSpec(ColorPayload, same_as="input")`, `nodes/color/lift.py`) and takes a `level` input; HueSlice's
+  OKLab goes through `Lift level` → `Allocate place` → `Smooth ease` with no `Color` node anywhere in
+  `PaletteString` (`config/shipped/palette.conf`); the fade is in OKLab; the default `easing` is 100 ms (owner's
+  choice), not 300 ms. E20's 300 ms figures no longer hold.
+- **Scene cut, at the shipped 100 ms** (`test_a_scene_cut_shows_on_the_lights_within_a_quarter_second_and_arrives_within_half_a_second`):
+  the 0.25 s target counts a light once it is visibly on its way (lit, hue more than 40 degrees from the old
+  one), about half way through the fade: 90% at 0.20 / 0.23 / 0.20 s at 40 / 60 / 100 Hz. Arrival (90% within
+  0.05 OKLab of their colour) is 0.38 / 0.42 / 0.39 s; with `easing 0ms` both are 0.15 / 0.18 / 0.15 s. The
+  test asserts on-the-way within 0.25 s and arrival within 0.45 s; docs/nodes.md states both.
+- **E11, resolved**: a node lists the settings it cannot take in place in `restart_on_change`
+  (`graph/node/base.py`); `ConfigSession.reload` compares their validated old and new values and restarts the
+  node when one changed, so `update_config` never sees it (`SlotPicker`: `count`, `extras`, `circular`;
+  `Allocate`: `count`, `seed`; `Bands`: `count`). Before, the node raised from `update_config`, the runtime only
+  logged it, and the session committed the new config as applied while the old node ran on. Tested by
+  `TestRestartOnChange` (`tests/config/test_reload.py`).

@@ -353,39 +353,73 @@ async def test_a_one_picture_flash_does_not_show(hz: int) -> None:
     assert (after[-1].lights[:, 0] > 0).all() and not _lit_far_from(after[-1].lights, blue_hue, 10.0).any()
 
 
+async def _flash_share(hz: int, pictures: int, extra: str = "") -> float:
+    """The largest share of the lights off blue (more than 10 degrees) after a red flash of ``pictures`` pictures
+    on a still blue picture."""
+    blue, red = _cells((BLUE, 144)), _cells((RED, 144))
+    blue_hue = float(_hue_deg(np.asarray([BLUE]))[0])
+    async with _screen(_string_config(2, extra), hz) as screen:
+        await screen.hold(_still(blue), 1.0)
+        first = screen.picture + 1
+        after = await screen.hold(lambda k: red if first <= k < first + pictures else blue, 1.0)
+    return max(float(_lit_far_from(r.lights, blue_hue, 10.0).mean()) for r in after if r.lights is not None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("hz", RATES)
+async def test_a_two_picture_flash_takes_about_an_eighth_of_the_lights_at_the_default_drift_period(hz: int) -> None:
+    """``drift_period`` (160 ms) sets how many lights a short flash captures: 12 to 14% for two pictures (a
+    one-picture flash takes none at any period). Measured at 40 / 60 / 100 Hz: 80 ms takes 16 to 21%, 320 ms 9%;
+    the band catches either, so a material change of the period fails here."""
+    share = await _flash_share(hz, 2)
+    assert 0.105 <= share <= 0.15, f"a 2-picture flash took {share:.3f} of the lights"
+
+
 # --- 2. Scene cut --------------------------------------------------------------------------------
 
 
-async def _cut(config: str, hz: int, *, settle: float = 2.0) -> tuple[float, float, list[Reading]]:
+async def _cut(config: str, hz: int, *, settle: float = 2.0) -> tuple[float, float, float, list[Reading]]:
     """2 s of green, then half red and half blue for ``settle`` s: when half and 90% of the lights show the
-    new hues (seconds after the cut's picture), and the readings from the 90% point on. The cut tests time the
-    real output, the palette and the default fade together; the easing tests (section 12) time the fade alone."""
+    new hues, when 90% have arrived (seconds after the cut's picture), and the readings from the 90% point on.
+
+    A light "shows" the new hues once it is visibly on its way: lit, with a hue more than 40 degrees from the
+    old green. With the default fade that is about half way, not when it arrives; "arrived" is within 0.05
+    (OKLab distance) of the colour it settles on, the last reading's. The cut tests time the real output, the
+    palette and the default fade together; the easing tests (section 12) time the fade alone."""
     green, new = _cells((GREEN, 144)), _cells((RED, 72), (BLUE, 72))
     async with _screen(config, hz) as screen:
         await screen.hold(_still(green), 2.0)
         start = screen.picture + 1
         t50 = t90 = math.inf
         readings: list[Reading] = []
+        history: list[tuple[float, np.ndarray]] = []
         for _ in range(round(settle * hz)):
             reading = await screen.pull(lambda k: new if k >= start else green)
             assert reading.lights is not None
             shown = _lit_far_from(reading.lights, 142.0, 40.0)
             elapsed = screen.t - start / FPS
+            history.append((elapsed, reading.lights))
             if t50 == math.inf and shown.mean() >= 0.5:
                 t50 = elapsed
             if t90 == math.inf and shown.mean() >= 0.9:
                 t90 = elapsed
             if t90 != math.inf:
                 readings.append(reading)
-    return t50, t90, readings
+    final = history[-1][1]
+    arrived = next((t for t, lights in history if (np.linalg.norm(lights - final, axis=1) < 0.05).mean() >= 0.9), math.inf)
+    return t50, t90, arrived, readings
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hz", RATES)
-async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second(hz: int) -> None:
-    t50, t90, readings = await _cut(_string_config(2), hz)
+async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second_and_arrives_within_half_a_second(hz: int) -> None:
+    """Shows: 90% of the lights visibly on their way to the new hues (over 40 degrees from the old), about half way
+    through the 100 ms fade (measured 0.20 / 0.23 / 0.20 s at 40 / 60 / 100 Hz). Arrives: 90% within 0.05 OKLab
+    of their colour (measured 0.38 / 0.42 / 0.39 s; 0.15 / 0.18 / 0.15 s with ``easing 0ms``)."""
+    t50, t90, arrived, readings = await _cut(_string_config(2), hz)
     assert t50 <= 0.20 + 1e-9, f"half the lights at {t50:.3f} s"
-    assert t90 <= 0.25 + 1e-9, f"90% of the lights at {t90:.3f} s"
+    assert t90 <= 0.25 + 1e-9, f"90% of the lights on their way at {t90:.3f} s"
+    assert t90 < arrived <= 0.45 + 1e-9, f"90% of the lights arrived at {arrived:.3f} s"
     red_hue = float(_hue_deg(np.asarray([RED]))[0])
     rows = []
     for reading in readings:
@@ -407,10 +441,10 @@ async def test_a_signal_into_response_sets_how_fast_a_cut_shows() -> None:
     # response 0 leaves only the 1 s rest: the cut is slow. A 1 x 1 signal of 40 into PaletteString's response
     # input (handed on to Palette's, then HueSmooth's) wins over the setting: the cut is as fast as the default.
     slow = _string_config(2, "response 0; ")
-    _, t90_slow, _ = await _cut(slow, 40)
+    _, t90_slow, _, _ = await _cut(slow, 40)
     assert t90_slow > 0.5, f"response 0 still showed the cut at {t90_slow:.3f} s"
     driven = _string_config(2, "response 0; connect fast response; ", nodes="    node literal fast matrix [[40]];\n")
-    _, t90, _ = await _cut(driven, 40)
+    _, t90, _, _ = await _cut(driven, 40)
     assert t90 <= 0.25 + 1e-9, f"the connected response showed the cut at {t90:.3f} s"
 
 
@@ -796,6 +830,8 @@ def test_the_docs_example_builds_with_allocated_lights_lifted_to_the_brightness(
     assert ("lights", "out", "lit", "input") in edges and (*screen["brightness"], "lit", "level") in edges
     assert (*screen["accent"], "sparkle", "input") in edges and ("motion", "energy", "sparkle", "level") in edges
     assert isinstance(plan.nodes["lights"], AllocateNode) and plan.output_types[("lit", "out")] is OklabColorPayload
+    # The long form of PaletteString eases each light as the short form does
+    assert ("lit", "out", "ease", "input") in edges and plan.output_types[("ease", "output")] is OklabColorPayload
 
 
 def test_a_config_reload_keeps_the_running_allocate_node(tmp_path: Path) -> None:
@@ -814,5 +850,5 @@ def test_a_config_reload_keeps_the_running_allocate_node(tmp_path: Path) -> None
     session.commit(update)
     path.write_text(path.read_text().replace("count 300; seed 7;", "count 300; seed 8;"))
     update = session.reload()
-    assert update is not None and update.restarted == () and list(update.updated) == ["lights"]
-    assert update.plan.nodes["lights"] is lights  # updated in place, where the new seed is refused
+    assert update is not None and update.restarted == ("lights",) and not update.updated
+    assert update.plan.nodes["lights"] is not lights  # a new seed draws the lights again: a new node

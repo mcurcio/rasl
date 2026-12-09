@@ -113,7 +113,7 @@ outputs = PortGroup.outputs(out=OutputPortSpec(BoolPayload))
 The keyword is the port's name, the one a config's `connect` line uses. A source leaves out `inputs`; a sink
 leaves out `outputs`.
 
-`InputPortSpec(accepts, count=None, description="", values_multiple_of=None, feedback=False, components=None)`:
+`InputPortSpec(accepts, count=None, description="", values_multiple_of=None, feedback=False, components=None, device_model=None, refuses=())`:
 
 - `accepts` is a payload class, a registered payload name such as `"matrix"` or `"color:rgb"`, or a tuple of
   either (all classes or all names). A connection is refused at load time, with the file and line, when the
@@ -140,6 +140,13 @@ leaves out `outputs`.
   search, so a loop closed through it builds with no cycle warning (`Smooth`'s `rate`). It reads the frame its
   source published by the end of the previous tick, even outside a loop (one tick of lag), and its source is
   pulled after the node on every tick the node runs. Use it for a control input that may close a loop.
+- `device_model`, on a sink's port, is its device's color type (`RgbColorPayload` on `DdpSink` and
+  `SacnUniverse`): every color source is converted to it on input, each on its own before the rows of several
+  sources are merged, so colors of several models on one port each arrive right; a plain matrix stays raw. It
+  is the one place a port converts between models (sinks convert to their device's model on input).
+- `refuses` lists types the port refuses although `accepts` takes them (with their subclasses), at load and on
+  each frame. `Color` refuses `LevelsPayload`: it labels a plain matrix with its model, and device levels are
+  no color in any model.
 
 `OutputPortSpec(produces, count=None, description="", same_as=None, count_of=None, keeps=None)` takes exactly one payload
 class or name; a tuple raises `ValueError`. Declare what the port really emits: a node whose output type depends
@@ -352,10 +359,12 @@ Nodes start in graph order, sources first, and stop in the reverse order.
 When the config changes while rasl runs ([README: Live reload](../README.md#live-reload)), a node whose settings
 changed is stopped and replaced by a new object built from the new config. A node that defines
 `update_config(self, config)` is kept instead: the runtime calls the method between ticks with the new, validated
-config. Define it when the node holds state worth keeping. A setting it cannot take in place (one that changes
-the node's structure) makes it raise `ValueError` before it changes anything, which refuses that node's reload
-whole: `SlotPicker` takes `width`, `min_coverage` and `stickiness` in place and refuses a new `count`, `extras`
-or `circular` this way, so those need a restart. Call `self._apply_base_config(config)` in it, since metadata is
+config. Define it when the node holds state worth keeping. List the settings it cannot take in place (ones
+fixed when the graph is built: an output's count, a random draw) in the class variable `restart_on_change`: a
+reload that changes one of them restarts the node instead, so `update_config` never sees that change.
+`SlotPicker` takes `width`, `min_coverage` and `stickiness` in place and lists `count`, `extras` and
+`circular`. A value it cannot take (a `width` under one bin) makes it raise `ValueError` before it changes
+anything, which refuses that node's reload whole. Call `self._apply_base_config(config)` in it, since metadata is
 a setting too. An exception from it is logged, and the node goes on running. A node whose `connect` lines changed but whose settings did not is left running.
 
 ## Payloads
@@ -379,6 +388,7 @@ The payload types:
 |---|---|---|---|
 | `MatrixPayload` | `rasl.signal` | `matrix`, `array` | float32, shape `(count, channels)`. A 1D array becomes one column. |
 | `BoolPayload` | `rasl.signal` | `bool`, `boolean` | A mask: any input becomes 1.0 where non-zero, else 0.0. |
+| `LevelsPayload` | `rasl.signal` | `levels` | Device levels, already encoded for a device (`ColorCorrection`'s output): no color model, and not a color, so every color port and `Color` refuse it; a sink that takes a matrix sends it as it is. |
 | `ColorPayload` | `rasl.color` | `color` | A matrix tagged with a color model (`.model`). |
 | `RgbColorPayload` and one class per model | `rasl.color` | `color:rgb`, `color:srgb`, `color:hsl`, `color:okhsl`, `color:oklch`, ... | Three components per element (four for `rgbw` and `hsbk`). |
 | `HueTablePayload` | `rasl.color.hue_table` | `hue_table` | A matrix, 362 x 7, whose `n` column sums to 1 ([nodes.md: Bins, slots and hue tables](nodes.md#bins-slots-and-hue-tables)). |
