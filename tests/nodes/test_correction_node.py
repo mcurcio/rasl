@@ -1,12 +1,14 @@
-"""ColorCorrectionNode, pulled as the runtime pulls it."""
+"""ColorCorrectionNode, pulled as the runtime pulls it: colours of any model in, k x 3 device levels out."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from rasl.color import HsbkColorPayload, LinearRgbColorPayload, RgbColorPayload
-from rasl.graph.node import TickContext
+from rasl.color import HsbkColorPayload, LinearRgbColorPayload, OklabColorPayload, RgbColorPayload, color_rows
+from rasl.config.build import parse_config
+from rasl.config.document import ConfigError
+from rasl.graph.node import TickContext, get_outputs
 from rasl.nodes.color.correction_node import ColorCorrectionNode
 from rasl.signal import Frame, MatrixPayload
 
@@ -31,7 +33,7 @@ class TestColorCorrectionPull:
     async def test_any_number_of_pixels(self, pixels: int) -> None:
         data = np.full((pixels, 3), 0.5, dtype=np.float32)
         out = await _correct(LinearRgbColorPayload(data), gamma=2.0)
-        assert isinstance(out, RgbColorPayload)
+        assert type(out) is MatrixPayload
         np.testing.assert_allclose(out.data, np.full((pixels, 3), 0.5**0.5), atol=1e-5)
 
     async def test_channel_scale_and_brightness_apply_in_linear_light(self) -> None:
@@ -58,15 +60,57 @@ class TestColorCorrectionPull:
         from_srgb = await _correct(RgbColorPayload(data), gamma=2.2)
         np.testing.assert_allclose(from_matrix.data, from_srgb.data, atol=1e-6)
 
-    async def test_a_matrix_that_is_not_triplets_passes_through(self) -> None:
-        payload = MatrixPayload(np.array([[0.1, 0.2]], dtype=np.float32))
-        out = await _correct(payload)
-        # Passed on detached: same values, its own array (rasl-pd0.12)
-        assert type(out) is MatrixPayload and out.data.tolist() == payload.data.tolist()
-        assert not np.shares_memory(out.data, payload.data)
-
     async def test_a_four_component_model_is_converted(self) -> None:
         hsbk = HsbkColorPayload(np.array([[0.0, 1.0, 1.0, 0.5]], dtype=np.float32))
         out = await _correct(hsbk, gamma=1.0)
         assert out.data.shape == (1, 3)
         assert out.data[0, 0] == pytest.approx(1.0, abs=1e-3)
+
+
+    @pytest.mark.parametrize("gamma", [1.0, 1.2, 2.2])
+    async def test_the_output_is_plain_device_levels_at_every_gamma(self, gamma: float) -> None:
+        srgb = RgbColorPayload(np.array([[0.5, 0.25, 1.0], [0.1, 0.9, 0.0]], dtype=np.float32))
+        linear = color_rows(srgb, LinearRgbColorPayload)
+        out = await _correct(srgb, gamma=gamma)
+        assert type(out) is MatrixPayload  # no colour model: not an sRGB label at gamma 1
+        np.testing.assert_allclose(out.data, np.clip(linear, 0, 1) ** (1 / gamma), atol=1e-6)
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            HsbkColorPayload(np.array([[0.3, 0.7, 0.8, 0.5]], dtype=np.float32)),
+            OklabColorPayload(np.array([[0.6, 0.05, -0.08]], dtype=np.float32)),
+        ],
+        ids=["hsbk", "oklab"],
+    )
+    async def test_other_models_are_converted_to_linear_light_on_input(self, payload) -> None:
+        out = await _correct(payload, gamma=1.0)
+        np.testing.assert_allclose(out.data, np.clip(color_rows(payload, LinearRgbColorPayload), 0, 1), atol=1e-5)
+
+
+def test_in_a_graph_it_declares_k_x_3_device_levels() -> None:
+    plan = parse_config(
+        """
+graph {
+    node literal pic color:oklab [[0.6, 0.05, -0.08], [0.3, 0.0, 0.0]];
+    node ColorCorrection cc { gamma 1.0; connect pic; }
+    node ConsoleSink out { fps 10; connect cc; }
+}
+"""
+    )
+    spec = get_outputs(plan.nodes["cc"]).get("out").spec
+    assert spec.resolve_payload_types() == (MatrixPayload,) and spec.components == 3
+    assert plan.output_counts[("cc", "out")] == 2
+
+
+def test_a_one_column_waveform_is_refused_at_load() -> None:
+    with pytest.raises(ConfigError, match=r"Component mismatch: wave\.out emits 1 columns, but cc\.input"):
+        parse_config(
+            """
+graph {
+    node Waveform wave { output_channels 3; fps 10; }
+    node ColorCorrection cc { connect wave; }
+    node ConsoleSink out { fps 10; connect cc; }
+}
+"""
+        )

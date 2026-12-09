@@ -1,4 +1,4 @@
-"""Bands: band widths from shares, repeat, blend in OKLab, drift, and what it writes."""
+"""Bands: band widths from shares, repeat, blend in OKLab, drift, and what it writes (OKLab)."""
 
 from __future__ import annotations
 
@@ -7,8 +7,9 @@ import time
 import numpy as np
 import pytest
 
-from rasl.color import RgbColorPayload, convert
-from rasl.graph.node import TickContext
+from rasl.color import OklabColorPayload, RgbColorPayload, color_rows, convert
+from rasl.config.build import parse_config
+from rasl.graph.node import TickContext, get_outputs
 from rasl.nodes.effects.bands import BandsNode
 from rasl.signal import Frame, MatrixPayload
 
@@ -25,27 +26,32 @@ class _Driver:
         self.pulls = 0
         self.t = 0.0
 
-    def feed(self, colors: list[list[float]] | None, shares: list[float] | None) -> None:
-        """Write new frames on both inputs (None leaves that input as it was)."""
+    def feed(self, colors: list[list[float]] | None, shares: list[float] | None, kind=MatrixPayload) -> None:
+        """Write new frames on both inputs (None leaves that input as it was); ``colors`` as ``kind``."""
         if colors is not None:
             self.node.inputs.colors._write(
-                Frame(topic="c", timestamp=self.t, payload=MatrixPayload(np.array(colors, dtype=np.float32)))
+                Frame(topic="c", timestamp=self.t, payload=kind(np.array(colors, dtype=np.float32)))
             )
         if shares is not None:
             self.node.inputs.shares._write(
                 Frame(topic="s", timestamp=self.t, payload=MatrixPayload(np.array(shares, dtype=np.float32).reshape(-1, 1)))
             )
 
-    async def pull(self, dt: float = 0.025) -> np.ndarray | None:
-        """One pull; the written colors (count x 3), or None when nothing was written."""
+    async def pull_lab(self, dt: float = 0.025) -> np.ndarray | None:
+        """One pull; the written OKLab colors (count x 3), or None when nothing was written."""
         self.t += dt
         await self.node.pull(TickContext(tick=self.pulls, t=self.t, dt=dt, wall_time=self.t))
         self.pulls += 1
         out = self.node.outputs.out._publish()
         if out is None:
             return None
-        assert isinstance(out.payload, RgbColorPayload)
+        assert type(out.payload) is OklabColorPayload
         return np.array(out.payload.data, dtype=np.float32)
+
+    async def pull(self, dt: float = 0.025) -> np.ndarray | None:
+        """One pull; the written colors read as sRGB (count x 3), or None when nothing was written."""
+        lab = await self.pull_lab(dt)
+        return None if lab is None else color_rows(OklabColorPayload(lab), RgbColorPayload)
 
 
 def _is(row: np.ndarray, color: list[float]) -> bool:
@@ -228,3 +234,55 @@ async def test_a_new_count_on_reload_is_refused_whole() -> None:
     d.feed([RED, GREEN], [1, 1])
     out = await d.pull()
     assert out is not None and out.shape == (10, 3)
+
+
+LAB_RED, LAB_GREEN, LAB_BLUE = (
+    color_rows(RgbColorPayload(np.array([c], dtype=np.float32)), OklabColorPayload)[0].tolist()
+    for c in (RED, GREEN, BLUE)
+)
+
+
+@pytest.mark.asyncio
+async def test_blend_zero_with_oklab_input_gives_each_light_its_band_row_exactly() -> None:
+    d = _Driver(count=30, blend=0.0)
+    rows = [[0.5, 0.1, -0.1], [0.7, -0.05, 0.12], [0.3, 0.0, 0.0]]
+    d.feed(rows, [1, 1, 1], kind=OklabColorPayload)
+    out = await d.pull_lab()
+    assert out is not None
+    np.testing.assert_array_equal(out[:10], np.tile(np.float32(rows[0]), (10, 1)))
+    np.testing.assert_array_equal(out[10:20], np.tile(np.float32(rows[1]), (10, 1)))
+    np.testing.assert_array_equal(out[20:], np.tile(np.float32(rows[2]), (10, 1)))
+
+
+@pytest.mark.asyncio
+async def test_the_middle_of_a_red_green_edge_is_their_oklab_mean() -> None:
+    # 101 lights, two equal bands: the edge falls on the centre of light 50
+    d = _Driver(count=101, blend=0.5)
+    d.feed([LAB_RED, LAB_GREEN], [1, 1], kind=OklabColorPayload)
+    out = await d.pull_lab(dt=0.0)
+    assert out is not None
+    np.testing.assert_allclose(out[50], (np.float32(LAB_RED) + np.float32(LAB_GREEN)) / 2, atol=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_a_plain_k_x_3_matrix_is_read_as_srgb() -> None:
+    d = _Driver(count=4, blend=0.0)
+    d.feed([RED, BLUE], [1, 1])  # MatrixPayload
+    out = await d.pull_lab()
+    assert out is not None
+    np.testing.assert_allclose(out, [LAB_RED, LAB_RED, LAB_BLUE, LAB_BLUE], atol=1e-6)
+
+
+def test_bands_declares_oklab() -> None:
+    plan = parse_config(
+        """
+graph {
+    node literal tints color:srgb [[1, 0, 0], [0, 1, 0]];
+    node literal weights matrix [[1], [1]];
+    node Bands stripes { count 10; connect tints colors; connect weights shares; }
+    node Color toRgb rgb { connect stripes; }
+    node ConsoleSink out { fps 10; connect toRgb; }
+}
+"""
+    )
+    assert get_outputs(plan.nodes["stripes"]).get("out").spec.resolve_payload_types() == (OklabColorPayload,)

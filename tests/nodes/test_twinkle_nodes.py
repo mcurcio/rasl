@@ -469,3 +469,29 @@ async def test_twinkle_is_the_same_after_long_uptime(days: int) -> None:
     later = [await _twinkle_envelope(days * 86_400.0 + x) for x in offsets]
     np.testing.assert_allclose(later, at_start, atol=1e-4)
     assert len(set(np.round(later, 3))) == 8  # each frame moves
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("brightness", "RgbColorPayload"), ("whiteness", "OkhslColorPayload")])
+async def test_twinkle_declares_and_writes_the_model_its_mode_computes_in(mode: str, expected: str) -> None:
+    """Brightness works in sRGB and whiteness in OkHSL; each writes that model, whatever comes in."""
+    from rasl.config.build import parse_config
+    from rasl.graph.node import get_outputs
+    from rasl.runtime import Runtime
+    from tests.runtime.ticking import ticking
+
+    config = f"""
+graph {{
+    node literal lab color:oklab [[0.6, 0.1, 0.05], [0.8, -0.05, 0.1]];
+    node TwinkleEffect tw {{ mode {mode}; connect lab; }}
+    node ConsoleSink out {{ fps 10; connect tw; }}
+}}
+"""
+    runtime = Runtime(parse_config(config))
+    declared = get_outputs(runtime.plan.nodes["tw"]).get("out").spec.resolve_payload_types()
+    assert [t.__name__ for t in declared] == [expected]
+    async with ticking(runtime) as ticker:
+        await ticker.tick(0.0)
+        await ticker.tick(0.1)
+    written = runtime.executor.latest[("tw", "out")]
+    assert type(written.payload).__name__ == expected
+    assert written.payload.data.shape == (2, 3)

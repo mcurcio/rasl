@@ -3,7 +3,8 @@
 This module provides ColorCorrectionNode, which applies per-LED-type
 color corrections including gamma, saturation, brightness, and RGB
 channel scaling. Corrections are applied in linear RGB space for
-physically correct results.
+physically correct results, and the output is device levels for an LED
+driver (a plain k x 3 matrix, no colour model).
 
 Pull-based: Reads input, applies correction, writes output.
 
@@ -22,18 +23,13 @@ Example config:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import numpy as np
 from pydantic import Field
 
-from rasl.color import ColorPayload, LinearRgbColorPayload, RgbColorPayload
+from rasl.color import ColorPayload, LinearRgbColorPayload, as_model
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import MatrixPayload
-
-if TYPE_CHECKING:
-    pass
 
 
 @node("ColorCorrectionNode", "ColorCorrection")
@@ -43,15 +39,23 @@ class ColorCorrectionNode(BaseNode):
     Applies color corrections in linear RGB space for physically correct
     results. The correction pipeline is:
     
-    1. Convert input to linear RGB (remove gamma)
+    1. Convert input to linear RGB (remove gamma), on the input side
     2. Apply RGB channel scaling (white balance / color temperature)
     3. Apply saturation adjustment
     4. Apply brightness scaling
-    5. Apply output gamma
-    6. Convert back to sRGB
+    5. Clamp to 0..1 and apply the output gamma (``result ** (1 / gamma)``)
 
     All operations are performed in linear space except the final gamma
     encoding, which produces the output suitable for LED drivers.
+
+    Output encoding for an LED driver is this node's purpose (``gamma`` is the
+    "Output gamma curve"), so its output is converted by design. A power-curve
+    result is no colour model, so ``out`` is plain device levels (a k x 3
+    ``MatrixPayload``) at every gamma: gamma 1 gives the linear-light result,
+    and no sRGB label tells LifxSink or a Color node to decode it as sRGB.
+    DdpSink sends device levels as they are. The input takes colours of any
+    model; a plain k x 3 matrix is taken as sRGB, and a matrix of another width
+    is refused when the graph is built.
 
     Example config:
         graph {
@@ -113,8 +117,20 @@ class ColorCorrectionNode(BaseNode):
         b_offset: float = Field(0.0, ge=-0.5, le=0.5, description="Blue channel offset")
 
     # Class-level ports
-    inputs = PortGroup.inputs(input=InputPortSpec(MatrixPayload))
-    outputs = PortGroup.outputs(out=OutputPortSpec(ColorPayload, count_of="input"))
+    inputs = PortGroup.inputs(
+        input=InputPortSpec(ColorPayload, description="Colours of any model; a plain k x 3 matrix is taken as sRGB")
+    )
+    outputs = PortGroup.outputs(
+        out=OutputPortSpec(
+            MatrixPayload,
+            count_of="input",
+            components=3,
+            description=(
+                "k x 3 device levels for an LED driver (gamma-encoded, no colour model); "
+                "DdpSink sends them as they are"
+            ),
+        )
+    )
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
@@ -139,27 +155,19 @@ class ColorCorrectionNode(BaseNode):
         )
 
     async def pull(self, tick: TickContext) -> None:
-        """Apply color correction to input."""
+        """Correct the input in linear light and write k x 3 device levels to ``out``.
+
+        Writes nothing when ``input`` has no frame.
+
+        Raises:
+            PayloadCoercionError: (a ValueError) A plain matrix that is not k x 3.
+        """
         frame = self.inputs.input.read()
         if frame is None:
             return
 
-        payload = frame.payload
-
-        # Step 1: Convert to linear RGB, one row per pixel
-        if isinstance(payload, LinearRgbColorPayload):
-            rgb = np.array(payload.data, dtype=np.float32)
-        elif isinstance(payload, ColorPayload):
-            rgb = np.array(payload.to_model(LinearRgbColorPayload).data, dtype=np.float32)
-        else:
-            # A plain matrix is taken as sRGB; anything but RGB triplets passes through
-            data = np.asarray(payload, dtype=np.float32)
-            if data.ndim != 2 or data.shape[1] != 3:
-                # Passed on: this node did not build it, so it must not keep the
-                # input's buffer behind it (rasl-pd0.12)
-                self.outputs.out.write(frame.detach())
-                return
-            rgb = np.array(RgbColorPayload(data).to_model(LinearRgbColorPayload).data, dtype=np.float32)
+        # Step 1: Convert to linear RGB on the input side, one row per pixel
+        rgb = np.array(as_model(frame.payload, LinearRgbColorPayload).data, dtype=np.float32)
 
         # Step 2: Apply RGB channel scaling (white balance)
         rgb = rgb * self._rgb_scale + self._rgb_offset
@@ -184,6 +192,5 @@ class ColorCorrectionNode(BaseNode):
         if self._gamma != 1.0:
             rgb = np.power(rgb, 1.0 / self._gamma)
         
-        # Output as sRGB (gamma already applied)
-        output_payload = RgbColorPayload(rgb.astype(np.float32))
-        self.outputs.out.write(frame.with_payload(output_payload))
+        # Device levels: gamma-encoded for the driver, no colour model
+        self.outputs.out.write(frame.with_payload(MatrixPayload(rgb.astype(np.float32))))

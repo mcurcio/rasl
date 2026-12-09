@@ -60,6 +60,10 @@ class TwinkleEffectNode(BaseNode):
     - **brightness**: Multiply RGB by envelope → LEDs fade to black
     - **whiteness**: Reduce saturation by envelope → LEDs fade to white
 
+    The output is the model the mode works in, whatever the input's model: sRGB
+    (``color:srgb``) in brightness mode, OkHSL (``color:okhsl``) in whiteness mode. Put a
+    ``Color`` node after it for a sink that needs another model.
+
     The effect uses:
     - Per-pixel phase offsets (stable across frames, from seed)
     - Per-pixel speed multipliers (1x to max_speed)
@@ -99,12 +103,18 @@ class TwinkleEffectNode(BaseNode):
             3.0, ge=0.1, le=10.0, description="Maximum speed multiplier"
         )
 
-    # Class-level ports
+    # Class-level ports; __init__ narrows ``out`` to the model the mode computes in
     inputs = PortGroup.inputs(input=InputPortSpec(ColorPayload))
     outputs = PortGroup.outputs(out=OutputPortSpec(ColorPayload, count_of="input"))
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
+        # The output is the model the mode computes in: sRGB for brightness, OkHSL for whiteness
+        self.outputs = PortGroup.outputs(
+            out=OutputPortSpec(
+                RgbColorPayload if config.mode == "brightness" else OkhslColorPayload, count_of="input"
+            )
+        )
         self._seed = config.seed
         self._mode: TwinkleMode = config.mode
         self._frequency_hz = config.frequency_hz
@@ -137,7 +147,7 @@ class TwinkleEffectNode(BaseNode):
         ).astype(np.float32)
 
     async def pull(self, tick: TickContext) -> None:
-        """Apply twinkle effect using scheduler's authoritative time."""
+        """Apply the twinkle at ``tick.t`` and write sRGB (brightness) or OkHSL (whiteness) to ``out``."""
         frame = self.inputs.input.read()
         if frame is None:
             return
@@ -195,12 +205,8 @@ class TwinkleEffectNode(BaseNode):
             if rgb.shape[1] >= 3:
                 rgb[:, :3] *= envelope[:, np.newaxis]
 
-            # Output as sRGB - ColorNode will handle any needed conversion
-            output_frame = ColorPayload(
-                rgb.astype(np.float32),
-                model="srgb",
-                encoding=original_encoding,
-            )
+            # Output as sRGB, the model it computed in; a Color node converts if needed
+            output_frame: ColorPayload = RgbColorPayload(rgb.astype(np.float32), encoding=original_encoding)
                 
         else:  # whiteness mode
             # Whiteness mode: reduce saturation by envelope → fade to white
@@ -216,12 +222,8 @@ class TwinkleEffectNode(BaseNode):
             if hsl.shape[1] >= 2:
                 hsl[:, 1] = hsl[:, 1] * (1.0 - envelope)
 
-            # Output as OkHSL - don't convert back since ColorNode will handle it
-            output_frame = ColorPayload(
-                hsl.astype(np.float32),
-                model="okhsl",
-                encoding=original_encoding,
-            )
+            # Output as OkHSL, the model it computed in; a Color node converts if needed
+            output_frame = OkhslColorPayload(hsl.astype(np.float32), encoding=original_encoding)
 
         # Write with modulated frame
         self.outputs.out.write(frame.with_payload(output_frame))

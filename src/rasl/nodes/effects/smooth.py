@@ -8,6 +8,7 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field
 
+from rasl.color import ColorPayload, difference, wrap_hues
 from rasl.graph.node import BaseNode, PlanWarning, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.nodes._payload_utils import clone_payload_like
@@ -46,6 +47,12 @@ class SmoothNode(BaseNode):
     source wrote by the end of the previous tick, so a node fed from this one's
     output can drive it. With a single rate every value moves by one share, so a
     weighted average of past inputs stays one.
+
+    A colour frame eases in its own model, and the output keeps that model. A hue column
+    (HSL, OkHSL, OkHSV and HSBK column 0, OKLCH column 2) moves the short way round the
+    wheel, so a hue of 0.95 easing to 0.05 passes through 0, never through 0.5, and stays
+    in 0..1. A frame of another model than the last one (a plain matrix counts as none)
+    passes through unchanged and starts the state again, as a change of shape does.
 
     Example config:
         graph {
@@ -108,6 +115,7 @@ class SmoothNode(BaseNode):
         self._apply_settings(config)
 
         self._state: NDArray[np.float32] | None = None
+        self._model: str | None = None  # the colour model of the state; None for plain numbers
         self._last_stamp: float | None = None
         self._since = 0.0  # steps frame: tick time since the last new input frame, seconds
 
@@ -143,15 +151,17 @@ class SmoothNode(BaseNode):
     async def pull(self, tick: TickContext) -> None:
         """Move the smoothed state towards the input and write it to ``output``.
 
-        The first frame, and any frame whose shape differs from the state's, passes through
-        unchanged and becomes the state. Values selected by a ``reset`` frame are set to the
-        input: a single nonzero value selects all of them, otherwise the frame is a mask with
-        one entry per value (repeated or cut to fit). The rest move by ``share`` of the step,
-        with ``rate`` added to ``1 / smooth_period``, capped by the slew limit. The step is
-        ``tick.dt`` with ``steps tick``; with ``steps frame`` it is the tick time since the
-        last new input frame (a new timestamp), and a pull with no new frame writes the held
-        state unchanged. The output keeps the input's payload type and timestamp. Writes
-        nothing when ``input`` has no frame.
+        The first frame, and any frame whose shape or colour model differs from the state's,
+        passes through unchanged and becomes the state. Values selected by a ``reset`` frame
+        are set to the input: a single nonzero value selects all of them, otherwise the frame
+        is a mask with one entry per value (repeated or cut to fit). The rest move by
+        ``share`` of the step, with ``rate`` added to ``1 / smooth_period``, capped by the
+        slew limit; a hue column steps the short way round and stays in 0..1
+        (``rasl.color.difference`` and ``wrap_hues``). The step is ``tick.dt`` with
+        ``steps tick``; with ``steps frame`` it is the tick time since the last new input frame
+        (a new timestamp), and a pull with no new frame writes the held state unchanged. The
+        output keeps the input's payload type and timestamp. Writes nothing when ``input`` has
+        no frame.
 
         Raises:
             ValueError: A ``rate`` frame with neither one value nor one per input value.
@@ -166,7 +176,8 @@ class SmoothNode(BaseNode):
         data = self._to_matrix(payload)
         rate = self._read_rate(data.shape)
 
-        state, initialized = self._ensure_state(data)
+        model = payload.model if isinstance(payload, ColorPayload) else None
+        state, initialized = self._ensure_state(data, model)
         new = frame.timestamp != self._last_stamp
         self._last_stamp = frame.timestamp
 
@@ -216,7 +227,7 @@ class SmoothNode(BaseNode):
         dt: float,
         rate: float | NDArray[np.float32],
     ) -> NDArray[np.float32]:
-        delta = target - state
+        delta = difference(target, state, self._model)
 
         if self._bypass_epsilon > 0.0:
             max_diff = float(np.max(np.abs(delta)))
@@ -240,6 +251,7 @@ class SmoothNode(BaseNode):
             np.clip(delta, -limit, limit, out=delta)
 
         state += delta
+        np.copyto(state, wrap_hues(state, self._model))
         return state.copy()
 
     def _to_matrix(self, payload: MatrixPayload) -> NDArray[np.float32]:
@@ -253,9 +265,11 @@ class SmoothNode(BaseNode):
     def _ensure_state(
         self,
         data: NDArray[np.float32],
+        model: str | None,
     ) -> tuple[NDArray[np.float32], bool]:
-        if self._state is None or self._state.shape != data.shape:
+        if self._state is None or self._state.shape != data.shape or self._model != model:
             self._state = data.copy()
+            self._model = model
             return self._state, True
         return self._state, False
 

@@ -5,7 +5,14 @@ import math
 import numpy as np
 import pytest
 
-from rasl.color import ColorPayload
+from rasl.color import (
+    ColorPayload,
+    HsbkColorPayload,
+    HslColorPayload,
+    OklabColorPayload,
+    OklchColorPayload,
+    RgbColorPayload,
+)
 from rasl.graph.node import TickContext
 from rasl.nodes.effects.smooth import SmoothNode
 from rasl.signal import BoolPayload, Frame, MatrixPayload
@@ -364,3 +371,79 @@ def test_rate_connected_with_smooth_period_0_is_warned() -> None:
 def test_rate_with_a_smooth_period_or_no_rate_is_not_warned() -> None:
     assert _rate_warnings("50ms") == []
     assert _rate_warnings("0ms", rate="") == []
+
+
+# A hue column eases the short way round the wheel (rasl.color.difference), in the frame's own
+# model: OKLCH column 2, HSL and HSBK column 0. Hue 0.95 easing to 0.05 crosses 0.
+HUE_CASES = [
+    pytest.param(OklchColorPayload, [0.7, 0.1, 0.95], [0.7, 0.1, 0.05], 2, id="oklch"),
+    pytest.param(HslColorPayload, [0.95, 0.8, 0.5], [0.05, 0.8, 0.5], 0, id="hsl"),
+    pytest.param(HsbkColorPayload, [0.95, 1.0, 1.0, 0.5], [0.05, 1.0, 1.0, 0.5], 0, id="hsbk"),
+]
+
+
+async def _hues(node: SmoothNode, kind, start, end, column: int, dt: float, pulls: int) -> list[float]:
+    """The hue in ``column`` after each of ``pulls`` pulls of ``dt`` towards ``end``, from ``start``."""
+    node.inputs.input._write(_frame(kind(np.array([start], dtype=np.float32))))
+    await node.pull(_tick(0.0))
+    node.outputs.output._publish()
+    hues = []
+    for _ in range(pulls):
+        node.inputs.input._write(_frame(kind(np.array([end], dtype=np.float32))))
+        await node.pull(_tick(dt))
+        out = node.outputs.output._publish()
+        assert out is not None and type(out.payload) is kind
+        hues.append(float(out.payload.data[0, column]))
+    return hues
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "start", "end", "column"), HUE_CASES)
+async def test_a_hue_eases_the_short_way_through_0(kind, start, end, column: int) -> None:
+    node = SmoothNode(SmoothNode.Config(id="smooth", smooth_period="1s"))
+    hues = await _hues(node, kind, start, end, column, dt=0.1, pulls=10)
+    for hue in hues:
+        assert 0.0 <= hue < 1.0
+        assert hue >= 0.95 or hue <= 0.05  # never near 0.5: it went through 0
+    # After one smooth_period: 0.95 + (1 - 1/e) * 0.1, back on the wheel
+    assert hues[-1] == pytest.approx((0.95 + (1 - math.exp(-1)) * 0.1) % 1.0, abs=1e-5)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [RgbColorPayload, OklabColorPayload])
+async def test_columns_that_are_not_hues_ease_straight(kind) -> None:
+    node = SmoothNode(SmoothNode.Config(id="smooth", smooth_period="1s"))
+    start, end = [0.95, 0.0, 0.05], [0.05, 0.0, 0.95]
+    node.inputs.input._write(_frame(kind(np.array([start], dtype=np.float32))))
+    await node.pull(_tick(0.0))
+    node.inputs.input._write(_frame(kind(np.array([end], dtype=np.float32))))
+    await node.pull(_tick(1.0))
+    out = node.outputs.output._publish()
+    k = 1 - math.exp(-1)
+    np.testing.assert_allclose(out.payload.data, [[0.95 - k * 0.9, 0.0, 0.05 + k * 0.9]], atol=1e-5)
+
+
+@pytest.mark.asyncio
+async def test_a_slew_limited_hue_crosses_0_the_short_way_at_the_slew_rate() -> None:
+    # Smoothing off, slew 1 s: at most 0.01 of a turn per 10 ms pull
+    node = SmoothNode(SmoothNode.Config(id="smooth", smooth_period="0ms", slew_period="1s"))
+    hues = await _hues(node, HslColorPayload, [0.98, 1.0, 0.5], [0.02, 1.0, 0.5], 0, dt=0.01, pulls=5)
+    np.testing.assert_allclose(hues, [0.99, 0.0, 0.01, 0.02, 0.02], atol=1e-5)
+
+
+@pytest.mark.asyncio
+async def test_a_frame_of_another_model_restarts_the_state() -> None:
+    node = SmoothNode(SmoothNode.Config(id="smooth", smooth_period="1s"))
+    node.inputs.input._write(_frame(OklabColorPayload(np.array([[0.5, 0.1, -0.1]], dtype=np.float32))))
+    await node.pull(_tick(0.0))
+    hsl = HslColorPayload(np.array([[0.3, 0.6, 0.4]], dtype=np.float32))
+    node.inputs.input._write(_frame(hsl))
+    await node.pull(_tick(0.1))
+    out = node.outputs.output._publish()
+    assert type(out.payload) is HslColorPayload
+    np.testing.assert_array_equal(out.payload.data, hsl.data)  # passed through: not mixed with OKLab
+    # and a plain matrix after it counts as no model: it restarts the state too
+    plain = MatrixPayload(np.array([[0.9, 0.9, 0.9]], dtype=np.float32))
+    node.inputs.input._write(_frame(plain))
+    await node.pull(_tick(0.1))
+    np.testing.assert_array_equal(node.outputs.output._publish().payload.data, plain.data)

@@ -8,15 +8,14 @@ from typing import TYPE_CHECKING
 import numpy as np
 from pydantic import Field
 
-from rasl.color import ColorPayload, HslColorPayload
+from rasl.color import ColorPayload, as_model, difference, wrap_hues
 from rasl.graph import InputCountError, InputSize
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
-from rasl.signal import BoolPayload
+from rasl.nodes._payload_utils import clone_payload_like
+from rasl.signal import BoolPayload, get_payload_type
 
 if TYPE_CHECKING:
-    from numpy.typing import NDArray
-
     from rasl.graph import Edge
 
 
@@ -25,8 +24,12 @@ class CrossfadeNode(BaseNode):
     """Transform node that fades between two color inputs when a selector changes.
 
     A false ``selector`` shows ``input0`` and a true one ``input1``. When it changes, the mix
-    moves linearly to the other input over ``seconds``. The blend is done in HSL, with hue
-    taking the shorter way round the circle, and the output is always HSL.
+    moves linearly to the other input over ``seconds``.
+
+    The blend is done in ``input0``'s colour model, and the output is in that model too:
+    ``input1`` is converted to it on arrival, and nothing is converted on the way out. A
+    hue column (HSL, OkHSL, OkHSV and HSBK column 0, OKLCH column 2) goes the short way
+    round the wheel, so hues 0.95 and 0.05 meet at 0. Two sRGB inputs blend in sRGB.
 
     ``input0`` and ``input1`` take colours of any model; a plain k x 3 matrix is taken as
     sRGB (the port coerces it).
@@ -42,7 +45,7 @@ class CrossfadeNode(BaseNode):
         input1=InputPortSpec(ColorPayload),
         selector=InputPortSpec(BoolPayload, count=1),
     )
-    outputs = PortGroup.outputs(out=OutputPortSpec(HslColorPayload, count_of="input0"))
+    outputs = PortGroup.outputs(out=OutputPortSpec(ColorPayload, same_as="input0"))
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
@@ -74,21 +77,16 @@ class CrossfadeNode(BaseNode):
             )
         return {}
 
-    def _shortest_circular_delta(
-        self, a: NDArray[np.float32], b: NDArray[np.float32]
-    ) -> NDArray[np.float32]:
-        return ((b - a + 0.5) % 1.0) - 0.5
-
     async def pull(self, tick: TickContext) -> None:
-        """Blend ``input0`` and ``input1`` in HSL and write the result to ``out``.
+        """Blend ``input1`` into ``input0`` in ``input0``'s model and write the result to ``out``.
 
         The mix moves towards the selector's input by ``tick.dt / seconds`` per pull; it jumps
         there on the first pull and when ``seconds`` is 0. The output frame is ``input0``'s
-        frame with the blended payload, encoded like the input the selector points at. Writes
-        nothing until all three inputs have a frame.
+        frame with the blended payload, of ``input0``'s payload type, model and encoding;
+        hue columns go the short way round and end in 0..1. Writes nothing until all three
+        inputs have a frame.
 
         Raises:
-            TypeError: An input's payload is not a ColorPayload.
             ValueError: The two inputs have different element counts.
         """
         frame0 = self.inputs.input0.read()
@@ -97,15 +95,6 @@ class CrossfadeNode(BaseNode):
 
         if frame0 is None or frame1 is None or selector_frame is None:
             return
-
-        if not isinstance(frame0.payload, ColorPayload):
-            raise TypeError(
-                f"Crossfade input0 must be a ColorPayload, got {type(frame0.payload).__name__}"
-            )
-        if not isinstance(frame1.payload, ColorPayload):
-            raise TypeError(
-                f"Crossfade input1 must be a ColorPayload, got {type(frame1.payload).__name__}"
-            )
 
         selector_arr = np.asarray(selector_frame.payload)
         if selector_arr.size <= 0:
@@ -126,40 +115,16 @@ class CrossfadeNode(BaseNode):
                 elif target_mix < self._mix:
                     self._mix = max(target_mix, self._mix - step)
 
-        c0 = frame0.payload
-        c1 = frame1.payload
-
+        c0 = ColorPayload.coerce(frame0.payload)
+        assert isinstance(c0, ColorPayload)  # coerce returns this type or raises
+        model = c0.model
+        # Input side: input1 in input0's model; the blend and the output stay in that model
+        c1 = as_model(frame1.payload, get_payload_type("color:" + model))
         if c0.count != c1.count:
             raise ValueError(
                 f"Crossfade inputs must have matching count, got input0={c0.count}, input1={c1.count}"
             )
-
-        hsl0 = c0.to_model(HslColorPayload)
-        hsl1 = c1.to_model(HslColorPayload)
-
-        d0 = np.asarray(hsl0.data, dtype=np.float32)
-        d1 = np.asarray(hsl1.data, dtype=np.float32)
-
-        if d0.shape != d1.shape:
-            raise ValueError(
-                f"Crossfade inputs must have matching shape after conversion, got {d0.shape!r} vs {d1.shape!r}"
-            )
-
-        mix = float(self._mix)
-
-        h0 = d0[:, 0]
-        s0 = d0[:, 1]
-        l0 = d0[:, 2]
-        h1 = d1[:, 0]
-        s1 = d1[:, 1]
-        l1 = d1[:, 2]
-
-        h = (h0 + mix * self._shortest_circular_delta(h0, h1)) % 1.0
-        s = s0 + mix * (s1 - s0)
-        l = l0 + mix * (l1 - l0)
-
-        out = np.stack([h, s, l], axis=1).astype(np.float32)
-
-        encoding = hsl1.encoding if target else hsl0.encoding
-        out_payload = HslColorPayload(out, encoding=encoding)
-        self.outputs.out.write(frame0.with_payload(out_payload))
+        d0 = np.asarray(c0.data, dtype=np.float32)
+        d1 = np.asarray(c1.data, dtype=np.float32)
+        out = wrap_hues(d0 + float(self._mix) * difference(d1, d0, model), model)
+        self.outputs.out.write(frame0.with_payload(clone_payload_like(c0, out)))
