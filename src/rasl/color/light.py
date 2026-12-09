@@ -25,7 +25,7 @@ from rasl.color.convert.rgb import (
     _srgb_to_linear,
 )
 from rasl.color.payloads import LinearRgbColorPayload, as_model
-from rasl.signal import FramePayload
+from rasl.signal import FramePayload, get_payload_type
 
 
 def srgb_decode(encoded: ArrayLike) -> NDArray[np.float64]:
@@ -89,6 +89,19 @@ Scaling linear light keeps a colour's chromaticity, so in OKLCH the hue and the 
 to lightness are unchanged. The others (HSL, OkHSL, OkHSV, HSBK, RGBW) have no exact scaling of
 light in their own space.
 """
+
+
+def _model_type(model: str) -> type[ColorPayload]:
+    """The registered colour type of ``model`` (``color:<model>``)."""
+    cls = get_payload_type(f"color:{model}")
+    assert isinstance(cls, type) and issubclass(cls, ColorPayload)  # rasl.color.payloads registers every model
+    return cls
+
+
+LIGHT_TYPES: tuple[type[ColorPayload], ...] = tuple(_model_type(model) for model in sorted(LIGHT_MODELS))
+"""The registered type of each model in ``LIGHT_MODELS``, sorted by model name (linear, oklab, oklch,
+rec709_rgb_prime, srgb): the types a node that scales light in a colour's own model takes as they are
+(``Lift``, ``TwinkleEffect``). Derived, never listed by hand."""
 
 
 def _rows(payload: FramePayload) -> tuple[str, NDArray[np.float64]]:

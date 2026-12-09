@@ -83,7 +83,7 @@ so a chain of nodes converts as little as it can. A port's input type says which
 | Input type | Takes | Example |
 |---|---|---|
 | a matrix | any matrix, read as raw numbers (colors too, with their model ignored) | `Allocate` `colors`, `SacnUniverse` |
-| a color | a color of any model; the node converts inside only if its maths needs it | `Accent`, `Bands`, `Crossfade`, `LifxSink` |
+| a color | a color of any model; the node converts inside only if its maths needs it | `Accent`, `Bands`, `Crossfade`, `LifxSink`, `GoveeLight` |
 | a model, or a union | only those models, such as `rgb`, or `srgb`, `linear`, `oklab`, `oklch` and `rec709_rgb_prime` on `Lift`; any other model is refused when the config loads | `DdpSink` (rgb), `Lift` |
 
 Ports never convert between models: a color of a model the port does not take is refused, and the fix is a
@@ -307,8 +307,10 @@ node Color rgb rgb { connect hsl; }
 
 Gamma, saturation, brightness, and per-channel scale and offset. It takes colors of any model (converted to
 linear RGB on input) and writes plain device levels: a k x 3 matrix with no color model, at every `gamma`,
-including 1. Encoding for the LED driver is this node's purpose, so it does convert its output. A plain k x 3 matrix
-feeds `SacnUniverse` or, read as rgb, `DdpSink`. A one-column matrix is refused when the config loads.
+including 1. Encoding for the LED driver is this node's purpose, so it does convert its output. Its output is
+meant for `SacnUniverse` and `DdpSink` (which reads it as rgb), sinks that send the levels as they are. Do not feed
+it to `LifxSink` or `GoveeLight`: they read a plain matrix as sRGB and convert it again, so the gamma would be
+applied twice. `Lift` refuses it (a plain matrix). A one-column matrix is refused when the config loads.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -901,8 +903,11 @@ node Propagate wave { spread 3s; connect stripes input; }
 
 ### TwinkleEffect
 
-Per-pixel twinkle over a color input. It writes the model it computes in: `brightness` mode writes rgb,
-`whiteness` mode OkHSL.
+Per-pixel twinkle over a color input. It writes the model it computes in. `brightness` mode scales each
+color's light by the envelope in the color's own model where light scales there (`srgb`, `linear`,
+`rec709_rgb_prime`, `oklab`, `oklch`) and writes that model, so the hue is kept; any other model, or a plain
+k x 3 matrix (read as rgb), is converted to rgb on input and written as rgb. The largest sRGB channel follows the
+envelope. `whiteness` mode converts to OkHSL and writes OkHSL.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -1249,6 +1254,10 @@ Sets LIFX bulbs over the LAN. Each row of the color input goes to one target whe
 single row goes to every target; a single target gets the first row. Any other combination drops the
 frame.
 
+Its input takes colors of any model, because the bulb's format (HSBK) is its own and the sink manages the
+conversion: it converts each frame to HSBK itself (`hsbk` input is sent as it is). A plain k x 3 matrix is read
+as sRGB.
+
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `target` | string | required | Comma-separated bulb addresses: `ip`, `ip:port`, or `mac@ip:port`. |
@@ -1273,6 +1282,10 @@ graph {
 
 Sets a Govee light over its LAN API. At start it asks the device for its segments and channel count. Each
 frame sends one color per segment; a frame whose row count differs from the segment count is dropped.
+
+Its input takes colors of any model, because the format depends on the device: it converts each frame itself, to
+rgb for 3-channel segments and to rgbw for 4-channel ones (input already in that model is sent as it is). A
+plain matrix is read as sRGB.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|

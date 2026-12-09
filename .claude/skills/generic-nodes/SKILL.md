@@ -26,14 +26,14 @@ Read the linked section at each step: it holds the rule, its reason and when to 
 
 4. **Place the node** in `src/rasl/nodes/effects/` (generic) or `src/rasl/nodes/color/` (color formulas), as a
    thin adapter over those functions. Name it by its operation and its ports by what it does with them
-   (rule 9). Imports go one way: [In this repository](../../../docs/writing-nodes.md#in-this-repository).
-   Choose each setting or input by who changes it and when (rule 6). A node with state worth keeping takes
+   (rule 10). Imports go one way: [In this repository](../../../docs/writing-nodes.md#in-this-repository).
+   Choose each setting or input by who changes it and when (rule 7). A node with state worth keeping takes
    its settings in place with `update_config`
    ([Config reload](../../../docs/writing-nodes.md#config-reload)).
 
 5. **Use fractions at the surface.** Every position, width or share on a port or setting is a fraction 0..1,
    hue in turns. Convert to bins only through `rasl.signal.bins.Binning`, and derive a bin count from the rows
-   (`extras`, `Binning.from_rows`), never a setting that restates it. See rule 11 in
+   (`extras`, `Binning.from_rows`), never a setting that restates it. See rule 12 in
    [Designing a node](../../../docs/writing-nodes.md#designing-a-node) and
    [Units](../../../docs/nodes.md#units).
 

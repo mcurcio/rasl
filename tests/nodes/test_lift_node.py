@@ -12,12 +12,12 @@ import warnings
 import numpy as np
 import pytest
 
-from rasl.color import ColorPayload, OklabColorPayload, RgbColorPayload, convert
+from rasl.color import LIGHT_TYPES, ColorPayload, OklabColorPayload, RgbColorPayload, convert
 from rasl.config.build import parse_config
 from rasl.config.document import ConfigError
 from rasl.graph.node import BaseNode, SourceNodeConfig, TickContext, node
 from rasl.graph.ports import OutputPortSpec, PortGroup
-from rasl.nodes.color.lift import LIFT_TYPES, LiftNode
+from rasl.nodes.color.lift import LiftNode
 from rasl.runtime import Runtime
 from rasl.signal import Frame, MatrixPayload
 from tests.runtime.ticking import ticking
@@ -66,14 +66,14 @@ async def _lift(payload: object | None, level: float | None = None, stamp: float
 
 
 def test_lift_takes_exactly_the_models_whose_light_scales_in_their_own_space() -> None:
-    assert [cls.model_name for cls in LIFT_TYPES] == ["linear", "oklab", "oklch", "rec709_rgb_prime", "srgb"]
+    assert [cls.model_name for cls in LIGHT_TYPES] == ["linear", "oklab", "oklch", "rec709_rgb_prime", "srgb"]
 
 
 # --- 1. Each model passes through at the level, its hue and chroma over lightness kept -----------
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cls", LIFT_TYPES, ids=lambda cls: cls.model_name)
+@pytest.mark.parametrize("cls", LIGHT_TYPES, ids=lambda cls: cls.model_name)
 @pytest.mark.parametrize("level", LEVELS)
 async def test_each_model_comes_out_in_its_own_model_at_the_level_with_its_hue(cls: type[ColorPayload], level: float) -> None:
     payload = _payload(cls, VIVID)
@@ -125,7 +125,7 @@ async def test_with_no_level_frame_the_level_is_1() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cls", LIFT_TYPES, ids=lambda cls: cls.model_name)
+@pytest.mark.parametrize("cls", LIGHT_TYPES, ids=lambda cls: cls.model_name)
 async def test_level_0_and_black_and_nan_rows_come_out_as_the_models_black(cls: type[ColorPayload]) -> None:
     model = cls.model_name
     assert model is not None
@@ -149,6 +149,41 @@ async def test_level_0_and_black_and_nan_rows_come_out_as_the_models_black(cls: 
     else:
         np.testing.assert_allclose(out[:2], np.tile(black, (2, 1)), atol=1e-6)
     assert convert(out[2:], model, "srgb").max() == pytest.approx(0.8, abs=1e-5)
+
+
+_NO_LIGHT_ROWS = {
+    "linear": [-0.01, -0.02, -0.005],
+    "oklab": [-0.3, 0.0, 0.0],
+    "oklch": [-0.3, 0.0, 0.2],
+    "rec709_rgb_prime": [0.03, 0.02, 0.05],
+    "srgb": [-0.1, -0.2, -0.05],
+}
+"""Per model, a row whose linear channels are all at or under 0 (under black; Rec. 709 below code 16)."""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cls", LIGHT_TYPES, ids=lambda cls: cls.model_name)
+async def test_a_row_with_every_linear_channel_at_or_under_0_comes_out_as_the_models_black(cls: type[ColorPayload]) -> None:
+    model = cls.model_name
+    assert model is not None
+    frame = await _lift(cls(np.array([_NO_LIGHT_ROWS[model]], np.float32)), 0.8)  # type: ignore[call-arg]
+    assert frame is not None
+    out = np.asarray(frame.payload)
+    if model == "oklch":
+        np.testing.assert_allclose(out[:, :2], 0.0, atol=1e-6)
+    else:
+        black = 16 / 255 if model == "rec709_rgb_prime" else 0.0
+        np.testing.assert_allclose(out, np.full((1, 3), black), atol=1e-6)
+
+
+@pytest.mark.asyncio
+async def test_a_newer_level_alone_stamps_the_output_with_the_levels_timestamp() -> None:
+    lift = LiftNode(LiftNode.Config(id="lift"))
+    lift.inputs.input._write(Frame(topic="t", timestamp=2.0, payload=RgbColorPayload(VIVID)))
+    lift.inputs.level._write(Frame(topic="l", timestamp=3.5, payload=MatrixPayload(np.array([[0.5]], np.float32))))
+    await lift.pull(TickContext(tick=0, t=0.0, dt=0.025, wall_time=7.0))
+    frame = lift.outputs.out._publish()
+    assert frame is not None and frame.timestamp == 3.5
 
 
 @pytest.mark.asyncio

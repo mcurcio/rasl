@@ -9,7 +9,8 @@
   another with ``to_model``; ``as_model`` turns any payload into one of a given model
   (``color_rows``, its rows)
 - ``rasl.color.light``: a colour's largest channel in linear light (``peak_light``),
-  scaling a colour's light in its own model (``scale_light``, for ``LIGHT_MODELS``) and the
+  scaling a colour's light in its own model (``scale_light``, for ``LIGHT_MODELS``, whose types are
+  ``LIGHT_TYPES``) and the
   sRGB transfer function (``srgb_encode``, ``srgb_decode``)
 - ``rasl.color.hue_table``: ``HueTablePayload``, a picture summed by hue, and every
   rule about it (``measure``, ``distance``, the readings)
@@ -18,7 +19,7 @@
 from rasl.color.base import ColorPayload
 from rasl.color.convert import convert
 from rasl.color.hue_table import HueTablePayload
-from rasl.color.light import LIGHT_MODELS, peak_light, scale_light, srgb_decode, srgb_encode
+from rasl.color.light import LIGHT_MODELS, LIGHT_TYPES, peak_light, scale_light, srgb_decode, srgb_encode
 from rasl.color.models import (
     MODEL_COLUMNS,
     Component,
@@ -45,6 +46,7 @@ from rasl.color.payloads import (
 
 __all__ = [
     "LIGHT_MODELS",
+    "LIGHT_TYPES",
     "MODEL_COLUMNS",
     "ColorPayload",
     "Component",

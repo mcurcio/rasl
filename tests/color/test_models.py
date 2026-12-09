@@ -99,3 +99,11 @@ def test_wrap_hues_puts_hues_back_on_the_wheel_and_clips_nothing_else() -> None:
     assert not np.shares_memory(out, data)
     np.testing.assert_allclose(wrap_hues(data, None), data)
     np.testing.assert_allclose(wrap_hues(data, "srgb"), data)
+
+
+def test_a_tiny_negative_hue_wraps_to_0_never_1() -> None:
+    from rasl.color import clamp_to_model, wrap_hues
+
+    data = np.array([[-1e-9, 0.5, 0.5], [np.nan, 0.5, 0.5]], np.float32)
+    for out in (wrap_hues(data, "hsl"), clamp_to_model(data, "hsl")):
+        assert out[0, 0] == 0.0 and np.isnan(out[1, 0])

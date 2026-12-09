@@ -749,14 +749,15 @@ class TestOutputTypes:
         )
         assert plan.output_types[("m", "out")] is MatrixPayload
 
-    def test_colours_of_two_models_into_one_math_input_are_refused_naming_the_node(self) -> None:
+    @pytest.mark.parametrize("port", ["a", "b"])
+    def test_colours_of_two_models_into_one_math_input_are_refused_naming_the_node(self, port: str) -> None:
         from rasl.config.document import ConfigError
 
         with pytest.raises(ConfigError, match="one port whose type m passes on takes colours of one model only"):
             self._plan(
                 self.LAB,
                 "node literal hsl color:hsl [[0.1, 0.2, 0.3]];",
-                "node Math m { operation add; connect lab a[0~2]; connect hsl a[2~3]; }",
+                f"node Math m {{ operation add; connect lab {port}[0~2]; connect hsl {port}[2~3]; }}",
             )
 
     def test_a_refusal_names_every_input_the_type_comes_from(self) -> None:

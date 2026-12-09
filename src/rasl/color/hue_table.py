@@ -187,7 +187,7 @@ def read_cells(payload: FramePayload) -> Cells:
     ``lab`` is those rows in OKLab (read as they are for an OKLab picture, so an out-of-gamut
     cell keeps its own hue), ``peak`` each cell's largest sRGB channel, from its linear light
     (``peak_light``) clipped to 0..1. For an sRGB picture that is the picture clipped to 0..1,
-    NaN as 0.
+    NaN as 0 (to float64 rounding, which moves no cell across ``DARK_PEAK``).
 
     Raises:
         PayloadCoercionError: (a ValueError) if ``payload`` is not a matrix, or a plain matrix
@@ -198,11 +198,7 @@ def read_cells(payload: FramePayload) -> Cells:
     clean = color.detached()
     clean.data[...] = clamp_to_model(np.nan_to_num(np.asarray(color.data), nan=0.0), color.model)
     lab = np.asarray(as_model(clean, OklabColorPayload).data, dtype=np.float64)
-    if clean.model == "srgb":  # already the largest sRGB channel: no round trip through linear light to blur DARK_PEAK
-        peak = np.asarray(clean.data, dtype=np.float64).max(axis=1, initial=0.0)
-    else:
-        peak = np.clip(srgb_encode(peak_light(clean)), 0.0, 1.0)
-    return Cells(lab, peak)
+    return Cells(lab, np.clip(srgb_encode(peak_light(clean)), 0.0, 1.0))
 
 
 def is_dark(peak: NDArray[np.float64]) -> NDArray[np.bool_]:

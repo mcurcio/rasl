@@ -581,7 +581,8 @@ class GraphBuilder:
 
         A pass-through output (``OutputPortSpec.same_as``) carries what its inputs feed it, by
         ``OutputPortSpec.carried_type``, the one rule. An input's feed is the one type all its
-        sources carry; None when they differ, or inside a cycle.
+        sources carry; None when they differ, or when a source's own type follows this output back
+        round a cycle (whichever output the walk starts from, so the answer does not depend on it).
         """
         key = (node_id, port)
         if key in resolved:
@@ -589,13 +590,17 @@ class GraphBuilder:
         spec = get_outputs(self._nodes[node_id]).get(port)
         if spec is None:
             return None
-        if spec.spec.same_as is None or key in resolving:
+        if spec.spec.same_as is None:
             return self._get_primary_type(spec.spec)
+        if key in resolving:
+            return None
         resolving.add(key)
         feeds: Dict[str, Optional[Type[FramePayload]]] = {}
         for name in spec.spec.follows_types:
             feeding = {
-                self._output_type(e.source, e.source_port, incoming_by_node, resolved, resolving)
+                None
+                if self._type_follows_back(e.source, e.source_port, key, incoming_by_node)
+                else self._output_type(e.source, e.source_port, incoming_by_node, resolved, resolving)
                 for e in incoming_by_node[node_id]
                 if e.target_port == name
             }
@@ -605,6 +610,36 @@ class GraphBuilder:
         result = spec.spec.carried_type(feeds)
         resolved[key] = result
         return result
+
+    def _type_follows_back(
+        self,
+        node_id: str,
+        port: str,
+        goal: tuple[str, str],
+        incoming_by_node: Dict[str, List[Edge]],
+    ) -> bool:
+        """Whether output ``node_id.port``'s type follows ``goal`` (through pass-through outputs, upstream).
+
+        True when ``goal`` is that output, or is reached by walking from it to the sources of the inputs each
+        pass-through output follows (``OutputPortSpec.follows_types``): a feed whose type depends on the output it feeds.
+        """
+        seen: set[tuple[str, str]] = set()
+        stack = [(node_id, port)]
+        while stack:
+            key = stack.pop()
+            if key == goal:
+                return True
+            if key in seen:
+                continue
+            seen.add(key)
+            spec = get_outputs(self._nodes[key[0]]).get(key[1])
+            if spec is None:
+                continue
+            followed = spec.spec.follows_types
+            stack.extend(
+                (e.source, e.source_port) for e in incoming_by_node.get(key[0], ()) if e.target_port in followed
+            )
+        return False
 
     def _check_pass_through_types(self, incoming_by_node: Dict[str, List[Edge]]) -> None:
         """Type-check the edges from pass-through outputs, now that every edge is known.

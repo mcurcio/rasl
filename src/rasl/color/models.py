@@ -175,9 +175,10 @@ def difference(to: ArrayLike, from_: ArrayLike, model: str | None) -> NDArray[np
 
 
 def wrap_hues(data: ArrayLike, model: str | None) -> NDArray[np.float32]:
-    """``data`` with each hue column of ``model`` wrapped into 0..1 (1.25 turns becomes 0.25), as a
-    new float32 array; every other column, and every column when ``model`` is None, unchanged
-    (nothing clipped, unlike ``clamp_to_model``). NaN stays NaN.
+    """``data`` with each hue column of ``model`` wrapped into 0 up to, not including, 1 (1.25 turns
+    becomes 0.25; a tiny negative hue that float32 rounds to 1 becomes 0), as a new float32 array;
+    every other column, and every column when ``model`` is None, unchanged (nothing clipped, unlike
+    ``clamp_to_model``). NaN stays NaN.
 
     Raises:
         ValueError: If ``model`` is unknown, or the last axis is not its number of components.
@@ -185,7 +186,8 @@ def wrap_hues(data: ArrayLike, model: str | None) -> NDArray[np.float32]:
     rows = np.array(data, dtype=np.float32, copy=True)
     mask = _hue_mask(model, int(rows.shape[-1]) if rows.ndim else 1)
     if mask.any():
-        rows[..., mask] = np.mod(rows[..., mask], 1.0)
+        hues = np.mod(rows[..., mask], 1.0)
+        rows[..., mask] = np.where(hues >= 1.0, 0.0, hues)
     return rows
 
 

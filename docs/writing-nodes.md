@@ -534,14 +534,14 @@ All of them are guidance, not rules.
    `HueSmooth`'s `response` is both a setting and an input; `count` and `seed` stay settings. *Break it when*
    a live signal would churn structure: `SlotPicker`'s `width` moves the window edges, so it stays a setting.
 
-7. **One source of truth for a shared policy.** When two nodes must agree on a threshold, wire it (a shared node
+8. **One source of truth for a shared policy.** When two nodes must agree on a threshold, wire it (a shared node
    or input) or fan one graph-type setting out to both. Never import one node's helper into another node, and
    never keep two copies in one graph type. A node used on its own keeps its own setting: whoever combines two
    such nodes owns the one value, as a `param` that reaches both. *Why:* nodes that disagree on "dark" or
    "neutral" report contradictions, such as a grey accent beside a table that says the picture has no color.
    *Example:* `Palette`'s `param min_saturation hist.min_saturation accent.min_saturation;`.
 
-8. **Outputs: stamp, hold, declare.** Stamp a derived frame with its source frame's timestamp (the newest of
+9. **Outputs: stamp, hold, declare.** Stamp a derived frame with its source frame's timestamp (the newest of
    several), never the wall clock. Write on every pull once a source exists, holding the last value. Use a small
    vocabulary of shapes (1 x 1 scalar, N x 1 per bin, (slots + off row) x 1 per slot). State the unit and range
    where the port is declared, and clip only to the stated range. Never export a bare internal where a consumer
@@ -552,12 +552,12 @@ All of them are guidance, not rules.
    frame's timestamp through, and `Allocate` stamps the newer of its inputs' (a wall-clock stamp made every pull
    look new); `HueStats`' `saturation` is documented as 0 or more and is not clipped to 1.
 
-9. **Name by function; roles belong to the graph.** Name a node by its operation and add a domain prefix only
-   when it reads a domain payload. Name ports for what the function does with them, not for the one graph that
-   wires them. *Example:* `HueDistance`'s ports are `a` and `b` (the distance is symmetric), and `HueSmooth`'s
-   wiring says which one is the table shown.
+10. **Name by function; roles belong to the graph.** Name a node by its operation and add a domain prefix only
+    when it reads a domain payload. Name ports for what the function does with them, not for the one graph that
+    wires them. *Example:* `HueDistance`'s ports are `a` and `b` (the distance is symmetric), and `HueSmooth`'s
+    wiring says which one is the table shown.
 
-10. **A graph type is a recipe with a small, tested API.** Export the product and the intermediate payloads,
+11. **A graph type is a recipe with a small, tested API.** Export the product and the intermediate payloads,
     not every reading of them. Readers attach to the payload. A convenience wrapper forwards every setting of
     what it wraps, or none and says to compose. Test a graph type through its public inputs and outputs only.
     A domain's meaning (its columns, rows and constants) is wired in a shipped graph type that keeps the
@@ -570,7 +570,7 @@ All of them are guidance, not rules.
     chroma scale and the neutral row into a `SlotPicker`; the `HueSlice` graph type wires the table's two extra
     rows and its dark row into `SlotSum` and `Shares` ([Generic nodes and domain graphs](#generic-nodes-and-domain-graphs)).
 
-11. **Fractions at the surface.** Every position, width or share on a port or setting is a fraction 0..1 of its
+12. **Fractions at the surface.** Every position, width or share on a port or setting is a fraction 0..1 of its
     range or of the whole, and hue is in turns (22 degrees is about 0.061 turn). Bins, degrees and counts are
     internal, converted at the node's edge by one shared function (`rasl.signal.bins.Binning`: `bin`, `centre`,
     `span`, `width`). A bin count is derived from the rows it describes, never restated: `SlotPicker` takes

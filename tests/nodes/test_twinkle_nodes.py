@@ -471,27 +471,81 @@ async def test_twinkle_is_the_same_after_long_uptime(days: int) -> None:
     assert len(set(np.round(later, 3))) == 8  # each frame moves
 
 
-@pytest.mark.parametrize(("mode", "expected"), [("brightness", "RgbColorPayload"), ("whiteness", "OkhslColorPayload")])
-async def test_twinkle_declares_and_writes_the_model_its_mode_computes_in(mode: str, expected: str) -> None:
-    """Brightness works in sRGB and whiteness in OkHSL; each writes that model, whatever comes in."""
+_TWINKLE_SOURCES = {
+    "oklab": "node literal src color:oklab [[0.6, 0.1, 0.05], [0.8, -0.05, 0.1], [0.45, 0.02, -0.12]];",
+    "linear": "node literal pic color:srgb [[0.8, 0.2, 0.1], [0.1, 0.6, 0.3], [0.2, 0.3, 0.9]]; node Color src linear { connect pic; }",
+    "srgb": "node literal src color:srgb [[0.8, 0.2, 0.1], [0.1, 0.6, 0.3], [0.2, 0.3, 0.9]];",
+    "hsl": "node literal src color:hsl [[0.1, 0.8, 0.5], [0.4, 0.6, 0.4], [0.7, 0.7, 0.5]];",
+    "matrix": "node literal src matrix [[0.8, 0.2, 0.1], [0.1, 0.6, 0.3], [0.2, 0.3, 0.9]];",
+}
+
+
+async def _twinkle_graph(mode: str, source: str) -> tuple[object, object, np.ndarray]:
+    """Tick a TwinkleEffect over ``source``'s three rows, last at t = 0.37 s.
+
+    Returns the runtime, the effect's last frame payload, and the envelope per pixel at that time: the
+    attack-decay wave at each pixel's phase, from the node's seeded offsets and speeds.
+    """
     from rasl.config.build import parse_config
-    from rasl.graph.node import get_outputs
     from rasl.runtime import Runtime
     from tests.runtime.ticking import ticking
 
+    twinkle = "seed 7; frequency_hz 1; min_speed 1; max_speed 3;"
     config = f"""
 graph {{
-    node literal lab color:oklab [[0.6, 0.1, 0.05], [0.8, -0.05, 0.1]];
-    node TwinkleEffect tw {{ mode {mode}; connect lab; }}
+    {_TWINKLE_SOURCES[source]}
+    node TwinkleEffect tw {{ mode {mode}; {twinkle} connect src; }}
     node ConsoleSink out {{ fps 10; connect tw; }}
 }}
 """
     runtime = Runtime(parse_config(config))
-    declared = get_outputs(runtime.plan.nodes["tw"]).get("out").spec.resolve_payload_types()
-    assert [t.__name__ for t in declared] == [expected]
     async with ticking(runtime) as ticker:
         await ticker.tick(0.0)
-        await ticker.tick(0.1)
-    written = runtime.executor.latest[("tw", "out")]
-    assert type(written.payload).__name__ == expected
-    assert written.payload.data.shape == (2, 3)
+        await ticker.tick(0.37)
+    node = runtime.plan.nodes["tw"]
+    phase = (0.37 * 1.0 * node._speed_multipliers.astype(np.float64) + node._phase_offsets) % 1.0
+    envelope = np.asarray(attack_decay_wave(phase.astype(np.float32), 0.33), np.float64)
+    return runtime, runtime.executor.latest[("tw", "out")].payload, envelope
+
+
+@pytest.mark.parametrize(
+    ("mode", "source", "expected"),
+    [
+        ("brightness", "oklab", "OklabColorPayload"),
+        ("brightness", "linear", "LinearRgbColorPayload"),
+        ("brightness", "srgb", "RgbColorPayload"),
+        ("brightness", "hsl", "RgbColorPayload"),
+        ("brightness", "matrix", "RgbColorPayload"),
+        ("whiteness", "oklab", "OkhslColorPayload"),
+        ("whiteness", "srgb", "OkhslColorPayload"),
+    ],
+)
+async def test_twinkle_writes_the_model_its_mode_computes_in(mode: str, source: str, expected: str) -> None:
+    """Brightness scales light in the input's own model where it can, else in sRGB; whiteness works in OkHSL."""
+    runtime, payload, _ = await _twinkle_graph(mode, source)
+    assert type(payload).__name__ == expected
+    assert runtime.plan.output_types[("tw", "out")] is type(payload)
+    assert np.asarray(payload).shape == (3, 3)
+
+
+@pytest.mark.parametrize("source", ["oklab", "linear", "srgb", "hsl"])
+async def test_twinkle_brightness_keeps_each_hue_and_its_largest_channel_follows_the_envelope(source: str) -> None:
+    """The light is scaled by srgb_decode(envelope): chromaticity kept, largest sRGB channel at the envelope's share."""
+    from rasl.color import convert
+
+    runtime, payload, envelope = await _twinkle_graph("brightness", source)
+    model = type(payload).model_name
+    fed = runtime.executor.latest[("src", "color" if source == "linear" else "out")].payload
+    srgb_in = convert(np.asarray(fed, np.float32), fed.model_name, "srgb").astype(np.float64)
+    srgb_out = convert(np.asarray(payload, np.float32), model, "srgb").astype(np.float64)
+
+    def decode(v: np.ndarray) -> np.ndarray:  # the sRGB transfer function, an independent reading
+        return np.where(v <= 0.04045, v / 12.92, ((v + 0.055) / 1.055) ** 2.4)
+
+    assert 0.05 < envelope.min() and envelope.max() < 0.95  # a mid-fade frame: neither black nor full
+    want_peak_light = decode(srgb_in).max(axis=1) * decode(envelope)
+    np.testing.assert_allclose(decode(srgb_out).max(axis=1), want_peak_light, rtol=2e-4, atol=1e-6)
+    # Linear-light channel ratios are kept: the same colour, dimmer
+    ratio_in = decode(srgb_in) / decode(srgb_in).max(axis=1, keepdims=True)
+    ratio_out = decode(srgb_out) / decode(srgb_out).max(axis=1, keepdims=True)
+    np.testing.assert_allclose(ratio_out, ratio_in, atol=2e-4)

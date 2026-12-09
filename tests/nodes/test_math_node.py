@@ -204,14 +204,18 @@ class TestMathKeepsColours:
         np.testing.assert_allclose(np.asarray(out), [[1.0, 1.0]], atol=1e-6)
         _built_type_is_the_run_type(runtime, out)
 
-    async def test_an_operand_that_closes_a_cycle_leaves_a_plain_matrix_in_plan_and_frame(self) -> None:
-        # Math's output feeds Smooth, whose output feeds Math's a: that operand's type is not known when built
+    @pytest.mark.parametrize(
+        "seed", ["matrix [[0.5, 0.5, 0.5]]", "color:oklab [[0.5, 0.05, 0.02]]"], ids=["plain-b", "oklab-b"]
+    )
+    @pytest.mark.parametrize("math_first", [False, True], ids=["smooth-first", "math-first"])
+    async def test_an_operand_that_closes_a_cycle_leaves_a_plain_matrix_in_plan_and_frame(
+        self, seed: str, math_first: bool
+    ) -> None:
+        # Math's output feeds Smooth, whose output feeds Math's a: that operand's type is not known when built, so
+        # the walk ends there with a plain matrix and never reaches b's colour type, whichever node is built first
+        smooth, math = "node Smooth s { connect m input; }", "node Math m { operation add; connect s a; connect seed b; }"
         with pytest.warns(CycleWarning):
-            runtime, out = await _run_graph(
-                "node literal seed matrix [[0.5, 0.5, 0.5]];",
-                "node Smooth s { connect m input; }",
-                "node Math m { operation add; connect s a; connect seed b; }",
-            )
+            runtime, out = await _run_graph(f"node literal seed {seed};", *((math, smooth) if math_first else (smooth, math)))
         assert type(out) is MatrixPayload
         _built_type_is_the_run_type(runtime, out)
 

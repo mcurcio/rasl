@@ -7,23 +7,11 @@ from typing import Final
 import numpy as np
 from numpy.typing import NDArray
 
-from rasl.color import LIGHT_MODELS, ColorPayload, peak_light, scale_light, srgb_decode
+from rasl.color import LIGHT_TYPES, ColorPayload, peak_light, scale_light, srgb_decode
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.nodes._payload_utils import clone_payload_like
-from rasl.signal import Frame, MatrixPayload, get_payload_type
-
-
-def _model_type(model: str) -> type[ColorPayload]:
-    """The registered colour type of ``model`` (``color:<model>``)."""
-    cls = get_payload_type(f"color:{model}")
-    assert isinstance(cls, type) and issubclass(cls, ColorPayload)  # rasl.color registers every model
-    return cls
-
-
-LIFT_TYPES: Final[tuple[type[ColorPayload], ...]] = tuple(_model_type(model) for model in sorted(LIGHT_MODELS))
-"""The registered type of each model in rasl.color.LIGHT_MODELS, sorted by model name (linear, oklab, oklch,
-rec709_rgb_prime, srgb): the models whose light Lift scales in their own space. Derived, never listed by hand."""
+from rasl.signal import Frame, MatrixPayload
 
 _NO_LIGHT: Final = 1e-7
 """Largest linear channel at or under which a row has no light: float32 rounding of black, never a colour.
@@ -37,8 +25,10 @@ def lift(color: ColorPayload, level: float) -> NDArray[np.float32]:
     """``color``'s rows (k x 3, its own model), each scaled in linear light so its largest sRGB channel is ``level``.
 
     ``level`` is clipped to 0..1 (NaN read as 0). Each row's factor is ``srgb_decode(level) / peak_light(color)``;
-    a row with no light (peak at or under ``_NO_LIGHT``, float32 rounding of 0), or holding NaN, gets factor 0,
-    with its NaN values read as 0 first, so it comes out as the model's black (Rec. 709: 16/255). The result is ``scale_light(color, factor)``: exact (OKLab is
+    a row with no light (peak at or under ``_NO_LIGHT``, float32 rounding of 0, so a negative peak too), or
+    holding NaN, gets factor 0, with its NaN values read as 0 first, so it comes out as the model's black
+    (Rec. 709: 16/255). An OKLab row with L = 0 and some chroma has a little light, so it is scaled like any
+    other. The result is ``scale_light(color, factor)``: exact (OKLab is
     homogeneous of degree 1/3 in linear light, so the OKLCH hue and C/L are kept), with no clip: an
     out-of-gamut colour keeps its hue and its negative linear channels, scaled; the sink clips.
 
@@ -66,14 +56,16 @@ class LiftNode(BaseNode):
     The scaling is done in linear light, in the colour's own model, with no clip, so a colour lifted to its
     own brightness gives back that colour, and a colour inside the sRGB gamut keeps its OKLCH hue and its
     chroma over lightness exactly. An out-of-gamut colour keeps its hue and its negative channels (scaled);
-    the sink clips. A black row (no light, or L = 0), and a row holding NaN, comes out as the model's black.
+    the sink clips. A row with no light (its largest linear channel at or under float32 rounding of 0,
+    negative included), and a row holding NaN, comes out as the model's black.
 
-    The input is colours of sRGB, linear, Rec. 709, OKLab or OKLCH (``LIFT_TYPES``), the models whose light
+    The input is colours of sRGB, linear, Rec. 709, OKLab or OKLCH (``LIGHT_TYPES``), the models whose light
     scales exactly in their own space, and the output is in the same model. Another model, or a plain
     matrix, is refused when the graph is built: convert it with a Color node first. ``level`` (1 x 1, 0..1)
     is the largest sRGB channel each colour is scaled to; with nothing feeding it, or no frame on it, it is 1
     (full brightness). A ``connect`` that names no port feeds ``input``. The output is written whenever the
-    input has a frame, stamped with its timestamp.
+    input has a frame, stamped with the newer of the input's and the level's timestamps, so a change of
+    level alone is a new frame.
 
     Example config:
         graph {
@@ -89,7 +81,7 @@ class LiftNode(BaseNode):
 
     inputs = PortGroup.inputs(
         input=InputPortSpec(
-            LIFT_TYPES,
+            LIGHT_TYPES,
             description=(
                 "Colours of rgb, linear, rec709, oklab or oklch; another model or a plain matrix is refused at load "
                 "(add a Color node)"
@@ -119,8 +111,10 @@ class LiftNode(BaseNode):
         if frame is None:
             return
         level = 1.0
+        stamp = frame.timestamp
         level_frame = self.inputs.level.read()
         if level_frame is not None:
+            stamp = max(stamp, level_frame.timestamp)
             values = np.asarray(level_frame.payload)
             if values.size != 1:
                 raise ValueError(f"Lift's level must be one value, got shape {values.shape!r}")
@@ -130,7 +124,7 @@ class LiftNode(BaseNode):
         self.outputs.out.write(
             Frame(
                 topic=self._topic,
-                timestamp=frame.timestamp,
+                timestamp=stamp,
                 payload=clone_payload_like(color, lift(color, level)),
                 metadata=self._metadata,
             )

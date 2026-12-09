@@ -332,8 +332,9 @@ class OutputPortSpec:
             always emits ``produces``.
         keeps: With ``same_as``, the family a carried type must belong to, as a proper
             subclass of it (``"color"``: a colour model's own type, never the generic colour
-            type); a fed type outside it is passed over. None: any type. ``ValueError``
-            without ``same_as``.
+            type), or a tuple of types it must be one of (``rasl.color.LIGHT_TYPES``: the
+            models a node works in as they are); a fed type outside it is passed over. None:
+            any type. ``ValueError`` without ``same_as``.
         count_of: The name of one of the node's input ports whose element count this
             output has, when its type is its own (a node that converts to a color model
             keeps the number of elements), unless the node's ``output_counts`` hook gives a
@@ -357,7 +358,7 @@ class OutputPortSpec:
     components: int | None = None
     pushed: bool = False
     count_of: str | None = None
-    keeps: ProducesSpec | None = None
+    keeps: ProducesSpec | tuple[Type, ...] | None = None
 
     def __post_init__(self) -> None:
         _parse_count_spec(self.count)
@@ -404,7 +405,8 @@ class OutputPortSpec:
         None when that is not known when the graph is built (sources of different types, a
         cycle, an unregistered type); an input with no source is absent. Walks ``follows_types``
         in order: an absent input is passed over; None ends the walk with the produced type; a
-        type that fits (a proper subclass of ``keeps`` when given, and of ``components`` columns
+        type that fits (one of ``keeps`` when it is a tuple, else a proper subclass of it when
+        given, and of ``components`` columns
         when declared) is the answer; any other type is passed over. The end of the walk gives
         the produced type, None when it is not registered. A single name with neither ``keeps``
         nor ``components`` passes the fed type on as it is.
@@ -422,7 +424,10 @@ class OutputPortSpec:
             fed = feeds[name]
             if fed is None:
                 break
-            if keep is not None and not (issubclass(fed, keep) and fed is not keep):
+            if isinstance(keep, tuple):
+                if fed not in keep:
+                    continue
+            elif keep is not None and not (issubclass(fed, keep) and fed is not keep):
                 continue
             if self.components is not None and getattr(fed, "components", None) != self.components:
                 continue

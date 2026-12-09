@@ -85,7 +85,8 @@ def _valid() -> np.ndarray:
 
 
 def test_a_cell_is_dark_under_0_11_on_its_largest_channel_whatever_its_hue() -> None:
-    under, at = DARK_PEAK - 0.002, DARK_PEAK
+    # one float32 step under the limit, and the limit: read through linear light, neither crosses it
+    under, at = float(np.nextafter(np.float32(DARK_PEAK), np.float32(0.0))), DARK_PEAK
     cells = np.array([[under, 0, 0], [0, under, 0], [0, 0, under], [under] * 3, [at, 0, 0], [0, 0, at], [at] * 3])
     peak = ht.read_cells(MatrixPayload(cells.astype(np.float32))).peak
     assert ht.is_dark(peak).tolist() == [True, True, True, True, False, False, False]

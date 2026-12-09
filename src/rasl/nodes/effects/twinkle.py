@@ -5,7 +5,7 @@ Each pixel gets a random phase offset and speed multiplier, creating
 organic, non-synchronized twinkling.
 
 Two modes are supported:
-- **brightness**: Multiply RGB by envelope → fade to black (classic twinkle)
+- **brightness**: Scale each colour's light by the envelope, in its own model → fade to black (classic twinkle)
 - **whiteness**: Reduce OkHSL saturation by envelope → fade to white (sparkle)
 
 Pull-based: Uses tick.t for timing instead of internal clock.
@@ -19,7 +19,15 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field
 
-from rasl.color import ColorPayload, OkhslColorPayload, RgbColorPayload
+from rasl.color import (
+    LIGHT_TYPES,
+    ColorPayload,
+    OkhslColorPayload,
+    RgbColorPayload,
+    as_model,
+    scale_light,
+    srgb_decode,
+)
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 
@@ -57,12 +65,17 @@ class TwinkleEffectNode(BaseNode):
     non-synchronized twinkling that mimics holiday lights.
 
     Two modes are available:
-    - **brightness**: Multiply RGB by envelope → LEDs fade to black
+    - **brightness**: Scale each colour's light by the envelope → LEDs fade to black
     - **whiteness**: Reduce saturation by envelope → LEDs fade to white
 
-    The output is the model the mode works in, whatever the input's model: sRGB
-    (``color:srgb``) in brightness mode, OkHSL (``color:okhsl``) in whiteness mode. Put a
-    ``Color`` node after it for a sink that needs another model.
+    The output is the model the mode works in. Brightness mode scales light in the colour's
+    own model when that model can (sRGB, linear, Rec. 709, OKLab, OKLCH: ``LIGHT_TYPES``) and
+    writes that model, so the hue is kept; any other model (HSL, OkHSL, OkHSV, HSBK, RGBW), a
+    plain k x 3 matrix (read as sRGB) or a colour whose model is not known when the graph is
+    built is converted to sRGB on input and written as sRGB. The light is scaled by
+    ``srgb_decode(envelope)``, so the largest sRGB channel follows the envelope. Whiteness mode
+    writes OkHSL (``color:okhsl``), converting on input. Put a ``Color`` node after it for a
+    sink that needs another model.
 
     The effect uses:
     - Per-pixel phase offsets (stable across frames, from seed)
@@ -109,11 +122,12 @@ class TwinkleEffectNode(BaseNode):
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
-        # The output is the model the mode computes in: sRGB for brightness, OkHSL for whiteness
+        # The output is the model the mode computes in: for brightness the input's own model when its light
+        # scales there (LIGHT_TYPES), else sRGB; OkHSL for whiteness
         self.outputs = PortGroup.outputs(
-            out=OutputPortSpec(
-                RgbColorPayload if config.mode == "brightness" else OkhslColorPayload, count_of="input"
-            )
+            out=OutputPortSpec(RgbColorPayload, same_as="input", keeps=LIGHT_TYPES)
+            if config.mode == "brightness"
+            else OutputPortSpec(OkhslColorPayload, count_of="input")
         )
         self._seed = config.seed
         self._mode: TwinkleMode = config.mode
@@ -147,7 +161,7 @@ class TwinkleEffectNode(BaseNode):
         ).astype(np.float32)
 
     async def pull(self, tick: TickContext) -> None:
-        """Apply the twinkle at ``tick.t`` and write sRGB (brightness) or OkHSL (whiteness) to ``out``."""
+        """Apply the twinkle at ``tick.t`` and write ``out``: brightness in the model ``out`` carries, whiteness in OkHSL."""
         frame = self.inputs.input.read()
         if frame is None:
             return
@@ -191,23 +205,15 @@ class TwinkleEffectNode(BaseNode):
         envelope = attack_decay_wave(pixel_phases, self._attack_ratio)
 
         if self._mode == "brightness":
-            # Brightness mode: multiply RGB by envelope → fade to black
-            # NOTE: We always work in sRGB for brightness mode because
-            # OkHSL has numerical instability at very low lightness values
-            # that produces wrong saturated colors instead of near-black.
-            if original_model != "srgb":
-                rgb_frame = ColorPayload(data, model=original_model, encoding=original_encoding)
-                rgb = rgb_frame.to_model(RgbColorPayload).data.copy()
-            else:
-                rgb = data
+            # Brightness mode: scale each colour's light by the envelope → fade to black. The plan gives the
+            # model (the input's own when its light scales there, else sRGB); the input is converted only if
+            # it is not in it already. Scaling linear light keeps the hue, and the factor srgb_decode(envelope)
+            # makes the largest sRGB channel follow the envelope.
+            carried = self.outputs.out.carries
+            target = carried if carried in LIGHT_TYPES else RgbColorPayload
+            colours = as_model(ColorPayload(data, model=original_model, encoding=original_encoding), target)
+            output_frame: ColorPayload = target(scale_light(colours, srgb_decode(envelope)))  # type: ignore[call-arg]
 
-            # Apply envelope to the first 3 channels (RGB)
-            if rgb.shape[1] >= 3:
-                rgb[:, :3] *= envelope[:, np.newaxis]
-
-            # Output as sRGB, the model it computed in; a Color node converts if needed
-            output_frame: ColorPayload = RgbColorPayload(rgb.astype(np.float32), encoding=original_encoding)
-                
         else:  # whiteness mode
             # Whiteness mode: reduce saturation by envelope → fade to white
             # For OkHSL, we can directly modify the S channel (much faster)

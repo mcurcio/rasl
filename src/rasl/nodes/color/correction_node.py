@@ -51,9 +51,11 @@ class ColorCorrectionNode(BaseNode):
     Output encoding for an LED driver is this node's purpose (``gamma`` is the
     "Output gamma curve"), so its output is converted by design. A power-curve
     result is no colour model, so ``out`` is plain device levels (a k x 3
-    ``MatrixPayload``) at every gamma: gamma 1 gives the linear-light result,
-    and no sRGB label tells LifxSink or a Color node to decode it as sRGB.
-    DdpSink sends device levels as they are. The input takes colours of any
+    ``MatrixPayload``) at every gamma: gamma 1 gives the linear-light result.
+    It is meant for SacnUniverse and DdpSink, which send device levels as they
+    are. LifxSink, GoveeLight and a Color node read a plain k x 3 matrix as
+    sRGB and convert it again, so do not feed them this output; Lift refuses a
+    plain matrix. The input takes colours of any
     model; a plain k x 3 matrix is taken as sRGB, and a matrix of another width
     is refused when the graph is built.
 
