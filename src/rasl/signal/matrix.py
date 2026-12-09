@@ -211,6 +211,21 @@ class MatrixPayload(FramePayload):
         return f"{type(self).__name__}<len={total} data={data_str}>"
 
 
+@payload("levels")
+class LevelsPayload(MatrixPayload):
+    """Device levels: values already encoded for a device's output stage (a gamma applied).
+
+    A matrix with no colour model, like a plain one, and sent as it is by a sink that takes
+    a matrix. It is not a colour and must not be read as one: it is no more general type of
+    any colour, so a colour port refuses it, and a port that would label a plain matrix with
+    a model (``Color``) refuses it by name (``InputPortSpec.refuses``). ``ColorCorrection``
+    writes it.
+    """
+
+    __slots__ = ()
+    domain: ClassVar[str] = "levels"
+
+
 @payload("bool")
 @payload("boolean")
 class BoolPayload(MatrixPayload):

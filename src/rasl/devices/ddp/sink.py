@@ -19,7 +19,7 @@ from typing import Any, Optional
 import numpy as np
 from pydantic import Field, field_validator
 
-from rasl.color import ColorPayload
+from rasl.color import RgbColorPayload
 from rasl.devices.ddp.client import DDPClient
 from rasl.graph.node import BaseNode, NodeContext, SinkNodeConfig, TickContext, node, pull_rate
 from rasl.graph.ports import InputPortSpec, PortGroup
@@ -31,10 +31,17 @@ from rasl.units import Frequency
 class DdpSinkNode(BaseNode):
     """Sink node that transmits RGB pixel data via DDP protocol.
 
-    DdpSinkNode receives normalized RGB channel data from upstream nodes
-    and transmits it as DDP packets to the configured target host.
-    DDP supports up to 480 RGB pixels per packet, making it efficient
-    for large LED installations.
+    DdpSinkNode receives a matrix from upstream nodes and transmits it as DDP
+    packets to the configured target host, each value sent as clip(0..1) x 255.
+    DDP supports up to 480 RGB pixels per packet, making it efficient for large
+    LED installations.
+
+    The input takes any matrix. A colour of any model is converted to sRGB on
+    input (the device's model, the port's ``device_model``: the client always sends
+    DDP data type 0x00, RGB, 3 bytes per pixel), each source on its own, so colours
+    of several models merged into the port each arrive right; an rgb colour is sent
+    as it is. A plain matrix, with no colour model, is sent raw at any width (a flat
+    channel array, 4-wide rows).
 
     The input port is dynamically named based on the `input_port` config,
     allowing flexible connection syntax in config files.
@@ -49,14 +56,13 @@ class DdpSinkNode(BaseNode):
                 fill saturation 1;
                 fill lightness 0.5;
             }
-            node Color toRgb rgb { connect hsl; }
 
             node DdpSink leds {
                 target "10.0.60.30";
                 fps 20hz;      # or "20", "50ms"
                 input_port pixels;
 
-                connect toRgb[0~151] pixels;
+                connect hsl[0~151] pixels;
             }
         }
 
@@ -95,7 +101,16 @@ class DdpSinkNode(BaseNode):
 
         # Build dynamic input port
         self.inputs = PortGroup.inputs(
-            **{self._input_port: InputPortSpec((MatrixPayload, ColorPayload))}
+            **{
+                self._input_port: InputPortSpec(
+                    MatrixPayload,
+                    description=(
+                        "any matrix, sent as clip(0..1) x 255: a colour of any model is converted to sRGB "
+                        "on input; a plain matrix is sent raw at any width"
+                    ),
+                    device_model=RgbColorPayload,
+                )
+            }
         )
 
         # Strongly-typed config access
@@ -230,8 +245,7 @@ class DdpSinkNode(BaseNode):
         if frame is None:
             return
 
-        payload: FramePayload = frame.payload
-
+        payload: FramePayload = frame.payload  # a colour arrives as rgb (the port's device_model)
         data_obj: Any
         if hasattr(payload, "flatten"):
             data_obj = payload.flatten()

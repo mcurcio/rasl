@@ -6,11 +6,13 @@ so a port's length never depends on which of its sources have written. An output
 comes from, in order:
 
 - its spec's fixed ``count`` (a source declares it from its config);
-- the input its spec names in ``count_of`` or ``same_as`` (a node that keeps the number
-  of elements);
 - the node's ``output_counts(inputs)`` hook, given each input's ``InputSize`` (a node
   whose count is computed, such as one that regroups values), returning by output port
-  name a count, or an ``InputSize`` when it also knows the output's components.
+  name a count, or an ``InputSize`` when it also knows the output's components; its count
+  for a port counts when it is not None, so a ``same_as`` output can keep its input's type
+  and width and have a count of its own (``PadRows``);
+- the input its spec names in ``count_of`` or ``same_as`` (a node that keeps the number
+  of elements).
 
 An input's count is the furthest element its connections write: a target slice's end,
 ``start + repeat_until``, or ``start`` plus what the source supplies (its slice of the
@@ -136,6 +138,11 @@ class CountResolver:
         self._uncounted: Set[PortKey] = set()  # output ports with no elements (not a matrix)
         self._out_components: Dict[PortKey, Optional[int]] = {}
 
+    def components(self, node: str, port: str) -> Optional[int]:
+        """Values per element an output port carries once resolved (its spec's, its input's for ``same_as``, or
+        its ``output_counts`` hook's), or None when unknown."""
+        return self._out_components.get((node, port))
+
     def _is_back(self, edge: Edge) -> bool:
         return (edge.source, edge.source_port, edge.target, edge.target_port) in self._back
 
@@ -177,21 +184,29 @@ class CountResolver:
                 connection writes past the end of its target port, or a back-edge ends
                 at a port whose count is unknown without it.
         """
+        self.settle()
+        for node_id in self._order:
+            self._resolve_node(node_id, final=True)
+        for node_id in self._order:
+            for edge in self._incoming.get(node_id, ()):
+                self._check_edge(edge)
+
+    def settle(self) -> None:
+        """Work out every count and width the graph fixes, checking nothing: ``resolve`` without its errors.
+
+        A node's ``output_counts`` hook that refuses its inputs gives no counts here (``resolve``'s last pass
+        raises it); one that raises any other error propagates.
+        """
         # Repeated until nothing changes: a cycle's order and its back-edge need not agree,
         # so one pass can meet a node before what feeds it is counted
         # A node's hook may see partial counts in an early pass (a back-edge not counted
-        # yet), so its errors count only in a last pass over the settled counts
+        # yet), so its errors count only in resolve's last pass over the settled counts
         for _ in range(len(self._order) + 1):
             before = (dict(self.inputs), dict(self.outputs), dict(self._out_components))
             for node_id in self._order:
                 self._resolve_node(node_id, final=False)
             if (self.inputs, self.outputs, self._out_components) == before:
                 break
-        for node_id in self._order:
-            self._resolve_node(node_id, final=True)
-        for node_id in self._order:
-            for edge in self._incoming.get(node_id, ()):
-                self._check_edge(edge)
 
     def _resolve_node(self, node_id: str, *, final: bool) -> None:
         node = self._nodes[node_id]
@@ -246,15 +261,17 @@ class CountResolver:
             hooked = value if isinstance(value, InputSize) else InputSize(value, None)  # type: ignore[arg-type]
             if spec.fixed_count is not None:
                 self.outputs[key] = spec.fixed_count
+            elif hooked.count is not None:
+                self.outputs[key] = hooked.count
             elif follows is not None:
                 self.outputs[key] = follows.count
             else:
-                self.outputs[key] = hooked.count
+                self.outputs[key] = None
             components = spec.known_components
-            if components is None and spec.same_as is not None and follows is not None:
-                components = follows.components
             if components is None:
                 components = hooked.components
+            if components is None and spec.same_as is not None and follows is not None:
+                components = follows.components
             self._out_components[key] = components
 
     def _raise_hook_error(
@@ -269,12 +286,12 @@ class CountResolver:
     def _input_components(self, spec: object, edges: List[Edge]) -> Optional[int]:
         """Values per element of the frame a port receives, or None when unknown.
 
-        The width every accepted type fixes; else, for one whole connection, its source's
+        The width the port fixes (``InputPortSpec.known_components``); else, for one whole connection, its source's
         width; else the widest source (a built frame is as wide as its widest source).
         """
-        accepted = [getattr(t, "components", None) for t in spec.resolve_payload_types()]  # type: ignore[attr-defined]
-        if accepted and all(isinstance(c, int) and c == accepted[0] for c in accepted):
-            return int(accepted[0])  # type: ignore[arg-type]
+        known: Optional[int] = spec.known_components  # type: ignore[attr-defined]
+        if known is not None:
+            return known
         widths = [self._out_components.get((e.source, e.source_port)) for e in edges]
         if not widths or any(w is None for w in widths):
             return None

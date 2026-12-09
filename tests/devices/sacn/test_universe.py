@@ -487,3 +487,53 @@ def test_the_multiple_hint_suggests_rows_that_really_fit() -> None:
     builder.connect("src", "out", "r", "input")
     with pytest.raises(PortValuesError, match=r"connect src\.out\[0~3\]"):
         builder.build()
+
+
+class _SentSlots:
+    """Stands in for the shared ``SacnOutput``: keeps the slots of every data packet."""
+
+    sent: list[list[int]] = []
+
+    @property
+    def value(self) -> "_SentSlots":
+        return self
+
+    def send(self, slots: bytes, **_: object) -> None:
+        _SentSlots.sent.append(list(slots))
+
+    async def release(self) -> None:
+        """Nothing to give back."""
+
+
+async def _slots_sent(config: str, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The slots the config's one sending universe sends on its second tick."""
+    from rasl.devices.sacn import universe
+    from rasl.runtime import Runtime
+    from tests.runtime.ticking import ticking
+
+    async def acquire(*_: object) -> _SentSlots:
+        return _SentSlots()
+
+    _SentSlots.sent = []
+    monkeypatch.setattr(universe.SacnOutput, "acquire", acquire)
+    async with ticking(Runtime(parse_config(config))) as ticker:
+        await ticker.tick(0.0)
+        await ticker.tick(0.1)
+    return _SentSlots.sent[-1]
+
+
+async def test_a_colour_of_any_model_is_sent_as_srgb_levels_and_a_plain_matrix_raw(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Sinks convert colours to their device's model on input: Bands writes OKLab, sACN sends sRGB."""
+    bands = (
+        "graph {\n    node literal c color:srgb [[1, 0, 0], [0, 0, 1]];\n    node literal s matrix [[1], [1]];\n"
+        "    node Bands b { count 2; blend 0; connect c colors; connect s shares; }\n"
+        "    node SacnUniverse u { universe 1; channels 6; fps 10hz; connect b; }\n}\n"
+    )
+    assert await _slots_sent(bands, monkeypatch) == [254, 0, 0, 0, 0, 254]  # not the OKLab numbers [160, 57, 32, ...]
+    mixed = (
+        "graph {\n    node literal a color:oklab [[0.628, 0.2249, 0.1258]];\n    node literal p matrix [[0.2, 0.4, 0.6]];\n"
+        "    node SacnUniverse u { universe 1; channels 6; fps 10hz; connect a dmx[0~1]; connect p dmx[1~2]; }\n}\n"
+    )
+    slots = await _slots_sent(mixed, monkeypatch)
+    assert slots[0] >= 250 and slots[1] <= 5 and slots[2] <= 5  # OKLab red as sRGB red
+    assert slots[3:] == [51, 102, 153]  # the plain row raw

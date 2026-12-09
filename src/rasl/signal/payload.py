@@ -97,6 +97,15 @@ class FramePayload:
         return other is not cls and issubclass(cls, other)
 
     @classmethod
+    def coerced_type(cls, other: Type[FramePayload]) -> Type[FramePayload]:
+        """The type ``coerce`` makes of a payload of type ``other`` that it retypes: this one.
+
+        A type whose ``coerce`` builds a more specific type overrides it (the generic colour
+        type reads a plain matrix as sRGB), so the plan types a frame as the node receives it.
+        """
+        return cls
+
+    @classmethod
     def coerce(cls, payload: FramePayload) -> FramePayload:
         """``payload`` as this type: unchanged when it already is one, else retyped.
 

@@ -9,7 +9,8 @@ decides what happens to each plan node:
 
 - a plan node only in the new config is **added**; one only in the old is **removed**;
 - a plan node whose own line changed (its type or positional values), or whose
-  settings changed and that cannot take them in place, is **restarted**: the
+  settings changed and that cannot take them in place (no ``update_config``, or a
+  changed setting its class lists in ``restart_on_change``), is **restarted**: the
   running object is stopped and a new one is built and started;
 - a plan node whose settings changed and whose class defines ``update_config`` is
   **updated** in place: it keeps running and is handed its new config;
@@ -52,7 +53,8 @@ from typing import Any
 from rasl.config.build import build_plan
 from rasl.config.connect import ConnectScope, parse_connect_directive
 from rasl.config.document import ConfigError, Directive, Rendered, children, load_document, print_directive
-from rasl.config.expand import ConnectBlock, Expansion, expand
+from rasl.config.expand import ConnectBlock, ExpandedNode, Expansion, expand
+from rasl.config.node_directive import node_config
 from rasl.config.settings import RuntimeSettings, UiSettings, runtime_settings, ui_settings
 from rasl.config.structure import (
     GRAPH,
@@ -288,6 +290,21 @@ class ConfigSession:
         restarted: set[str] = set()
         update: dict[str, Any] = {}
         rerouted: set[str] = set()
+        old_expansion: list[Expansion] = []  # expanded once, if a node lists restart_on_change
+
+        def rebuilt(node_id: str, running: Any, planned: ExpandedNode) -> bool:
+            """Whether a setting ``running``'s class cannot take in place changed (``restart_on_change``)."""
+            fixed = getattr(running, "restart_on_change", frozenset())
+            if not fixed:
+                return False
+            if not old_expansion:
+                old_expansion.append(expand(read_graph_lines(self.tree)))
+            before = old_expansion[0].node(node_id)
+            assert before is not None  # a print of the running config
+            old = node_config(before.type, node_id, before.directive, self.tree, before.params)[1]
+            new = node_config(planned.type, node_id, planned.directive, tree, planned.params)[1]
+            return any(getattr(old, name) != getattr(new, name) for name in fixed)
+
         for node_id in prints.keys() & old_prints.keys():
             new, old = prints[node_id], old_prints[node_id]
             if new.head != old.head:
@@ -296,7 +313,11 @@ class ConfigSession:
                 running = old_nodes[node_id]
                 planned = expansion.node(node_id)
                 assert planned is not None  # every print is of a plan node
-                if hasattr(running, "update_config") and get_node_class(planned.type) is type(running):
+                if (
+                    hasattr(running, "update_config")
+                    and get_node_class(planned.type) is type(running)
+                    and not rebuilt(node_id, running, planned)
+                ):
                     update[node_id] = running
                 else:
                     restarted.add(node_id)

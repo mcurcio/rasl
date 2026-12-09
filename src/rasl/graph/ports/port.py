@@ -125,6 +125,20 @@ class OutputPort:
     spec: OutputPortSpec
     _buffers: FrameBuffers = field(default_factory=FrameBuffers, repr=False)
     _acquire_type: Optional[Type] = field(default=None, repr=False)
+    _carries: Optional[Type] = field(default=None, repr=False)
+
+    @property
+    def carries(self) -> Optional[Type]:
+        """The type the running plan gives this output (``ExecutionPlan.output_types``, bound by the
+        Runtime). Before any plan is bound, the spec's produced type (None if unregistered)."""
+        if self._carries is not None:
+            return self._carries
+        resolved = self.spec.resolve_payload_types()
+        return resolved[0] if resolved else None
+
+    def bind(self, payload_type: Type) -> None:
+        """Framework: set ``carries``. The Runtime calls it between ticks; nodes never do."""
+        self._carries = payload_type
 
     def write(self, frame: "Frame") -> None:
         """Produce ``frame``, whose data this node built and owns.

@@ -24,11 +24,12 @@ class TickTrace:
     node_timings: List[Tuple[str, float, float]] = field(default_factory=list)  # (node_id, duration_ms, cumulative_ms)
     slice_timings: List[Tuple[str, str, float]] = field(default_factory=list)  # (source, target, duration_ms)
     total_ms: float = 0.0
+    nodes_ms: float = 0.0  # the running total of node_timings' durations, kept so add_node costs O(1)
     
     def add_node(self, node_id: str, duration_ms: float) -> None:
         """Record the duration of one node's pull, with the running total for the tick."""
-        cumulative = sum(t[1] for t in self.node_timings) + duration_ms
-        self.node_timings.append((node_id, round(duration_ms, 3), round(cumulative, 3)))
+        self.nodes_ms += round(duration_ms, 3)
+        self.node_timings.append((node_id, round(duration_ms, 3), round(self.nodes_ms, 3)))
     
     def add_slice(self, source: str, target: str, duration_ms: float) -> None:
         """Record how long routing frames from ``source`` to ``target`` took, in milliseconds."""

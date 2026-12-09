@@ -22,6 +22,7 @@ import structlog
 
 from rasl.graph import ExecutionPlan, InputPortProgram
 from rasl.graph.node import TickContext
+from rasl.graph.node.protocol import get_outputs
 from rasl.graph.ports import DebugFrameBuffers, FrameBuffers
 from rasl.runtime.diagnostics import TimingStats
 from rasl.runtime.executor import Executor
@@ -134,6 +135,9 @@ class Runtime:
         Called at construction and again after a plan update (at a tick boundary).
         """
         plan = self._plan
+        # Each output writes the type the plan gave it
+        for (node_id, port), payload_type in plan.output_types.items():
+            get_outputs(plan.nodes[node_id]).get(port).bind(payload_type)
         # The sinks that drive the rates, and the nodes none of them reaches
         self._rate_drivers = find_rate_drivers(plan)
         self._undriven = find_undriven(plan, self._rate_drivers)

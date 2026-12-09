@@ -78,6 +78,20 @@ class TestTheRule:
         given = _lines(DOOR.replace("node Gate inner { connect a; }", "node Gate inner { lvl 0.1; connect a; }"))
         assert required_settings("Door", given.types) == frozenset()
 
+    def test_a_param_whose_second_target_feeds_a_required_setting_is_required(self) -> None:
+        """J10: required when any target feeds a required inner setting its node leaves empty."""
+        # Mutation probe: checking targets[0] only (an optional Waveform fps) makes it optional
+        lines = _lines(
+            "graph Both {\n"
+            "    param lvl w.fps th.level;\n"
+            "    node Waveform w;\n"
+            "    node Threshold th;\n"
+            "    output out th;\n"
+            "}\n"
+            "graph { node Both b { lvl 0.5; } }\n"
+        )
+        assert required_settings("Both", lines.types) == {"lvl"}
+
     def test_a_registered_types_required_settings_are_its_configs_but_its_id(self) -> None:
         assert required_settings("Threshold", {}) == {"level"}
         assert required_settings("Waveform", {}) == frozenset()
@@ -112,6 +126,25 @@ class TestTheBuild:
         assert [p.message for p in door.problems] == ["Node 'inner' of type Gate is missing required setting 'lvl'"]
         with pytest.raises(ConfigError, match="Node 'd/inner' of type Gate is missing required setting 'lvl'"):
             expand(lines)
+
+    def test_a_fan_out_param_left_out_is_reported_once_and_its_types_view_has_no_problem(self) -> None:
+        """J10: every target of a missing fan-out param is passed on as given, in the build and the type's view."""
+        # Mutation probe: passing only targets[0] on reports y's Gate again (build) or in the type's view
+        text = GATE.replace(
+            "graph {\n",
+            "graph Pair {\n"
+            "    input a;\n"
+            "    param lvl x.lvl y.lvl;\n"
+            "    node Gate x { connect a; }\n"
+            "    node Gate y { connect a; }\n"
+            "    output out x;\n"
+            "}\n"
+            "graph {\n",
+        ).replace("node Gate g { lvl 0.5; connect w; }", "node Pair p { connect w; }")
+        error = _error(text)
+        assert [d.message for d in error.diagnostics] == ["Node 'p' of type Pair is missing required setting 'lvl'"]
+        lines = _lines(text)
+        assert expand_type(lines, lines.types["Pair"]).problems == ()
 
 
 class TestTheView:

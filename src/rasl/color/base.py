@@ -51,12 +51,16 @@ class ColorPayload(MatrixPayload):
 
     @classmethod
     def coerces_from(cls, other: type) -> bool:
-        """The general rule (``FramePayload.coerces_from``), for a type with a model.
+        """The general rule (``FramePayload.coerces_from``), for every color type.
 
-        The generic ``ColorPayload`` has no model to give bare data, so nothing coerces
-        into it; a concrete color type (``model_name`` set) takes any of its ancestors.
+        Owner, 2026-12-05: "Parent types may be implicitly coerced into a more specific type
+        that inherits from it". So a plain matrix coerces into the generic ``ColorPayload``
+        too (taken as sRGB, ``_from_data``), as into each concrete color type (taken as that
+        type's model). The width is the type's ``components`` (3 for the generic type): a
+        source of a known other width is refused when the graph is built (``COMPONENTS``),
+        else its first frame is (``CoercionError``).
         """
-        return cls.model_name is not None and super().coerces_from(other)
+        return super().coerces_from(other)
 
     @classmethod
     def coerce(cls, payload: "FramePayload") -> "FramePayload":
@@ -75,8 +79,28 @@ class ColorPayload(MatrixPayload):
         return super().coerce(payload)
 
     @classmethod
+    def coerced_type(cls, other: type) -> type:
+        """What ``coerce`` makes of a payload of type ``other``: for the generic type, a plain
+        matrix's one reading as a color, ``RgbColorPayload`` (``_from_data``); else this type."""
+        if cls.model_name is None and not issubclass(other, ColorPayload):
+            from rasl.signal import get_payload_type
+
+            srgb = get_payload_type("color:srgb")
+            assert srgb is not None  # rasl.color registers it
+            return srgb
+        return cls
+
+    @classmethod
     def _from_data(cls, data: "NDArray[np.float32]") -> "ColorPayload":
-        """This concrete color type built from bare data (its own model)."""
+        """This color type built from bare data: a concrete type in its own model; the
+        generic ``ColorPayload`` as sRGB, an ``RgbColorPayload`` (the one reading of a plain
+        matrix as a color)."""
+        if cls.model_name is None:
+            from rasl.signal import get_payload_type
+
+            srgb = get_payload_type("color:srgb")
+            assert srgb is not None and issubclass(srgb, ColorPayload)  # rasl.color registers it
+            return srgb(data)  # type: ignore[call-arg]
         return cls(data)  # type: ignore[call-arg]
 
     @property
@@ -110,7 +134,9 @@ class ColorPayload(MatrixPayload):
         if self._model == target_model and isinstance(self, target):
             return self
 
-        source_components = getattr(type(self), "components", None)
+        # The generic class holds any model: its width is the model's (rgbw and hsbk have four)
+        source_components = MODEL_COMPONENTS.get(self._model) if type(self) is ColorPayload else None
+        source_components = source_components or getattr(type(self), "components", None)
         target_components = getattr(target, "components", None)
         if not isinstance(source_components, int) or source_components <= 0:
             raise ValueError(f"{type(self).__name__} must define 'components' for conversion")
@@ -165,20 +191,7 @@ class ColorPayload(MatrixPayload):
             return (f"{float(v):.3f}".rstrip("0").rstrip("."))
 
         model = self._model
-        model_channels = {
-            "srgb": 3,
-            "rgb": 3,
-            "hsl": 3,
-            "oklch": 3,
-            "oklab": 3,
-            "okhsl": 3,
-            "okhsv": 3,
-            "linear": 3,
-            "rec709_rgb_prime": 3,
-            "rgbw": 4,
-            "hsbk": 4,
-        }
-        channels_per_pixel = model_channels.get(model)
+        channels_per_pixel = MODEL_COMPONENTS.get(model)
         if channels_per_pixel is None:
             if data.ndim == 2:
                 channels_per_pixel = data.shape[1]

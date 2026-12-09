@@ -16,7 +16,12 @@ Most of the user documentation is in the repository's [README](../README.md):
 | The config syntax itself (knobly: `@set`, `@snippet`, `@use`, `@include`) | [knobly language reference](https://mcurcio.github.io/knobly/language/) |
 | The built-in node types | [README: Node types](../README.md#node-types) |
 | Every node type's settings, with types, defaults and sink examples | [nodes.md](nodes.md) |
+| Units: fractions 0 to 1, hue in turns; binned tables, slots and the hue table | [nodes.md: Units](nodes.md#units), [Bins, slots and hue tables](nodes.md#bins-slots-and-hue-tables) |
 | Writing a node type of your own, and registering it | [writing-nodes.md](writing-nodes.md) |
+| The shape a node should take: the design rules | [writing-nodes.md: Designing a node](writing-nodes.md#designing-a-node) |
+| Generic nodes, and a domain's meaning as a shipped graph type | [writing-nodes.md: Generic nodes and domain graphs](writing-nodes.md#generic-nodes-and-domain-graphs) |
+| Adding a payload type: its invariant, coercion and layout | [writing-nodes.md: Designing a payload type](writing-nodes.md#designing-a-payload-type) |
+| Testing a node, a payload type and a graph type | [writing-nodes.md: Testing a node and a graph type](writing-nodes.md#testing-a-node-and-a-graph-type) |
 | The `rasl` command and its flags | [README: Command line](../README.md#command-line) |
 | The dashboard, GraphQL at `/graphql` and `GET /health` | [README: Web UI and API](../README.md#web-ui-and-api), and the full reference in [web-api.md](web-api.md) |
 | What a config change does to a running graph | [README: Live reload](../README.md#live-reload) |

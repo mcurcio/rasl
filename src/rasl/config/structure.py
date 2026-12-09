@@ -221,22 +221,34 @@ class NodeLine:
 
 
 @dataclass(frozen=True)
-class ParamLine:
-    """One ``param <setting> <inner node>.<key>;`` line of a type's graph: a setting of the type.
+class ParamTarget:
+    """One ``<node>.<key>`` of a ``param`` line: an inner node (local id) and its setting key.
 
-    A node of the type that writes ``<setting> <values>;`` gives those values to the inner
-    node's ``<key>`` in place of the type's graph's own (``ParamValue``).
+    Attributes:
+        node: The inner node's id, as the type's graph writes it (local).
+        key: That inner node's setting key; for an inner node of a graph type, one of
+            that type's settings.
+    """
+
+    node: str
+    key: str
+
+
+@dataclass(frozen=True)
+class ParamLine:
+    """One ``param <setting> <node>.<key> [<node>.<key> ...];`` line: a setting of the type that gives its values to every target.
+
+    A node of the type that writes ``<setting> <values>;`` gives those same values to each
+    target's inner node ``<key>``, in place of the type's graph's own (``ParamValue``).
 
     Attributes:
         name: The setting name a node of the type writes.
-        node: The inner node's id, as the type's graph writes it (local).
-        key: That inner node's setting key.
+        targets: The inner settings it feeds: one or more, distinct, in written order.
         directive: The ``param`` line.
     """
 
     name: str
-    node: str
-    key: str
+    targets: tuple[ParamTarget, ...]
     directive: Directive
 
 
@@ -245,7 +257,7 @@ class ParamValue:
     """A value a node of a graph type gives one of its inner nodes' settings.
 
     Attributes:
-        key: The inner node's setting key (the ``param`` line's ``<node>.<key>``); for an
+        key: The inner node's setting key (a ``param`` line's target ``<node>.<key>``); for an
             inner node that is itself of a graph type, one of its type's settings.
         directive: The setting line, on the node of the graph type, that gives the value;
             a key given by several lines accumulates like a repeated setting.
@@ -524,9 +536,9 @@ def required_settings(type_name: str, types: Mapping[str, GraphType]) -> frozens
 
     A registered type's are its Config's required fields (by the name a config writes),
     but ``id``, which rasl gives every node. A graph type's are its required ``param``
-    lines: each that feeds a setting its inner node's type requires (through a node of
-    another graph type, that type's required setting) and that the inner node's own line
-    does not give. An unknown type has none (the build reports it). ``types`` comes from
+    lines: each with any target that feeds a setting its inner node's type requires
+    (through a node of another graph type, that type's required setting) and that the
+    inner node's own line does not give. An unknown type has none (the build reports it). ``types`` comes from
     ``read_graph_lines``, which has refused a type that uses itself.
 
     Each type's are worked out once per call, so the cost grows with the number of types
@@ -555,9 +567,12 @@ def _required_settings(
     return frozenset(
         param.name
         for param in graph_type.params
-        if (inner := graph_type.node(param.node)) is not None
-        and param.key in of(inner.type)
-        and param.key not in written_settings(inner)
+        if any(
+            (inner := graph_type.node(target.node)) is not None
+            and target.key in of(inner.type)
+            and target.key not in written_settings(inner)
+            for target in param.targets
+        )
     )
 
 
@@ -670,7 +685,7 @@ def _read_type(
     """One named ``graph Name { ... }`` as a ``GraphType``, its problems recorded.
 
     Checked once per type, whatever number of nodes use it: each ``param`` line is
-    ``<setting> <inner node>.<key>``, each ``input`` line ``<port>`` (not an inner node's
+    ``<setting> <inner node>.<key> [<inner node>.<key> ...]`` (each target once), each ``input`` line ``<port>`` (not an inner node's
     id), each ``output`` line ``<port> <inner node>[.<port>]`` (no slice), each name given
     once, each inner node one of the type's; a ``connect`` line's source is one of the
     type's nodes or inputs (``rasl/graph-type-scope``).
@@ -728,17 +743,10 @@ def _read_type(
                     "rasl/graph-type-scope",
                 )
 
-    def target(line: Directive, kind: str, form: str, pattern: re.Pattern[str]) -> re.Match[str] | None:
-        values = arg_texts(line)
-        if len(values) != 2 or line.block is not None:
-            problem(line, f"graph {name}: {kind} takes two values, like '{form}'", "rasl/graph-type-line")
-            return None
-        if kind == "output" and "[" in values[1]:
-            problem(line, f"graph {name}: an output port takes no slice, like '{form}'", "rasl/graph-type-line")
-            return None
-        match = pattern.match(values[1])
+    def pointer(line: Directive, kind: str, form: str, value: str, pattern: re.Pattern[str]) -> re.Match[str] | None:
+        match = pattern.match(value)
         if match is None:
-            problem(line, f"graph {name}: {kind} '{values[1]}' is not '{form.split(' ', 2)[2]}'", "rasl/graph-type-line")
+            problem(line, f"graph {name}: {kind} '{value}' is not '{form.split(' ', 2)[2]}'", "rasl/graph-type-line")
             return None
         if match.group("node") not in local:
             problem(
@@ -749,17 +757,50 @@ def _read_type(
             return None
         return match
 
+    def param_targets(line: Directive) -> tuple[ParamTarget, ...] | None:
+        values = arg_texts(line)
+        if len(values) < 2 or line.block is not None:
+            problem(
+                line,
+                f"graph {name}: param takes a setting and one or more targets, "
+                "like 'param <setting> <node>.<key> [<node>.<key> ...]'",
+                "rasl/graph-type-line",
+            )
+            return None
+        targets: list[ParamTarget] = []
+        for value in values[1:]:
+            match = pointer(line, "param", "param <setting> <node>.<key>", value, _PARAM_TARGET)
+            if match is None:
+                return None
+            found = ParamTarget(match.group("node"), match.group("key"))
+            if found in targets:
+                problem(line, f"graph {name}: param '{values[0]}' gives '{value}' twice", "rasl/graph-type-line")
+                return None
+            targets.append(found)
+        return tuple(targets)
+
+    def output_target(line: Directive) -> re.Match[str] | None:
+        form = "output <port> <node>[.<port>]"
+        values = arg_texts(line)
+        if len(values) != 2 or line.block is not None:
+            problem(line, f"graph {name}: output takes two values, like '{form}'", "rasl/graph-type-line")
+            return None
+        if "[" in values[1]:
+            problem(line, f"graph {name}: an output port takes no slice, like '{form}'", "rasl/graph-type-line")
+            return None
+        return pointer(line, "output", form, values[1], _OUTPUT_TARGET)
+
     params: list[ParamLine] = []
     outputs: list[OutputLine] = []
     param_names: set[str] = set()
     output_names: set[str] = set()
     for line in lines:
         if line.name == "param":
-            match = target(line, "param", "param <setting> <node>.<key>", _PARAM_TARGET)
-            if match is not None and unique(line, "param", param_names):
-                params.append(ParamLine(arg_texts(line)[0], match.group("node"), match.group("key"), line))
+            targets = param_targets(line)
+            if targets is not None and unique(line, "param", param_names):
+                params.append(ParamLine(arg_texts(line)[0], targets, line))
         elif line.name == "output":
-            match = target(line, "output", "output <port> <node>[.<port>]", _OUTPUT_TARGET)
+            match = output_target(line)
             if match is not None and unique(line, "output", output_names):
                 outputs.append(OutputLine(arg_texts(line)[0], match.group("node"), match.group("port"), line))
     return GraphType(
@@ -774,20 +815,21 @@ def _read_type(
 
 def _check_types_inside_types(types: Mapping[str, GraphType], problem: _Problem) -> None:
     """Check, once per type, the lines that point into a node of another graph type in its
-    graph: a ``param`` line names one of that type's settings, an ``output`` line one of
+    graph: each target of a ``param`` line names one of that type's settings, an ``output`` line one of
     its output ports (``rasl/graph-type-line``)."""
     for graph_type in types.values():
         for param in graph_type.params:
-            inner = graph_type.node(param.node)
-            used = types.get(inner.type) if inner is not None else None
-            if used is not None and all(p.name != param.key for p in used.params):
-                settings = ", ".join(p.name for p in used.params) or "none"
-                problem(
-                    param.directive,
-                    f"graph {graph_type.name}: '{param.node}' is a {used.name}, which has no setting "
-                    f"'{param.key}' (its settings: {settings})",
-                    "rasl/graph-type-line",
-                )
+            for target in param.targets:
+                inner = graph_type.node(target.node)
+                used = types.get(inner.type) if inner is not None else None
+                if used is not None and all(p.name != target.key for p in used.params):
+                    settings = ", ".join(p.name for p in used.params) or "none"
+                    problem(
+                        param.directive,
+                        f"graph {graph_type.name}: '{target.node}' is a {used.name}, which has no setting "
+                        f"'{target.key}' (its settings: {settings})",
+                        "rasl/graph-type-line",
+                    )
         for output in graph_type.outputs:
             inner = graph_type.node(output.node)
             used = types.get(inner.type) if inner is not None else None

@@ -31,7 +31,7 @@ from rasl.config.document import (
     load_document,
     parse_document,
 )
-from rasl.config.expand import ConnectBlock, ExpandedNode, expand
+from rasl.config.expand import ConnectBlock, ExpandedNode, Expansion, expand
 from rasl.config.node_directive import node_config
 from rasl.config.structure import parse_port_ref, read_graph_lines
 from rasl.graph import ConnectError, ExecutionPlan, GraphBuilder, PortTypeError
@@ -111,42 +111,8 @@ def build_plan(
         places[node_id] = planned.place
 
     # Second pass: each node line's connect directives become edges, now that every
-    # node (and so every port) is known. An error is placed on the connect line
-    # that asks for the connection (or, for an inner node's, on its owner's node
-    # line), and carries the graph's ConnectError. A line that reads an input of a
-    # node of a graph type waits until the lines filling that input are in: an input
-    # nothing fills leaves its readers unconnected.
-    edge_lines: list[tuple[int, Directive, ConnectBlock]] = []  # (first edge index, connect line, its block)
-    inputs = {node.path_id for node in expansion.nodes if node.kind == "input"}
-    waiting: list[tuple[str, Directive, ConnectBlock, ConnectionDescriptor]] = []
-
-    def add_edges(line: Directive, block: ConnectBlock, descriptor: ConnectionDescriptor) -> None:
-        try:
-            edge_lines.append((len(builder.edges), line, block))
-            resolve_connections(builder, [descriptor], block.scope)
-        except (KeyError, ValueError, TypeError) as e:
-            raise _connect_error(line, block, e, tree) from e
-
-    for block in expansion.connect_blocks:
-        for line in children(block.directive, "connect"):
-            try:
-                descriptor = parse_connect_directive(line)
-                source = _input_source(descriptor, block, inputs)
-            except (KeyError, ValueError, TypeError) as e:
-                raise _connect_error(line, block, e, tree) from e
-            if source is None:
-                add_edges(line, block, descriptor)
-            else:
-                waiting.append((source, line, block, descriptor))
-    filled = True
-    while filled:
-        filled = False
-        for entry in list(waiting):
-            source, line, block, descriptor = entry
-            if any(edge.target == source for edge in builder.edges):
-                waiting.remove(entry)
-                add_edges(line, block, descriptor)
-                filled = True
+    # node (and so every port) is known
+    edge_lines = connect_lines(builder, expansion, tree)
 
     try:
         plan = builder.build()
@@ -193,6 +159,70 @@ def _log_plan_warnings(plan: ExecutionPlan, places: dict[str, Directive], tree: 
                     error=repr(e),
                     expected="PlanWarning(node_id of one of its nodes, 'rasl/<name>', message)",
                 )
+
+
+EdgeLines = list[tuple[int, Directive, ConnectBlock]]
+"""Where each connect line's edges start in ``GraphBuilder.edges``: (first edge index, the line, its block)."""
+
+
+def connect_lines(
+    builder: GraphBuilder, expansion: Expansion, tree: Rendered, *, skip_errors: bool = False
+) -> EdgeLines:
+    """Every node line's ``connect`` directives of ``expansion`` as edges of ``builder``, whose plan nodes are added.
+
+    An error is placed on the connect line that asks for the connection (or, for an inner node's, on its owner's
+    node line), and carries the graph's ConnectError. A line that reads an input of a node of a graph type waits
+    until the lines filling that input are in: an input nothing fills leaves its readers unconnected.
+
+    Args:
+        builder: The graph being assembled, with every plan node of ``expansion`` added (``skip_errors``: those
+            that build).
+        expansion: The expanded graph lines.
+        tree: The rendered config, for errors.
+        skip_errors: Leave out a line that fails instead of raising, as an editor's view of a config that may not
+            build does.
+
+    Returns:
+        Where each line's edges start in ``builder.edges``, in the order they were added.
+
+    Raises:
+        ConfigError: A connect line that does not parse or resolve (never with ``skip_errors``).
+    """
+    edge_lines: EdgeLines = []
+    inputs = {node.path_id for node in expansion.nodes if node.kind == "input"}
+    waiting: list[tuple[str, Directive, ConnectBlock, ConnectionDescriptor]] = []
+
+    def add_edges(line: Directive, block: ConnectBlock, descriptor: ConnectionDescriptor) -> None:
+        try:
+            edge_lines.append((len(builder.edges), line, block))
+            resolve_connections(builder, [descriptor], block.scope)
+        except (KeyError, ValueError, TypeError) as e:
+            if not skip_errors:
+                raise _connect_error(line, block, e, tree) from e
+
+    for block in expansion.connect_blocks:
+        for line in children(block.directive, "connect"):
+            try:
+                descriptor = parse_connect_directive(line)
+                source = _input_source(descriptor, block, inputs)
+            except (KeyError, ValueError, TypeError) as e:
+                if skip_errors:
+                    continue
+                raise _connect_error(line, block, e, tree) from e
+            if source is None:
+                add_edges(line, block, descriptor)
+            else:
+                waiting.append((source, line, block, descriptor))
+    filled = True
+    while filled:
+        filled = False
+        for entry in list(waiting):
+            source, line, block, descriptor = entry
+            if any(edge.target == source for edge in builder.edges):
+                waiting.remove(entry)
+                add_edges(line, block, descriptor)
+                filled = True
+    return edge_lines
 
 
 def _input_source(descriptor: ConnectionDescriptor, block: ConnectBlock, inputs: set[str]) -> str | None:

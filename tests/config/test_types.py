@@ -20,10 +20,17 @@ def _graph(*nodes: str) -> str:
 
 
 class TestKinds:
-    def test_a_plain_matrix_does_not_feed_a_generic_color_input(self) -> None:
-        # The generic ColorPayload has no model to give bare data: nothing coerces into it
-        with pytest.raises(ConfigError, match="wave.out emits MatrixPayload, but bulbs.color does not accept it"):
+    def test_a_plain_matrix_of_another_width_does_not_feed_a_generic_color_input(self) -> None:
+        # Owner, 2026-12-05: a matrix coerces into the generic ColorPayload (as sRGB), 3 columns wide
+        with pytest.raises(
+            ConfigError, match=r"wave.out emits 1 columns, but bulbs.color takes ColorPayload \(3 components\)"
+        ):
             parse_config(_graph(WAVE, LIFX.format(source="wave")))
+
+    def test_a_k_x_3_literal_matrix_feeds_a_generic_color_input(self) -> None:
+        # Owner, 2026-12-05: a matrix coerces into the generic ColorPayload, read as sRGB
+        plan = parse_config(_graph("node literal m matrix [[1, 0, 0], [0, 0, 1]];", LIFX.format(source="m")))
+        assert ("bulbs", "color") in plan.input_programs
 
     def test_any_color_model_feeds_a_color_input(self) -> None:
         # Nodes convert colors on arrival, so the model does not have to match
@@ -57,14 +64,21 @@ class TestPassThrough:
     def test_color_through_a_pass_through_node_feeds_a_color_input(self) -> None:
         parse_config(_graph(WAVE, COLOR, "node Smooth calm { connect rgb input; }", LIFX.format(source="calm")))
 
-    def test_a_plain_matrix_through_it_is_an_error_on_the_node_it_feeds(self) -> None:
+    def test_a_plain_matrix_of_another_width_through_it_is_refused_on_the_line_it_feeds(self) -> None:
+        # The width a pass-through carries is known once the counts are (errata E14): checked as a
+        # declared source's is, so the config does not load and fail on every frame
         config = _graph(WAVE, "node Smooth calm { connect wave input; }", LIFX.format(source="calm"))
         with pytest.raises(
             ConfigError,
-            match="Node 'bulbs': Type mismatch: calm.output passes on MatrixPayload from its 'input' input",
+            match=r"calm.output passes on 1 columns from its 'input' input, but bulbs.color takes ColorPayload \(3 components\)",
         ) as caught:
             parse_config(config)
         assert caught.value.line == 4
+
+    def test_a_plain_matrix_of_three_columns_through_it_feeds_a_color_input(self) -> None:
+        # Owner, 2026-12-05: a matrix coerces into a generic color; the port retypes each frame
+        rows = "node literal rows matrix [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]];"
+        parse_config(_graph(rows, "node Smooth calm { connect rows input; }", LIFX.format(source="calm")))
 
     def test_types_follow_a_chain_of_pass_through_nodes(self) -> None:
         parse_config(

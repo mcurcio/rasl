@@ -124,6 +124,15 @@ class BaseNode(ABC):
     """Unique node identifier within the graph."""
 
 
+    restart_on_change: ClassVar[frozenset[str]] = frozenset()
+    """Settings this node cannot take in place: a live reload that changes any of them
+    restarts the node (a new one is built with them) instead of calling ``update_config``.
+
+    For a setting fixed when the graph is built (an output's count, a random draw). The
+    reload compares the old and new validated values, so ``update_config`` never sees a
+    change to one of them.
+    """
+
     restart_on_wiring_change: ClassVar[bool] = False
     """Restart this node on a live reload that changes which of its ports have edges.
 

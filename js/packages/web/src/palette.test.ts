@@ -67,13 +67,15 @@ const port = (name: string, isDefault: boolean): Port => ({
   maxCount: null,
   components: null,
   default: isDefault,
+  refuses: [],
+  requiredComponents: null,
 });
 
 const FADE: GraphType = {
   name: "Fade",
   place: { path: "rasl.conf", line: 1 },
   locked: null,
-  params: [{ name: "period", node: "smooth", key: "smooth_period", place: { path: "rasl.conf", line: 2 }, locked: null, required: false }],
+  params: [{ name: "period", targets: [{ node: "smooth", key: "smooth_period" }], place: { path: "rasl.conf", line: 2 }, locked: null, required: false }],
   inputs: [port("level", true)],
   outputs: [port("out", true), port("raw", false)],
   nodes: [],

@@ -8,6 +8,10 @@ export type Port = {
   readonly maxCount: number | null;
   readonly components: number | null;
   readonly default: boolean;
+  /** An input's: the types it refuses although `types` take them, their subtypes included; empty for an output. */
+  readonly refuses: readonly string[];
+  /** An input's own width, which a source of a known width must have whatever its type; null for any. */
+  readonly requiredComponents: number | null;
 };
 
 export type SourcePlace = { readonly path: string; readonly line: number };
@@ -71,11 +75,11 @@ export type InnerGraph = {
   readonly ports: readonly InnerPort[];
 };
 
-/** A setting of a graph type: its `param <name> <node>.<key>;` line. */
+/** A setting of a graph type: its `param <name> <node>.<key> [<node>.<key> ...];` line. */
 export type GraphParam = {
   readonly name: string;
-  readonly node: string;
-  readonly key: string;
+  /** The inner settings it gives its value to (local ids), in written order. */
+  readonly targets: readonly { readonly node: string; readonly key: string }[];
   readonly place: SourcePlace;
   readonly locked: string | null;
   /** A node of the type must write it: the inner setting it feeds is required, and the type's graph gives none. */
@@ -178,8 +182,10 @@ export type Setting = { readonly key: string; readonly values: string };
 export type PayloadType = {
   readonly name: string;
   readonly components: number | null;
-  /** The types a port of this type takes from an output, as they are or retyped. */
+  /** The types a port of this type takes from an output as they are (itself and its subtypes). */
   readonly takes: readonly string[];
+  /** The types a port of this type takes by retyping them (its ancestors). */
+  readonly coercesFrom: readonly string[];
 };
 
 /** "line" writes the value on the line; "definition" where it comes from ($variable, @use). */
@@ -267,7 +273,7 @@ async function request<T>(query: string, variables: Record<string, unknown> = {}
   return payload.data;
 }
 
-const PORT = "name types minCount maxCount components default";
+const PORT = "name types minCount maxCount components default refuses requiredComponents";
 const PROBLEM = `message formatted path line column connection {
   problem supplied takes
   source { node port sliceStart sliceEnd } target { node port sliceStart sliceEnd } other { node port sliceStart sliceEnd } }`;
@@ -285,7 +291,7 @@ export async function fetchConfigGraph(): Promise<ConfigGraph | null> {
     edges { ${EDGE} }
     graphTypes {
       name place { path line } locked usedBy error
-      params { name node key place { path line } locked required }
+      params { name targets { node key } place { path line } locked required }
       inputs { ${PORT} } outputs { ${PORT} }
       nodes { ${NODE} ${NO_INNER} }
       edges { ${EDGE} }
@@ -300,7 +306,7 @@ export async function fetchNodeTypes(): Promise<readonly NodeType[]> {
 }
 
 export async function fetchPayloadTypes(): Promise<readonly PayloadType[]> {
-  const data = await request<{ payloadTypes: PayloadType[] }>("{ payloadTypes { name components takes } }");
+  const data = await request<{ payloadTypes: PayloadType[] }>("{ payloadTypes { name components takes coercesFrom } }");
   return data.payloadTypes;
 }
 

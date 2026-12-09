@@ -4,8 +4,10 @@ import warnings
 
 import pytest
 
+from rasl.color import RgbColorPayload
 from rasl.graph import CycleWarning, Edge, ExecutionPlan, GraphBuilder
-from rasl.graph.node import NodeContext
+from rasl.graph.node import BaseNode, NodeContext, TransformNodeConfig
+from rasl.graph.node import node as register_node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import Frame, MatrixPayload
 
@@ -644,3 +646,141 @@ class TestPlanWiring:
         plan = builder.build()
         assert plan.wiring("one") == Wiring(outputs=frozenset({"x"}))
         assert plan.wiring("two") == Wiring(inputs=frozenset({"a"}))
+
+
+class MockRateNode(MockTransformNode):
+    """A transform whose ``rate`` input is a feedback port."""
+
+    inputs = PortGroup.inputs(
+        input=InputPortSpec(MatrixPayload),
+        rate=InputPortSpec(MatrixPayload, feedback=True),
+    )
+
+
+def _loop_through_rate(builder: GraphBuilder, order: tuple[str, ...] = ("c", "b", "a")) -> None:
+    """a -> b -> c -> a.rate, nodes added in ``order``, then a source feeding a."""
+    nodes = {"a": MockRateNode("a"), "b": MockTransformNode("b"), "c": MockTransformNode("c")}
+    for node_id in order:
+        builder.add_node(nodes[node_id])
+    builder.add_node(MockSourceNode("src"))
+    builder.connect("src", "output", "a", "input")
+    builder.connect("a", "output", "b", "input")
+    builder.connect("b", "output", "c", "input")
+    builder.connect("c", "output", "a", "rate")
+
+
+class TestFeedbackPorts:
+    """An edge into a feedback port is always a back edge: never a cycle to warn about."""
+
+    @pytest.mark.parametrize("order", [("a", "b", "c"), ("c", "b", "a"), ("b", "c", "a")])
+    def test_a_loop_closed_through_a_feedback_port_builds_without_a_cycle_warning(self, order) -> None:
+        builder = GraphBuilder()
+        _loop_through_rate(builder, order)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", CycleWarning)
+            plan = builder.build(allow_cycles=False)
+        topo = plan.topological_order
+        assert topo.index("a") < topo.index("b") < topo.index("c")
+        assert plan.back_edges == frozenset({("c", "output", "a", "rate")})
+
+    def test_the_input_program_reads_the_feedback_edge_as_a_back_edge(self) -> None:
+        builder = GraphBuilder()
+        _loop_through_rate(builder)
+        plan = builder.build()
+        assert plan.input_programs[("a", "rate")].passthrough_is_back_edge
+        assert not plan.input_programs[("a", "input")].passthrough_is_back_edge
+
+    def test_a_separate_cycle_in_the_same_graph_still_warns(self) -> None:
+        builder = GraphBuilder()
+        _loop_through_rate(builder)
+        builder.add_node(MockTransformNode("x"))
+        builder.add_node(MockTransformNode("y"))
+        builder.connect("x", "output", "y", "input")
+        builder.connect("y", "output", "x", "input")
+        with pytest.warns(CycleWarning) as caught:
+            builder.build()
+        message = str(caught[0].message)
+        assert "x" in message and "a →" not in message
+
+
+@register_node("TestBuilderRgbOnly")
+class _RgbOnly(BaseNode):
+    """A node whose one input takes sRGB colours only."""
+
+    class Config(TransformNodeConfig):
+        """No settings."""
+
+    inputs = PortGroup.inputs(input=InputPortSpec(RgbColorPayload))
+
+    async def pull(self, tick) -> None:
+        """Read nothing."""
+
+
+class TestOutputTypes:
+    """The plan fixes each output's type once (``ExecutionPlan.output_types``)."""
+
+    LAB = "node literal lab color:oklab [[0.5, 0.1, 0.0], [0.7, 0.0, 0.2]];"
+
+    @staticmethod
+    def _plan(*lines: str) -> ExecutionPlan:
+        from rasl.config.build import parse_config
+
+        return parse_config("graph {\n" + "\n".join(lines) + "\n}\n")
+
+    def test_every_output_whose_type_resolves_has_one_and_a_pass_through_has_what_feeds_it(self) -> None:
+        from rasl.color import OklabColorPayload
+
+        plan = self._plan(
+            self.LAB,
+            "node Smooth s { connect lab input; }",
+            "node Math m { operation multiply; constant_b 0.5; connect s a; }",
+            "node ConsoleSink out { fps 10; connect m; }",
+        )
+        assert plan.output_types[("lab", "out")] is OklabColorPayload
+        assert plan.output_types[("s", "output")] is OklabColorPayload
+        assert plan.output_types[("m", "out")] is OklabColorPayload
+
+    def test_sources_of_different_types_into_one_input_leave_the_declared_type(self) -> None:
+        plan = self._plan(
+            "node literal x matrix [[0.1, 0.2]];",
+            "node literal y matrix [[0.3, 0.4]];",
+            "node Math m { operation add; connect x a; connect y b; }",
+            "node ConsoleSink out { fps 10; connect m; }",
+        )
+        assert plan.output_types[("m", "out")] is MatrixPayload
+
+    @pytest.mark.parametrize("port", ["a", "b"])
+    def test_colours_of_two_models_into_one_math_input_are_refused_naming_the_node(self, port: str) -> None:
+        from rasl.config.document import ConfigError
+
+        with pytest.raises(ConfigError, match="one port whose type m passes on takes colours of one model only"):
+            self._plan(
+                self.LAB,
+                "node literal hsl color:hsl [[0.1, 0.2, 0.3]];",
+                f"node Math m {{ operation add; connect lab {port}[0~2]; connect hsl {port}[2~3]; }}",
+            )
+
+    def test_a_refusal_names_every_input_the_type_comes_from(self) -> None:
+        from rasl.config.document import ConfigError
+
+        with pytest.raises(ConfigError, match="passes on OklabColorPayload from its 'a/b' input"):
+            self._plan(
+                self.LAB,
+                "node literal one matrix [[1]];",
+                "node Math m { operation multiply; connect lab a; connect one b; }",
+                "node TestBuilderRgbOnly t { connect m; }",
+            )
+
+    def test_a_pass_through_wider_than_the_type_it_carries_is_refused_naming_both_widths(self) -> None:
+        from rasl.config.document import ConfigError
+
+        with pytest.raises(ConfigError, match=r"m\.out carries OklabColorPayload \(3 wide\) from its 'a' input.*4 wide"):
+            self._plan(
+                self.LAB,
+                "node literal four matrix [[1, 2, 3, 4], [1, 2, 3, 4]];",
+                "node Math m { operation add; connect lab a; connect four b; }",
+            )
+
+    def test_a_pass_through_as_wide_as_the_type_it_carries_loads(self) -> None:
+        plan = self._plan(self.LAB, "node Math m { operation add; constant_b 0.1; connect lab a; }")
+        assert plan.output_counts[("m", "out")] == 2

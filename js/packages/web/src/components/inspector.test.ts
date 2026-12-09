@@ -10,8 +10,8 @@ const NODE: ViewNode = {
   type: "HueSource",
   status: "saved",
   renamedFrom: null,
-  inputs: [{ name: "speed", types: ["number"], minCount: null, maxCount: null, components: 1, default: true }],
-  outputs: [{ name: "color", types: ["color"], minCount: null, maxCount: null, components: 3, default: true }],
+  inputs: [{ name: "speed", types: ["number"], minCount: null, maxCount: null, components: 1, default: true, refuses: [], requiredComponents: null }],
+  outputs: [{ name: "color", types: ["color"], minCount: null, maxCount: null, components: 3, default: true, refuses: [], requiredComponents: null }],
   values: "",
   use: "rainbow",
   settings: [

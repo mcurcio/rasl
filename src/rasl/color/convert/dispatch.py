@@ -28,22 +28,9 @@ from rasl.color.convert.rgb import (
     _srgb_to_linear,
     _srgb_to_rgbw,
 )
-from rasl.color.models import _resolve_components, normalize_model
+from rasl.color.models import _resolve_components, clamp_to_model, normalize_model
 
 colour.utilities.filter_warnings(colour_usage_warnings=False)
-
-
-def _clip_to_model(result: NDArray, model: str) -> NDArray:
-    """Keep a converted result inside its model's range.
-
-    Every model's components run from 0 to 1 except Oklab's a and b, which are
-    signed (green to red, blue to yellow): only its lightness is clipped.
-    """
-    if model == "oklab":
-        clipped = np.array(result, dtype=np.float32)
-        clipped[..., 0] = np.clip(clipped[..., 0], 0.0, 1.0)
-        return clipped
-    return np.clip(result, 0.0, 1.0)
 
 
 def convert(
@@ -57,8 +44,10 @@ def convert(
     """Convert color data from one model to another.
 
     A pair with a direct conversion uses it; HSBK goes through sRGB; any other
-    pair goes through CIE XYZ. Results are clipped to 0..1 (Oklab keeps signed a
-    and b), except on the HSBK paths, whose conversions clip for themselves.
+    pair goes through CIE XYZ. Results are kept inside the target model's range
+    (``clamp_to_model``: clipped to 0..1, OKLab's a and b and OKLCH's chroma
+    above 0 unlimited, hue angles wrapped into 0..1), except on the HSBK paths,
+    whose conversions clip for themselves.
 
     Args:
         data: One row per element and one column per component, or a flat array
@@ -145,13 +134,13 @@ def convert(
 
     result = _try_direct_convert(pixels, from_model, to_model)
     if result is not None:
-        result = _clip_to_model(result, to_model)
+        result = clamp_to_model(result, to_model)
         return result.reshape(count, target_components).astype(np.float32)
 
     xyz = _to_xyz(pixels, from_model)
     result = _from_xyz(xyz, to_model)
 
-    result = _clip_to_model(result, to_model)
+    result = clamp_to_model(result, to_model)
     return result.reshape(count, target_components).astype(np.float32)
 
 

@@ -31,8 +31,9 @@ runtime in `src/rasl/` is the product. `js/` (a pnpm workspace, see [js/README.m
 
 - **Config-driven graphs.** Nodes and their connections live in a [knobly](https://github.com/mcurcio/knobly)
   file, with variables, snippets and includes. Errors point at the file, line and column.
-- **21 built-in node types.** Waveforms, random fields, cron schedules, constants, color models and
-  color correction, math, smoothing, crossfades and a twinkle effect.
+- **32 built-in node types.** Waveforms, random fields, cron schedules, constants, color models and
+  color correction, math, smoothing, crossfades, a twinkle effect, and a picture's main colors, plus graph
+  types shipped with rasl (`@include "rasl:palette";`).
 - **Outputs and inputs.** Send over sACN, DDP, LIFX and the Govee LAN API; receive sACN; print frames to the
   terminal for testing.
 - **Live reload.** Save the config and only the nodes you changed restart. A broken edit is never applied.
@@ -259,10 +260,11 @@ The lines of a named graph:
 
 - **`node ...`** lines are the type's graph. They are written like the nodes of a running graph, and may use
   other node types written as graphs, but a type may not use itself, directly or through others.
-- **`param <name> <node>.<key>;`** makes a setting of the type: a node of the type writes `<name> <value>;`,
-  and that value goes to the inner node's `<key>` setting. A node of the type may write no other setting.
-  The setting is required when the inner node's type requires `<key>` and the type's graph gives it no
-  value there (`param level th.level;` over `node Threshold th;`): a node of the type that leaves it out
+- **`param <name> <node>.<key> [<node>.<key> ...];`** makes a setting of the type: a node of the type writes
+  `<name> <value>;`, and that value goes to each target's inner `<key>` setting, so one setting can keep
+  several inner nodes in agreement (`param min_saturation hist.min_saturation accent.min_saturation;`). A node
+  of the type may write no other setting. The setting is required when an inner node's type requires `<key>`
+  and the type's graph gives it no value there (`param level th.level;` over `node Threshold th;`): a node of the type that leaves it out
   is refused on its own line, naming the setting (`rasl/invalid-node`). The editor marks it "required".
 - **`input <name>;`** adds an input port. Inner nodes read it by its name in their `connect` lines
   (`connect a a;`), and a `connect` line outside fills it (`connect warm a;`). With no port named, a
@@ -273,6 +275,10 @@ The lines of a named graph:
 Inner nodes run under path ids, `<node id>/<inner id>`: `left/mix` above (an input runs as one more plan node,
 `left/a`). The path ids are what the log, `--describe` and the metrics show. Because `/` joins them, a
 `/` in a written node id is an error (`rasl/node-id`).
+
+rasl ships some graph types in files of its own: `@include "rasl:<name>";` (no `.conf`) at the top level
+reads one, such as `rasl:palette` for a picture's main colors. rasl never writes those files and the editor
+locks their lines ([docs/nodes.md](docs/nodes.md#graph-types-shipped-with-rasl) lists them).
 
 Where a named graph may be written, and what is refused:
 
@@ -318,26 +324,47 @@ defaults, and has a working example for each sink.
 | **Transforms** | | | |
 | `Compose` | Interleaves named inputs into one payload, such as a color | the names in `ports { }` | `out` |
 | `Color` | Converts to a color model, e.g. `node Color rgb rgb { ... }` | `color` | `color` |
-| `ColorCorrection` | Gamma, saturation, brightness and per-channel scale and offset | `input` | `out` |
-| `Math` | Element-wise multiply, add, subtract, min, max, screen or lerp | `a`, `b` | `out` |
+| `ColorCorrection` | Gamma, saturation, brightness and per-channel scale and offset; any color in, device levels out (for a sink that takes a matrix) | `input` | `out` |
+| `Math` | Element-wise multiply, add, subtract, min, max, screen or lerp; a color operand's model is kept | `a`, `b` | `out` |
 | `MatrixMultiply` | Applies a fixed matrix to each channel vector | `input` | `out` |
 | `RangeMap` | Maps each channel to its own range | `input` | `out` |
 | `Reshape` | Regroups values into rows of N components, e.g. DMX channels into RGB pixels | `input` | `output` |
-| `RandomMap` | Maps input channels to output channels at random, optionally seeded | `input` | `out` |
-| `Smooth` | Smoothing and slew limiting over time | `input`, `reset` | `output` |
+| `RandomMap` | Scatters the input's rows over the output at random, drawn once (a shuffle when the output has at most as many rows), optionally seeded | `input` | `out` |
+| `Smooth` | Smoothing and slew limiting over time, optionally sped up by a `rate` input or stepped once per new frame | `input`, `reset`, `rate` | `output` |
 | `Threshold` | True once the input (its largest or mean value) has stayed below a level for a set time; no new frames count as below | `input` | `below` |
-| `Palette` | Finds a picture's few main colors (clustered in OKLab), ranked by share and vividness, plus its most colorful cell | `input` | `colors`, `shares`, `accent` |
+| `SelectColumns` | Chosen columns of every row, in the order given, as a plain matrix | `input` | `out` |
+| `PadRows` | Appends rows of one value after the last row, keeping the input's type where it can | `input` | `out` |
+| `SlotPicker` | Picks a binned table's few main parts (slots: windows of bins a fraction of the range wide, or extra rows), with hysteresis, each keeping its row | `cover`, `score`, `part` (optional: the whole's part the rows stand for) | `slots` |
+| `SlotSum` | Sums a binned table's rows over slots (SlotPicker's or a literal), column by column | `table`, `slots` | `sums` |
+| `Shares` | Parts of a whole and its off part as shares summing to 1, the off row last, and the part no part counts | `parts`, `off` | `shares`, `uncounted` |
+| `HueHistogram` | Sums a picture's cells by hue into a hue table (one bin per 1/360 turn of hue, a neutral row, a dark row) | `input` | `out` |
+| `HueStats` | A hue table's readings, one port each: lit brightness, dark, neutral and coloured parts, dark depth, saturation, colored chroma per hue bin | `input` | `brightness`, `dark`, `neutral`, `coloured`, `dark_depth`, `saturation`, `hues` |
+| `HueColor` | Summed hue-table rows (SlotSum's) as OKLab colors, each by its slot's kind | `sums`, `slots` | `out` |
+| `HueDistance` | How far apart two hue tables are (symmetric) | `a`, `b` | `out` |
+| `Lift` | Colors scaled to a brightness `level` (default full), hue kept, in the color's own model (srgb, linear, rec709_rgb_prime, oklab or oklch) | `input`, `level` | `out` |
+| `Accent` | A picture's most colorful colored cell, as OKLab; black when none is colored | `input` | `out` |
 | `Bands` | Lays a few colors along a string as bands sized by their shares, blended in OKLab | `colors`, `shares` | `out` |
+| `Allocate` | Shares a string's lights out among a few rows (colors, or rows of any type and width) by their shares, at random places drawn once; each light keeps its row and only as many lights change as the shares require | `colors`, `shares` | `out` |
 | `Energy` | How fast the input picture is changing (0 to 1), and a flag for a hard scene cut | `input` | `energy`, `cut` |
 | `Propagate` | Delays each row more than the one before, so a change travels along the rows as a wave | `input` | `out` |
-| `TwinkleEffect` | Per-pixel twinkle over a color input | `input` | `out` |
-| `Crossfade` | Fades between two colors when a selector changes | `input0`, `input1`, `selector` | `out` |
+| `TwinkleEffect` | Per-pixel twinkle over a color input (writes rgb, or OkHSL in `whiteness` mode) | `input` | `out` |
+| `Crossfade` | Fades between two colors when a selector changes, in the first input's model | `input0`, `input1`, `selector` | `out` |
 | **Sinks** | | | |
 | `ConsoleSink` | Prints frames to the log | `dmx` | |
 | `SacnUniverse` | Sends one sACN universe when `dmx` is connected (see Sources) | `dmx` | |
-| `DdpSink` | Sends pixels over DDP | `input` | |
+| `DdpSink` | Sends pixels over DDP; converts colors to rgb on input, sends a plain matrix as it is | `input` | |
 | `LifxSink` | Sets LIFX bulbs | `color` | |
 | `GoveeLight` | Sets a Govee light over its LAN API | `light` | |
+
+Graph types shipped with rasl, read with `@include "rasl:palette";` ([docs/nodes.md](docs/nodes.md#graph-types-shipped-with-rasl)):
+
+| Type | What it does | Inputs | Outputs |
+|---|---|---|---|
+| `HueSmooth` | Smooths hue tables: rests while the picture is still, follows faster as it moves (by `response`, a setting or a connected signal) | `tables`, `response` | `out`, `drift` |
+| `HueSlots` | Decides a hue table's few main colors (each a slice of the hue wheel `slice_width` turns wide, or the neutral slot), each keeping its row: a `SlotPicker` over the table's cells and chroma | `table` | `slots` (`count` x 3, centre and width in turns) |
+| `HueSlice` | Counts a hue table over slots (HueSlots' or a literal meter in turns): each slot's color and share, and an off row for the dark part | `table`, `slots` | `colors`, `shares`, `uncounted` |
+| `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell at full brightness (colors and accent are OKLab), and the smoothed hue table and slots for readers | `cells`, `response` | `colors`, `shares`, `brightness`, `accent`, `table`, `slots` |
+| `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness, each easing to a new color (`easing`), all OKLab with no conversion inside; takes every Palette setting | `cells`, `response` | `out` |
 
 `uv run rasl --describe <file>` prints the nodes, their ports and the edges of a config as JSON.
 

@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, FrozenSet, List, Tuple
+from typing import Any, Dict, FrozenSet, List, Tuple, Type
 
 from rasl.graph.edge import Edge
 from rasl.graph.node.protocol import Node, get_inputs, get_outputs
 from rasl.graph.node.wiring import Wiring
 from rasl.graph.routing import InputPortProgram
+from rasl.signal import FramePayload
 
 
 @dataclass(slots=True)
@@ -56,6 +57,10 @@ class ExecutionPlan:
 
     output_counts: Dict[Tuple[str, str], int] = field(default_factory=dict)
     """Each output port's element count, by (node id, port), where it is known."""
+
+    output_types: Dict[Tuple[str, str], Type[FramePayload]] = field(default_factory=dict)
+    """Each output port's payload type, by (node id, port), where it resolves: the one decision the builder
+    makes (``OutputPortSpec.carried_type``). The Runtime binds it onto the ports (``OutputPort.carries``)."""
 
     def is_pushed(self, edge: Edge) -> bool:
         """Whether ``edge`` starts at a pushed output (``OutputPortSpec.pushed``): its

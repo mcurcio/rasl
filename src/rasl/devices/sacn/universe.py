@@ -18,6 +18,7 @@ from typing import Optional, Sequence
 import numpy as np
 from pydantic import Field, field_validator
 
+from rasl.color import RgbColorPayload
 from rasl.devices.sacn.transport import SacnOutput, SacnReceiver, Subscription, UniverseUpdate
 from rasl.graph import Edge, ExecutionPlan
 from rasl.graph.node import (
@@ -124,7 +125,14 @@ class SacnUniverseNode(BaseNode):
         self._sync_universe = config.sync
         self._fps = config.fps.hz
         self._send_settings = sorted(config.model_fields_set & self._SEND_SETTINGS)
-        self.inputs = PortGroup.inputs(dmx=InputPortSpec(MatrixPayload, description="Values to send"))
+        # A colour is sent as sRGB levels (the device's model); a plain matrix raw
+        self.inputs = PortGroup.inputs(
+            dmx=InputPortSpec(
+                MatrixPayload,
+                description="Values to send: a plain matrix raw, a colour of any model as sRGB",
+                device_model=RgbColorPayload,
+            )
+        )
         self.outputs = PortGroup.outputs(
             dmx=OutputPortSpec(MatrixPayload, count=config.channels, components=1, pushed=True),
             count=OutputPortSpec(RollingCounter, pushed=True),

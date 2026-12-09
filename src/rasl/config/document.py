@@ -17,6 +17,8 @@ adds when it reads one:
 - ``print_directive``: a rendered directive written out as canonical config text.
 - ``use_origin``: the written ``@use`` line that made a line, if one did.
 - ``include_chain``: the included files a line was read through (the editor's frames).
+- ``shipped_source`` / ``is_shipped`` / ``changed_shipped`` / ``shipped_spec``: the graph files that ship with rasl, included as
+  ``@include "rasl:<name>";`` (the resolver adds ``.conf``) and never written.
 
 Example:
     >>> tree = parse_document("node Waveform wave { fps 30; }")
@@ -27,10 +29,12 @@ Example:
 
 from __future__ import annotations
 
+import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 from knobly import (
@@ -38,6 +42,8 @@ from knobly import (
     ConfigText,
     DiagnosticError,
     Diagnostics,
+    DocumentSource,
+    LoadContext,
     LocatedDiagnostic,
     LostUpdateError,
     Step,
@@ -76,6 +82,92 @@ replaced, a ``@use`` of a snippet, or an ``@include`` of a file."""
 
 _TEXT_PATH = "config"
 """The name a config given as text has in error messages."""
+
+SHIPPED_PREFIX: Final = "rasl:"
+"""How an ``@include`` names a graph file shipped with rasl: ``@include "rasl:palette";``."""
+
+SHIPPED_DIR: Final = Path(__file__).parent / "shipped"
+"""Where the shipped graph files are (package data): ``<name>.conf`` for ``rasl:<name>``."""
+
+
+_SHIPPED_NAME = re.compile(r"[a-z0-9_-]+")
+"""The one spelling of a shipped file's name after ``rasl:``: lower case, no suffix, folder or glob
+(lower case only, so a name finds the same file on a case-insensitive file system and on Linux)."""
+
+
+def shipped_source(inner: DocumentSource, root: Path) -> DocumentSource:
+    """``inner``, with the path specs ``rasl:<name>`` resolved to the shipped graph files.
+
+    A spec that starts with ``SHIPPED_PREFIX`` resolves to ``root / "<name>.conf"`` when
+    ``<name>`` is a plain file name (lower-case letters, digits, ``_`` and ``-``) and that
+    file exists, else to nothing (knobly's E3001 at the ``@include`` line, which names the
+    spec). Any other spelling after the prefix (a suffix, a folder, a glob, capitals) is
+    refused (knobly's E3004, include resolver failed, naming the spec), so a glob never becomes the
+    warning W3005 that loads the config without it. It is never globbed and never joined to
+    the including file's folder. Every
+    other spec goes to ``inner`` unchanged. A path resolved as shipped is read from disk
+    here (as ``knobly.files.file_source`` reads, so it works over a source in memory
+    too); every other read goes to ``inner``. A shipped file is read like any other: its
+    own ``@include`` lines resolve the same way, so it reaches another shipped file only
+    by ``rasl:``.
+
+    Args:
+        inner: The source for everything that is not shipped (files, or texts in memory).
+        root: The folder of the shipped files (``SHIPPED_DIR``; a test passes its own).
+    """
+    return _ShippedSource(inner, root)
+
+
+class _ShippedSource:
+    __slots__ = ("_inner", "_root", "_resolved")
+
+    def __init__(self, inner: DocumentSource, root: Path) -> None:
+        self._inner = inner
+        self._root = root
+        self._resolved: set[str] = set()
+
+    def resolve(self, spec: str, context: LoadContext, /) -> tuple[str, ...]:
+        if not spec.startswith(SHIPPED_PREFIX):
+            return self._inner.resolve(spec, context)
+        name = spec[len(SHIPPED_PREFIX) :]
+        if _SHIPPED_NAME.fullmatch(name) is None:
+            raise ValueError(
+                f"a shipped graph file is named {SHIPPED_PREFIX}<name>: lower-case letters, digits, _ and -,"
+                " with no suffix, folder or glob"
+            )
+        path = self._root / f"{name}.conf"
+        if not path.is_file():
+            return ()
+        self._resolved.add(str(path))
+        return (str(path),)
+
+    def read(self, resolved_path: str, /) -> str:
+        if resolved_path not in self._resolved:
+            return self._inner.read(resolved_path)
+        # newline="" keeps "\r\n" as written, as file_source does: positions count every character
+        with open(resolved_path, encoding="utf-8", newline="") as file:
+            return file.read()
+
+
+def is_shipped(resolved_path: str) -> bool:
+    """Whether ``resolved_path`` is a shipped graph file (under ``SHIPPED_DIR``, read at call time).
+
+    Such a file is read-only for rasl: ``save_written`` refuses to write it and the
+    editor's lock rule (``rasl.config.locks``) locks every line in it. Symbolic links are
+    followed, so a file reached through a link into the folder is shipped too.
+    """
+    root = os.path.realpath(SHIPPED_DIR)
+    return os.path.realpath(resolved_path).startswith(root + os.sep)
+
+
+def changed_shipped(graph: WrittenGraph) -> list[str]:
+    """The paths of ``graph``'s shipped files (``is_shipped``) whose text was edited since loading."""
+    return [path for path, document in graph.documents.items() if document.text != document.saved_text and is_shipped(path)]
+
+
+def shipped_spec(resolved_path: str) -> str:
+    """How an ``@include`` names the shipped file at ``resolved_path``: ``rasl:<name>``."""
+    return f"{SHIPPED_PREFIX}{Path(resolved_path).stem}"
 
 
 class ConfigError(Exception):
@@ -183,8 +275,15 @@ def _render(graph: written.DocumentGraph) -> Rendered:
     return tree
 
 
+def _processor(source: DocumentSource) -> written.Processor:
+    """The one knobly processor every loader reads through: ``source``, with the shipped
+    files (``SHIPPED_DIR``, read now) resolved by ``shipped_source``."""
+    return written.Processor(source=shipped_source(source, SHIPPED_DIR), extensions=[include()])
+
+
 def load_document(path: str | Path) -> Rendered:
-    """Load a config file, and every file it includes, as a rendered tree.
+    """Load a config file, and every file it includes (shipped ones too, ``shipped_source``),
+    as a rendered tree.
 
     Raises:
         ConfigError: If knobly finds a problem in the files.
@@ -193,12 +292,12 @@ def load_document(path: str | Path) -> Rendered:
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Config file not found: {path}")
-    processor = written.Processor(source=file_source(), extensions=[include()])
-    return _render(processor.load(str(path)))
+    return _render(_processor(file_source()).load(str(path)))
 
 
 def load_written(path: str | Path) -> WrittenGraph:
-    """Load a config file, and every file it includes, as written, for editing.
+    """Load a config file, and every file it includes (shipped ones too, ``shipped_source``),
+    as written, for editing.
 
     Problems in the files are not raised here: ``render_written`` raises them.
 
@@ -208,8 +307,7 @@ def load_written(path: str | Path) -> WrittenGraph:
     path = Path(path)
     if not path.exists():
         raise FileNotFoundError(f"Config file not found: {path}")
-    processor = written.Processor(source=file_source(), extensions=[include()])
-    return processor.load(str(path))
+    return _processor(file_source()).load(str(path))
 
 
 def render_written(graph: WrittenGraph) -> Rendered:
@@ -225,10 +323,16 @@ def save_written(graph: WrittenGraph) -> list[str]:
     """Write every file of ``graph`` whose text was edited; return their paths.
 
     Raises:
+        ConfigError: If an edited file is a shipped one (``is_shipped``); nothing is
+            written.
         knobly.LostUpdateError: If a file changed on disk since it was loaded; nothing
             is written.
         knobly.SaveError: If writing failed.
     """
+    shipped = changed_shipped(graph)
+    if shipped:
+        names = ", ".join(shipped_spec(path) for path in shipped)
+        raise ConfigError(f"{names} is a graph file shipped with rasl; it is never written")
     return list(graph.save(file_writer()))
 
 
@@ -261,15 +365,13 @@ BadText = BadTextError
 def parse_document(text: str) -> Rendered:
     """Parse config text as a rendered tree. Useful for testing.
 
-    The text has no folder, so an ``@include`` in it finds no file.
+    The text has no folder, so an ``@include`` in it finds no file, but a shipped one
+    (``@include "rasl:palette";``, ``shipped_source``).
 
     Raises:
         ConfigError: If knobly finds a problem in the text.
     """
-    processor = written.Processor(
-        source=memory_source({_TEXT_PATH: text}), extensions=[include()]
-    )
-    return _render(processor.load(_TEXT_PATH))
+    return _render(_processor(memory_source({_TEXT_PATH: text})).load(_TEXT_PATH))
 
 
 def line_of(directive: Directive) -> int:

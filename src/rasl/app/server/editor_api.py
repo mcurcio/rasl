@@ -90,6 +90,8 @@ class Port:
     max_count: Optional[int]
     components: Optional[int]
     default: bool
+    refuses: list[str]
+    required_components: Optional[int]
 
 
 @strawberry.type
@@ -175,12 +177,13 @@ class Setting:
 
 @strawberry.type
 class PayloadType:
-    """A payload type and the types a port of it takes, as is or retyped
+    """A payload type, the types a port of it takes as they are, and those it retypes
     (``rasl.config.view.PayloadTypeView``): what the editor's connection hints use."""
 
     name: str
     components: Optional[int]
     takes: list[str]
+    coerces_from: list[str]
 
 
 @strawberry.type
@@ -255,13 +258,21 @@ class ConfigProblem:
 
 
 @strawberry.type
+class GraphParamTarget:
+    """One inner setting a graph type's param gives its value to."""
+
+    node: str
+    key: str
+
+
+@strawberry.type
 class GraphParam:
     """A setting of a graph type: its ``param`` line (``rasl.config.view.ParamView``).
+    ``targets``: the inner settings it gives its value to, in written order.
     ``required``: a node of the type must write it."""
 
     name: str
-    node: str
-    key: str
+    targets: list[GraphParamTarget]
     place: SourcePlace
     locked: Optional[str]
     required: bool
@@ -627,6 +638,8 @@ def _port(port: PortView) -> Port:
         max_count=port.max_count,
         components=port.components,
         default=port.default,
+        refuses=list(port.refuses),
+        required_components=port.required_components,
     )
 
 
@@ -698,8 +711,7 @@ def _graph_type(t: GraphTypeView) -> GraphType:
         params=[
             GraphParam(
                 name=p.name,
-                node=p.node,
-                key=p.key,
+                targets=[GraphParamTarget(node=t.node, key=t.key) for t in p.targets],
                 place=SourcePlace(path=p.place.path, line=p.place.line),
                 locked=p.locked,
                 required=p.required,
@@ -822,7 +834,10 @@ class EditorQuery:
     async def payload_types(self) -> list[PayloadType]:
         """Every payload type, with the types a port of it takes (for connection hints)."""
         views = await anyio.to_thread.run_sync(payload_types)
-        return [PayloadType(name=v.name, components=v.components, takes=list(v.takes)) for v in views]
+        return [
+            PayloadType(name=v.name, components=v.components, takes=list(v.takes), coerces_from=list(v.coerces_from))
+            for v in views
+        ]
 
     @strawberry.field
     async def preview_node(

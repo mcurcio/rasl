@@ -8,7 +8,6 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field
 
-from rasl.color import ColorPayload
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.nodes._payload_utils import clone_payload_like
@@ -17,7 +16,28 @@ from rasl.signal import MatrixPayload
 
 @node("RandomMapNode", "RandomMap")
 class RandomMapNode(BaseNode):
-    """Transform node that randomly maps input channels to output channels."""
+    """Scatters the input's rows over the output at random, the same way on every frame.
+
+    The mapping is drawn once, on the first frame, and kept. When the output has at most
+    as many rows as the input (the default: as many), it is a shuffle: a random
+    permutation drawn without replacement, so every input row lands on at most one
+    output row (exactly one when the counts match). A ``Bands`` output fed through it
+    keeps its proportions exactly: a band of 30% of the lights is still 30% of them, now
+    at random places along the string. Only when more output rows than input rows are
+    asked for is it drawn with replacement, each output row taking any input row (some
+    rows then appear more often than others, and some may not appear at all).
+
+    ``seed`` makes the mapping repeat from run to run; without it each start draws a new
+    one.
+
+    Example config:
+        graph {
+            node literal tints color:srgb [[1, 0.1, 0.1], [0.1, 0.1, 1]];
+            node literal weights matrix [[3], [1]];
+            node Bands stripes { count 530; blend 0; connect tints colors; connect weights shares; }
+            node RandomMap shuffle { seed 7; connect stripes; }
+        }
+    """
 
     class Config(TransformNodeConfig):
         """Configuration for RandomMapNode."""
@@ -33,7 +53,7 @@ class RandomMapNode(BaseNode):
         )
 
     inputs = PortGroup.inputs(
-        input=InputPortSpec((MatrixPayload, ColorPayload)),
+        input=InputPortSpec(MatrixPayload),
     )
     outputs = PortGroup.outputs(out=OutputPortSpec(MatrixPayload, same_as="input"))
 
@@ -48,10 +68,11 @@ class RandomMapNode(BaseNode):
     async def pull(self, tick: TickContext) -> None:
         """Write the input's rows, picked through a fixed random index mapping, to ``out``.
 
-        The mapping is drawn on the first frame, with replacement: an input row can appear
-        several times or not at all. The output has ``channel_count`` rows (the input's count by
-        default) and is always a plain MatrixPayload. Writes nothing when the input has no
-        frame.
+        The mapping is drawn on the first frame: a permutation without replacement when
+        ``channel_count`` is at most the input's row count, with replacement otherwise.
+        The output has ``channel_count`` rows (the input's count by default) and the
+        input's payload type (a color stays that color model). Writes nothing when the
+        input has no frame.
 
         Raises:
             ValueError: The payload is empty, or its row count differs from the first frame's.
@@ -98,10 +119,7 @@ class RandomMapNode(BaseNode):
             raise ValueError("RandomMap requires at least one input channel")
 
         self._output_count = output_count
-        self._mapping = self._rng.integers(
-            0,
-            input_count,
-            size=output_count,
-            endpoint=False,
-            dtype=np.int64,
-        )
+        if output_count <= input_count:  # a shuffle: each input row at most once
+            self._mapping = self._rng.permutation(input_count)[:output_count].astype(np.int64)
+        else:
+            self._mapping = self._rng.integers(0, input_count, size=output_count, endpoint=False, dtype=np.int64)

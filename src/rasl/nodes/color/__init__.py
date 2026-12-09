@@ -7,21 +7,36 @@ Nodes:
     - ColorNode: Universal color space converter
     - ColorCorrectionNode: Per-LED-type color correction
     - ComposeNode: Interleave multiple inputs into color output
-    - PaletteNode: A picture's main colors, ranked by share and chroma
+    - HueHistogramNode: A picture summed by hue into a hue table
+    - HueStatsNode: A hue table's measurements (brightness, dark, neutral, ...)
+    - HueColorNode: Summed hue-table rows as OKLab colours, by slot kind
+    - HueDistanceNode: How far apart two hue tables are
+    - LiftNode: Colours raised to full brightness, hue kept
+    - AccentNode: A picture's most colourful lit cell
 
 Utilities:
     - MODELS: Set of supported color model names
     - DEFAULT_MODEL: Default color model (oklch)
 """
 
+from rasl.nodes.color.accent import AccentNode
 from rasl.nodes.color.color_node import ColorNode
 from rasl.nodes.color.compose_node import ComposeNode
 from rasl.nodes.color.correction_node import ColorCorrectionNode
-from rasl.nodes.color.palette import PaletteNode
+from rasl.nodes.color.hue_color import HueColorNode
+from rasl.nodes.color.hue_distance import HueDistanceNode
+from rasl.nodes.color.hue_histogram import HueHistogramNode
+from rasl.nodes.color.hue_stats import HueStatsNode
+from rasl.nodes.color.lift import LiftNode
 
 __all__ = [
+    "AccentNode",
     "ColorNode",
     "ColorCorrectionNode",
     "ComposeNode",
-    "PaletteNode",
+    "HueColorNode",
+    "HueDistanceNode",
+    "HueHistogramNode",
+    "HueStatsNode",
+    "LiftNode",
 ]

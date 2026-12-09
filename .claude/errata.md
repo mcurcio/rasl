@@ -1,0 +1,345 @@
+# Errata
+
+Where the code proved an approved design wrong or incomplete. Each entry: what the design says,
+what the code shows, how it is resolved, and the cost.
+
+## E1. Palette split (interfaces rev 2): a hue-table port takes a plain matrix by coercion
+
+- **Design** (§2): `HueTablePayload.coerces_from(t) = false`, "a plain matrix wired in fails the build".
+- **Code**: the owner's rule in `src/rasl/signal/payload.py` (`FramePayload.coerces_from`, 2026-11-16:
+  "all types have an inheritance chain and should be allowed to coerce a more general type to a more
+  specific type implicitly") covers every payload type; overriding it for one type breaks the rule.
+- **Resolved**: `coerces_from` is not overridden. A plain matrix into a hue-table port builds; each frame
+  is checked by the `HueTablePayload` constructor when the port retypes it (`_from_data` raises
+  `PayloadCoercionError`), which fails the reading node on that frame.
+- **Cost**: the guarantee drops from build time to frame time for a hand-wired plain matrix. The shipped
+  graphs never wire one.
+
+## E2. Palette split: a back edge's source that only the back edge reaches is never pulled
+
+- **Design** (§4): the probe runs every node of HueSmooth every tick; the design adds only the feedback
+  flag and the `find_back_edges` rule.
+- **Code**: `Executor._pull_node` (`src/rasl/runtime/executor.py`) pulls a node's sources over forward
+  edges only. In HueSmooth, `gain` feeds nothing but `table.rate` (the feedback edge), and nothing a sink
+  pulls reads `distance`, `drift` or `gain` unless the `drift` output is wired on: the loop would never run,
+  and `rate` would stay unread. `find_undriven` (`runtime/timing.py`) already counts a back-edge source
+  as driven, so the two disagree today.
+- **Resolved** in the engine slice (B): pulling a node also pulls, after its own pull in the same tick,
+  the source of every back edge into it; and a back edge reads the frame its source published by the end
+  of the previous tick even when that source ran earlier this tick. `runtime/executor.py` joins B's files.
+- **Cost**: one more engine rule and its tests; every existing cycle's back-edge source now runs each tick
+  its target does (it was skipped when nothing else pulled it).
+
+## E3. Palette split (slice A): the noise distance the design measured is frame-to-shown, and it falls with cell count
+
+- **Design** (slice A acceptance 4): "the distance between two frames of the same picture is about 0.003 (the
+  design measured 0.0032), and at 576 cells it is within 50% of that".
+- **Code**: on the still noisy gradient (noise 2/255), `distance` from a frame to what is shown (the average of
+  the frames, as smoothing makes it) is 0.0032 at 144 cells: the design's 0.0032 was measured that way
+  (`drift_probe.py`: `distance(m, self._state)`). Two raw frames each carry their own noise, so they read
+  sqrt(2) times that, 0.0043. At 576 cells both fall by half (0.0016 and 0.0021): the noise per cell averages
+  out as 1 / sqrt(cells), so "within 50%" sits on the edge (49.5% to 51%) and is not a stable bar.
+- **Resolved**: `tests/color/test_hue_table.py` checks frame-to-shown at 0.0032 (15%), two frames at sqrt(2)
+  times that, and at 576 cells "never more than at 144, about half". The design's own invariant (§2: "does not
+  grow with frame rate or cell count") holds as written.
+- **Cost**: none in code. HueSmooth's `response 40` was tuned on the 144-cell figure; at more cells the noise
+  floor of drift is lower, so a still picture is held a little more steadily, never less.
+
+## E4. Palette split (slice D): the graph tests cannot write pictures into `tv/cells`
+
+- **Design** (slice D, how the tests run): tests write pictures into the `in` port of the plan node `tv/cells`.
+- **Code**: an input of a graph type that nothing feeds has no outgoing edges in the plan (`tv/cells` and
+  `tv/palette/cells` lead nowhere), so a frame written there reaches no node. The tests write into the input
+  ports of `tv/palette/hist` and `tv/palette/accent` instead, so none of them ran the path from the graph type's
+  `cells` input to `hist` and `accent`.
+- **Resolved**: the tests keep writing into `hist` and `accent` (pictures at exact times, at every pull rate), and
+  one more test (`tests/nodes/test_palette_graph.py`, a picture from a node) feeds `cells` from a `literal` node,
+  checks the edges `tv/palette/cells` -> `hist` and `accent`, and the shares and lights that come out.
+- **Cost**: none in code.
+
+## E5. Palette split: the brightness part of `distance` is weighted by the smaller lit part
+
+- **Design** (§2): `distance(x, y)` = hue earth mover's distance / 180 x the smaller coloured part + half the
+  change of the kinds + the change of lit brightness, and "for a still picture it sees only capture noise".
+- **Code**: lit brightness is a mean over the lit cells, so in a dim picture whose few lit cells sit at the dark
+  limit (0.11), a cell crossing it moves that mean by the whole difference: one lit cell at 0.5 against none, of
+  1000 cells, read 0.501. On a dim noisy still picture drift rose to pan level (median 0.018, max 0.055, against
+  0.003 for a still and 0.035 for a pan), HueSmooth followed fast and lights moved. The design's hue part already
+  weights by the smaller coloured part; the brightness part did not.
+- **Resolved**: the brightness change is multiplied by the smaller lit part (`src/rasl/color/hue_table.py`), as the
+  hue part is by the coloured part. A few cells crossing the dark limit now cost their share. A picture that is
+  wholly lit is unchanged, so every graph target the design measured (lit pictures) holds as measured.
+- **Measured** (144 cells, noise 2/255, 40 Hz, 530 lights, mostly black with cells whose largest channel is 0.11):
+  3 such cells, drift median 0.0193 (max 0.0507) before, 0.0052 (max 0.0079) after. 30 such cells: 0.0176 before,
+  0.0167 after; what is left there is the change of kinds, since a tenth of the picture really flips between lit
+  and dark from frame to frame. That part is not changed here.
+- **Cost**: a cut from all dark to a lit picture reads 1 (the change of kinds) where it read 2, so HueSmooth adds
+  half the follow rate it did for that cut; a cut between lit pictures (the design's cut test) is unchanged. The interfaces page's `distance` line needs "x the smaller lit part" on its brightness term.
+
+## E6. Palette split round 2 (J3): a matrix coerces into a color when it is exactly 3 columns wide
+
+- **Brief** (owner Q1, 2026-12-05, applied): a `MatrixPayload` coerces implicitly to `ColorPayload` "with the width
+  checked (multiple of 3) at build or construction".
+- **Code**: every concrete color type already coerces from a matrix only when its columns equal the type's
+  `components` (`MatrixPayload.coerce`, `GraphBuilder._check_type`'s `COMPONENTS`). A "multiple of 3" rule would
+  regroup a flat 3k x 1 matrix, which no coercion does today, and give the generic type a second width rule.
+- **Resolved** (interfaces commit): the generic `ColorPayload` follows the one rule: a k x 3 matrix coerces into it,
+  as an `RgbColorPayload` (sRGB); a known other width is refused at build (`COMPONENTS`), an unknown one on its
+  first frame (`CoercionError`). Regrouping flat values stays `Reshape`'s job. A hue table (7 columns, not a color
+  ancestor) is refused at build (`TYPE`).
+- **Cost**: a flat 3k x 1 matrix into Lift, Accent or HueHistogram, which their old per-node readings refused too,
+  needs a `Reshape`.
+
+## E7. Palette split round 2 (J3): a frame built from color sources must keep their model
+
+- **Brief**: J3 makes every generic color port take a plain matrix as sRGB.
+- **Code**: a port fed by several edges, a slice or a repeat builds its frame in a plain buffer
+  (`rasl.graph.routing.InputPortProgram._buffer_payload`), then retypes it as `buffer_type`. For a generic color
+  port that type becomes the generic `ColorPayload`, so two HSL sources merged into a `Crossfade` or a LIFX port
+  would be read as sRGB with no error (before J3 they arrived as a plain matrix, refused by Crossfade's own check).
+- **Resolved**: slice A closes the class: a frame built from sources that are all colors of one model is handed on
+  in that model; colors of different models, or colors mixed with plain matrices, into a color port raise
+  `CoercionError` naming the port; plain sources alone keep `buffer_type`.
+- **Cost**: a few lines in `routing.py`; configs that merge colors of different models into one color port now fail
+  on their first frame instead of showing wrong colors.
+
+## E8. Palette split round 2 (J5): HueSlice keeps the `uncounted` output
+
+- **Panel** (J5): HueSlice's outputs are `colors` and `shares`; "the `kinds` and `centres` outputs are removed".
+- **Owner** (Q2, 2026-12-05, guidance): "Port per reading": readings of one input are ports of one node, and unused
+  ports cost nothing.
+- **Resolved**: HueSlice keeps `uncounted` (1 x 1, the lit part counted to no slot), a reading of the same table and
+  slots that only HueSlice can make. Only `kinds` and `centres` go. Palette's export list (J6) is slice D's.
+- **Cost**: one more frozen port name on HueSlice.
+
+## E9. Palette split round 2 (J17): the graph tests feed `cells` from a test-only source node
+
+- **Slice D page** (J17): the graph tests feed the graph types through their public `cells` input, "a source node in
+  the config that the test writes frames into each tick", so E4's writes into inner ports end.
+- **Code**: an input of a graph type is a plan node whose element count comes from what feeds it, so its source must
+  declare a count when the config loads. No built-in node is both: a `Reshape` with nothing wired has no count
+  (the build refuses the connection), and a `literal` stamps every pull as a new frame (`steps frame` would then
+  step on every pull, not on every picture).
+- **Resolved**: `tests/nodes/test_palette_graph.py` registers `TestPictureSource` (a `cells` setting fixes its
+  count; it writes the last picture the test hands it, keeping that picture's timestamp), as
+  `tests/nodes/test_reshape_node.py` registers a test source. Every picture reaches `hist` and `accent` through
+  `cells`; outputs are read on the public ports (`Expansion.of_type`). E4's workaround is gone. `drift`, no longer a
+  Palette output (J6), is tested on a HueSmooth of its own.
+- **Cost**: one test-only node type in the registry while the tests run.
+
+## E10. Palette split round 2 (J5): HueSlice's `slots` port declares its width, which `InputPortSpec` could not
+
+- **Judge** (J5): HueSlice's `slots` input is "MatrixPayload with components=3, so a literal coerces"; doc rule 3
+  says to declare the width "(`components`, or a type that fixes it)" so a wrong wire fails when the config loads.
+- **Code**: `InputPortSpec` had no `components` (only `OutputPortSpec` does), so the interfaces commit declared
+  `values_multiple_of=3` and regrouped the values with `reshape(-1, 3)`. A 3 x 1 literal built and was read as one
+  slot: the regrouping E6 leaves to `Reshape`.
+- **Resolved** (review fix pass): `InputPortSpec` gains `components` (a plain matrix port's width; a known other
+  width is refused at load with `COMPONENTS`, a buffered frame is that wide) and `known_components`, the one
+  place the builder, the count resolver, the router and the editor's view read a port's width. HueSlice declares
+  `components=3` and refuses a frame of another shape. In the same pass `InputPortSpec` refuses a tuple of classes
+  where one is a subclass of another (rule 4: `(MatrixPayload, ColorPayload)` is `MatrixPayload`), and the twelve
+  ports that declared one declare the base class alone.
+- **Cost**: a new optional field on the input spec; a 3 x 1 or 1 x 4 slots source is now a load error.
+
+## E11. Round 3 (interfaces): a node with `update_config` cannot ask to be rebuilt on a structural setting
+
+- **Design** (round 3, §Proposed nodes): "Tuning settings are taken in place (`update_config`). Structural
+  settings (`count`, `extras`, `columns`, `rows`) rebuild the node."
+- **Code**: `ConfigSession.reload` (`src/rasl/config/reload.py`) hands every settings change of a node whose
+  class defines `update_config` to that method; a class without it is rebuilt. A node cannot take some
+  settings in place and ask to be rebuilt for others. `HueSlots` raises `ValueError` on a new `count`, which
+  refuses the reload whole.
+- **Resolved**: the stateless nodes (`SlotSum`, `SelectColumns`, `Shares`, `PadRows`, `HueColor`) define no
+  `update_config`, so any change of theirs (`columns`, `rows`, `extras`) rebuilds them. `SlotPicker` takes
+  `width`, `min_coverage` and `stickiness` in place and refuses a reload that changes `count`, `extras` or
+  `circular` (`ValueError`), as `HueSlots` refuses a new `count` today.
+- **Cost**: changing `count` on a running Palette still needs a restart (unchanged from today).
+
+## E12. Round 3 (interfaces): `PadRows` keeps its input's type but not its count, which `same_as` could not express
+
+- **Design** (round 3, PadRows): `out` keeps the input's type (`clone_payload_like`) and has `rows` more rows.
+- **Code**: `rasl.graph.counts` gives a `same_as` output its input's count unless a fixed `count` wins; a node's
+  `output_counts` hook is read only for outputs with neither, and `count_of` cannot join `same_as`. No node
+  today has both `same_as` and an `output_counts` value for the same port.
+- **Resolved** in slice 1: the precedence becomes fixed `count`, then the hook's count for that port (when not
+  None), then `count_of` / `same_as`. `OutputPortSpec`'s docstring and the `counts` module docstring say so;
+  `tests/graph/test_counts.py` gains a test. `PadRows` declares `same_as="input"` and returns R + `rows`.
+- **Cost**: one more rule in the count resolver.
+
+## E13. Round 3 (review dispositions): `_from_data` exists; it is the matrix type's coercion hook
+
+- **Design** (round 3, disposition B P1-5): "`_from_data` does not exist; the hook is `coerce`
+  (`signal/payload.py`), and the outline now names it."
+- **Code**: `FramePayload.coerce` (`src/rasl/signal/payload.py`) is the port's entry; `MatrixPayload.coerce`
+  (`src/rasl/signal/matrix.py`) checks the width and calls `_from_data`, which a matrix type overrides to check
+  its invariant (`HueTablePayload._from_data` raises `PayloadCoercionError`).
+- **Resolved** in slice 3: "Designing a payload type" and the payload-types skill name both: `coerce` for a
+  type outside the matrix chain, `_from_data` for a matrix type with an invariant.
+- **Cost**: none.
+
+## E14. Round 3 (slice 1): a graph type's input does not carry its inner ports' width check to load time
+
+- **Errata E10 / old HueSlice node test**: HueSlice's `slots` declares `components=3`, so "a 3 x 1 or 1 x 4
+  slots source is now a load error".
+- **Code**: `HueSlice` is now a graph type. Its `slots` input is a `GraphInputNode`, whose output passes on what
+  feeds it (`same_as="in"`); `GraphBuilder._check_pass_through_types` checks a pass-through's type but not its
+  width ("a pass-through's width follows its input, unknown here"), so the inner `SlotSum.slots` and
+  `HueColor.slots` (`components=3`) never see the literal's width when the config loads.
+- **Resolved** in slice 1, without touching the builder (not this slice's files): `SlotSum` and `HueColor` alone
+  still refuse a slots source of another width at load (tested); through `HueSlice` the config loads and
+  `SlotSum` refuses every frame (`ValueError`, logged by the runtime), so no output is ever written (tested in
+  `test_hue_slice_graph.py`). The class fix, carrying a known source width through pass-through outputs in the
+  builder's width check, is left for its own bead.
+- **Cost**: a wrong-width slots literal into `HueSlice` (or any graph type input) fails silently at run time
+  instead of on its `connect` line.
+
+## E15. Round 3 (slice 2): a score made by `Math` crosses a port in float32, so an exact tie can break otherwise than a577c2b
+
+- **Slice page** (round 3, slice 2): "the HueSlots node is replaced by `graph HueSlots` ... The decisions match
+  a577c2b exactly"; "a new test of 16 equal hues 22.5 degrees apart at width 22/360, whose expected slots are
+  recorded from a577c2b's HueSlots"; B13: "A flip means STOP and write an erratum; never loosen the tolerance and
+  never special-case."
+- **Code**: a577c2b scored each row in float64 (`n + vividness x chroma / 0.2` from the float32 table). The graph
+  scores it with three `Math` nodes, and every `MatrixPayload` is float32 (`src/rasl/signal/matrix.py` casts its
+  data), so the score reaches `SlotPicker.score` rounded to float32 whatever `Math` computes in. Window scores
+  that differ by about 2e-9 in float64 become equal in float32, and `pick`'s tie-break (the triangle term, then
+  the lowest bin) then orders them differently.
+- **Measured**: 16 equal hues 22.5 degrees apart (9 cells each), `count 16`, default vividness 1: a577c2b ranks
+  the windows at 67, 337, 157 degrees (scores 0.0875000250525773, 0.0875000250525773, 0.0875000227242708); the
+  graph sees all three as 0.0875000208616257 and ranks 67, 157, 337, so rows 3 and 4 swap
+  (`test_sixteen_equal_hues_22_5_degrees_apart_take_the_slots_a577c2b_took[count 16]` fails). At vividness 0
+  (`count 64`, the case the old test used) the score is `n` alone, exact in float32, and the slots match. The
+  parity run (`palette_parity.py compare`, P1-P9 at 40, 60, 100 Hz) passes: identical decisions on every pull,
+  shares within 3e-8, colours within 6e-7. Every other ported behaviour and all of B1-B12 pass.
+- **Not resolved** (slice 2 stopped here, work saved on `wip/round3-2`). Options for the owner of the design:
+  (a) accept float32 scores: re-record the 16-hue `count 16` slots from the graph and restate "match a577c2b
+  exactly" as "on the parity scenarios; an exact float64 tie may break otherwise"; (b) keep float64 scores:
+  `SlotPicker` takes the score's parts (n, chroma, a vividness setting) itself, which undoes the generic score
+  input and changes frozen ports and settings; (c) float64 matrices, a change to the payload type far outside this
+  slice. (a) costs only the claim; ties this exact need equal hues of equal cells.
+- **Resolved** (option a, chosen by the orchestrator; frozen ports and payload precision unchanged): the 16-hue
+  `count 16` slots are re-recorded from the graph, and the claim is restated as "decisions match a577c2b on the
+  parity scenarios P1-P9; an exact score tie may break differently because scores cross a float32 port". The
+  re-recording shows two swapped pairs, not one: rows 3 and 4 (157 and 337 degrees) and rows 9 and 10 (112 and 269
+  degrees). The `count 64, vividness 0` case stays recorded from a577c2b.
+
+## E16. Round 3 (slice 3): Palette's tick costs about 0.45 ms, not 0.15 ms
+
+- **Slice page** (round 3, slice 3): "Palette is now about 21 nodes, about 0.15 ms per tick; use the figures
+  slice 2 measured."
+- **Code**: slice 2 recorded no per-tick figure (its timing test bounds the decision alone: histogram under
+  0.5 ms, slots and slice under 0.7 ms at count 4). Measured for slice 3 through the runtime (`ticking`, one
+  `Palette` on a 144-cell picture, 2000 ticks, median, a development Mac): 21 working nodes and 7 graph inputs;
+  about 0.45 ms a tick with a new picture every tick, about 0.27 ms with a still one.
+- **Resolved**: the "Designing a node" cost note gives the measured figures (under 3% of a 60 Hz frame).
+- **Cost**: none; the claim was a design estimate.
+
+## E17. Round 3 (slice 3): the C3 probe cannot be caught by the C3 check
+
+- **Slice page** (round 3, slice 3, C3): "`rg -n "degree" ...` finds no degree used as the unit ... Probe: put
+  `slice_width 22;` back in an example; the rg check flags it."
+- **Code**: `slice_width 22;` holds no word "degree", so the rg check passes with it. What catches it is the
+  docs example's test: `SlotPicker`'s `width` is at most 1/3, so `test_the_docs_hue_slots_example_builds` fails
+  (probe run).
+- **Resolved**: C3 is checked by the rg (every remaining "degree" is a conversion beside a turn value, or the
+  warning that an old slots row in degrees counts nothing), and the probe is caught by the example test.
+- **Cost**: none.
+
+## E18. Round 3 (CI): the exact-slot fixtures put cells on hue bin edges, where the CPU's float32 maths picks the bin
+
+- **Slice page** (round 3, slice 2): "a new test of 16 equal hues 22.5 degrees apart at width 22/360, whose
+  expected slots are recorded from a577c2b's HueSlots"; B10: the HueSlots graph's slots "equal values recorded
+  from a577c2b on three pictures" (one of them the sunset, hue 20 to 90 degrees).
+- **Code**: both fixtures put cells exactly on whole degrees: the 16 hues at 0, 22.5, 45, ... degrees (half of them
+  on an edge), the sunset's first and last cells at 20 and 90 degrees (measured 20.00002). The picture crosses a
+  float32 OKLab conversion, so such a cell falls in either bin by a last bit, and that bit depends on the CPU
+  (numpy picks its float32 kernels by CPU). One cell moved shifts a window sum by 1/144, far more than the
+  sunset's 6.5e-4 margin between windows. CI's Linux runners failed the sunset and both 16-hue cases on one leg
+  and passed them on the other (PR 29, runs 47624430063 and 47625145500); the development Mac passed them. And at
+  `count 16` the score adds chroma, whose last float32 bits order the tied windows (E15): that order is noise
+  wherever the cells sit.
+- **Resolved**: the sunset fixture is 141 cells 0.5 degrees apart from 20.25 degrees and the 16 hues start at
+  0.25 degrees, so every cell sits a quarter degree from an edge; a test per fixture checks every coloured cell
+  is over 0.01 degrees from one (`_edge_gap`). Re-recorded from a577c2b's HueSlots node (the parity tree): the
+  sunset's slots are unchanged (31, 53, 75, 97 degrees), the 16 hues' are 0, 22, 45, 67, 90, ... 337. `count 64,
+  vividness 0` is compared row by row; `count 16` is compared as a set (each hue takes one window, in any row).
+- **Cost**: the `count 16` case no longer pins which tied window takes which row; nothing in the product changed.
+
+## E19. Round 3 (verification): the fade-to-black gate is not a577c2b's, and P7 never reaches it
+
+- **Design** (round 3, §interfaces and §gate): `pick` returns `[]` "when the sum of cover <= PART_EPS (today's lit
+  gate: cover holds every row but dark)"; "A fade-to-black test: the slots empty when a577c2b's do (lit ≤ 1e-6)".
+  Slice 2 freezes "Return [] when cover.sum() ≤ PART_EPS"; slice 1's A21 requires that in P7 "the slots empty on
+  exactly the pulls the baseline's do".
+- **Code**: `pick` follows slice 2. a577c2b's gate was `1 - dark > PART_EPS`, with `dark` read in float32, and
+  then each window needed cover over 1e-9. The two are not the same gate: in float32, `1 - dark` stops at about
+  1.19e-6 on a long smoothed fade, while the lit rows keep shrinking. Measured by verification (Palette count 4,
+  the sunset scaled by max(0, 1 - k/80), 30 s, smoothing 1 s): at 40 Hz the graph empties the slots at pull 442
+  and a577c2b at pull 679 (about 5.9 s later); at 100 Hz, pulls 1105 and 1103; with smoothing 0 both agree. P7
+  lasts 3 s, so neither tree empties its slots in it and "slots empty on 0 pulls in both" passes without testing
+  the gate. The lit part left at that point is about 1e-6, so the lights do not differ; the exported slots do.
+- **Not resolved**: the frozen gate stays (a frozen page changes by a re-cut, not here). For the owner of the
+  design: (a) keep the new gate as intended (it is the sounder one: a577c2b's could stall above PART_EPS) and
+  lengthen P7 until the slots empty, with the pass rule restated; or (b) restore a577c2b's gate, which needs the
+  dark row (or a lit signal) wired into SlotPicker. The PR's parity claim says P7 does not reach the gate.
+- **Cost**: until decided, the parity claim covers the fade only up to 3 s.
+- **Resolved** (option b, chosen by the orchestrator: Palette's measured behaviour must not change): `SlotPicker`
+  takes an optional generic `part` input (1 x 1, the part of the whole its rows stand for when measured
+  elsewhere); connected, it is held to `PART_EPS` in place of the cover's sum (`bins.pick(part=...)`). The
+  `HueSlots` graph feeds it the lit part, `Math lit { operation subtract; constant_a 1; }` on the dark row's `n`,
+  which in float32 is exactly a577c2b's `1 - dark`. Measured: on the 40 Hz fade the dark row stalls at
+  1 - 1.19e-6, so neither tree's lit gate fires and both empty when no window holds over 1e-9; the frozen gate
+  emptied at pull 442 instead of 679. P7 now lasts 20 s; the baseline was re-recorded from the a577c2b tree, and
+  the parity run passes with the slots first empty on the same pull in both (679, 665, 1103 at 40, 60, 100 Hz).
+  Tested by `test_a_fade_to_black_keeps_its_slots_while_the_lit_part_is_over_part_eps`.
+
+- **E14 resolved** (round 3 fix pass, orchestrator's decision): the class fix is in the builder. After the counts
+  resolve, `GraphBuilder._check_pass_through_widths` checks every edge from a pass-through output (a graph type's
+  input, `Smooth`, `PadRows`, ...) with the width the counts carried through it (`CountResolver.components`),
+  as `connect` checks a declared source's. A width that came in through graph-type inputs is refused on the edge
+  that fed the outermost one: the config's own `connect` line (`Component mismatch: meter.out emits 1 columns,
+  passed on by graph input slice/slots, but slice/sums.slots takes rows of 3`). Tested in `test_build.py`
+  (`TestAWidthThroughAGraphTypeInput`, one and two graph-type inputs deep) and `test_hue_slice_graph.py`. Knock-on:
+  a plain 1-wide matrix through `Smooth` into a color port, which loaded and failed on its first frame since
+  6e890e4, is now refused at load (`test_types.py`).
+
+## E20. PaletteString easing (2026-12-08): `level` is not OKLab, and the easing slows the scene-cut target
+
+- **Brief**: "`level`'s output is OKLab (HueSlice colors are color:oklab, Lift, Allocate passes type, Math
+  multiplies by brightness)"; insert `node Smooth ease { smooth_period 300ms; connect level input; }` between
+  `level` and `lit`.
+- **Code**: `Lift` turns HueSlice's OKLab into sRGB (`OutputPortSpec(RgbColorPayload)`, `nodes/color/lift.py:85`,
+  written at :105); `Allocate` keeps that type (`same_as="colors"`, `nodes/effects/allocate.py:122`, written with
+  `clone_payload_like` at :205); `Math` writes a plain `MatrixPayload` (`nodes/effects/math.py:73`, written at
+  :127). So `level` is a plain matrix holding sRGB values times the brightness, which `Color lit rgb` reads back as
+  sRGB. A Smooth wired to `level` would fade in sRGB, and `Color lab oklab` on `level` would take the sRGB values
+  as OKLab (a plain matrix is taken as the target model, `nodes/color/color_node.py`, `pull`).
+- **Resolved**: `level` → `Color srgb rgb` (reads the plain matrix as the sRGB it holds) → `Color lab oklab` →
+  `Smooth ease` → `Color lit rgb`. The brightness stays multiplied in sRGB, before the fade, as before; the fade
+  then eases brightness changes too, in OKLab. Tested by
+  `test_a_light_given_a_new_colour_eases_there_in_oklab_by_the_pull_time` (a mutation that fades in sRGB fails it).
+- **Cost, not resolved here**: PR 29's body states "Scene cut: time to move 90% of lights ... at most 0.25 s".
+  With the default `easing 300ms` that is 0.30, 0.35 and 0.32 s at 40, 60 and 100 Hz (half the lights at 0.28
+  to 0.29 s); with `easing 0ms`, 0.15 to 0.18 s as before. The scene-cut tests now set `easing 0ms` (they time
+  the palette); docs/nodes.md states the added time. Whether the 0.25 s target binds the eased output is the
+  owner's call.
+
+## E21. PR 29 review (2026-12-08): supersedes E20; E11's rebuild now exists
+
+- **Supersedes E20.** E20 describes a design that did not ship. As shipped: `Lift` keeps its input's model
+  (`OutputPortSpec(ColorPayload, same_as="input")`, `nodes/color/lift.py`) and takes a `level` input; HueSlice's
+  OKLab goes through `Lift level` → `Allocate place` → `Smooth ease` with no `Color` node anywhere in
+  `PaletteString` (`config/shipped/palette.conf`); the fade is in OKLab; the default `easing` is 100 ms (owner's
+  choice), not 300 ms. E20's 300 ms figures no longer hold.
+- **Scene cut, at the shipped 100 ms** (`test_a_scene_cut_shows_on_the_lights_within_a_quarter_second_and_arrives_within_half_a_second`):
+  the 0.25 s target counts a light once it is visibly on its way (lit, hue more than 40 degrees from the old
+  one), about half way through the fade: 90% at 0.20 / 0.23 / 0.20 s at 40 / 60 / 100 Hz. Arrival (90% within
+  0.05 OKLab of their colour) is 0.38 / 0.42 / 0.39 s; with `easing 0ms` both are 0.15 / 0.18 / 0.15 s. The
+  test asserts on-the-way within 0.25 s and arrival within 0.45 s; docs/nodes.md states both.
+- **E11, resolved**: a node lists the settings it cannot take in place in `restart_on_change`
+  (`graph/node/base.py`); `ConfigSession.reload` compares their validated old and new values and restarts the
+  node when one changed, so `update_config` never sees it (`SlotPicker`: `count`, `extras`, `circular`;
+  `Allocate`: `count`, `seed`; `Bands`: `count`). Before, the node raised from `update_config`, the runtime only
+  logged it, and the session committed the new config as applied while the old node ran on. Tested by
+  `TestRestartOnChange` (`tests/config/test_reload.py`).

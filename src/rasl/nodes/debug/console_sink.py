@@ -14,7 +14,6 @@ from typing import Optional
 
 from pydantic import Field, field_validator
 
-from rasl.color import ColorPayload
 from rasl.graph.node import BaseNode, NodeContext, SinkNodeConfig, TickContext, node, pull_rate
 from rasl.graph.ports import InputPortSpec, PortGroup
 from rasl.signal import MatrixPayload
@@ -68,7 +67,7 @@ class ConsoleSinkNode(BaseNode):
 
         # Build dynamic input port
         self.inputs = PortGroup.inputs(
-            **{self._input_port: InputPortSpec((MatrixPayload, ColorPayload))}
+            **{self._input_port: InputPortSpec(MatrixPayload)}
         )
 
         self._max_channels = config.max_channels

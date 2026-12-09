@@ -140,3 +140,31 @@ async def test_the_fade_and_the_filters_have_moved_but_not_arrived() -> None:
     np.testing.assert_allclose(slew[:, 0], [0.25, 0.25], atol=1e-4)  # 0.5 s of a 2 s full-scale slew
     assert (await _final_output(NODES["Threshold (below_for 0.45s)"], SCHEDULES["30 Hz"])).item() == 1.0
     assert (await _final_output(NODES["Threshold (below_for 0.55s)"], SCHEDULES["20 and 30 Hz"])).item() == 0.0
+
+
+async def _frame_steps_at(hz: int, rate: float) -> np.ndarray:
+    """Smooth with ``steps frame``, fed pictures stamped every 25 ms (0.2, then 0.9 from 25 ms
+    on) and pulled at ``hz`` for half a second; its final output."""
+    node = SmoothNode(SmoothNode.Config(id="s", smooth_period="200ms", steps="frame"))
+    out = None
+    for n in range(int(SPAN_S * hz) + 1):
+        t = n / hz
+        picture = int(round(t * 1000)) // 25  # the newest picture at time t
+        value = 0.2 if picture == 0 else 0.9
+        node.inputs.input._write(
+            Frame(topic="test", timestamp=picture * 0.025, payload=MatrixPayload(np.full((3, 1), value, np.float32)))
+        )
+        node.inputs.rate._write(_matrix(rate))
+        await node.pull(TickContext(tick=n, t=t, dt=0.0 if n == 0 else 1 / hz, wall_time=t))
+        out = node.outputs.output._publish()
+    assert out is not None
+    return np.asarray(out.payload, dtype=np.float64)
+
+
+@pytest.mark.parametrize("rate", [0.0, 4.0])
+async def test_frame_steps_end_in_one_state_whatever_the_pull_rate(rate: float) -> None:
+    results = {hz: await _frame_steps_at(hz, rate) for hz in (40, 60, 100)}
+    expected = 0.9 - 0.7 * np.exp(-(SPAN_S - 0.0) * (1 / 0.2 + rate))
+    for hz, result in results.items():
+        np.testing.assert_allclose(result, results[40], atol=1e-6, err_msg=f"{hz} Hz")
+    np.testing.assert_allclose(results[40][:, 0], expected, atol=1e-6)

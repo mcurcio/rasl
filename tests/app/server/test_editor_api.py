@@ -177,10 +177,47 @@ def test_settings_carry_where_their_value_comes_from(tmp_path: Path) -> None:
 
 
 def test_payload_types_say_what_a_port_takes(client: Client) -> None:
-    types = {t["name"]: t for t in _gql(client, "{ payloadTypes { name components takes } }")["payloadTypes"]}
-    assert "matrix" in types["bool"]["takes"]
+    types = {
+        t["name"]: t for t in _gql(client, "{ payloadTypes { name components takes coercesFrom } }")["payloadTypes"]
+    }
+    assert "matrix" in types["bool"]["coercesFrom"] and "matrix" not in types["bool"]["takes"]
     assert types["color:hsbk"]["components"] == 4
-    assert "color:hsl" not in types["color:hsbk"]["takes"]
+    assert "color:hsl" not in types["color:hsbk"]["takes"] + types["color:hsbk"]["coercesFrom"]
+    # What the editor's hints (model.ts accepts()) judge by: a colour port takes its model as is and a plain matrix
+    # only retyped; levels are a matrix, never a colour
+    assert "color:oklab" in types["color:oklab"]["takes"] and "matrix" in types["color:oklab"]["coercesFrom"]
+    assert "levels" in types["matrix"]["takes"]
+    assert all("levels" not in t["takes"] + t["coercesFrom"] for name, t in types.items() if name.startswith("color"))
+    assert "color:hsbk" in types["color"]["takes"]
+
+
+def test_ports_carry_what_the_connection_hints_judge_by(client: Client) -> None:
+    """The fields model.ts accepts() reads: a union's members, what a port refuses, and a port's own width."""
+
+    def ports(node_type: str, settings: str = "") -> dict:
+        found = _gql(
+            client,
+            f'{{ previewNode(type: "{node_type}", settings: [{settings}]) '
+            "{ inputs { name types refuses components requiredComponents } outputs { name types } error } }",
+        )["previewNode"]
+        assert found["error"] is None, found["error"]
+        return found
+
+    lift = ports("Lift")["inputs"][0]
+    assert sorted(lift["types"]) == [
+        "color:linear",
+        "color:oklab",
+        "color:oklch",
+        "color:rec709_rgb_prime",
+        "color:srgb",
+    ]
+    color = ports("Color", '{key: "model", values: "oklab"}')["inputs"][0]
+    assert color["types"] == ["matrix"] and color["refuses"] == ["levels"]
+    assert ports("ColorCorrection")["outputs"][0]["types"] == ["levels"]
+    lifx = ports("LifxSink", '{key: "target", values: "10.0.0.1"}')["inputs"][0]
+    assert lifx["types"] == ["color"] and lifx["components"] == 3 and lifx["requiredComponents"] is None
+    parts = ports("Shares")["inputs"][0]
+    assert parts["name"] == "parts" and parts["requiredComponents"] == 1 and parts["refuses"] == []
 
 
 def test_the_connection_problems_mirror_the_graphs() -> None:
@@ -272,7 +309,7 @@ def test_an_inner_nodes_error_rolls_up_to_its_node(tmp_path: Path) -> None:
 GRAPH_TYPES = """
 { configGraph { version graphTypes {
     name place { line } locked usedBy error
-    params { name node key place { line } locked required }
+    params { name targets { node key } place { line } locked required }
     inputs { name default } outputs { name default types }
     nodes { id type planNodes }
     edges { target source sourceNode }
@@ -287,6 +324,25 @@ def test_a_param_feeding_a_required_inner_setting_is_required(tmp_path: Path) ->
     (video,) = _gql(Client(ConfigSession(path)), GRAPH_TYPES)["configGraph"]["graphTypes"]
     assert [(p["name"], p["required"]) for p in video["params"]] == [("universe", True), ("smoothing", False)]
     assert video["error"] is None
+
+
+def test_a_fan_out_params_targets_are_listed_in_order(tmp_path: Path) -> None:
+    """J10: one param line, two targets, both in written order."""
+    # Mutation probe: mapping only the first target in editor_api._graph_type drops b
+    path = tmp_path / "rasl.conf"
+    path.write_text(
+        "graph Pick {\n"
+        "    param ms a.min_saturation b.min_saturation;\n"
+        "    node HueHistogram a;\n"
+        "    node Accent b;\n"
+        "    output table a;\n"
+        "}\n"
+        "graph { node Pick p { ms 0.2; } }\n"
+    )
+    (pick,) = _gql(Client(ConfigSession(path)), GRAPH_TYPES)["configGraph"]["graphTypes"]
+    assert [(p["name"], p["targets"]) for p in pick["params"]] == [
+        ("ms", [{"node": "a", "key": "min_saturation"}, {"node": "b", "key": "min_saturation"}])
+    ]
 
 
 TYPE_EDITS = """
@@ -315,8 +371,8 @@ def test_graph_types_are_listed_and_edited_through_their_graph(tmp_path: Path) -
         "error": None,
     }
     assert video["params"] == [
-        {"name": "universe", "node": "receive", "key": "universe", "place": {"line": 2}, "locked": None, "required": False},
-        {"name": "smoothing", "node": "smooth", "key": "smooth_period", "place": {"line": 3}, "locked": None, "required": False},
+        {"name": "universe", "targets": [{"node": "receive", "key": "universe"}], "place": {"line": 2}, "locked": None, "required": False},
+        {"name": "smoothing", "targets": [{"node": "smooth", "key": "smooth_period"}], "place": {"line": 3}, "locked": None, "required": False},
     ]
     assert video["inputs"] == []
     assert video["outputs"] == [
@@ -456,7 +512,7 @@ def test_each_node_of_a_graph_type_has_its_own_inner_graph(tmp_path: Path) -> No
             "planNodes": ["near/smooth"],
             # this node's own setting, applied through the type's param line
             "settings": [{"key": "smooth_period", "values": "250ms", "locked": lock}],
-            "inputs": [{"name": "input"}, {"name": "reset"}],
+            "inputs": [{"name": "input"}, {"name": "reset"}, {"name": "rate"}],
             "outputs": [{"name": "output"}],
         },
     ]

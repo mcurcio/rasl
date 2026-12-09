@@ -34,8 +34,12 @@ class Executor:
 
     For one tick: each due sink is pulled, which first pulls what feeds it
     (each node at most once a tick), fills the node's input ports from the
-    frames its sources wrote, and runs its ``pull``. A back-edge reads the
-    frame from the previous tick.
+    frames its sources wrote, and runs its ``pull``. A back edge (one that closes
+    a cycle, or any edge into a feedback port) reads the frame its source had
+    published by the end of the previous tick, even when that source runs
+    earlier in this one. Its source is pulled in the same tick after the node it
+    feeds has run (once the sink's pull is done), even when nothing else pulls
+    it, so its frame is ready for the next tick.
 
     Frames become visible when the executor publishes them: a pulled output at
     the end of its node's pull, a pushed output (``OutputPortSpec.pushed``, or
@@ -78,13 +82,22 @@ class Executor:
 
         # Frame cache (per-tick): (node_id, port_name) -> Frame
         self._frame_cache: Dict[Tuple[str, str], Frame] = {}
-        # The last frame each port published; what back-edges and pushed outputs are read from
+        # The last frame each port published; what pushed outputs are read from
         self.latest: Dict[Tuple[str, str], Frame] = {}
+        # What each back edge's source port had published when this tick started: what
+        # back edges read. A port's published frame stays unchanged until its producer's
+        # first fill after its next publish, which is next tick at the earliest
+        # (``FrameBuffers``), so the frames need no copy.
+        self._previous: Dict[Tuple[str, str], Frame] = {}
+        # Back-edge sources still to pull this tick: those of every node already run
+        self._late: deque[str] = deque()
         self._pulled_this_tick: Set[str] = set()
         self._resolve = self._resolve_checked if debug_frames else self._resolve_frame
 
         self._plan: Optional[ExecutionPlan] = None
         self._back_edges: Set[Tuple[str, str, str, str]] = set()
+        self._back_ports: Tuple[Tuple[str, str], ...] = ()
+        self._back_sources: Dict[str, Tuple[str, ...]] = {}
         self._incoming: Dict[str, List[Edge]] = defaultdict(list)
         self._pushed_edges: Set[Edge] = set()
         self._input_programs_by_node: Dict[str, List[InputPortProgram]] = defaultdict(list)
@@ -104,11 +117,17 @@ class Executor:
         # Build reverse adjacency: target_node -> list of incoming edges
         self._incoming = defaultdict(list)
         self._pushed_edges = set()
+        back_sources: Dict[str, List[str]] = defaultdict(list)
         for edges in plan.adjacency.values():
             for edge in edges:
                 self._incoming[edge.target].append(edge)
                 if plan.is_pushed(edge):
                     self._pushed_edges.add(edge)
+                elif self._is_back_edge(edge) and edge.source not in back_sources[edge.target]:
+                    # A pushed output is read as last written: its node is not pulled for it
+                    back_sources[edge.target].append(edge.source)
+        self._back_sources = {target: tuple(sources) for target, sources in back_sources.items()}
+        self._back_ports = tuple(sorted({(src, port) for src, port, _, _ in self._back_edges}))
 
         self._input_programs_by_node = defaultdict(list)
         for (target_node_id, _), program in plan.input_programs.items():
@@ -141,15 +160,19 @@ class Executor:
             frame = port._publish()
             if frame is not None:
                 latest[key] = frame
+        self._previous = {key: latest[key] for key in self._back_ports if key in latest}
 
     def _clear_tick_cache(self) -> None:
         self._frame_cache.clear()
         self._pulled_this_tick.clear()
+        self._late.clear()
 
     def forget(self, node_ids: Set[str]) -> None:
         """After a plan update stopped these nodes: nothing computed for the old
         plan may leak into the new one. Kept nodes keep their buffers, and nothing is
-        published until the next tick starts."""
+        published until the next tick starts. The back edges' previous-tick frames are
+        taken from ``latest`` when that tick starts (``begin_tick``), so a stopped node's
+        are gone with its ``latest`` entries."""
         self._clear_tick_cache()
         for key in [k for k in self.latest if k[0] in node_ids]:
             del self.latest[key]
@@ -167,7 +190,7 @@ class Executor:
 
     def _resolve_frame(self, node_id: str, port: str, is_back_edge: bool, tick: int) -> Frame | None:
         if is_back_edge:
-            return self.latest.get((node_id, port))
+            return self._previous.get((node_id, port))
 
         frame = self._frame_cache.get((node_id, port))
         if frame is None:
@@ -235,7 +258,11 @@ class Executor:
         )
         
         try:
-            await self._pull_node(sink_id, tick)
+            try:
+                await self._pull_node(sink_id, tick)
+            finally:
+                # Back-edge sources of the nodes that ran, even if the sink's pull failed
+                await self._pull_late(tick)
             elapsed_ms = (time.perf_counter() - start_time) * 1000
 
             # Track pull duration for timing diagnostics
@@ -257,6 +284,20 @@ class Executor:
             logger.debug("pull_abandoned", sink=sink_id, failed_node=failed.node_id)
         finally:
             self._timing.current_trace = None
+
+    async def _pull_late(self, tick: TickContext) -> None:
+        """Pull the back-edge sources of every node run so far this tick that are not yet
+        pulled, and theirs in turn. One that fails is recorded against itself and does not
+        stop the rest: its frame is for the next tick."""
+        late = self._late
+        while late:
+            source = late.popleft()
+            if source in self._pulled_this_tick:
+                continue
+            try:
+                await self._pull_node(source, tick)
+            except _NodeFailed as failed:
+                logger.debug("back_edge_source_failed", node_id=source, failed_node=failed.node_id)
 
     def _node_failed(self, node_id: str, error: Exception, elapsed_ms: float) -> None:
         """Record a node's failed pull, and disable the node if it keeps failing."""
@@ -351,3 +392,6 @@ class Executor:
             if frame is not None:
                 self._frame_cache[key] = frame
                 self.latest[key] = frame
+
+        # What feeds this node over a back edge runs later this tick, for the next one
+        self._late.extend(self._back_sources.get(node_id, ()))

@@ -16,7 +16,7 @@ from rasl.graph.errors import CoercionError, Endpoint
 from rasl.graph.node.protocol import Node, get_inputs
 from rasl.graph.ports.port import InputPort
 from rasl.graph.ports.spec import InputPortSpec
-from rasl.signal import Frame, FramePayload, MatrixPayload, PayloadCoercionError
+from rasl.signal import Frame, FramePayload, MatrixPayload, PayloadCoercionError, get_payload_type
 
 
 @dataclass(slots=True)
@@ -216,12 +216,30 @@ class InputPortProgram:
         passthrough_is_back_edge: True if the passthrough edge closes a cycle.
         ops: The copy and repeat operations, in edge order. Where two write the same rows, the
             later one wins.
-        buffer_type: The type a frame built in the buffer is handed on as: a plain matrix
-            when the port takes one, else the more specific type the port retypes a matrix
-            as (``InputPortSpec.coercion_target``).
+        buffer_type: The type a frame built in the buffer from plain sources is handed on
+            as: a plain matrix when the port takes one, else the more specific type the port
+            retypes a matrix as (``InputPortSpec.coercion_target``).
+        takes_plain: The port takes a plain matrix as it is (``MatrixPayload`` is among its
+            types): a frame built from sources of different models is handed on plain, not
+            refused.
         coercions: What each payload type that reached the port becomes, worked out on
             its first frame: None to pass it on as it is, a type to retype it as, or
             ``_REFUSED``.
+        models: For a frame built in the buffer, the type each (payload type, model) of a
+            model-tagged source (a color) is handed on as, worked out on its first frame:
+            the model's own registered type (``"<domain>:<model>"``).
+        device_model: The port's ``InputPortSpec.device_model`` (a sink's): each colour
+            source is converted to it before anything else, in a passthrough too, so
+            sources of several models merge as that one model.
+
+    A frame built in the buffer from sources that all carry one model (colors of one model,
+    errata E7) is handed on in that model, not as ``buffer_type``, whatever the port's type:
+    slicing or merging rows of one model keeps the model (into a ``MatrixPayload`` port too).
+    Sources of different models, or a model-tagged source with a plain one, are handed on as
+    a plain matrix to a port that takes one (``takes_plain``), and raise ``CoercionError`` at
+    any other. At a port with a ``device_model`` (a sink's) every colour source is converted
+    to that model first, so colours merge as it and only plain rows stay raw. Plain sources
+    alone are handed on as ``buffer_type``.
 
     A frame whose type the port does not accept as it is is retyped as the more specific
     type the port takes (owner, 2026-11-16: any type coerces to a more specific type of
@@ -236,7 +254,10 @@ class InputPortProgram:
     passthrough_is_back_edge: bool
     ops: Tuple[EdgeOp, ...]
     buffer_type: type = MatrixPayload
+    takes_plain: bool = True
+    device_model: type | None = None
     coercions: dict = field(default_factory=dict)
+    models: dict = field(default_factory=dict)
 
     @staticmethod
     def enable_profiling(enabled: bool = True) -> None:
@@ -266,7 +287,8 @@ class InputPortProgram:
     ) -> Frame | None:
         """Build and publish this pull's frame on the target port; return it.
 
-        A passthrough publishes its source's frame unchanged (retyped if the port needs it).
+        A passthrough publishes its source's frame unchanged (retyped if the port needs it,
+        and a colour converted to the port's ``device_model`` if it has one).
         Otherwise each op's source is written, in op order, into the zero-filled back buffer
         of the target port, which is committed and published only once every op ran and
         every source passed its type check. A source with no frame, a payload with no
@@ -293,7 +315,7 @@ class InputPortProgram:
             if frame is None:
                 target._clear()
                 return None
-            payload = self._retype(frame.payload, src_node, src_port)
+            payload = self._on_input(self._retype(frame.payload, src_node, src_port))
             if payload is not frame.payload:
                 frame = Frame(
                     topic=frame.topic,
@@ -314,6 +336,9 @@ class InputPortProgram:
         rows = int(self.fixed_rows) if self.fixed_rows is not None else 0
         cols = int(self.fixed_cols) if self.fixed_cols is not None else 1
         sources: list[tuple[EdgeOp, np.ndarray]] = []
+        kept: type | None = None  # the one model the sources carry, as its own type
+        mixed: EdgeOp | None = None  # a source of another model, or a plain one beside a model
+        plain: EdgeOp | None = None
 
         for op in self.ops:
             if profile:
@@ -326,10 +351,13 @@ class InputPortProgram:
                 continue
             if first is None:
                 first = frame
+            # Each source must be one the port takes, as is or retyped
+            self._retype(frame.payload, op.source, op.source_port)
+            payload = self._on_input(frame.payload)
 
             if profile:
                 t_asarray = time.perf_counter()
-            src = np.asarray(frame.payload.data, dtype=np.float32)
+            src = np.asarray(payload.data, dtype=np.float32)
             if profile:
                 asarray_time += time.perf_counter() - t_asarray
 
@@ -337,12 +365,32 @@ class InputPortProgram:
                 src = src.reshape(-1, 1)
             if src.ndim != 2:
                 continue
-            # Each source must be one the port takes, as is or retyped
-            self._retype(frame.payload, op.source, op.source_port)
+            model_type = self._model_type(payload)
+            if model_type is None:
+                plain = plain or op
+            elif kept is None:
+                kept = model_type
+            elif model_type is not kept:
+                mixed = mixed or op
             rows = max(rows, op.required_rows(int(src.shape[0])))
             if self.fixed_cols is None:
                 cols = max(cols, int(src.shape[1]))
             sources.append((op, src))
+
+        if kept is not None:
+            clash = mixed or plain
+            if clash is not None and not self.takes_plain:
+                node, port = self.endpoint
+                raise CoercionError(
+                    Endpoint(node, port),
+                    Endpoint(clash.source, clash.source_port),
+                    f"colours of different models (or a colour and a plain matrix) cannot share "
+                    f"{node}.{port}: convert them to one model with a Color node",
+                )
+            if clash is not None:
+                kept = None  # a port that takes a plain matrix gets one: the rows share no model
+            elif isinstance(kept.components, int):
+                cols = kept.components
 
         if first is None or rows <= 0 or cols <= 0:
             target._clear()
@@ -378,7 +426,7 @@ class InputPortProgram:
         built = Frame(
             topic=first.topic,
             timestamp=first.timestamp,
-            payload=self._buffer_payload(view),
+            payload=kept._from_data(view) if kept is not None else self._buffer_payload(view),
             metadata=first.metadata,
         )
         target._commit(built)
@@ -418,6 +466,27 @@ class InputPortProgram:
                 supplied=error.supplied,
                 takes=error.takes,
             ) from error
+
+    def _on_input(self, payload: FramePayload) -> FramePayload:
+        """``payload`` as the port reads it: a colour converted to the port's device model
+        (``InputPortSpec.device_model``, a sink's), anything else as it is."""
+        if self.device_model is None or getattr(payload, "model", None) is None:
+            return payload
+        return payload.to_model(self.device_model)  # type: ignore[attr-defined]
+
+    def _model_type(self, payload: FramePayload) -> type | None:
+        """The type a buffer-built frame from ``payload`` keeps: for a payload tagged with a
+        model (a color), that model's own registered type; None for a plain one."""
+        model = getattr(payload, "model", None)
+        if model is None:
+            return None
+        key = (type(payload), model)
+        kept = self.models.get(key)
+        if kept is None:
+            # A generic type tagged with a model (a color literal) has a registered type per model
+            kept = get_payload_type(f"{type(payload).domain}:{model}") or type(payload)
+            self.models[key] = kept
+        return kept
 
     def _buffer_payload(self, view: np.ndarray) -> FramePayload:
         """The frame built in the buffer, as ``buffer_type``."""
@@ -465,12 +534,7 @@ def compile_input_programs(
             # has it, and a source that has not written leaves its elements zero
             fixed_rows = (input_counts or {}).get((target_node_id, port_name), port.spec.fixed_count)
 
-            fixed_cols: int | None = None
-            resolved = port.spec.resolve_payload_types()
-            if resolved:
-                comps = [getattr(t, "components", None) for t in resolved]
-                if comps and all((c is not None and c == comps[0]) for c in comps):
-                    fixed_cols = int(comps[0])
+            fixed_cols = port.spec.known_components
 
             passthrough: Tuple[str, str] | None = None
             passthrough_is_back = False
@@ -496,6 +560,7 @@ def compile_input_programs(
                         passthrough=passthrough,
                         passthrough_is_back_edge=passthrough_is_back,
                         ops=(),
+                        device_model=port.spec.device_model,
                     )
                     continue
 
@@ -544,6 +609,8 @@ def compile_input_programs(
                 passthrough_is_back_edge=False,
                 ops=tuple(ops),
                 buffer_type=_buffer_type(port.spec),
+                takes_plain=port.spec.accepts_payload_type(MatrixPayload),
+                device_model=port.spec.device_model,
             )
 
     return programs

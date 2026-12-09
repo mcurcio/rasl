@@ -438,19 +438,26 @@ function changed(status: Status): Status {
 }
 
 /**
- * Whether ``input`` takes what ``output`` emits: one of its types takes the output's type,
- * as it is or retyped, with the same width when both are known. A port of a type the
- * server did not list is not judged here (the server checks every edit).
+ * Whether ``input`` takes what ``output`` emits, by the rules the server's graph builder applies when the config loads
+ * (`InputPortSpec.accepts_payload_type`, `coercion_target` and `GraphBuilder._check_type`): never a type the port
+ * refuses; else as it is, when one of its types takes it; else retyped, when exactly one of its types coerces from it
+ * (a port of several colour types does not know which model a plain matrix is) and a known width matches that type's.
+ * A source of a known width must also have the port's own width. A port of a type the server did not list is not
+ * judged here (the server checks every edit).
  */
 export function accepts(output: Port, input: Port, types: ReadonlyMap<string, PayloadType>): boolean {
   const emitted = output.types[0];
   if (emitted === undefined || input.types.length === 0) return true;
-  return input.types.some((name) => {
-    const type = types.get(name);
-    if (type === undefined) return true;
-    if (!type.takes.includes(emitted)) return false;
-    return type.components === null || output.components === null || type.components === output.components;
-  });
+  if (input.refuses.includes(emitted)) return false;
+  const own = input.types.map((name) => types.get(name));
+  if (own.some((type) => type === undefined)) return true;
+  const known = own as readonly PayloadType[];
+  const fits = (width: number | null): boolean =>
+    width === null || output.components === null || width === output.components;
+  if (!fits(input.requiredComponents)) return false;
+  if (known.some((type) => type.takes.includes(emitted))) return true;
+  const retyped = known.filter((type) => type.coercesFrom.includes(emitted));
+  return retyped.length === 1 && fits(retyped[0]!.components);
 }
 
 /** Where a node named ``name`` now came from: its name in the saved files, or that it was added in ``edits``. */
@@ -741,7 +748,7 @@ export function changeOf(edit: Edit): ChangeWords {
 export function graphTypeSchema(type: GraphType): JsonSchema {
   return {
     type: "object",
-    properties: Object.fromEntries(type.params.map((p) => [p.name, { description: `Gives its value to ${p.node}.${p.key}` }])),
+    properties: Object.fromEntries(type.params.map((p) => [p.name, { description: `Gives its value to ${p.targets.map((t) => `${t.node}.${t.key}`).join(", ")}` }])),
     required: type.params.filter((p) => p.required).map((p) => p.name),
   };
 }

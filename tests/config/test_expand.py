@@ -6,8 +6,10 @@ import pytest
 
 from rasl.config.document import ConfigError, parse_document
 from rasl.config.expand import OutputTarget, expand, expand_type, path_id
+from rasl.config.node_directive import node_config
 from rasl.config.structure import PortRef, read_graph_lines
 from rasl.graph import ConnectKeyError, ConnectValueError
+from rasl.nodes.color.accent import AccentNode
 
 VIEW = """\
 graph VideoView {
@@ -211,3 +213,49 @@ def test_a_types_graph_expands_on_its_own_under_its_local_ids() -> None:
     ]
     blend = expand_type(lines, lines.types["Blend"])
     assert dict(blend.outputs) == {"out": OutputTarget("mix", None)}
+
+
+PICK = """\
+graph Pick {
+    param ms a.min_saturation b.min_saturation;
+    node HueHistogram a { min_saturation 0.1; }
+    node Accent b;
+    output table a;
+    output accent b;
+}
+graph Room {
+    param level inner.ms;
+    node Pick inner;
+    output table inner;
+}
+graph {
+    node Pick p { ms 0.2; }
+    node Room r { level 0.3; }
+}
+"""
+
+
+class TestParamFanOut:
+    """One ``param`` line gives a node's setting to every target it names (J10)."""
+
+    @staticmethod
+    def _min_saturation(text: str, node_id: str) -> float:
+        lines = read_graph_lines(parse_document(text))
+        node = expand(lines).node(node_id)
+        assert node is not None
+        _, config = node_config(node.type, node.path_id, node.directive, lines.tree, node.params, node.supplied)
+        return float(config.min_saturation)
+
+    def test_a_written_setting_reaches_every_target(self) -> None:
+        # Mutation probe: giving the value to targets[0] only leaves p/b at its default
+        assert self._min_saturation(PICK, "p/a") == 0.2
+        assert self._min_saturation(PICK, "p/b") == 0.2
+
+    def test_through_a_type_inside_a_type_it_reaches_both_leaves(self) -> None:
+        assert self._min_saturation(PICK, "r/inner/a") == 0.3
+        assert self._min_saturation(PICK, "r/inner/b") == 0.3
+
+    def test_without_a_setting_each_target_keeps_its_own_line(self) -> None:
+        text = PICK.replace("node Pick p { ms 0.2; }", "node Pick p;")
+        assert self._min_saturation(text, "p/a") == 0.1
+        assert self._min_saturation(text, "p/b") == AccentNode.Config.model_fields["min_saturation"].default

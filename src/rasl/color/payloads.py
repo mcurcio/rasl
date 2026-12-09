@@ -1,18 +1,19 @@
 """Color payload types for color signal data.
 
 This module defines the color model-specific subclasses of ColorPayload
-(RGB, HSL, OKLCH, Oklab, OkHSL, OkHSV, Linear RGB, Rec.709 R′G′B′).
+(RGB, HSL, OKLCH, Oklab, OkHSL, OkHSV, Linear RGB, Rec.709 R′G′B′); ``as_model``, any
+payload as a payload of one model (``color_rows``, its rows) by the one coercion rule.
 """
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any, ClassVar, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
 
 from rasl.color.base import ColorPayload
-from rasl.signal import payload
+from rasl.signal import FramePayload, payload
 
 
 @payload("color:hsbk")
@@ -289,4 +290,59 @@ class Rec709RgbPrimeColorPayload(ColorPayload):
 
     def __init__(self, data: NDArray[np.float32], encoding: str = "rec709_rgb_prime") -> None:
         super().__init__(data, model="rec709_rgb_prime", encoding=encoding)
+
+
+C = TypeVar("C", bound=ColorPayload)
+
+
+def as_model(payload: FramePayload, target: type[C]) -> C:
+    """The colours of ``payload`` as a ``target`` payload: what a node that converts on its input side calls.
+
+    The payload is read as a colour by the one coercion rule (``ColorPayload.coerce``: a plain
+    k x 3 matrix is sRGB). One already of type ``target`` is returned as it is (the same
+    object: no copy, no conversion); a generic ``ColorPayload`` tagged with ``target``'s model
+    is retyped over the same data. Any other is converted (``to_model``): a row holding NaN or
+    inf is converted as 0 and given back as NaN, so no conversion sees a NaN or warns. The
+    encoding label is not kept.
+
+    Args:
+        payload: Colours of any model, or a plain k x 3 matrix.
+        target: A concrete colour type (one model), such as ``OklabColorPayload``.
+
+    Raises:
+        TypeError: If ``target`` is the generic ``ColorPayload``, which names no model.
+        PayloadCoercionError: (a ValueError) if ``payload`` is not a matrix, or a plain matrix
+            whose columns are not 3.
+    """
+    if target is ColorPayload:
+        raise TypeError("as_model needs a concrete colour type (one model), not ColorPayload")
+    color = ColorPayload.coerce(payload)
+    assert isinstance(color, ColorPayload)  # coerce returns this type or raises
+    if isinstance(color, target):
+        return color
+    bad = ~np.isfinite(color.data).all(axis=1)
+    if bad.any():
+        clean = color.detached()
+        clean.data[bad] = 0.0
+        color = clean
+    converted = color.to_model(target)
+    assert isinstance(converted, target)  # to_model builds the target type
+    if bad.any():
+        converted.data[bad] = np.nan
+    return converted
+
+
+def color_rows(payload: FramePayload, target: type[ColorPayload]) -> NDArray[np.float32]:
+    """The colours of ``payload`` as rows of ``target``'s model, shape (k, target.components).
+
+    ``as_model(payload, target).data``: one already of type ``target`` is read as it is (its
+    own data, NaN kept value by value); any other is converted, a row holding NaN or inf given
+    back as NaN.
+
+    Raises:
+        TypeError: If ``target`` is the generic ``ColorPayload``.
+        PayloadCoercionError: (a ValueError) if it is not a matrix, or a plain matrix
+            whose columns are not 3.
+    """
+    return np.asarray(as_model(payload, target).data, dtype=np.float32)
 

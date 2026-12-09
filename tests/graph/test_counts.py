@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from rasl.color import RgbColorPayload
 from rasl.config import ConfigError
 from rasl.config.build import parse_config
 from rasl.graph import GraphBuilder, InputSize, Slice
-from rasl.graph.node import NodeContext
+from rasl.graph.node import BaseNode, NodeContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import MatrixPayload
 
@@ -52,6 +53,54 @@ class TestCountsFromConfigAndInputs:
         assert plan.output_counts[("smooth", "output")] == 9
         assert plan.output_counts[("rgb", "color")] == 3  # nine values regrouped into RGB
         assert plan.output_counts[("cc", "out")] == 3
+
+    def test_allocate_s_out_has_its_count_and_the_type_and_width_of_colors(self) -> None:
+        tints = (
+            "node Compose lab { ports { l; a; b; } output_type color:oklab; output_channels 2; "
+            "fill l 0.5; fill a 0.1; fill b 0; }"
+        )
+        weights = "node literal weights matrix [[1], [1]];"
+        plan = _plan(
+            f"""
+            {tints} {weights}
+            node Allocate lights {{ count 7; connect lab colors; connect weights shares; }}
+            node ConsoleSink s {{ fps 1; connect lights; }}
+            """
+        )
+        assert plan.output_counts[("lights", "out")] == 7
+        assert plan.input_counts[("s", "dmx")] == 7
+        # Typed as what feeds colors: OKLab, which a hue-table port refuses by name
+        error = _error(
+            f"""
+            {tints} {weights}
+            node Allocate lights {{ count 362; connect lab colors; connect weights shares; }}
+            node literal pic color:srgb [[1, 0, 0]];
+            node HueHistogram hist {{ connect pic; }}
+            node HueDistance d {{ connect lights a; connect hist b; }}
+            """
+        )
+        assert "lights.out passes on OklabColorPayload from its 'colors' input" in str(error)
+
+    def test_allocate_s_out_has_the_width_of_colors(self) -> None:
+        from rasl.nodes.effects.allocate import AllocateNode
+
+        seen: list[InputSize] = []
+
+        class Hooked(_Node):
+            def output_counts(self, inputs):
+                seen.append(inputs["in"])
+                return {"out": 1}
+
+        builder = GraphBuilder()
+        builder.add_node(_Node("rows", OutputPortSpec(MatrixPayload, count=2, components=6)))
+        builder.add_node(_Node("weights", OutputPortSpec(MatrixPayload, count=2, components=1)))
+        builder.add_node(AllocateNode(AllocateNode.Config(id="lights", count=7)))
+        builder.add_node(Hooked("h", OutputPortSpec(MatrixPayload)))
+        builder.connect("rows", "out", "lights", "colors")
+        builder.connect("weights", "out", "lights", "shares")
+        builder.connect("lights", "out", "h", "in")
+        plan = builder.build()
+        assert seen[-1] == InputSize(7, 6) and plan.output_counts[("lights", "out")] == 7
 
     def test_slices_and_repeats_size_the_input(self) -> None:
         plan = _plan(
@@ -280,3 +329,84 @@ class TestUnresolved:
         plan = builder.build()
         assert seen[-1] == InputSize(4, 3)
         assert plan.input_counts[("z", "in")] == 2
+
+
+class TestHookCountPrecedence:
+    """Errata E12: an output's count is its fixed ``count``, then its hook's count, then ``count_of`` / ``same_as``."""
+
+    def test_a_same_as_output_whose_hook_gives_a_count_gets_that_count_and_the_inputs_type(self) -> None:
+        from rasl.color import OklabColorPayload
+        from rasl.graph import PortTypeError
+        from rasl.nodes.color.hue_stats import HueStatsNode
+
+        class Grows(_Node):
+            def output_counts(self, inputs):
+                size = inputs["in"]
+                return {"out": InputSize(None if size.count is None else size.count + 2, size.components)}
+
+        def build(reader: object) -> object:
+            builder = GraphBuilder()
+            builder.add_node(_Node("a", OutputPortSpec(OklabColorPayload, count=3)))
+            builder.add_node(Grows("g", OutputPortSpec(MatrixPayload, same_as="in")))
+            builder.add_node(reader)  # type: ignore[arg-type]
+            builder.connect("a", "out", "g", "in")
+            builder.connect("g", "out", getattr(reader, "id"), "input" if isinstance(reader, HueStatsNode) else "in")
+            return builder.build()
+
+        plan = build(_Node("z", OutputPortSpec(MatrixPayload, count=1)))
+        assert plan.output_counts[("g", "out")] == 5  # the hook's count, not the input's 3
+        assert plan.input_counts[("z", "in")] == 5
+        with pytest.raises(PortTypeError, match=r"g\.out passes on OklabColorPayload"):  # the input's type
+            build(HueStatsNode(HueStatsNode.Config(id="stats")))
+
+    def test_a_hook_count_of_none_leaves_same_as_its_inputs_count_and_a_fixed_count_wins(self) -> None:
+        class Unknown(_Node):
+            def output_counts(self, inputs):
+                return {"out": None}
+
+        builder = GraphBuilder()
+        builder.add_node(_Node("a", OutputPortSpec(MatrixPayload, count=3)))
+        builder.add_node(Unknown("u", OutputPortSpec(MatrixPayload, same_as="in")))
+        builder.add_node(Unknown("f", OutputPortSpec(MatrixPayload, same_as="in", count=7)))
+        builder.connect("a", "out", "u", "in")
+        builder.connect("u", "out", "f", "in")
+        plan = builder.build()
+        assert plan.output_counts[("u", "out")] == 3 and plan.output_counts[("f", "out")] == 7
+
+
+@node("TestCountsRgbIn")
+class _RgbIn(BaseNode):
+    """A node whose one input takes sRGB rows (3 wide)."""
+
+    class Config(TransformNodeConfig):
+        """No settings."""
+
+    inputs = PortGroup.inputs(input=InputPortSpec(RgbColorPayload))
+
+    async def pull(self, tick) -> None:
+        """Read nothing."""
+
+
+class TestHookWidthBeatsFollowedInput:
+    def test_a_pass_through_is_as_wide_as_its_hook_says_not_as_the_input_it_follows(self) -> None:
+        # Math's a is 1 wide and its b 3 wide: its output is 3 wide (the hook), though it follows a first
+        plan = _plan(
+            """
+            node literal one matrix [[0.5]];
+            node literal rows matrix [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]];
+            node Math m { operation add; connect one a; connect rows b; }
+            node TestCountsRgbIn t { connect m; }
+            """
+        )
+        assert plan.output_counts[("m", "out")] == 2
+
+    def test_two_wide_rows_into_a_three_wide_port_are_still_refused(self) -> None:
+        error = _error(
+            """
+            node literal one matrix [[0.5]];
+            node literal rows matrix [[0.1, 0.2], [0.4, 0.5]];
+            node Math m { operation add; connect one a; connect rows b; }
+            node TestCountsRgbIn t { connect m; }
+            """
+        )
+        assert "Component mismatch" in str(error)

@@ -6,7 +6,7 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import Field
 
-from rasl.color import ColorPayload, OklabColorPayload, RgbColorPayload, convert
+from rasl.color import ColorPayload, OklabColorPayload, color_rows
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
 from rasl.signal import Frame, MatrixPayload
@@ -16,8 +16,7 @@ from rasl.signal import Frame, MatrixPayload
 class BandsNode(BaseNode):
     """Lays the input colors along the string as bands as wide as their shares.
 
-    ``colors`` holds k colors (a ``ColorPayload`` of k rows, or a plain matrix, taken as
-    sRGB) and ``shares`` k non-negative numbers (k x 1). The shares are divided by their
+    ``colors`` holds k colors of any model (a plain k x 3 matrix is taken as sRGB) and ``shares`` k non-negative numbers (k x 1). The shares are divided by their
     sum, so only their ratio matters: 3:1 gives a band of three quarters of the string and
     one of a quarter. The bands follow the order of the inputs, from the first light to
     the last. A share below ``min_share`` (of the total) is dropped and the others fill
@@ -44,7 +43,9 @@ class BandsNode(BaseNode):
 
     With no frame on either input, or shares that are all 0 or unusable, the node writes
     nothing, so a ``Crossfade`` that reads it sees no frame and keeps its other input.
-    Otherwise it writes an ``RgbColorPayload`` of ``count`` rows (sRGB) on every pull.
+    Otherwise it writes an ``OklabColorPayload`` of ``count`` rows on every pull: OKLab is the
+    model it mixes in, so it converts nothing on the way out. Put a ``Color`` node after it
+    for a sink that needs another model (``toRgb`` in the example).
 
     Example config:
         graph {
@@ -59,8 +60,11 @@ class BandsNode(BaseNode):
                 connect tints colors;
                 connect weights shares;
             }
+            node Color toRgb rgb { connect stripes; }
         }
     """
+
+    restart_on_change = frozenset({"count"})  # the output's size, fixed when the graph is built
 
     class Config(TransformNodeConfig):
         """Settings of a Bands node."""
@@ -85,16 +89,18 @@ class BandsNode(BaseNode):
         )
 
     inputs = PortGroup.inputs(
-        colors=InputPortSpec((MatrixPayload, ColorPayload)),
+        colors=InputPortSpec(
+            ColorPayload, description="k colours of any model; a plain k x 3 matrix is taken as sRGB"
+        ),
         shares=InputPortSpec(MatrixPayload),
     )
-    outputs = PortGroup.outputs(out=OutputPortSpec(RgbColorPayload))
+    outputs = PortGroup.outputs(out=OutputPortSpec(OklabColorPayload))
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         self._count = int(config.count)
         # The element count is fixed by config
-        self.outputs = PortGroup.outputs(out=OutputPortSpec(RgbColorPayload, count=self._count))
+        self.outputs = PortGroup.outputs(out=OutputPortSpec(OklabColorPayload, count=self._count))
         self._apply_settings(config)
         self._topic = f"bands.{self.id}"
         self._offset = 0.0  # lights, 0 <= offset < count
@@ -106,18 +112,8 @@ class BandsNode(BaseNode):
         self._min_share = float(config.min_share)
 
     def update_config(self, config: Config) -> None:
-        """Take new settings while running, keeping the drift offset.
-
-        Raises:
-            ValueError: If ``count`` changed: the output size was fixed when the graph was
-                built, so the node takes none of the new settings and keeps its old ones
-                until it is restarted.
-        """
-        if int(config.count) != self._count:
-            raise ValueError(
-                f"Bands {self.id}: count cannot change on a reload ({self._count} -> {config.count}); "
-                "no setting was applied; restart the node to change it"
-            )
+        """Take new settings while running, keeping the drift offset. A new ``count`` never
+        reaches it: the reload restarts the node instead (``restart_on_change``)."""
         self._apply_base_config(config)
         self._apply_settings(config)
 
@@ -175,11 +171,7 @@ class BandsNode(BaseNode):
         shares = self.inputs.shares.read()
         if colors is None or shares is None:
             return
-        payload = colors.payload
-        if isinstance(payload, ColorPayload):
-            lab = np.asarray(payload.to_model(OklabColorPayload).data, dtype=np.float32)
-        else:
-            lab = convert(np.asarray(payload, dtype=np.float32), "srgb", "oklab")
+        lab = color_rows(colors.payload, OklabColorPayload)
         lab = np.nan_to_num(lab.reshape(-1, 3), nan=0.0, posinf=0.0, neginf=0.0)  # OKLab 0: black
         weights = np.asarray(shares.payload, dtype=np.float64).reshape(-1)
         k = min(lab.shape[0], weights.size)
@@ -196,13 +188,11 @@ class BandsNode(BaseNode):
             + w_prev[:, None] * palette[(band - 1) % k_kept]
             + w_next[:, None] * palette[(band + 1) % k_kept]
         )
-        rgb = convert(mixed.astype(np.float32), "oklab", "srgb")
-
         self.outputs.out.write(
             Frame(
                 topic=self._topic,
                 timestamp=tick.wall_time,
-                payload=RgbColorPayload(np.ascontiguousarray(rgb, dtype=np.float32)),
+                payload=OklabColorPayload(np.ascontiguousarray(mixed, dtype=np.float32)),
                 metadata=self._metadata,
             )
         )
