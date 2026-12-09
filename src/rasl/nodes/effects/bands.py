@@ -64,6 +64,8 @@ class BandsNode(BaseNode):
         }
     """
 
+    restart_on_change = frozenset({"count"})  # the output's size, fixed when the graph is built
+
     class Config(TransformNodeConfig):
         """Settings of a Bands node."""
 
@@ -110,18 +112,8 @@ class BandsNode(BaseNode):
         self._min_share = float(config.min_share)
 
     def update_config(self, config: Config) -> None:
-        """Take new settings while running, keeping the drift offset.
-
-        Raises:
-            ValueError: If ``count`` changed: the output size was fixed when the graph was
-                built, so the node takes none of the new settings and keeps its old ones
-                until it is restarted.
-        """
-        if int(config.count) != self._count:
-            raise ValueError(
-                f"Bands {self.id}: count cannot change on a reload ({self._count} -> {config.count}); "
-                "no setting was applied; restart the node to change it"
-            )
+        """Take new settings while running, keeping the drift offset. A new ``count`` never
+        reaches it: the reload restarts the node instead (``restart_on_change``)."""
         self._apply_base_config(config)
         self._apply_settings(config)
 

@@ -105,6 +105,8 @@ class AllocateNode(BaseNode):
         }
     """
 
+    restart_on_change = frozenset({"count", "seed"})  # the output's size and the lights' random draw
+
     class Config(TransformNodeConfig):
         """Settings of an Allocate node."""
 
@@ -142,18 +144,8 @@ class AllocateNode(BaseNode):
 
     def update_config(self, config: Config) -> None:
         """Take new settings while running, keeping every light's row and the random generator.
-
-        Raises:
-            ValueError: If ``count`` or ``seed`` changed: they are fixed when the graph is
-                built, so the node takes none of the new settings and keeps its old ones
-                until it is restarted.
-        """
-        if int(config.count) != self._count or config.seed != self._seed:
-            raise ValueError(
-                f"Allocate {self.id}: count and seed cannot change on a reload "
-                f"(count {self._count} -> {config.count}, seed {self._seed} -> {config.seed}); "
-                "no setting was applied; restart the node to draw the lights again"
-            )
+        A new ``count`` or ``seed`` never reaches it: the reload restarts the node instead,
+        drawing the lights again (``restart_on_change``)."""
         self._apply_base_config(config)
 
     def _reallocate(self, shares: NDArray[np.float64]) -> None:

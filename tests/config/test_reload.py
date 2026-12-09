@@ -846,3 +846,56 @@ def test_a_fan_out_setting_updates_every_target_in_place(tmp_path: Path) -> None
     assert sorted(update.updated) == ["p/a", "p/b"]
     assert [update.updated[n].min_saturation for n in ("p/a", "p/b")] == [0.3, 0.3]
     assert all(update.plan.nodes[node_id] is node for node_id, node in before.items())
+
+
+class TestRestartOnChange:
+    """A setting a node cannot take in place (``restart_on_change``) restarts that node: never committed as
+    applied while the old node runs on with the old setting."""
+
+    async def test_a_new_count_lights_or_seed_rebuilds_the_node_and_the_rest_updates_in_place(self, tmp_path: Path) -> None:
+        path = tmp_path / "palette.conf"
+        path.write_text(
+            '@include "rasl:palette";\ngraph {\n'
+            "    node literal pic color:srgb [[1, 0, 0], [0, 0, 1], [0, 1, 0], [1, 1, 0]];\n"
+            "    node PaletteString tv { count 4; lights 50; seed 7; connect pic cells; }\n"
+            "    node ConsoleSink out { fps 100; connect tv; }\n}\n"
+        )
+        session = ConfigSession(path)
+        runtime = Runtime(session.plan)
+        pick, place = "tv/palette/slots/pick", "tv/place"
+
+        def rows(node_id: str, port: str) -> int | None:
+            frame = runtime.executor.latest.get((node_id, port))
+            return None if frame is None else int(frame.payload.data.shape[0])
+
+        async def body() -> None:
+            await until(lambda: rows(pick, "slots") == 4 and rows("tv/ease", "output") == 50)
+            for old, new, rebuilt in (("count 4;", "count 5;", pick), ("lights 50;", "lights 60;", place),
+                                      ("seed 7;", "seed 8;", place)):
+                before = runtime.plan.nodes[rebuilt]
+                edit(path, old, new)
+                update = await apply(runtime, session)
+                assert rebuilt in update.restarted and rebuilt not in update.updated
+                assert runtime.plan.nodes[rebuilt] is not before
+            await until(lambda: rows(pick, "slots") == 5 and rows("tv/ease", "output") == 60)  # the new settings run
+            assert runtime.plan.nodes[place]._seed == 8
+            running = runtime.plan.nodes[pick]
+            edit(path, "seed 8;", "seed 8; stickiness 2;")  # a setting it takes in place
+            update = await apply(runtime, session)
+            assert pick in update.updated and pick not in update.restarted
+            assert runtime.plan.nodes[pick] is running and running._stickiness == 2.0
+
+        await run_then(runtime, body)
+
+    def test_a_new_bands_count_restarts_it(self, tmp_path: Path) -> None:
+        path = tmp_path / "bands.conf"
+        path.write_text(
+            "graph {\n    node literal c color:srgb [[1, 0, 0], [0, 0, 1]];\n    node literal s matrix [[1], [1]];\n"
+            "    node Bands b { count 10; blend 0; connect c colors; connect s shares; }\n"
+            "    node ConsoleSink out { fps 10; connect b; }\n}\n"
+        )
+        session = ConfigSession(path)
+        edit(path, "count 10; blend 0;", "count 12; blend 0;")
+        assert reload_and_commit(session).restarted == ("b",)
+        edit(path, "blend 0;", "blend 0.5;")
+        assert "b" in reload_and_commit(session).updated

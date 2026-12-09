@@ -242,15 +242,13 @@ async def test_stamped_with_the_later_of_its_two_inputs_never_the_wall_clock() -
 
 
 @pytest.mark.asyncio
-async def test_update_config_keeps_the_draw_and_refuses_a_new_count_or_seed_whole() -> None:
+async def test_update_config_keeps_the_draw_and_a_new_count_or_seed_takes_a_restart() -> None:
     d = _Driver(seed=3)
     await d.pull([RED, BLUE], [0.5, 0.5])
     rows = d.node._row.copy()
     d.node.update_config(AllocateNode.Config(id="lights", count=530, seed=3, metadata={"room": "den"}))
     assert d.node._metadata == {"room": "den"}
-    for config in (AllocateNode.Config(id="lights", count=531, seed=3), AllocateNode.Config(id="lights", count=530, seed=4)):
-        with pytest.raises(ValueError, match="restart"):
-            d.node.update_config(config)
+    assert AllocateNode.restart_on_change == {"count", "seed"}  # a reload rebuilds it (tests/config/test_reload.py)
     await d.pull([RED, BLUE], [0.5, 0.5])
     assert np.array_equal(d.node._row, rows)
     assert d.node._metadata == {"room": "den"}

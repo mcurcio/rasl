@@ -225,15 +225,9 @@ async def test_a_nan_color_reads_as_black() -> None:
     assert _is(out[2], [0.0, 0.0, 0.0])
 
 
-@pytest.mark.asyncio
-async def test_a_new_count_on_reload_is_refused_whole() -> None:
-    d = _Driver(count=10, blend=0.0)
-    with pytest.raises(ValueError, match="count"):
-        d.node.update_config(BandsNode.Config(id="b", count=20, blend=0.5))
-    assert d.node._blend == 0.0  # no other setting applied either
-    d.feed([RED, GREEN], [1, 1])
-    out = await d.pull()
-    assert out is not None and out.shape == (10, 3)
+def test_a_new_count_takes_a_restart() -> None:
+    """The output's size is fixed when the graph is built: a reload rebuilds the node (tests/config/test_reload.py)."""
+    assert BandsNode.restart_on_change == {"count"}
 
 
 LAB_RED, LAB_GREEN, LAB_BLUE = (

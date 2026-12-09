@@ -710,17 +710,12 @@ async def test_decisions_move_once_per_new_pair_of_timestamps_and_slots_are_writ
     assert len(calls) == 1 and [int(k) for k in moved[:, 0]] != [int(k) for k in first[:, 0]]
 
 
-def test_a_reload_refuses_a_new_count_extras_or_circular_whole_and_takes_the_rest_in_place() -> None:
+def test_a_reload_restarts_it_for_a_new_count_extras_or_circular_and_takes_the_rest_in_place() -> None:
     node = _picker(count=2, extras=1)
     node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, width=0.1, min_coverage=0.2,
                                              stickiness=2.0, metadata={"a": "1"}))
     assert node._metadata == {"a": "1"}
-    stamp = node._metadata
-    for change in ({"count": 3}, {"extras": 2}, {"circular": False}):
-        settings = {"count": 2, "extras": 1, "stickiness": 3.0, "metadata": {"b": "2"}} | change
-        with pytest.raises(ValueError, match="restart"):
-            node.update_config(SlotPickerNode.Config(id="pick", **settings))  # type: ignore[arg-type]
-        assert node._metadata == stamp  # refused whole: nothing taken
+    assert SlotPickerNode.restart_on_change == {"count", "extras", "circular"}  # tests/config/test_reload.py
 
 
 def test_output_counts_needs_known_rows_that_leave_a_bin_and_equal_rows_on_both_inputs() -> None:
@@ -879,7 +874,7 @@ async def test_stickiness_1_flips_the_slot_on_a_near_tie_and_the_default_holds_i
             SlotPickerNode.Config(id="pick", stickiness=bad)
 
 
-async def test_a_reload_takes_new_settings_at_once_keeps_the_slots_and_refuses_a_new_count_whole() -> None:
+async def test_a_reload_takes_new_settings_at_once_and_keeps_the_slots() -> None:
     d = Pair(count=2, vividness=0.0, smoothing=0.0)
     picture = _cells((BLUE, 74), (RED, 50), (GREEN, 20))
     before, shares = await d.pull(picture)
@@ -896,13 +891,6 @@ async def test_a_reload_takes_new_settings_at_once_keeps_the_slots_and_refuses_a
     d.node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, min_coverage=0.5, metadata={"a": "1"}))
     _, shares = await d.pull(_cells((BLUE, 100), (RED, 44)))
     assert shares[:, 0] == pytest.approx([1.0, 0.0, 0.0])  # red (31%) under the new coverage limit
-    stamp = d.node._metadata
-    with pytest.raises(ValueError, match="restart"):
-        d.node.update_config(SlotPickerNode.Config(id="pick", count=3, extras=1, stickiness=3.0, metadata={"b": "2"}))
-    assert d.node._stickiness == 1.2 and d.node._min_coverage == 0.5  # refused whole: not the new 3.0
-    assert d.node._metadata == stamp  # metadata unchanged too
-    colors, shares = await d.pull(picture)
-    assert colors.shape == (3, 3) and shares.shape == (3, 1)
 
 
 def test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogram_and_the_slots_and_slice_nodes() -> None:

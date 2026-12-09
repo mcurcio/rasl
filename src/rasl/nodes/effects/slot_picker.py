@@ -42,10 +42,13 @@ class SlotPickerNode(BaseNode):
     before.
 
     A reload takes new ``width``, ``min_coverage`` and ``stickiness`` in place from the next
-    decision on, keeping the slots; one that changes ``count``, ``extras`` or ``circular`` is
-    refused whole (the held rows name bins of the old layout), and so is one whose ``width`` is
-    under one bin of a table it was built for or has decided on.
+    decision on, keeping the slots; one that changes ``count``, ``extras`` or ``circular``
+    restarts the node (the held rows name bins of the old layout: ``restart_on_change``), and
+    one whose ``width`` is under one bin of a table it was built for or has decided on is
+    refused whole.
     """
+
+    restart_on_change = frozenset({"count", "extras", "circular"})
 
     class Config(TransformNodeConfig):
         """Settings of a SlotPicker node."""
@@ -128,19 +131,13 @@ class SlotPickerNode(BaseNode):
 
     def update_config(self, config: Config) -> None:
         """Take new ``width``, ``min_coverage`` and ``stickiness`` while running, keeping the slots.
+        A new ``count``, ``extras`` or ``circular`` never reaches it: the reload restarts the
+        node instead (``restart_on_change``).
 
         Raises:
-            ValueError: If ``count``, ``extras`` or ``circular`` changed: no setting is
-                taken; restart the node to change them. Also if the new ``width`` is under one
-                bin of a table this node was built for or has decided on: no setting is taken.
+            ValueError: If the new ``width`` is under one bin of a table this node was built
+                for or has decided on: no setting is taken.
         """
-        old = (self._count, self._extras, self._circular)
-        new = (int(config.count), int(config.extras), bool(config.circular))
-        if new != old:
-            raise ValueError(
-                f"SlotPicker {self.id}: count, extras and circular cannot change on a reload ({old} -> {new}); "
-                "no setting was applied; restart the node to change them"
-            )
         for binning in self._binnings.values():
             try:
                 binning.span(float(config.width))
