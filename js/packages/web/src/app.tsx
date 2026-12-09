@@ -629,7 +629,9 @@ function Editor(): ReactElement {
       to.handleId,
     );
     if (output === undefined || input === undefined || accepts(output, input, payloadTypes)) return true;
-    const emitted = `${output.types[0] ?? "?"}${output.components !== null ? `[${output.components}]` : ""}`;
+    const type = output.types[0] ?? "?";
+    if (input.refuses.includes(type)) return `${to.nodeId}.${input.name} refuses ${type}`;
+    const emitted = `${type}${output.components !== null ? `[${output.components}]` : ""}`;
     return `${to.nodeId}.${input.name} takes ${input.types.join(" or ")}, not ${emitted}`;
   };
   const hints = useConnectHints(canConnect);

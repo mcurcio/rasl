@@ -84,6 +84,13 @@ class PortView:
         components: Columns per element when known before the graph runs; else None.
         default: True for the node's default port in its group (what a connect line
             that names no port uses).
+        refuses: An input's: the names of the types it refuses although ``types`` take them
+            (``InputPortSpec.refuses``), each refused type's registered subclasses included;
+            empty for an output.
+        required_components: An input's own width, which every source of a known width must
+            match whatever its type (``InputPortSpec.components``); None for an output or a port
+            of any width. ``components`` may also give the width its types fix, which a source
+            taken as it is need not have (a 4-wide ``hsbk`` at a generic colour port).
     """
 
     name: str
@@ -92,6 +99,8 @@ class PortView:
     max_count: int | None
     components: int | None
     default: bool
+    refuses: tuple[str, ...]
+    required_components: int | None
 
 
 @dataclass(frozen=True)
@@ -409,9 +418,13 @@ def _ports(group: Any, shapes: Mapping[str, _Shape] | None = None) -> tuple[Port
                 types = (type_name(carried),)
             if width is not None:
                 components = width
+            refuses: tuple[str, ...] = ()
+            required = None
         else:
             types = tuple(type_name(t) for t in spec.resolve_payload_types())
             components = spec.known_components
+            refuses = _refused_names(spec.refuses)
+            required = spec.components
         views.append(
             PortView(
                 name=port.name,
@@ -420,9 +433,23 @@ def _ports(group: Any, shapes: Mapping[str, _Shape] | None = None) -> tuple[Port
                 max_count=spec.max_count if spec.fixed_count is None else spec.fixed_count,
                 components=components,
                 default=port.name == default,
+                refuses=refuses,
+                required_components=required,
             )
         )
     return tuple(views)
+
+
+def _refused_names(refused: tuple[Any, ...]) -> tuple[str, ...]:
+    """The registered names of the types in ``refused`` and of their subclasses, sorted (a port
+    refuses a type's subclasses with it, ``InputPortSpec._refused``)."""
+    if not refused:
+        return ()
+    from rasl.signal import get_payload_registry
+
+    return tuple(
+        sorted(name for name, cls in get_payload_registry().items() if any(issubclass(cls, r) for r in refused))
+    )
 
 
 def _definition(line: Directive) -> Definition | None:
@@ -811,7 +838,16 @@ def _graph_type_view(graph_type: GraphType, lines: GraphLines, tree: Rendered) -
 
 def _unknown_port(name: str) -> PortView:
     """A port whose types and counts are not known (nothing built reads or feeds it)."""
-    return PortView(name=name, types=(), min_count=None, max_count=None, components=None, default=False)
+    return PortView(
+        name=name,
+        types=(),
+        min_count=None,
+        max_count=None,
+        components=None,
+        default=False,
+        refuses=(),
+        required_components=None,
+    )
 
 
 def _edges(nodes: Sequence[NodeView], node_lines: Sequence[NodeLine]) -> tuple[EdgeView, ...]:
@@ -931,14 +967,18 @@ class PayloadTypeView:
     Attributes:
         name: The name ports list it by (``PortView.types``).
         components: Columns per element it fixes, or None.
-        takes: The names of the types a port of this type takes from an output: as they
-            are (itself and its descendants) or retyped (its ancestors it coerces from,
-            ``FramePayload.coerces_from``). What the editor's connection hints use.
+        takes: The names of the types a port of this type takes from an output as they are
+            (``FramePayload.is_compatible_with``: itself and its descendants).
+        coerces_from: The names of the types a port of this type takes by retyping them (its
+            ancestors, ``FramePayload.coerces_from``). A port of several types retypes a source
+            only when exactly one of them coerces from it (``InputPortSpec.coercion_target``).
+            What the editor's connection hints use, with ``takes`` and ``PortView.refuses``.
     """
 
     name: str
     components: int | None
     takes: tuple[str, ...]
+    coerces_from: tuple[str, ...]
 
 
 def type_name(cls: Any) -> str:
@@ -957,20 +997,20 @@ def type_name(cls: Any) -> str:
 
 
 def payload_types() -> tuple[PayloadTypeView, ...]:
-    """Every registered payload type, with what a port of it takes, sorted by name."""
+    """Every registered payload type, with what a port of it takes as is and by retyping, sorted by name."""
     from rasl.signal import get_payload_registry
 
     ensure_nodes_loaded()
-    registry = get_payload_registry()
+    registry = sorted(get_payload_registry().items())
     views = []
-    for name, cls in sorted(registry.items()):
-        takes = tuple(
-            other_name
-            for other_name, other in sorted(registry.items())
-            if cls.is_compatible_with(other) or cls.coerces_from(other)
-        )
+    for name, cls in registry:
         components = getattr(cls, "components", None)
         views.append(
-            PayloadTypeView(name=name, components=components if isinstance(components, int) else None, takes=takes)
+            PayloadTypeView(
+                name=name,
+                components=components if isinstance(components, int) else None,
+                takes=tuple(other_name for other_name, other in registry if cls.is_compatible_with(other)),
+                coerces_from=tuple(other_name for other_name, other in registry if cls.coerces_from(other)),
+            )
         )
     return tuple(views)

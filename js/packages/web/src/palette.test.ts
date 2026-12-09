@@ -67,6 +67,8 @@ const port = (name: string, isDefault: boolean): Port => ({
   maxCount: null,
   components: null,
   default: isDefault,
+  refuses: [],
+  requiredComponents: null,
 });
 
 const FADE: GraphType = {

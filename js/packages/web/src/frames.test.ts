@@ -12,6 +12,8 @@ const port = (name: string) => ({
   maxCount: null,
   components: null,
   default: true,
+  refuses: [],
+  requiredComponents: null,
 });
 
 const node = (id: string, frame: string | null): ViewNode => ({

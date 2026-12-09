@@ -474,7 +474,7 @@ a text editor does. Without a watched config (`--no-watch`), `configGraph` is nu
 | Field | What it does |
 |---|---|
 | `configGraph` | The graph as the files write it: each node (type, file and line, settings, ports, `locked` reason) and each `connect` line (source and port as written, resolved ports, `repeat`, file and line, `locked`), the files' `version`, and `error` when the config does not build. A node is built on its own to show its ports, so one broken node does not hide the others. Also `graphTypes` (the node types written as named graphs) and `frames` (see below). |
-| `payloadTypes` | Every payload type, its fixed width, and the types a port of it takes, as they are or retyped: what the editor's connection hints use. |
+| `payloadTypes` | Every payload type, its fixed width, the types a port of it takes as they are (`takes`), and those it takes retyped (`coercesFrom`): with each input port's `refuses` (types it refuses although its types take them) and `requiredComponents` (its own width), what the editor's connection hints use. They apply the rules the graph applies when the config loads: a refused type never; else as it is; else retyped when exactly one of the port's types coerces from it, at that type's width (so a port of several colour types refuses a plain matrix). |
 | `nodeTypes` | Every node type, by the name a `node` line uses, with its aliases, a one-line summary and the JSON Schema of its settings. |
 | `previewNode(type, values, settings)` | A node not in the config yet, built (never started) to show its ports, which can depend on its settings. |
 | `previewEdits(baseVersion, edits, graphType)` | What a batch would change (a unified diff per file) and whether the result builds. Writes nothing. |

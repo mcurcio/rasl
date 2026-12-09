@@ -177,10 +177,47 @@ def test_settings_carry_where_their_value_comes_from(tmp_path: Path) -> None:
 
 
 def test_payload_types_say_what_a_port_takes(client: Client) -> None:
-    types = {t["name"]: t for t in _gql(client, "{ payloadTypes { name components takes } }")["payloadTypes"]}
-    assert "matrix" in types["bool"]["takes"]
+    types = {
+        t["name"]: t for t in _gql(client, "{ payloadTypes { name components takes coercesFrom } }")["payloadTypes"]
+    }
+    assert "matrix" in types["bool"]["coercesFrom"] and "matrix" not in types["bool"]["takes"]
     assert types["color:hsbk"]["components"] == 4
-    assert "color:hsl" not in types["color:hsbk"]["takes"]
+    assert "color:hsl" not in types["color:hsbk"]["takes"] + types["color:hsbk"]["coercesFrom"]
+    # What the editor's hints (model.ts accepts()) judge by: a colour port takes its model as is and a plain matrix
+    # only retyped; levels are a matrix, never a colour
+    assert "color:oklab" in types["color:oklab"]["takes"] and "matrix" in types["color:oklab"]["coercesFrom"]
+    assert "levels" in types["matrix"]["takes"]
+    assert all("levels" not in t["takes"] + t["coercesFrom"] for name, t in types.items() if name.startswith("color"))
+    assert "color:hsbk" in types["color"]["takes"]
+
+
+def test_ports_carry_what_the_connection_hints_judge_by(client: Client) -> None:
+    """The fields model.ts accepts() reads: a union's members, what a port refuses, and a port's own width."""
+
+    def ports(node_type: str, settings: str = "") -> dict:
+        found = _gql(
+            client,
+            f'{{ previewNode(type: "{node_type}", settings: [{settings}]) '
+            "{ inputs { name types refuses components requiredComponents } outputs { name types } error } }",
+        )["previewNode"]
+        assert found["error"] is None, found["error"]
+        return found
+
+    lift = ports("Lift")["inputs"][0]
+    assert sorted(lift["types"]) == [
+        "color:linear",
+        "color:oklab",
+        "color:oklch",
+        "color:rec709_rgb_prime",
+        "color:srgb",
+    ]
+    color = ports("Color", '{key: "model", values: "oklab"}')["inputs"][0]
+    assert color["types"] == ["matrix"] and color["refuses"] == ["levels"]
+    assert ports("ColorCorrection")["outputs"][0]["types"] == ["levels"]
+    lifx = ports("LifxSink", '{key: "target", values: "10.0.0.1"}')["inputs"][0]
+    assert lifx["types"] == ["color"] and lifx["components"] == 3 and lifx["requiredComponents"] is None
+    parts = ports("Shares")["inputs"][0]
+    assert parts["name"] == "parts" and parts["requiredComponents"] == 1 and parts["refuses"] == []
 
 
 def test_the_connection_problems_mirror_the_graphs() -> None:

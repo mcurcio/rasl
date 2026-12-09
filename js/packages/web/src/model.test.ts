@@ -1,6 +1,6 @@
 import { describe as group, expect, it } from "vitest";
 
-import type { ConfigEdge, ConfigGraph, ConfigNode, Edit, InnerGraph, NodeMetrics, Port } from "./api";
+import type { ConfigEdge, ConfigGraph, ConfigNode, Edit, InnerGraph, NodeMetrics, PayloadType, Port } from "./api";
 import {
   accepts,
   changeOf,
@@ -23,6 +23,8 @@ const port = (name: string, isDefault = true): Port => ({
   maxCount: null,
   components: null,
   default: isDefault,
+  refuses: [],
+  requiredComponents: null,
 });
 
 const BASE: ConfigGraph = {
@@ -282,22 +284,91 @@ group("changeOf", () => {
 });
 
 group("accepts", () => {
-  const types = new Map([
-    ["matrix", { name: "matrix", components: null, takes: ["matrix", "bool", "color:hsbk"] }],
-    ["bool", { name: "bool", components: null, takes: ["bool", "matrix"] }],
-    ["color:hsbk", { name: "color:hsbk", components: 4, takes: ["color:hsbk", "matrix"] }],
+  // Shaped as the server serves them (`payloadTypes`, `previewNode`): tests/app/server/test_editor_api.py pins the facts
+  // these rest on (a colour model takes a plain matrix only retyped, levels are no colour, Lift's union, Color's refuses)
+  const LIGHT = ["color:srgb", "color:linear", "color:rec709_rgb_prime", "color:oklab", "color:oklch"];
+  const COLORS = [...LIGHT, "color:hsbk"];
+  const model = (name: string, components = 3): PayloadType => ({
+    name,
+    components,
+    takes: [name],
+    coercesFrom: ["array", "matrix", "color"],
+  });
+  const types = new Map<string, PayloadType>([
+    [
+      "matrix",
+      {
+        name: "matrix",
+        components: null,
+        takes: ["matrix", "bool", "levels", "color", ...COLORS],
+        coercesFrom: ["array"],
+      },
+    ],
+    ["bool", { name: "bool", components: null, takes: ["bool"], coercesFrom: ["array", "matrix"] }],
+    ["levels", { name: "levels", components: null, takes: ["levels"], coercesFrom: ["array", "matrix"] }],
+    ["color", { name: "color", components: 3, takes: ["color", ...COLORS], coercesFrom: ["array", "matrix"] }],
+    ...LIGHT.map((name) => [name, model(name)] as const),
+    ["color:hsbk", model("color:hsbk", 4)],
   ]);
   const out = (type: string, components: number | null = null): Port => ({ ...port("out"), types: [type], components });
-  const input = (type: string): Port => ({ ...port("in"), types: [type] });
+  const input = (portTypes: readonly string[], more: Partial<Port> = {}): Port => ({
+    ...port("in"),
+    types: portTypes,
+    ...more,
+  });
+  const lift = input(LIGHT, { components: 3 });
+  const color = input(["matrix"], { refuses: ["levels"] });
+  const lifxSink = input(["color"], { components: 3 });
+  const matrixPorts = { DdpSink: input(["matrix"]), SacnUniverse: input(["matrix"]), Math: input(["matrix"]) };
 
   it("takes a more general type retyped, and a known width only when it matches", () => {
-    expect(accepts(out("matrix"), input("bool"), types)).toBe(true);
-    expect(accepts(out("matrix", 4), input("color:hsbk"), types)).toBe(true);
-    expect(accepts(out("matrix", 1), input("color:hsbk"), types)).toBe(false);
+    expect(accepts(out("matrix"), input(["bool"]), types)).toBe(true);
+    expect(accepts(out("matrix", 4), input(["color:hsbk"]), types)).toBe(true);
+    expect(accepts(out("matrix", 1), input(["color:hsbk"]), types)).toBe(false);
   });
 
   it("refuses a type outside the chain", () => {
-    expect(accepts(out("color:hsbk"), input("bool"), types)).toBe(false);
+    expect(accepts(out("color:hsbk"), input(["bool"]), types)).toBe(false);
+  });
+
+  it("refuses a plain matrix at Lift, whose colour types cannot all be its model", () => {
+    expect(accepts(out("matrix"), lift, types)).toBe(false);
+    expect(accepts(out("matrix", 3), lift, types)).toBe(false);
+  });
+
+  it("takes each of Lift's models as it is", () => {
+    expect(accepts(out("color:oklab", 3), lift, types)).toBe(true);
+    for (const name of LIGHT) expect(accepts(out(name, 3), lift, types)).toBe(true);
+    expect(accepts(out("color:hsbk", 4), lift, types)).toBe(false);
+  });
+
+  it("refuses ColorCorrection's levels at Color, which would label them with its model, and at every colour port", () => {
+    expect(accepts(out("levels"), color, types)).toBe(false);
+    expect(accepts(out("levels"), lift, types)).toBe(false);
+    expect(accepts(out("levels"), lifxSink, types)).toBe(false);
+  });
+
+  it("takes levels at a port of plain matrices (DdpSink, SacnUniverse, Math)", () => {
+    for (const port of Object.values(matrixPorts)) expect(accepts(out("levels"), port, types)).toBe(true);
+  });
+
+  it("takes a plain matrix at Color, which labels raw numbers with its model", () => {
+    expect(accepts(out("matrix"), color, types)).toBe(true);
+    expect(accepts(out("matrix", 4), color, types)).toBe(true);
+  });
+
+  it("takes a colour of any model at LifxSink, whatever its width", () => {
+    for (const name of COLORS) expect(accepts(out(name, name === "color:hsbk" ? 4 : 3), lifxSink, types)).toBe(true);
+    expect(accepts(out("color", 3), lifxSink, types)).toBe(true);
+    expect(accepts(out("matrix", 3), lifxSink, types)).toBe(true);
+    expect(accepts(out("matrix", 4), lifxSink, types)).toBe(false);
+  });
+
+  it("refuses a source of a known width other than the port's own", () => {
+    const parts = input(["matrix"], { requiredComponents: 1 });
+    expect(accepts(out("matrix", 1), parts, types)).toBe(true);
+    expect(accepts(out("matrix", 3), parts, types)).toBe(false);
+    expect(accepts(out("matrix"), parts, types)).toBe(true);
   });
 });
 
