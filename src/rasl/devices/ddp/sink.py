@@ -19,10 +19,11 @@ from typing import Any, Optional
 import numpy as np
 from pydantic import Field, field_validator
 
+from rasl.color import RgbColorPayload
 from rasl.devices.ddp.client import DDPClient
 from rasl.graph.node import BaseNode, NodeContext, SinkNodeConfig, TickContext, node, pull_rate
 from rasl.graph.ports import InputPortSpec, PortGroup
-from rasl.signal import FramePayload, MatrixPayload
+from rasl.signal import FramePayload
 from rasl.units import Frequency
 
 
@@ -30,10 +31,16 @@ from rasl.units import Frequency
 class DdpSinkNode(BaseNode):
     """Sink node that transmits RGB pixel data via DDP protocol.
 
-    DdpSinkNode receives normalized RGB channel data from upstream nodes
-    and transmits it as DDP packets to the configured target host.
-    DDP supports up to 480 RGB pixels per packet, making it efficient
-    for large LED installations.
+    DdpSinkNode receives k x 3 sRGB colours from upstream nodes and transmits
+    them as DDP packets to the configured target host, each value sent as
+    clip(0..1) x 255. DDP supports up to 480 RGB pixels per packet, making it
+    efficient for large LED installations.
+
+    The input takes sRGB only (a plain k x 3 matrix is taken as sRGB): the
+    client always sends DDP data type 0x00 (RGB, 3 bytes per pixel), so the
+    DDP path has no RGBW and no other format. Colours of another model are
+    refused when the graph is built, never converted here: put a Color node
+    before the sink.
 
     The input port is dynamically named based on the `input_port` config,
     allowing flexible connection syntax in config files.
@@ -94,7 +101,15 @@ class DdpSinkNode(BaseNode):
 
         # Build dynamic input port
         self.inputs = PortGroup.inputs(
-            **{self._input_port: InputPortSpec(MatrixPayload)}
+            **{
+                self._input_port: InputPortSpec(
+                    RgbColorPayload,
+                    description=(
+                        "k x 3 sRGB (a plain k x 3 matrix is taken as sRGB), sent as clip(0..1) x 255; "
+                        "another model is refused at load: add a Color node"
+                    ),
+                )
+            }
         )
 
         # Strongly-typed config access

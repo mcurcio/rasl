@@ -64,6 +64,23 @@ def test_a_graph_types_own_outputs_follow_its_inner_connections(tmp_path: Path) 
     assert _port(types["Palette"].outputs, "table") == (("hue_table",), 7)  # HueSmooth's Smooth passes it on
 
 
+def test_lift_and_the_palette_types_show_the_model_lift_passes_on(tmp_path: Path) -> None:
+    path = tmp_path / "rasl.conf"
+    path.write_text(PALETTE)
+    view = describe_config(path)
+    assert _port(_node(view.nodes, "lift").outputs, "out") == (("color:oklab",), 3)  # HueSlice's model, kept
+    types = {t.name: t for t in view.graph_types}
+    assert _port(types["Palette"].outputs, "colors") == (("color:oklab",), 3)
+
+
+def test_a_palette_string_node_shows_oklab_lights(tmp_path: Path) -> None:
+    path = tmp_path / "rasl.conf"
+    path.write_text(PALETTE.replace("    node ConsoleSink level", "    node PaletteString tv { count 2; lights 10; connect pic; }\n    node ConsoleSink level"))
+    view = describe_config(path)
+    assert view.error is None
+    assert _port(_node(view.nodes, "tv").outputs, "out") == (("color:oklab",), 3)
+
+
 def test_a_config_that_does_not_build_is_still_described(tmp_path: Path) -> None:
     path = tmp_path / "rasl.conf"
     path.write_text(PALETTE.replace("connect lab;", "connect nowhere;"))

@@ -68,30 +68,35 @@ async def _ticked(config: str) -> Runtime:
 
 
 @pytest.mark.asyncio
-async def test_a_plain_k_x_3_matrix_feeds_crossfade_and_lift_as_srgb() -> None:
+async def test_a_plain_k_x_3_matrix_feeds_crossfade_as_srgb() -> None:
     runtime = await _ticked(
         _graph(
             MATRIX,
             SELECT,
             "node Crossfade fade { seconds 0; connect m input0; connect m input1; connect sel selector; }",
-            "node Lift full { connect m; }",
             SINK.format(source="fade"),
-            SINK.format(source="full").replace("out", "out2", 1),
         )
     )
-    fade, full = runtime.plan.nodes["fade"], runtime.plan.nodes["full"]
-    for port in (fade.inputs.input0, fade.inputs.input1, full.inputs.input):
+    fade = runtime.plan.nodes["fade"]
+    for port in (fade.inputs.input0, fade.inputs.input1):
         frame = port.read()
         assert frame is not None and type(frame.payload) is RgbColorPayload
         np.testing.assert_array_equal(np.asarray(frame.payload), [[1, 0, 0], [0, 0, 1]])
     out = runtime.executor.latest[("fade", "out")]
-    np.testing.assert_allclose(np.asarray(out.payload.to_model(RgbColorPayload)), [[1, 0, 0], [0, 0, 1]], atol=1e-5)
-    np.testing.assert_allclose(np.asarray(runtime.executor.latest[("full", "out")].payload), [[1, 0, 0], [0, 0, 1]], atol=1e-5)
+    np.testing.assert_allclose(np.asarray(ColorPayload.coerce(out.payload).to_model(RgbColorPayload)), [[1, 0, 0], [0, 0, 1]], atol=1e-5)
 
 
-def test_a_one_column_waveform_into_lift_is_refused_at_build() -> None:
-    with pytest.raises(ConfigError, match="Component mismatch"):
-        parse_config(_graph("node Waveform wave { output_channels 3; fps 10; }", "node Lift full { connect wave; }"))
+@pytest.mark.parametrize(
+    "source",
+    [
+        "node literal src matrix [[1, 0, 0], [0, 0, 1]];",
+        "node Waveform src { output_channels 3; fps 10; }",
+    ],
+)
+def test_a_plain_matrix_into_lift_is_refused_at_build(source: str) -> None:
+    # Lift takes the models whose light it scales in their own space: a plain matrix names none of them
+    with pytest.raises(ConfigError, match="does not accept"):
+        parse_config(_graph(source, "node Lift full { connect src; }"))
 
 
 @pytest.mark.parametrize("reader", ["node Lift r { connect hist; }", "node Accent r { connect hist; }"])
@@ -131,18 +136,15 @@ async def test_colors_of_two_models_merged_into_one_color_port_are_refused_namin
         _graph(
             _hsl("a", 0.1, 1, 0.5),
             "node literal b color:srgb [[0, 0, 1]];",
-            "node literal other color:hsl [[0, 0, 0], [0, 0, 0]];",
-            SELECT,
-            "node Crossfade fade { seconds 0; connect a input0[0~1]; connect b input0[1~2]; "
-            "connect other input1; connect sel selector; }",
-            SINK.format(source="fade"),
+            "node Accent pick { connect a input[0~1]; connect b input[1~2]; }",
+            SINK.format(source="pick"),
         )
     )
-    assert ("fade", "out") not in runtime.executor.latest  # the node failed on the frame
-    program = runtime.plan.input_programs[("fade", "input0")]
-    with pytest.raises(CoercionError, match=r"different models.*cannot share fade\.input0") as caught:
+    assert ("pick", "out") not in runtime.executor.latest  # the node failed on the frame
+    program = runtime.plan.input_programs[("pick", "input")]
+    with pytest.raises(CoercionError, match=r"different models.*cannot share pick\.input") as caught:
         program.populate(tick=9, resolve=runtime.executor._resolve)
-    assert (caught.value.target.node, caught.value.target.port) == ("fade", "input0")
+    assert (caught.value.target.node, caught.value.target.port) == ("pick", "input")
 
 
 @pytest.mark.asyncio
@@ -151,15 +153,12 @@ async def test_a_color_merged_with_a_plain_matrix_into_a_color_port_is_refused()
         _graph(
             _hsl("a", 0.1, 1, 0.5),
             "node literal b matrix [[0, 0, 1]];",
-            "node literal other color:hsl [[0, 0, 0], [0, 0, 0]];",
-            SELECT,
-            "node Crossfade fade { seconds 0; connect a input0[0~1]; connect b input0[1~2]; "
-            "connect other input1; connect sel selector; }",
-            SINK.format(source="fade"),
+            "node Accent pick { connect a input[0~1]; connect b input[1~2]; }",
+            SINK.format(source="pick"),
         )
     )
-    program = runtime.plan.input_programs[("fade", "input0")]
-    with pytest.raises(CoercionError, match=r"cannot share fade\.input0"):
+    program = runtime.plan.input_programs[("pick", "input")]
+    with pytest.raises(CoercionError, match=r"cannot share pick\.input"):
         program.populate(tick=9, resolve=runtime.executor._resolve)
 
 

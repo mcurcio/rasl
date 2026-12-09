@@ -1037,7 +1037,7 @@ for the brightness, and `Accent` on the cells with its own `Lift`. Inputs `cells
 
 | Output | From | Meaning |
 |---|---|---|
-| `colors` (default) | `Lift` on `HueSlice` | `count + 1` rows of sRGB: the slot colors at full brightness, then the off row (black). |
+| `colors` (default) | `Lift` on `HueSlice` | `count + 1` rows of OKLab: the slot colors at full brightness, then the off row (black). |
 | `shares` | `HueSlice` | `count + 1` x 1, each row's fraction of the picture. Feed `colors` and `shares` to `Allocate`. |
 | `brightness` | `HueStats` | 1 x 1, the lit cells' mean largest sRGB channel, smoothed. |
 | `accent` | `Lift` on `Accent` | 1 x 3 sRGB, the most colorful colored cell of the newest picture at full brightness; black when none is colored. |
@@ -1073,10 +1073,12 @@ node Palette screen { count 4; vividness 1.5; connect cells; }
 
 ### PaletteString
 
-A string of lights showing a picture's main colors: a `Palette` into `Allocate`, each color taking as many
-lights as its share at places drawn at random once, then every light dimmed by the picture's brightness
-(`Math`), eased to its color in OKLab (`Smooth`) and read back as sRGB (`Color`). Inputs `cells` (the default)
-and `response`, both handed to the `Palette`; output `out`, `lights` rows of sRGB.
+A string of lights showing a picture's main colors: the `Palette`'s colors brought to the picture's
+brightness (`Lift`, so each color's largest sRGB channel is the `Palette`'s `brightness`, scaled in linear
+light), then `Allocate`, each color taking as many lights as its share at places drawn at random once, and
+every light eased to its color (`Smooth`). Everything is OKLab, as the `Palette`'s colors are, with no
+conversion inside. Inputs `cells` (the default) and `response`, both handed to the `Palette`; output `out`,
+`lights` rows of OKLab. A sink that takes one format needs a `Color` node after it (a `DdpSink` takes rgb).
 
 Each light fades to a new color instead of jumping to it, whether the color of its slot changed or `Allocate`
 moved it to another color: on every pull the light covers the share `1 - exp(-dt / easing)` of what is left
@@ -1099,7 +1101,8 @@ graph {
     node SacnUniverse capture { universe 1; channels 432; }
     node Reshape cells { components 3; connect capture; }
     node PaletteString tv { count 4; lights 300; seed 7; connect cells; }
-    node DdpSink string { target "192.0.2.20"; connect tv; }
+    node Color rgb_tv rgb { connect tv; }
+    node DdpSink string { target "192.0.2.20"; connect rgb_tv; }
 }
 ```
 
@@ -1128,17 +1131,17 @@ graph {
         connect screen.colors colors;
         connect screen.shares shares;
     }
-    # All lights follow the picture's brightness; Color reads Math's plain matrix back as sRGB.
-    node Math lit_level { operation multiply; connect lights a; connect screen.brightness b; }
-    node Color lit rgb { connect lit_level; }
+    # All lights follow the picture's brightness (Lift keeps them OKLab); the string's sink takes rgb.
+    node Lift lit { connect lights input; connect screen.brightness level; }
+    node Color lit_rgb rgb { connect lit; }
 
-    # Energy scales the accent (at full brightness): a still picture dims the sparkle, motion brightens it.
-    node Math sparkle_level { operation multiply; connect screen.accent a; connect motion.energy b; }
-    node Color sparkle rgb { connect sparkle_level; }
+    # Energy sets the accent's brightness: a still picture dims the sparkle, motion brightens it.
+    node Lift sparkle { connect screen.accent input; connect motion.energy level; }
 }
 ```
 
-`lit` is the string's color; `sparkle` is the accent scaled by `Energy`, as a color, ready to feed a
+`lit` is the string's color (OKLab) and `lit_rgb` the same as rgb, for a sink such as `DdpSink`; `sparkle` is
+the accent at the brightness `Energy` gives, as a color, ready to feed a
 `TwinkleEffect`, a `Crossfade` or a second string. `motion.cut` is true for a moment at a scene cut, so it can
 drive a `Crossfade` selector to flash to the new colors. When the picture stops, Palette holds its last
 colors: to turn the string off with the TV, crossfade `lit` to black on a `Threshold` of `cells`.

@@ -99,7 +99,7 @@ def _ports(config: str, plan: ExecutionPlan, name: str = "slice") -> dict[str, t
 
 async def _run(picture: np.ndarray, slots: Slots, settings: str = "", hist: str = "") -> dict[str, object]:
     """``picture`` counted over ``slots`` by a HueSlice graph: each public output's payload after a few pulls,
-    with ``lifted`` (``colors`` through Lift, at full brightness) and ``slots`` (what fed the slots input)."""
+    with ``lifted`` (``colors`` through Lift, at full brightness, as sRGB) and ``slots`` (what fed the slots input)."""
     config = _config(picture, slots, settings, hist=hist)
     runtime = Runtime(parse_config(config))
     if not isinstance(slots, (str, Decided)):
@@ -111,7 +111,9 @@ async def _run(picture: np.ndarray, slots: Slots, settings: str = "", hist: str 
             await ticker.tick(n / 40)
     latest = runtime.executor.latest
     out = {name: latest[key].payload for name, key in _ports(config, runtime.plan).items()}
-    out["lifted"] = latest[("lift", "out")].payload
+    lifted = latest[("lift", "out")].payload
+    assert isinstance(lifted, OklabColorPayload)  # Lift keeps HueSlice's model
+    out["lifted"] = convert(np.asarray(lifted), "oklab", "srgb")
     meter = _ports(config, runtime.plan, "meter")["slots"] if isinstance(slots, Decided) else ("meter", "out")
     out["slots"] = latest[meter].payload
     return out

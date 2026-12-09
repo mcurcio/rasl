@@ -185,7 +185,7 @@ class Pair:
     """Feeds HueSlots' nodes (``Decide``) and HueSlice's (``Slice``) the tables of pictures, smoothed by ``smoothing`` s.
 
     ``uncounted`` goes to HueSlice, every other setting to HueSlots (as its graph params name them). Colours are
-    read through Lift. ``node`` is the SlotPicker.
+    read through Lift, as sRGB. ``node`` is the SlotPicker.
     """
 
     def __init__(self, smoothing: float = 0.3, min_saturation: float = 0.07, uncounted: str = "spread", **settings: object) -> None:
@@ -231,8 +231,8 @@ class Pair:
         self.lift.inputs.input._write(colors)
         await self.lift.pull(tick)
         lifted = self.lift.outputs.out._publish()
-        assert lifted is not None and isinstance(lifted.payload, RgbColorPayload)
-        return np.asarray(lifted.payload), self.out("shares")
+        assert lifted is not None and isinstance(lifted.payload, OklabColorPayload)  # Lift keeps the model
+        return convert(np.asarray(lifted.payload), "oklab", "srgb"), self.out("shares")
 
     async def hold(self, data: np.ndarray, seconds: float) -> tuple[np.ndarray, np.ndarray]:
         """New pictures of the same ``data`` for ``seconds``; returns the last pull's outputs."""

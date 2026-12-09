@@ -25,7 +25,7 @@ import numpy as np
 import pytest
 from pydantic import Field
 
-from rasl.color import RgbColorPayload, convert
+from rasl.color import OklabColorPayload, convert
 from rasl.config.build import build_plan, parse_config
 from rasl.config.document import SHIPPED_DIR, is_shipped, load_document, load_written, parse_document
 from rasl.config.expand import expand
@@ -98,8 +98,18 @@ def _cells(*parts: tuple[tuple[float, float, float], int]) -> np.ndarray:
 
 def _hue_deg(srgb: np.ndarray) -> np.ndarray:
     """OKLCH hue of each sRGB row, in degrees 0..360."""
-    lab = convert(np.asarray(srgb, dtype=np.float32).reshape(-1, 3), "srgb", "oklab")
+    return _lab_hue(convert(np.asarray(srgb, dtype=np.float32).reshape(-1, 3), "srgb", "oklab"))
+
+
+def _lab_hue(lab: np.ndarray) -> np.ndarray:
+    """OKLCH hue of each OKLab row (Palette's colours, PaletteString's lights), in degrees 0..360."""
+    lab = np.asarray(lab, dtype=np.float64).reshape(-1, 3)
     return np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360.0
+
+
+def _peak(lab: np.ndarray) -> np.ndarray:
+    """The largest sRGB channel of each OKLab row: its brightness."""
+    return convert(np.asarray(lab, dtype=np.float32).reshape(-1, 3), "oklab", "srgb").max(axis=1)
 
 
 def _hue_gap(a: np.ndarray | float, b: np.ndarray | float) -> np.ndarray:
@@ -319,10 +329,10 @@ def test_a_palette_string_setting_reaches_its_inner_node(setting: str) -> None:
 
 
 def _lit_far_from(lights: np.ndarray, hue: float, gap: float) -> np.ndarray:
-    """Which lights are lit and show a hue more than ``gap`` degrees from ``hue``."""
-    lit = lights.max(axis=1) > 0
+    """Which lights (OKLab rows) are lit and show a hue more than ``gap`` degrees from ``hue``."""
+    lit = lights[:, 0] > 0
     far = np.zeros(len(lights), dtype=bool)
-    far[lit] = _hue_gap(_hue_deg(lights[lit]), hue) > gap
+    far[lit] = _hue_gap(_lab_hue(lights[lit]), hue) > gap
     return far
 
 
@@ -340,7 +350,7 @@ async def test_a_one_picture_flash_does_not_show(hz: int) -> None:
         other = _lit_far_from(reading.lights, blue_hue, 10.0).mean()
         assert other < 0.1, f"{other:.3f} of the lights left blue"
     assert after[-1].lights is not None
-    assert (after[-1].lights.max(axis=1) > 0).all() and not _lit_far_from(after[-1].lights, blue_hue, 10.0).any()
+    assert (after[-1].lights[:, 0] > 0).all() and not _lit_far_from(after[-1].lights, blue_hue, 10.0).any()
 
 
 # --- 2. Scene cut --------------------------------------------------------------------------------
@@ -380,10 +390,10 @@ async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second(hz: int) 
     reds = []
     for reading in readings:
         assert reading.lights is not None
-        reds.append(tuple(_hue_gap(_hue_deg(reading.lights), red_hue) < 60.0))
+        reds.append(tuple(_hue_gap(_lab_hue(reading.lights), red_hue) < 60.0))
     assert reds and len(set(reds)) == 1, "no light changes colour once the new hues show"
     assert sum(reds[-1]) == pytest.approx(LIGHTS / 2, abs=0.01 * LIGHTS)
-    assert readings[-1].lights is not None and (readings[-1].lights.max(axis=1) > 0).all()
+    assert readings[-1].lights is not None and (readings[-1].lights[:, 0] > 0).all()
 
 
 @pytest.mark.asyncio
@@ -406,12 +416,11 @@ EASED = 0.3
 
 UNEASED = (
     "    node Palette pal { count 2; connect pic cells; }\n"
-    f"    node Allocate spots {{ count {LIGHTS}; seed 7; connect pal.colors colors; connect pal.shares shares; }}\n"
-    "    node Math dim { operation multiply; connect spots a; connect pal.brightness b; }\n"
-    "    node Color old rgb { connect dim; }\n"
+    "    node Lift dim { connect pal.colors input; connect pal.brightness level; }\n"
+    f"    node Allocate old {{ count {LIGHTS}; seed 7; connect dim colors; connect pal.shares shares; }}\n"
     "    node ConsoleSink old_out { fps 30; connect old; }\n"
 )
-"""PaletteString as it was before easing, built by hand beside the string: the colour each light eases to."""
+"""PaletteString without its easing, built by hand beside the string: the colour (OKLab) each light eases to."""
 
 
 async def _eased_cut(hz: int, extra: str = "") -> tuple[list[Any], list[np.ndarray]]:
@@ -428,12 +437,8 @@ async def _eased_cut(hz: int, extra: str = "") -> tuple[list[Any], list[np.ndarr
             await screen.pull(lambda k: new if k >= start else green)
             latest = screen.runtime.executor.latest
             frames.append(latest[out])
-            targets.append(np.asarray(latest[("old", "color")].payload).copy())
+            targets.append(np.asarray(latest[("old", "out")].payload).copy())
     return frames, targets
-
-
-def _lab(srgb: np.ndarray) -> np.ndarray:
-    return convert(np.asarray(srgb, dtype=np.float32).reshape(-1, 3), "srgb", "oklab").astype(np.float64)
 
 
 @pytest.mark.asyncio
@@ -447,23 +452,23 @@ async def test_a_light_given_a_new_colour_eases_there_in_oklab_by_the_pull_time(
     # Before the cut reaches the lights, the string shows what the uneased chain shows
     assert lights[first - 1] == pytest.approx(targets[first - 1], abs=1e-4)
     # The pull the new colour arrives on moves a light only part of the way: one pull's share of the jump
-    jump = np.linalg.norm(_lab(targets[first]) - _lab(lights[first - 1]), axis=1)[changed]
-    left = np.linalg.norm(_lab(targets[first]) - _lab(lights[first]), axis=1)[changed]
+    jump = np.linalg.norm(np.asarray(targets[first]) - np.asarray(lights[first - 1]), axis=1)[changed]
+    left = np.linalg.norm(np.asarray(targets[first]) - np.asarray(lights[first]), axis=1)[changed]
     assert left / jump == pytest.approx(np.full(len(jump), math.exp(-1 / (hz * EASED))), abs=0.01)
     # On every pull whose target held still, what is left shrinks by exp(-dt / easing): the fade is in OKLab
     # (Smooth moves each OKLab coordinate by one share) and depends on time, not on the pull rate
     ratios = []
     for i in range(first + 1, len(lights)):
         held = np.abs(targets[i] - targets[i - 1]).max(axis=1) < 1e-6
-        before = np.linalg.norm(_lab(targets[i]) - _lab(lights[i - 1]), axis=1)
-        after = np.linalg.norm(_lab(targets[i]) - _lab(lights[i]), axis=1)
+        before = np.linalg.norm(np.asarray(targets[i]) - np.asarray(lights[i - 1]), axis=1)
+        after = np.linalg.norm(np.asarray(targets[i]) - np.asarray(lights[i]), axis=1)
         keep = held & (before > 0.02)
         ratios.extend((after[keep] / before[keep]).tolist())
     assert len(ratios) > LIGHTS
     assert np.asarray(ratios) == pytest.approx(np.full(len(ratios), math.exp(-1 / (hz * EASED))), abs=0.01)
     # Two seconds after the cut every light is close to the uneased chain's colour: the palette's own 1 s smoothing
     # still moves it a little, and the eased light trails a moving colour by about its speed times the easing
-    gaps = np.linalg.norm(_lab(targets[-1]) - _lab(lights[-1]), axis=1)
+    gaps = np.linalg.norm(np.asarray(targets[-1]) - np.asarray(lights[-1]), axis=1)
     assert float(gaps.max()) < 0.01, float(gaps.max())
 
 
@@ -476,12 +481,44 @@ async def test_easing_0ms_shows_each_new_colour_on_the_pull_it_arrives(hz: int) 
 
 
 @pytest.mark.asyncio
-async def test_the_eased_lights_stay_finite_srgb_rows() -> None:
+async def test_the_eased_lights_stay_finite_oklab_rows() -> None:
     frames, _ = await _eased_cut(40)
     for frame in frames:
-        assert isinstance(frame.payload, RgbColorPayload)
+        assert isinstance(frame.payload, OklabColorPayload)
         lights = np.asarray(frame.payload)
         assert lights.shape == (LIGHTS, 3) and np.isfinite(lights).all()
+
+
+@pytest.mark.asyncio
+async def test_the_lights_are_oklab_at_the_pictures_brightness_with_their_slot_colours_hue() -> None:
+    # A dim picture: Palette's brightness is about 0.45, and each lit light, once eased, shows its slot colour
+    # (Palette's colors, at full brightness) scaled in linear light to that brightness: OKLab in, OKLab out
+    picture = _cells(((0.5, 0.1, 0.05), 72), ((0.05, 0.1, 0.4), 72))
+    config = _string_config(2, nodes=UNEASED)
+    async with _screen(config, 40) as screen:
+        await screen.hold(_still(picture), 3.0)
+        latest = screen.runtime.executor.latest
+        pal = _public_outputs(config, screen.runtime.plan, "pal")
+        frame = latest[screen.outputs["out"]]
+        brightness = float(np.asarray(latest[pal["brightness"]].payload)[0, 0])
+        slots = np.asarray(latest[pal["colors"]].payload)[:-1]
+    assert isinstance(frame.payload, OklabColorPayload)
+    assert brightness == pytest.approx(0.45, abs=0.01)
+    lights = np.asarray(frame.payload)
+    lit = lights[:, 0] > 0
+    assert lit.all()
+    assert _peak(lights) == pytest.approx(np.full(LIGHTS, brightness), abs=1e-3)
+    gaps = _hue_gap(_lab_hue(lights)[:, None], _lab_hue(slots)[None, :]).min(axis=1)
+    assert float(gaps.max()) < 0.1, "each light shows one slot colour's hue"
+    assert len(slots) == 2 and float(_hue_gap(*_lab_hue(slots))) > 90.0
+
+
+def test_palette_string_has_no_color_or_math_node_of_its_own() -> None:
+    planned = expand(read_graph_lines(parse_document(_string_config(4)))).nodes
+    # The string's own nodes (the Palette's are under tv/palette/); its inputs are stubs with no type
+    own = {node.path_id: node.type for node in planned if node.type and node.path_id.count("/") == 1 and node.path_id.startswith("tv/")}
+    assert own == {"tv/level": "Lift", "tv/place": "Allocate", "tv/ease": "Smooth"}
+    assert not [node.path_id for node in planned if node.path_id.startswith("tv/") and node.type == "Color"]
 
 
 # --- 3, 5, 6. A still gradient, noisy or clean, and a slow pan -----------------------------------
@@ -520,7 +557,7 @@ async def _gradient(hz: int, *, noise: float = 0.0, pan: float = 0.0) -> tuple[i
                 lit, was_lit = reading.shares[:-1] > 0, last.shares[:-1] > 0
                 still = np.array_equal(lit, was_lit) and float(np.abs(reading.shares - last.shares).max()) < 0.005
                 if still and lit.any():
-                    step = _hue_gap(_hue_deg(reading.colors[:-1][lit]), _hue_deg(last.colors[:-1][lit]))
+                    step = _hue_gap(_lab_hue(reading.colors[:-1][lit]), _lab_hue(last.colors[:-1][lit]))
                     still = float(step.max()) < 1.0
                 jittery += not still
             last = reading
@@ -583,9 +620,9 @@ async def test_a_literal_picture_into_the_cells_input_lights_the_string_by_its_s
             await ticker.tick(n / FPS)
     out = _public_outputs(config, runtime.plan, "tv")["out"]
     lights = np.asarray(runtime.executor.latest[out].payload)
-    lit = lights.max(axis=1) > 0
+    lit = lights[:, 0] > 0
     assert lit.mean() == pytest.approx(0.8, abs=0.01)
-    red = _hue_gap(_hue_deg(lights[lit]), _hue_deg(np.asarray([RED]))[0]) < 10
+    red = _hue_gap(_lab_hue(lights[lit]), _hue_deg(np.asarray([RED]))[0]) < 10
     assert red.sum() == pytest.approx(0.6 * LIGHTS, abs=0.01 * LIGHTS)
 
 
@@ -610,8 +647,8 @@ async def test_a_90_percent_black_picture_lights_only_its_coloured_tenth(uncount
         dark = float(np.asarray(screen.runtime.executor.latest[("stats", "dark")].payload)[0, 0])
     last = readings[-1]
     assert last.shares == pytest.approx([0.1, 0.0, 0.0, 0.0, 0.9], abs=1e-3)
-    assert _hue_gap(_hue_deg(last.colors[:1]), _hue_deg(np.asarray([RED])))[0] < 2.0
-    assert last.colors[0].max() == pytest.approx(1.0, abs=1e-3), "the slot colour at full brightness"
+    assert _hue_gap(_lab_hue(last.colors[:1]), _hue_deg(np.asarray([RED])))[0] < 2.0
+    assert _peak(last.colors[:1])[0] == pytest.approx(1.0, abs=1e-3), "the slot colour at full brightness"
     assert last.out["brightness"] is not None and float(last.out["brightness"][0, 0]) == pytest.approx(0.5, abs=1e-3)
     assert last.out["accent"] is not None and last.out["accent"] == pytest.approx(np.asarray([RED]), abs=1e-3)
     assert dark == pytest.approx(0.9, abs=1e-3), "a HueStats on Palette's table reads the dark part"
@@ -724,7 +761,8 @@ def test_the_docs_palette_string_example_builds() -> None:
     assert example.lstrip().startswith('@include "rasl:palette";')
     plan = parse_config(example)
     out = _public_outputs(example, plan, "tv")["out"]
-    assert [(e.source_port, e.target) for e in plan.adjacency[out[0]]] == [(out[1], "string")]
+    assert [(e.source_port, e.target) for e in plan.adjacency[out[0]]] == [(out[1], "rgb_tv")]
+    assert [e.target for e in plan.adjacency["rgb_tv"]] == ["string"]
 
 
 def _docs_example() -> str:
@@ -733,16 +771,18 @@ def _docs_example() -> str:
     return section.split("```nginx", 1)[1].split("```", 1)[0]
 
 
-def test_the_docs_example_builds_with_allocated_lights_dimmed_by_brightness() -> None:
+def test_the_docs_example_builds_with_allocated_lights_lifted_to_the_brightness() -> None:
     consumer = "    node TwinkleEffect tw { connect sparkle input; }\n}"
     config = _docs_example().rstrip().removesuffix("}") + consumer
     plan = parse_config(config)
-    assert ("color", "tw") in [(e.source_port, e.target) for e in plan.adjacency["sparkle"]]
-    edges = {(src, e.source_port, e.target) for src, out in plan.adjacency.items() for e in out}
+    assert ("out", "tw") in [(e.source_port, e.target) for e in plan.adjacency["sparkle"]]
+    edges = {(src, e.source_port, e.target, e.target_port) for src, out in plan.adjacency.items() for e in out}
     screen = _public_outputs(config, plan, "screen")
-    assert (*screen["colors"], "lights") in edges and (*screen["shares"], "lights") in edges
-    assert ("lights", "out", "lit_level") in edges and (*screen["brightness"], "lit_level") in edges
-    assert isinstance(plan.nodes["lights"], AllocateNode)
+    assert (*screen["colors"], "lights", "colors") in edges and (*screen["shares"], "lights", "shares") in edges
+    assert ("lights", "out", "lit", "input") in edges and (*screen["brightness"], "lit", "level") in edges
+    assert (*screen["accent"], "sparkle", "input") in edges and ("motion", "energy", "sparkle", "level") in edges
+    assert ("lit", "out", "lit_rgb", "color") in edges
+    assert isinstance(plan.nodes["lights"], AllocateNode) and plan.output_types[("lit", "out")] is OklabColorPayload
 
 
 def test_a_config_reload_keeps_the_running_allocate_node(tmp_path: Path) -> None:
