@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import pytest
 
-from rasl.color import convert
+from rasl.color import OklabColorPayload, RgbColorPayload, convert
 from rasl.color import hue_table as ht
 from rasl.color.hue_table import (
     COLUMNS,
@@ -21,6 +23,15 @@ from rasl.signal import Frame, MatrixPayload, PayloadCoercionError
 from rasl.signal.bins import SlotKind
 
 RED, BLUE, GREY, BLACK = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.5, 0.5, 0.5), (0.0, 0.0, 0.0)
+
+
+def _measure(picture: np.ndarray, min_saturation: float) -> ht.HueTablePayload:
+    """The hue table of a plain N x 3 sRGB picture, read as the nodes read it."""
+    return ht.measure(ht.read_cells(MatrixPayload(np.asarray(picture, np.float32))), min_saturation)
+
+
+def _is_coloured(picture: np.ndarray, min_saturation: float) -> np.ndarray:
+    return ht.is_coloured(ht.read_cells(MatrixPayload(np.asarray(picture, np.float32))), min_saturation)
 
 
 def _cells(*parts: tuple[tuple[float, float, float] | np.ndarray, int]) -> np.ndarray:
@@ -67,7 +78,7 @@ def _average(tables: list[HueTablePayload], weights: list[float] | None = None) 
 
 
 def _valid() -> np.ndarray:
-    return ht.measure(_cells((RED, 3), (BLACK, 1)), 0.07).data.copy()
+    return _measure(_cells((RED, 3), (BLACK, 1)), 0.07).data.copy()
 
 
 # --- measure ---------------------------------------------------------------------------------------
@@ -76,9 +87,10 @@ def _valid() -> np.ndarray:
 def test_a_cell_is_dark_under_0_11_on_its_largest_channel_whatever_its_hue() -> None:
     under, at = DARK_PEAK - 0.002, DARK_PEAK
     cells = np.array([[under, 0, 0], [0, under, 0], [0, 0, under], [under] * 3, [at, 0, 0], [0, 0, at], [at] * 3])
-    assert ht.is_dark(cells).tolist() == [True, True, True, True, False, False, False]
-    assert ht.is_dark(np.zeros((0, 3), np.float32)).shape == (0,)
-    table = ht.measure(cells.astype(np.float32), 0.07)
+    peak = ht.read_cells(MatrixPayload(cells.astype(np.float32))).peak
+    assert ht.is_dark(peak).tolist() == [True, True, True, True, False, False, False]
+    assert ht.is_dark(np.zeros(0)).shape == (0,)
+    table = _measure(cells.astype(np.float32), 0.07)
     assert table.data[DARK_ROW, Col.N] == pytest.approx(4 / 7)
     assert table.data[DARK_ROW, Col.PEAK] == pytest.approx(4 * under / 7)
 
@@ -86,17 +98,17 @@ def test_a_cell_is_dark_under_0_11_on_its_largest_channel_whatever_its_hue() -> 
 def test_a_lit_cell_is_neutral_under_min_saturation_times_its_lightness() -> None:
     tint = _lch(0.7, 0.7 * 0.069, 200.0)  # chroma / L 0.069
     vivid = _lch(0.7, 0.7 * 0.071, 200.0)  # 0.071
-    table = ht.measure(_cells((tint, 1), (vivid, 1), (GREY, 1)), 0.07)
+    table = _measure(_cells((tint, 1), (vivid, 1), (GREY, 1)), 0.07)
     assert table.data[NEUTRAL_ROW, Col.N] == pytest.approx(2 / 3)  # the tint and the grey (chroma 0)
     assert table.data[:HUE_ROWS, Col.N].sum() == pytest.approx(1 / 3)
-    table = ht.measure(_cells((tint, 1), (vivid, 1), (GREY, 1)), 0.05)
+    table = _measure(_cells((tint, 1), (vivid, 1), (GREY, 1)), 0.05)
     assert table.data[NEUTRAL_ROW, Col.N] == pytest.approx(1 / 3)  # only the grey: chroma 0 is always neutral
     assert table.data[:HUE_ROWS, Col.N].sum() == pytest.approx(2 / 3)
 
 
 def test_each_coloured_cell_sits_in_the_row_of_its_hue_and_every_value_is_a_sum_over_all_cells() -> None:
     cells = _cells((RED, 2), (BLUE, 1), (GREY, 1), (BLACK, 1), (_lch(0.7, 0.12, 359.6), 1))
-    table = ht.measure(cells, 0.07)
+    table = _measure(cells, 0.07)
     assert table.data.shape == (ROWS, COLUMNS) and table.data.dtype == np.float32
     lab = convert(cells, "srgb", "oklab").astype(np.float64)
     chroma = np.hypot(lab[:, 1], lab[:, 2])
@@ -118,10 +130,39 @@ def test_each_coloured_cell_sits_in_the_row_of_its_hue_and_every_value_is_a_sum_
     assert np.count_nonzero(table.data[:, Col.N]) == 5
 
 
-def test_measure_refuses_a_picture_that_is_not_n_by_3_or_empty() -> None:
-    for bad in (np.zeros((0, 3)), np.zeros((4, 4)), np.zeros(3)):
-        with pytest.raises(ValueError, match="N x 3"):
-            ht.measure(bad.astype(np.float32), 0.07)
+def test_measure_refuses_no_cells_and_read_cells_refuses_a_plain_matrix_that_is_not_3_wide() -> None:
+    with pytest.raises(ValueError, match="at least one cell"):
+        _measure(np.zeros((0, 3), np.float32), 0.07)
+    with pytest.raises(PayloadCoercionError, match="4 columns"):
+        ht.read_cells(MatrixPayload(np.zeros((2, 4), np.float32)))
+
+
+# --- read_cells ------------------------------------------------------------------------------------
+
+
+def test_read_cells_of_an_srgb_picture_is_its_largest_channel_and_oklab_clipped_with_nan_as_0() -> None:
+    data = np.array([[0.2, np.nan, 1.5], [-0.1, 0.5, 0.25], [0.3, 0.2, 0.1]], dtype=np.float32)
+    want = np.clip(np.nan_to_num(data, nan=0.0), 0.0, 1.0)
+    for payload in (MatrixPayload(data), RgbColorPayload(data)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            cells = ht.read_cells(payload)
+        np.testing.assert_allclose(cells.peak, want.max(axis=1), atol=1e-6)
+        np.testing.assert_allclose(cells.lab, convert(want, "srgb", "oklab"), atol=1e-6)
+
+
+def test_an_oklab_picture_gives_the_table_of_the_same_picture_in_srgb() -> None:
+    picture = _cells((RED, 5), (BLUE, 4), (GREY, 7), ((0.9, 0.7, 0.2), 6), (BLACK, 3), ((0.02, 0.03, 0.02), 2))
+    srgb = ht.measure(ht.read_cells(RgbColorPayload(picture)), 0.07)
+    lab = ht.measure(ht.read_cells(OklabColorPayload(convert(picture, "srgb", "oklab"))), 0.07)
+    np.testing.assert_allclose(lab.data, srgb.data, atol=1e-5)
+
+
+def test_an_out_of_gamut_oklab_cell_is_binned_by_its_own_hue_not_its_clipped_one() -> None:
+    cell = np.array([[0.6, -0.3, 0.05]], np.float32)  # greener than sRGB holds
+    table = ht.measure(ht.read_cells(OklabColorPayload(cell)), 0.07)
+    own = int(np.floor(np.arctan2(0.05, -0.3) / (2 * np.pi) % 1.0 * HUE_ROWS))
+    assert np.flatnonzero(table.data[:HUE_ROWS, Col.N]).tolist() == [own]
 
 
 # --- validity --------------------------------------------------------------------------------------
@@ -203,7 +244,7 @@ def test_the_average_of_two_pictures_tables_is_the_table_of_both_pictures() -> N
     rng = np.random.default_rng(4)
     p = np.vstack([_sunset(100), _cells((BLACK, 20), (GREY, 24))])
     q = rng.random((144, 3)).astype(np.float32)
-    mp, mq, both = ht.measure(p, 0.07), ht.measure(q, 0.07), ht.measure(np.vstack([p, q]), 0.07)
+    mp, mq, both = _measure(p, 0.07), _measure(q, 0.07), _measure(np.vstack([p, q]), 0.07)
     merged = _average([mp, mq])
     np.testing.assert_allclose(merged.data, both.data, atol=2e-7)
     for reading in (ht.lit, ht.dark, ht.neutral, ht.brightness, ht.dark_depth, ht.saturation):
@@ -238,7 +279,7 @@ def test_distance_is_its_rule_zero_for_a_table_and_itself_and_symmetric() -> Non
         _cells((GREY, 144)),
         rng.random((144, 3)).astype(np.float32),
     ]
-    tables = [ht.measure(p, 0.07) for p in pictures]
+    tables = [_measure(p, 0.07) for p in pictures]
     for x in tables:
         assert ht.distance(x, x) == 0.0
         for y in tables:
@@ -246,7 +287,7 @@ def test_distance_is_its_rule_zero_for_a_table_and_itself_and_symmetric() -> Non
             assert ht.distance(x, y) == pytest.approx(_distance_by_the_rule(x, y), abs=1e-6)
             assert ht.distance(x, y) >= 0.0
     # Black against red: the kinds change whole (half of 1 + 1); with nothing lit in black, brightness adds nothing
-    assert ht.distance(tables[2], ht.measure(_cells((RED, 144)), 0.07)) == pytest.approx(1.0)
+    assert ht.distance(tables[2], _measure(_cells((RED, 144)), 0.07)) == pytest.approx(1.0)
 
 
 def _off_the_row_edges(hues: np.ndarray) -> np.ndarray:
@@ -264,30 +305,30 @@ def test_a_hue_rotated_by_10_degrees_reads_10_over_180_of_the_coloured_part() ->
     hues = np.arange(100.5, 130.5, 1.0)
     for coloured in (1.0, 0.5):
         black = round(30 * (1 - coloured) / coloured)
-        x = ht.measure(_cells((_off_the_row_edges(hues), 1), (BLACK, black)), 0.07)
-        y = ht.measure(_cells((_off_the_row_edges(hues + 10.0), 1), (BLACK, black)), 0.07)
+        x = _measure(_cells((_off_the_row_edges(hues), 1), (BLACK, black)), 0.07)
+        y = _measure(_cells((_off_the_row_edges(hues + 10.0), 1), (BLACK, black)), 0.07)
         hue_part = ht.distance(x, y) - min(ht.lit(x), ht.lit(y)) * abs(ht.brightness(x) - ht.brightness(y))
         assert hue_part == pytest.approx(10 / 180 * coloured, rel=0.02), coloured
         assert ht.distance(x, y) == pytest.approx(10 / 180 * coloured, rel=0.25)
 
 
 def test_a_cell_jittering_across_a_row_boundary_costs_one_degree_not_a_whole_row() -> None:
-    x = ht.measure(_lch(0.75, 0.12, [99.9, 150.0]), 0.07)
-    y = ht.measure(_lch(0.75, 0.12, [100.1, 150.0]), 0.07)
+    x = _measure(_lch(0.75, 0.12, [99.9, 150.0]), 0.07)
+    y = _measure(_lch(0.75, 0.12, [100.1, 150.0]), 0.07)
     hue_part = ht.distance(x, y) - min(ht.lit(x), ht.lit(y)) * abs(ht.brightness(x) - ht.brightness(y))
     assert hue_part == pytest.approx(1 / 180 * 0.5, rel=0.01)  # one row of half the coloured cells
 
 
 def test_a_few_cells_crossing_the_dark_limit_cost_their_share_not_a_whole_brightness() -> None:
     # 1000 cells: one lit cell against none, and one bright cell against a dim one
-    one_lit = ht.measure(_cells(((0.5, 0.5, 0.5), 1), (BLACK, 999)), 0.07)
-    none_lit = ht.measure(_cells((BLACK, 1000)), 0.07)
+    one_lit = _measure(_cells(((0.5, 0.5, 0.5), 1), (BLACK, 999)), 0.07)
+    none_lit = _measure(_cells((BLACK, 1000)), 0.07)
     assert ht.distance(one_lit, none_lit) == pytest.approx(0.5 * 2 / 1000, rel=1e-4)  # the kinds move by one cell
-    bright = ht.measure(_cells(((0.9, 0.9, 0.9), 1), (BLACK, 999)), 0.07)
-    dim = ht.measure(_cells(((0.12, 0.12, 0.12), 1), (BLACK, 999)), 0.07)
+    bright = _measure(_cells(((0.9, 0.9, 0.9), 1), (BLACK, 999)), 0.07)
+    dim = _measure(_cells(((0.12, 0.12, 0.12), 1), (BLACK, 999)), 0.07)
     assert ht.distance(bright, dim) == pytest.approx((0.9 - 0.12) / 1000, rel=1e-3)
     # A whole picture dimming keeps its full weight
-    assert ht.distance(ht.measure(_cells((GREY, 10)), 0.07), ht.measure(_cells(((0.25, 0.25, 0.25), 10)), 0.07)) == (
+    assert ht.distance(_measure(_cells((GREY, 10)), 0.07), _measure(_cells(((0.25, 0.25, 0.25), 10)), 0.07)) == (
         pytest.approx(0.25, abs=1e-3)
     )
 
@@ -296,7 +337,7 @@ def _noisy_frames(n: int, frames: int, seed: int = 2) -> list[HueTablePayload]:
     rng = np.random.default_rng(seed)
     still = _sunset(n)
     return [
-        ht.measure(np.clip(still + rng.normal(0.0, 2 / 255, still.shape), 0.0, 1.0).astype(np.float32), 0.07)
+        _measure(np.clip(still + rng.normal(0.0, 2 / 255, still.shape), 0.0, 1.0).astype(np.float32), 0.07)
         for _ in range(frames)
     ]
 
@@ -315,7 +356,7 @@ def test_on_a_noisy_still_picture_distance_sees_only_capture_noise_and_does_not_
     assert noise[144] == pytest.approx(0.0032, rel=0.15)
     assert noise[576] <= noise[144]  # more cells: less noise per cell, never more
     assert noise[576] == pytest.approx(noise[144] / 2, rel=0.2)  # it falls as 1 / sqrt(cells)
-    pan = ht.distance(ht.measure(_sunset(144), 0.07), ht.measure(_sunset(144, 2.0), 0.07))
+    pan = ht.distance(_measure(_sunset(144), 0.07), _measure(_sunset(144, 2.0), 0.07))
     assert pan > 3 * noise[144]  # a pan of two degrees reads well above the noise
 
 
@@ -324,7 +365,7 @@ def test_on_a_noisy_still_picture_distance_sees_only_capture_noise_and_does_not_
 
 def test_the_readings_of_a_picture() -> None:
     pastel, deep = (0.6, 0.45, 0.4), (0.0, 0.0, 0.08)
-    table = ht.measure(_cells((pastel, 40), (RED, 20), (GREY, 36), (deep, 30), (BLACK, 18)), 0.07)
+    table = _measure(_cells((pastel, 40), (RED, 20), (GREY, 36), (deep, 30), (BLACK, 18)), 0.07)
     assert ht.dark(table) == pytest.approx(48 / 144) and ht.lit(table) == pytest.approx(96 / 144)
     assert ht.neutral(table) == pytest.approx(36 / 144)
     assert ht.brightness(table) == pytest.approx((40 * 0.6 + 20 * 1.0 + 36 * 0.5) / 96, abs=1e-6)
@@ -341,7 +382,7 @@ def test_the_readings_of_a_picture() -> None:
 
 
 def test_each_reading_is_0_when_its_part_is_none() -> None:
-    black, grey, red = (ht.measure(_cells((c, 144)), 0.07) for c in (BLACK, GREY, RED))
+    black, grey, red = (_measure(_cells((c, 144)), 0.07) for c in (BLACK, GREY, RED))
     assert (ht.lit(black), ht.brightness(black), ht.neutral(black), ht.saturation(black)) == (0.0, 0.0, 0.0, 0.0)
     assert not ht.hues(black).any() and ht.dark(black) == 1.0
     assert ht.dark_depth(red) == 0.0 and ht.dark(red) == 0.0 and ht.neutral(red) == 0.0
@@ -361,10 +402,10 @@ def test_coloured_is_the_hue_rows_part_and_the_three_parts_add_up() -> None:
         rng.random((144, 3)).astype(np.float32),
     ]
     for picture in pictures:
-        table = ht.measure(picture, 0.07)
+        table = _measure(picture, 0.07)
         assert ht.coloured(table) == pytest.approx(float(table.data[:HUE_ROWS, Col.N].sum()), abs=1e-7)
         assert ht.dark(table) + ht.neutral(table) + ht.coloured(table) == pytest.approx(1.0, abs=1e-4)
-    assert ht.coloured(ht.measure(_cells((RED, 20), (GREY, 36), (BLACK, 88)), 0.07)) == pytest.approx(20 / 144)
+    assert ht.coloured(_measure(_cells((RED, 20), (GREY, 36), (BLACK, 88)), 0.07)) == pytest.approx(20 / 144)
 
 
 # --- is_coloured -----------------------------------------------------------------------------------
@@ -374,16 +415,16 @@ def test_is_coloured_is_the_rule_measure_sorts_by() -> None:
     tint = _lch(0.7, 0.7 * 0.069, 200.0)  # chroma / L 0.069: neutral at 0.07
     vivid = _lch(0.7, 0.7 * 0.071, 200.0)  # 0.071: coloured at 0.07
     cells = _cells((tint, 1), (vivid, 1), (GREY, 1), ((0.0, 0.0, 0.1), 1), (RED, 1))  # the deep blue is dark
-    assert ht.is_coloured(cells, 0.07).tolist() == [False, True, False, False, True]
-    assert ht.is_coloured(cells, 0.05).tolist() == [True, True, False, False, True]  # grey (chroma 0) never
-    empty = ht.is_coloured(np.zeros((0, 3), np.float32), 0.07)
+    assert _is_coloured(cells, 0.07).tolist() == [False, True, False, False, True]
+    assert _is_coloured(cells, 0.05).tolist() == [True, True, False, False, True]  # grey (chroma 0) never
+    empty = _is_coloured(np.zeros((0, 3), np.float32), 0.07)
     assert empty.shape == (0,) and empty.dtype == np.bool_
     rng = np.random.default_rng(12)
     for _ in range(50):
         picture = rng.random((40, 3)).astype(np.float32) * rng.random()
         for min_saturation in (0.02, 0.07, 0.3):
-            table = ht.measure(picture, min_saturation)
-            assert ht.coloured(table) == pytest.approx(ht.is_coloured(picture, min_saturation).mean(), abs=1e-6)
+            table = _measure(picture, min_saturation)
+            assert ht.coloured(table) == pytest.approx(_is_coloured(picture, min_saturation).mean(), abs=1e-6)
 
 
 # --- Hue in turns ---------------------------------------------------------------------------------
@@ -393,7 +434,7 @@ def test_measure_puts_a_cell_of_hue_h_degrees_in_bin_floor_h_over_the_whole_whee
     picture = _lch(0.75, 0.12, np.arange(3600) / 10.0)  # every tenth of a degree
     lab = convert(picture, "srgb", "oklab").astype(np.float64)  # the cells' own hue, after sRGB in float32
     expected = np.floor(np.degrees(np.arctan2(lab[:, 2], lab[:, 1])) % 360.0).astype(int) % 360
-    got = [int(np.flatnonzero(ht.measure(cell[None, :], 0.07).data[:HUE_ROWS, Col.N])[0]) for cell in picture]
+    got = [int(np.flatnonzero(_measure(cell[None, :], 0.07).data[:HUE_ROWS, Col.N])[0]) for cell in picture]
     assert got == expected.tolist()
     assert ht.HUE_BINNING.bins == HUE_ROWS and ht.HUE_BINNING.circular
 
@@ -406,7 +447,7 @@ def test_the_hue_layout_is_in_turns() -> None:
 
 
 def _sums(picture: np.ndarray, rows: list[np.ndarray]) -> np.ndarray:
-    table = ht.measure(picture, 0.07).data.astype(np.float64)
+    table = _measure(picture, 0.07).data.astype(np.float64)
     return np.stack([table[r].sum(axis=0) for r in rows])
 
 
@@ -426,7 +467,7 @@ def test_a_wide_range_slot_of_two_hues_keeps_its_chroma() -> None:
 
 def test_an_extra_slot_is_the_mean_colour_and_an_empty_or_cell_less_slot_is_black() -> None:
     picture = _cells((GREY, 3), ((0.45, 0.5, 0.55), 3), (RED, 2))
-    table = ht.measure(picture, 0.07).data.astype(np.float64)
+    table = _measure(picture, 0.07).data.astype(np.float64)
     sums = np.stack([table[NEUTRAL_ROW], table[NEUTRAL_ROW], np.zeros(COLUMNS), table[:HUE_ROWS].sum(axis=0)])
     colors = ht.slot_colors(sums, [SlotKind.EXTRA, SlotKind.EMPTY, SlotKind.RANGE, SlotKind.RANGE])
     np.testing.assert_allclose(colors[0], table[NEUTRAL_ROW, Col.L : Col.B + 1] / table[NEUTRAL_ROW, Col.N])

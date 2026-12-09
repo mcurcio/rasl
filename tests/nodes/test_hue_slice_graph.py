@@ -17,7 +17,6 @@ import numpy as np
 import pytest
 
 from rasl.color import OklabColorPayload, convert
-from rasl.color.hue_table import measure
 from rasl.config.build import parse_config
 from rasl.config.document import ConfigError, parse_document
 from rasl.config.expand import expand
@@ -27,7 +26,7 @@ from rasl.graph.node import ensure_nodes_loaded
 from rasl.graph.plan import ExecutionPlan
 from rasl.runtime import Runtime
 from rasl.signal import Frame, MatrixPayload
-from tests.color.test_hue_table import _cells, _lch
+from tests.color.test_hue_table import _cells, _lch, _measure
 from tests.nodes.test_palette_graph import _PictureSource  # registers TestPictureSource
 from tests.runtime.ticking import ticking
 
@@ -187,7 +186,7 @@ async def test_an_old_degree_literal_names_nothing_a_black_colour_and_share_0() 
 async def test_the_extra_slot_2_0_nan_is_the_neutral_cells_mean_colour() -> None:
     picture = _cells((GREY, 6), ((0.45, 0.5, 0.55), 6), (RED, 4))
     values = _values(await _run(picture, np.array([[2, 0, math.nan], [1, 0.0819, 0.111]])))
-    table = measure(picture, 0.07).data.astype(np.float64)
+    table = _measure(picture, 0.07).data.astype(np.float64)
     np.testing.assert_allclose(values["colors"][0], table[360, 2:5] / table[360, 0], atol=1e-6)
     assert values["shares"][:, 0] == pytest.approx([12 / 16, 4 / 16, 0.0], abs=1e-6)
 

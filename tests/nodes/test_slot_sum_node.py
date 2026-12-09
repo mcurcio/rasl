@@ -7,14 +7,13 @@ import math
 import numpy as np
 import pytest
 
-from rasl.color.hue_table import measure
 from rasl.config.build import parse_config
 from rasl.config.document import ConfigError
 from rasl.graph import InputCountError, InputSize
 from rasl.graph.node import TickContext
 from rasl.nodes.effects.slot_sum import SlotSumNode
 from rasl.signal import Frame, MatrixPayload
-from tests.color.test_hue_table import _cells, _lch
+from tests.color.test_hue_table import _cells, _lch, _measure
 
 NAN = math.nan
 RED = (1.0, 0.0, 0.0)
@@ -39,7 +38,7 @@ async def _sum(
 
 
 async def test_each_slot_sums_its_window_or_its_extra_row_and_an_empty_or_malformed_slot_sums_zeros() -> None:
-    table = measure(_cells((_lch(0.75, 0.12, np.arange(0.5, 360.0, 1.0)), 1), ((0.5, 0.5, 0.5), 40), ((0, 0, 0), 20)), 0.07)
+    table = _measure(_cells((_lch(0.75, 0.12, np.arange(0.5, 360.0, 1.0)), 1), ((0.5, 0.5, 0.5), 40), ((0, 0, 0), 20)), 0.07)
     values = table.data.astype(np.float64)
     frame = await _sum(table, [[1, 100.5 / 360, 22 / 360], [2, 0, NAN], [2, 1, NAN], [0, NAN, NAN], [1, 29, 40]])
     sums = np.asarray(frame.payload, dtype=np.float64)
@@ -66,7 +65,7 @@ async def test_linear_and_extras_settings_read_any_binned_table() -> None:
 
 async def test_written_on_every_pull_once_both_have_a_frame_stamped_with_the_newer_and_recomputed() -> None:
     node = SlotSumNode(SlotSumNode.Config(id="sums", extras=2))
-    node.inputs.table._write(Frame(topic="t", timestamp=2.0, payload=measure(_cells((RED, 10)), 0.07)))
+    node.inputs.table._write(Frame(topic="t", timestamp=2.0, payload=_measure(_cells((RED, 10)), 0.07)))
     await node.pull(_tick(0))
     assert node.outputs.sums._publish() is None  # no slots yet
     node.inputs.slots._write(Frame(topic="s", timestamp=5.0, payload=MatrixPayload(np.float32([[1, 29.5 / 360, 22 / 360]]))))
@@ -77,7 +76,7 @@ async def test_written_on_every_pull_once_both_have_a_frame_stamped_with_the_new
         assert frame is not None and frame.timestamp == 5.0  # the newer of the two
         assert not any(np.shares_memory(np.asarray(frame.payload), s) for s in seen)  # a fresh payload each pull
         seen.append(np.asarray(frame.payload))
-    node.inputs.table._write(Frame(topic="t", timestamp=7.0, payload=measure(_cells((RED, 5), ((0, 0, 0), 5)), 0.07)))
+    node.inputs.table._write(Frame(topic="t", timestamp=7.0, payload=_measure(_cells((RED, 5), ((0, 0, 0), 5)), 0.07)))
     await node.pull(_tick(4))
     frame = node.outputs.sums._publish()
     assert frame is not None and frame.timestamp == 7.0

@@ -2,8 +2,7 @@
 
 This module defines the color model-specific subclasses of ColorPayload
 (RGB, HSL, OKLCH, Oklab, OkHSL, OkHSV, Linear RGB, Rec.709 R′G′B′); ``as_model``, any
-payload as a payload of one model (``color_rows``, its rows) by the one coercion rule; and ``picture_cells``,
-the one reading of any payload as a picture's sRGB cells.
+payload as a payload of one model (``color_rows``, its rows) by the one coercion rule.
 """
 
 from __future__ import annotations
@@ -347,16 +346,3 @@ def color_rows(payload: FramePayload, target: type[ColorPayload]) -> NDArray[np.
     """
     return np.asarray(as_model(payload, target).data, dtype=np.float32)
 
-
-def picture_cells(payload: FramePayload) -> NDArray[np.float32]:
-    """A picture's cells as sRGB, (N, 3), in 0..1 with NaN read as 0.
-
-    The payload as a colour by the one coercion rule (``ColorPayload.coerce``: a plain
-    N x 3 matrix is sRGB), converted to sRGB unless it is one already (``color_rows``).
-    The one reading of a picture as cells (``HueHistogram`` and ``Accent`` read through it).
-
-    Raises:
-        PayloadCoercionError: (a ValueError) if it is not a matrix, or a plain matrix
-            whose columns are not 3.
-    """
-    return np.clip(np.nan_to_num(color_rows(payload, RgbColorPayload), nan=0.0), 0.0, 1.0)

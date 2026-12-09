@@ -10,7 +10,7 @@ from rasl.color.hue_table import Col, HueTablePayload
 from rasl.graph.node import TickContext
 from rasl.nodes.color.hue_stats import HueStatsNode
 from rasl.signal import Frame, MatrixPayload
-from tests.color.test_hue_table import _cells
+from tests.color.test_hue_table import _cells, _measure
 
 RED, BLUE, GREY, BLACK = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.5, 0.5, 0.5), (0.0, 0.0, 0.0)
 _SINGLES = ("brightness", "dark", "neutral", "coloured", "dark_depth", "saturation")
@@ -26,7 +26,7 @@ async def _pull(node: HueStatsNode, table: HueTablePayload | None, stamp: float 
 async def test_each_output_is_the_tables_reading_stamped_with_its_timestamp() -> None:
     node = HueStatsNode(HueStatsNode.Config(id="stats"))
     assert all(frame is None for frame in (await _pull(node, None)).values())  # nothing before a table
-    table = ht.measure(_cells((RED, 36), (BLUE, 36), (GREY, 36), ((0.05, 0.0, 0.0), 36)), 0.07)
+    table = _measure(_cells((RED, 36), (BLUE, 36), (GREY, 36), ((0.05, 0.0, 0.0), 36)), 0.07)
     for _ in range(3):  # written on every pull once a table has come
         out = await _pull(node, table, 3.25)
         for port in _SINGLES:
@@ -69,7 +69,7 @@ async def test_on_random_pictures_the_parts_add_up_and_each_reading_is_in_its_ra
     node = HueStatsNode(HueStatsNode.Config(id="stats"))
     rng = np.random.default_rng(8)
     for n in range(40):
-        out = await _pull(node, ht.measure((rng.random((144, 3)) * rng.random()).astype(np.float32), 0.07), float(n))
+        out = await _pull(node, _measure((rng.random((144, 3)) * rng.random()).astype(np.float32), 0.07), float(n))
         got = {port: float(np.asarray(out[port].payload)[0, 0]) for port in _SINGLES}  # type: ignore[union-attr]
         assert got["coloured"] + got["dark"] + got["neutral"] == pytest.approx(1.0, abs=1e-4)
         assert 0.0 <= got["dark_depth"] <= ht.DARK_PEAK and got["saturation"] >= 0.0
@@ -85,6 +85,6 @@ async def test_the_brightness_of_the_lit_cells_undoes_the_lift() -> None:
         (_cells(((0.0, 0.0, 0.4), 72), ((0.0, 0.0, 0.8), 72)), 0.6),
         (_cells((BLACK, 144)), 0.0),  # no lit cell
     ):
-        out = await _pull(node, ht.measure(picture, 0.07))
+        out = await _pull(node, _measure(picture, 0.07))
         frame = out["brightness"]
         assert frame is not None and float(np.asarray(frame.payload)[0, 0]) == pytest.approx(level, abs=1e-6)

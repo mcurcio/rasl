@@ -9,7 +9,7 @@ from rasl.color import hue_table as ht
 from rasl.graph.node import TickContext
 from rasl.nodes.color.hue_distance import HueDistanceNode
 from rasl.signal import Frame, MatrixPayload
-from tests.color.test_hue_table import _cells
+from tests.color.test_hue_table import _cells, _measure
 
 RED, BLUE, BLACK = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, 0.0)
 
@@ -21,8 +21,8 @@ async def test_out_is_the_distance_and_0_while_b_has_no_frame() -> None:
         await node.pull(TickContext(tick=0, t=0.0, dt=0.025, wall_time=9.0))
         return node.outputs.out._publish()
 
-    x = ht.measure(_cells((RED, 100), (BLACK, 44)), 0.07)
-    y = ht.measure(_cells((BLUE, 100), (BLACK, 44)), 0.07)
+    x = _measure(_cells((RED, 100), (BLACK, 44)), 0.07)
+    y = _measure(_cells((BLUE, 100), (BLACK, 44)), 0.07)
     node.inputs.b._write(Frame(topic="t", timestamp=1.0, payload=y))
     assert await pull() is None  # nothing before a has a frame
 
@@ -40,8 +40,8 @@ async def test_out_is_the_distance_and_0_while_b_has_no_frame() -> None:
 
 
 async def test_the_distance_is_the_same_with_a_and_b_swapped_and_stamped_with_the_newer_frame() -> None:
-    x = ht.measure(_cells((RED, 100), (BLACK, 44)), 0.07)
-    y = ht.measure(_cells((BLUE, 60), (RED, 40), (BLACK, 44)), 0.07)
+    x = _measure(_cells((RED, 100), (BLACK, 44)), 0.07)
+    y = _measure(_cells((BLUE, 60), (RED, 40), (BLACK, 44)), 0.07)
 
     async def run(a: tuple[ht.HueTablePayload, float], b: tuple[ht.HueTablePayload, float]) -> Frame:
         node = HueDistanceNode(HueDistanceNode.Config(id="change"))

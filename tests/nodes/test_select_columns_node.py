@@ -6,14 +6,13 @@ import numpy as np
 import pytest
 
 from rasl.color import OklabColorPayload
-from rasl.color.hue_table import measure
 from rasl.config.build import parse_config
 from rasl.config.document import ConfigError
 from rasl.graph import InputCountError, InputSize
 from rasl.graph.node import TickContext, get_outputs
 from rasl.nodes.effects.select_columns import SelectColumnsNode
 from rasl.signal import Frame, FramePayload, MatrixPayload
-from tests.color.test_hue_table import _cells
+from tests.color.test_hue_table import _cells, _measure
 
 
 def _tick() -> TickContext:
@@ -38,7 +37,7 @@ async def test_the_chosen_columns_in_order_repeats_allowed() -> None:
 
 
 async def test_a_hue_table_in_gives_a_plain_matrix_out() -> None:
-    table = measure(_cells(((1.0, 0.0, 0.0), 3), ((0.0, 0.0, 0.0), 1)), 0.07)
+    table = _measure(_cells(((1.0, 0.0, 0.0), 3), ((0.0, 0.0, 0.0), 1)), 0.07)
     frame = await _select(table, [0])
     assert type(frame.payload) is MatrixPayload and np.asarray(frame.payload).shape == (362, 1)
     assert float(np.asarray(frame.payload)[361, 0]) == pytest.approx(0.25)

@@ -21,7 +21,7 @@ import pytest
 
 import rasl.nodes.effects.slot_picker as slot_picker
 from rasl.color import OklabColorPayload, RgbColorPayload, convert
-from rasl.color.hue_table import DARK_ROW, NEUTRAL_ROW, HueTablePayload, measure
+from rasl.color.hue_table import DARK_ROW, NEUTRAL_ROW, HueTablePayload
 from rasl.config.build import parse_config
 from rasl.graph import InputCountError, InputSize
 from rasl.graph.node import TickContext
@@ -36,7 +36,7 @@ from rasl.nodes.effects.slot_picker import DEFAULT_WIDTH, SlotPickerNode
 from rasl.nodes.effects.slot_sum import SlotSumNode
 from rasl.signal import Frame, MatrixPayload
 from rasl.signal.bins import SlotKind
-from tests.color.test_hue_table import _cells, _edge_gap, _lch
+from tests.color.test_hue_table import _cells, _edge_gap, _lch, _measure
 
 DT = 0.025
 
@@ -201,7 +201,7 @@ class Pair:
 
     def table(self, srgb: np.ndarray) -> HueTablePayload:
         """The smoothed table after the picture ``srgb``."""
-        measured = measure(np.asarray(srgb, dtype=np.float32), self.min_saturation).data.astype(np.float64)
+        measured = _measure(np.asarray(srgb, dtype=np.float32), self.min_saturation).data.astype(np.float64)
         if self.state is None or self.smoothing <= 0.0:
             self.state = measured
         else:

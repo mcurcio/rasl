@@ -20,7 +20,7 @@ the hue layer from generic nodes.
 
 Example:
     >>> import numpy as np
-    >>> table = measure(np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]], np.float32), 0.07)
+    >>> table = measure(read_cells(MatrixPayload(np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 0.0]], np.float32))), 0.07)
     >>> round(dark(table), 3), round(brightness(table), 3)
     (0.5, 1.0)
 """
@@ -30,13 +30,16 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from enum import IntEnum
-from typing import ClassVar, Final
+from typing import ClassVar, Final, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
 
-from rasl.color.convert import convert
-from rasl.signal import MatrixPayload, PayloadCoercionError, bins, payload
+from rasl.color.base import ColorPayload
+from rasl.color.light import peak_light, srgb_encode
+from rasl.color.models import clamp_to_model
+from rasl.color.payloads import OklabColorPayload, as_model
+from rasl.signal import FramePayload, MatrixPayload, PayloadCoercionError, bins, payload
 
 HUE_ROWS: Final = 360
 """Rows of coloured cells, the hue bins: row i holds OKLCH hues i/360 to (i + 1)/360 turn."""
@@ -167,20 +170,55 @@ class HueTablePayload(MatrixPayload):
             raise PayloadCoercionError(str(error)) from error
 
 
-def is_dark(srgb: NDArray[np.float32]) -> NDArray[np.bool_]:
+class Cells(NamedTuple):
+    """A picture's cells as the hue table reads them."""
+
+    lab: NDArray[np.float64]
+    """N x 3 OKLab."""
+    peak: NDArray[np.float64]
+    """N values: each cell's largest sRGB channel, 0..1."""
+
+
+def read_cells(payload: FramePayload) -> Cells:
+    """A picture's cells as the hue table reads them: the one reading of a picture.
+
+    The payload is read as a colour (``ColorPayload.coerce``: a plain N x 3 matrix is sRGB),
+    each NaN value read as 0 and the rows kept inside their own model (``clamp_to_model``).
+    ``lab`` is those rows in OKLab (read as they are for an OKLab picture, so an out-of-gamut
+    cell keeps its own hue), ``peak`` each cell's largest sRGB channel, from its linear light
+    (``peak_light``) clipped to 0..1. For an sRGB picture that is the picture clipped to 0..1,
+    NaN as 0.
+
+    Raises:
+        PayloadCoercionError: (a ValueError) if ``payload`` is not a matrix, or a plain matrix
+            whose columns are not 3.
+    """
+    color = ColorPayload.coerce(payload)
+    assert isinstance(color, ColorPayload)  # coerce returns this type or raises
+    clean = color.detached()
+    clean.data[...] = clamp_to_model(np.nan_to_num(np.asarray(color.data), nan=0.0), color.model)
+    lab = np.asarray(as_model(clean, OklabColorPayload).data, dtype=np.float64)
+    if clean.model == "srgb":  # already the largest sRGB channel: no round trip through linear light to blur DARK_PEAK
+        peak = np.asarray(clean.data, dtype=np.float64).max(axis=1, initial=0.0)
+    else:
+        peak = np.clip(srgb_encode(peak_light(clean)), 0.0, 1.0)
+    return Cells(lab, peak)
+
+
+def is_dark(peak: NDArray[np.float64]) -> NDArray[np.bool_]:
     """Which cells are dark: largest sRGB channel under ``DARK_PEAK``, whatever the hue.
 
     Args:
-        srgb: N x 3 sRGB values (any N, 0 included).
+        peak: Each cell's largest sRGB channel (``Cells.peak``; any N, 0 included).
 
     Returns:
         N booleans.
     """
-    cells = np.asarray(srgb, dtype=np.float32).reshape(-1, 3)
-    return np.asarray(cells.max(axis=1, initial=-np.inf) < DARK_PEAK, dtype=np.bool_)
+    # DARK_PEAK as float32 is the limit a float32 picture's largest channel was always compared with
+    return np.asarray(np.asarray(peak) < np.float32(DARK_PEAK), dtype=np.bool_)
 
 
-def is_coloured(srgb: NDArray[np.float32], min_saturation: float) -> NDArray[np.bool_]:
+def is_coloured(cells: Cells, min_saturation: float) -> NDArray[np.bool_]:
     """Which cells are coloured: not dark (``is_dark``), with OKLCH chroma at least
     ``min_saturation`` times OKLab lightness and above 0. The others that are not dark are
     neutral.
@@ -189,28 +227,26 @@ def is_coloured(srgb: NDArray[np.float32], min_saturation: float) -> NDArray[np.
     so the two never disagree on what has colour.
 
     Args:
-        srgb: N x 3 sRGB values in 0..1 (any N, 0 included; the caller clips and replaces NaN).
+        cells: The picture's cells (``read_cells``; any N, 0 included).
         min_saturation: Chroma over lightness under which a lit cell is neutral, > 0.
 
     Returns:
         N booleans.
     """
-    cells = np.asarray(srgb, dtype=np.float32).reshape(-1, 3)
-    lab = convert(cells, "srgb", "oklab").astype(np.float64)
-    return _coloured(cells, lab[:, 0], np.hypot(lab[:, 1], lab[:, 2]), min_saturation)
+    return _coloured(cells.peak, cells.lab[:, 0], np.hypot(cells.lab[:, 1], cells.lab[:, 2]), min_saturation)
 
 
 def _coloured(
-    cells: NDArray[np.float32], lightness: NDArray[np.float64], chroma: NDArray[np.float64], min_saturation: float
+    peak: NDArray[np.float64], lightness: NDArray[np.float64], chroma: NDArray[np.float64], min_saturation: float
 ) -> NDArray[np.bool_]:
-    """``is_coloured`` of N x 3 sRGB ``cells`` whose OKLab lightness and OKLCH chroma are already known.
+    """``is_coloured`` of cells whose largest sRGB channel, OKLab lightness and OKLCH chroma are already known.
 
-    The rule itself, so ``measure`` classifies by it without converting the cells twice.
+    The rule itself, so ``measure`` classifies by it without computing the chroma twice.
     """
-    return ~is_dark(cells) & (chroma >= min_saturation * lightness) & (chroma > _ZERO_CHROMA)
+    return ~is_dark(peak) & (chroma >= min_saturation * lightness) & (chroma > _ZERO_CHROMA)
 
 
-def measure(srgb: NDArray[np.float32], min_saturation: float) -> HueTablePayload:
+def measure(cells: Cells, min_saturation: float) -> HueTablePayload:
     """One picture's hue table.
 
     A cell is coloured when ``is_coloured``, in the hue bin of its hue in turns
@@ -219,23 +255,22 @@ def measure(srgb: NDArray[np.float32], min_saturation: float) -> HueTablePayload
     times its OKLab lightness, or 0).
 
     Args:
-        srgb: N x 3 sRGB values in 0..1 (the caller clips and replaces NaN), N >= 1.
+        cells: The picture's cells (``read_cells``), N >= 1.
         min_saturation: Chroma over lightness under which a lit cell is neutral, > 0.
 
     Raises:
-        ValueError: If ``srgb`` is not N x 3 with N >= 1.
+        ValueError: If ``cells`` holds no cell.
     """
-    cells = np.asarray(srgb, dtype=np.float32)
-    if cells.ndim != 2 or cells.shape[1] != 3 or cells.shape[0] == 0:
-        raise ValueError(f"measure takes N x 3 sRGB rows with N >= 1, got shape {cells.shape!r}")
-    lab = convert(cells, "srgb", "oklab").astype(np.float64)
-    lightness, a, b = lab[:, 0], lab[:, 1], lab[:, 2]
+    count = cells.peak.shape[0]
+    if count == 0:
+        raise ValueError("measure takes at least one cell")
+    lightness, a, b = cells.lab[:, 0], cells.lab[:, 1], cells.lab[:, 2]
     chroma = np.hypot(a, b)
-    peak = cells.max(axis=1).astype(np.float64)
+    peak = cells.peak
 
-    lit = ~is_dark(cells)
-    coloured = _coloured(cells, lightness, chroma, min_saturation)
-    rows = np.full(cells.shape[0], DARK_ROW, dtype=np.intp)
+    lit = ~is_dark(peak)
+    coloured = _coloured(peak, lightness, chroma, min_saturation)
+    rows = np.full(count, DARK_ROW, dtype=np.intp)
     rows[lit] = NEUTRAL_ROW
     rows[coloured] = HUE_BINNING.digitize(np.arctan2(b[coloured], a[coloured]) / (2 * np.pi))
     satw = np.divide(chroma * chroma, lightness, out=np.zeros_like(chroma), where=lightness > 0.0)
@@ -244,7 +279,7 @@ def measure(srgb: NDArray[np.float32], min_saturation: float) -> HueTablePayload
     table = np.bincount(
         (rows[:, None] * COLUMNS + _COLUMN_INDEX).ravel(), weights=values.ravel(), minlength=ROWS * COLUMNS
     ).reshape(ROWS, COLUMNS)
-    return HueTablePayload((table / cells.shape[0]).astype(np.float32))
+    return HueTablePayload((table / count).astype(np.float32))
 
 
 def distance(x: HueTablePayload, y: HueTablePayload) -> float:

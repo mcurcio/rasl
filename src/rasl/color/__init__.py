@@ -7,7 +7,7 @@
 - ``rasl.color.base``: ``ColorPayload``, color data tagged with its model
 - ``rasl.color.payloads``: one subclass per model; any of them converts to
   another with ``to_model``; ``as_model`` turns any payload into one of a given model
-  (``color_rows``, its rows), ``picture_cells`` reads it as sRGB cells
+  (``color_rows``, its rows)
 - ``rasl.color.light``: a colour's largest channel in linear light (``peak_light``),
   scaling a colour's light in its own model (``scale_light``, for ``LIGHT_MODELS``) and the
   sRGB transfer function (``srgb_encode``, ``srgb_decode``)
@@ -41,7 +41,6 @@ from rasl.color.payloads import (
     RgbwColorPayload,
     as_model,
     color_rows,
-    picture_cells,
 )
 
 __all__ = [
@@ -68,7 +67,6 @@ __all__ = [
     "hue_columns",
     "normalize_model",
     "peak_light",
-    "picture_cells",
     "scale_light",
     "srgb_decode",
     "srgb_encode",

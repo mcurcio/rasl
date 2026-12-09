@@ -650,8 +650,17 @@ async def test_a_90_percent_black_picture_lights_only_its_coloured_tenth(uncount
     assert _hue_gap(_lab_hue(last.colors[:1]), _hue_deg(np.asarray([RED])))[0] < 2.0
     assert _peak(last.colors[:1])[0] == pytest.approx(1.0, abs=1e-3), "the slot colour at full brightness"
     assert last.out["brightness"] is not None and float(last.out["brightness"][0, 0]) == pytest.approx(0.5, abs=1e-3)
-    assert last.out["accent"] is not None and last.out["accent"] == pytest.approx(np.asarray([RED]), abs=1e-3)
+    accent = last.out["accent"]
+    assert accent is not None and _peak(accent)[0] == pytest.approx(1.0, abs=1e-4), "the accent in OKLab, at full brightness"
+    assert accent == pytest.approx(convert(np.asarray([RED], np.float32), "srgb", "oklab"), abs=1e-3)
     assert dark == pytest.approx(0.9, abs=1e-3), "a HueStats on Palette's table reads the dark part"
+
+
+def test_the_palettes_accent_is_oklab_and_lifts_in_its_own_model() -> None:
+    config = _palette_config("count 4;")
+    plan = parse_config(config)  # accentlift (a Lift on a union port) loads
+    node, port = _public_outputs(config, plan, "pal")["accent"]
+    assert plan.output_types[(node, port)] is OklabColorPayload
 
 
 @pytest.mark.asyncio

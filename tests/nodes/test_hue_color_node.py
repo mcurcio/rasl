@@ -8,14 +8,13 @@ import numpy as np
 import pytest
 
 from rasl.color import OklabColorPayload
-from rasl.color.hue_table import measure
 from rasl.config.build import parse_config
 from rasl.config.document import ConfigError
 from rasl.graph import InputCountError, InputSize
 from rasl.graph.node import TickContext
 from rasl.nodes.color.hue_color import HueColorNode
 from rasl.signal import Frame, MatrixPayload
-from tests.color.test_hue_table import _cells, _lch
+from tests.color.test_hue_table import _cells, _lch, _measure
 
 NAN = math.nan
 GREY, BLACK = (0.5, 0.5, 0.5), (0.0, 0.0, 0.0)
@@ -34,7 +33,7 @@ async def _colors(sums: np.ndarray, slots: list[list[float]], stamps: tuple[floa
 async def test_each_slots_colour_by_its_kind_in_oklab() -> None:
     pastel = (0.6, 0.45, 0.4)
     picture = _cells((pastel, 60), (_lch(0.6, 0.15, 250.0), 30), (GREY, 30), (BLACK, 24))
-    table = measure(picture, 0.07).data.astype(np.float64)
+    table = _measure(picture, 0.07).data.astype(np.float64)
     hue = int(np.argmax(table[:360, 0]))  # the pastel's bin
     sums = np.stack([table[(hue + np.arange(-11, 11)) % 360].sum(axis=0), table[360], np.zeros(7), table[360]])
     frame = await _colors(sums, [[1, (hue + 0.5) / 360, 22 / 360], [2, 0, NAN], [0, NAN, NAN], [0, NAN, NAN]])
@@ -48,7 +47,7 @@ async def test_each_slots_colour_by_its_kind_in_oklab() -> None:
 
 
 async def test_only_the_kind_is_read_so_a_meter_literal_works() -> None:
-    table = measure(_cells((GREY, 10)), 0.07).data.astype(np.float64)
+    table = _measure(_cells((GREY, 10)), 0.07).data.astype(np.float64)
     lab = np.asarray((await _colors(table[360:361], [[2.2, 5, 9]])).payload)  # centre and width ignored
     np.testing.assert_allclose(lab[0], table[360, 2:5] / table[360, 0], atol=1e-6)
 

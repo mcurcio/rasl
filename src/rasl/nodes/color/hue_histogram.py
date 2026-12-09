@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pydantic import Field
 
-from rasl.color import ColorPayload, picture_cells
+from rasl.color import ColorPayload
 from rasl.color.hue_table import (
     MIN_SATURATION,
     MIN_SATURATION_CEILING,
@@ -13,6 +13,7 @@ from rasl.color.hue_table import (
     TABLE_LAYOUT,
     HueTablePayload,
     measure,
+    read_cells,
 )
 from rasl.graph.node import BaseNode, TickContext, TransformNodeConfig, node
 from rasl.graph.ports import InputPortSpec, OutputPortSpec, PortGroup
@@ -29,7 +30,7 @@ class HueHistogramNode(BaseNode):
     hues i/360 to (i + 1)/360 turn (``hue_table.HUE_BINNING``).
 
     The input is a color payload of any model, or a plain matrix of N x 3 rows taken as
-    sRGB (values outside 0..1 are clipped, NaN read as 0). A new picture is one whose
+    sRGB (``hue_table.read_cells``: NaN read as 0, values kept inside their own model). A new picture is one whose
     timestamp differs from the last one seen. ``out`` is written on every pull once a
     picture has come, stamped with that picture's timestamp, so a re-read of the same
     picture is not new to the nodes after this one; nothing is written before. An empty
@@ -90,8 +91,8 @@ class HueHistogramNode(BaseNode):
         frame = self.inputs.input.read()
         if frame is not None and frame.timestamp != self._last_stamp:
             self._last_stamp = frame.timestamp
-            cells = picture_cells(frame.payload)
-            if cells.shape[0]:
+            cells = read_cells(frame.payload)
+            if cells.peak.shape[0]:
                 self._table = measure(cells, self._min_saturation)
                 self._stamp = frame.timestamp
         if self._table is not None:

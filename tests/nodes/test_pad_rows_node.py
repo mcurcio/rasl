@@ -6,14 +6,13 @@ import numpy as np
 import pytest
 
 from rasl.color import OklabColorPayload
-from rasl.color.hue_table import measure
 from rasl.config.build import parse_config
 from rasl.config.document import ConfigError
 from rasl.graph import InputSize
 from rasl.graph.node import TickContext
 from rasl.nodes.effects.pad_rows import PadRowsNode
 from rasl.signal import Frame, FramePayload, MatrixPayload
-from tests.color.test_hue_table import _cells
+from tests.color.test_hue_table import _cells, _measure
 
 
 async def _pad(payload: FramePayload, **settings: object) -> Frame:
@@ -40,7 +39,7 @@ async def test_rows_and_value_set_what_is_appended() -> None:
 
 
 async def test_a_hue_table_in_gives_a_plain_matrix_out() -> None:
-    frame = await _pad(measure(_cells(((1.0, 0.0, 0.0), 4)), 0.07), value=1.0)  # n no longer sums to 1
+    frame = await _pad(_measure(_cells(((1.0, 0.0, 0.0), 4)), 0.07), value=1.0)  # n no longer sums to 1
     assert type(frame.payload) is MatrixPayload and np.asarray(frame.payload).shape == (363, 7)
 
 

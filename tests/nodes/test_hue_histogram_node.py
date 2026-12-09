@@ -6,12 +6,12 @@ import numpy as np
 import pytest
 
 from rasl.color import OklchColorPayload, RgbColorPayload, convert
-from rasl.color.hue_table import HueTablePayload, measure
+from rasl.color.hue_table import HueTablePayload
 from rasl.graph.node import TickContext
 from rasl.nodes.color import hue_histogram
 from rasl.nodes.color.hue_histogram import HueHistogramNode
 from rasl.signal import Frame, MatrixPayload
-from tests.color.test_hue_table import _cells
+from tests.color.test_hue_table import _cells, _measure
 
 RED, GREEN, BLUE, BLACK = (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, 0.0)
 
@@ -35,11 +35,11 @@ async def test_nothing_before_a_picture_then_the_newest_tables_stamped_with_thei
     frame = await _pull(node, RgbColorPayload(picture), 2.5, 1)
     assert frame is not None and isinstance(frame.payload, HueTablePayload)
     assert frame.timestamp == 2.5  # the picture's timestamp, not the tick's
-    np.testing.assert_array_equal(frame.payload.data, measure(picture, 0.07).data)
+    np.testing.assert_array_equal(frame.payload.data, _measure(picture, 0.07).data)
     later = _cells((GREEN, 144))
     frame = await _pull(node, RgbColorPayload(later), 2.75, 2)
     assert frame is not None and frame.timestamp == 2.75
-    np.testing.assert_array_equal(np.asarray(frame.payload), measure(later, 0.07).data)
+    np.testing.assert_array_equal(np.asarray(frame.payload), _measure(later, 0.07).data)
 
 
 async def test_a_re_read_recomputes_nothing_and_writes_the_same_table_over_its_own_array(
@@ -79,7 +79,7 @@ async def test_a_colour_of_any_model_is_read_as_its_srgb() -> None:
     picture = _cells((RED, 100), (BLUE, 44))
     frame = await _pull(_node(), OklchColorPayload(convert(picture, "srgb", "oklch")), 0.0)
     assert frame is not None
-    np.testing.assert_allclose(np.asarray(frame.payload), measure(picture, 0.07).data, atol=1e-5)
+    np.testing.assert_allclose(np.asarray(frame.payload), _measure(picture, 0.07).data, atol=1e-5)
 
 
 async def test_an_empty_picture_changes_nothing() -> None:
