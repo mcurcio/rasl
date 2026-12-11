@@ -102,6 +102,8 @@ what the code shows, how it is resolved, and the cost.
   `CoercionError` naming the port; plain sources alone keep `buffer_type`.
 - **Cost**: a few lines in `routing.py`; configs that merge colors of different models into one color port now fail
   on their first frame instead of showing wrong colors.
+- **Later (2026-12-11, rasl-qvv.1)**: a mix whose sources' models are known when the config loads is refused then
+  (`GraphBuilder._check_fan_in_models`); only a source of the generic color type is still refused on its first frame.
 
 ## E8. Palette split round 2 (J5): HueSlice keeps the `uncounted` output
 

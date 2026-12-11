@@ -104,8 +104,10 @@ width is checked: a source of a known other width (a 4-wide matrix, a 1-wide wav
 when the config loads, also through a node that passes its input on (`Smooth`, `PadRows`, a graph type's
 input), and one whose width is known only at run time is refused on its first frame. Regrouping
 flat values into triplets is `Reshape`'s job. Several sources merged into one color port must agree: colors of
-one model are handed on in that model, while colors of different models, or a color with a plain matrix, fail
-on their first frame.
+one model are handed on in that model, while colors of different models, or a color with a plain matrix, are
+refused when the config loads (at a port that passes its type on, too, such as `Smooth`'s). A source whose model
+is known only at run time (an output of the generic color type) is refused on its first frame. A port that reads
+a matrix as raw numbers and passes nothing on (`Energy`) takes any mix, and a sink converts each source.
 
 ## Sources
 

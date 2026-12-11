@@ -42,6 +42,23 @@ class _RgbOrOklab(BaseNode):
         if frame is not None:
             self.outputs.out.write(frame.detach())
 
+@node("TestAnyColor")
+class _AnyColor(BaseNode):
+    """A node whose output is the generic colour type: it passes on a colour of any model, as it came."""
+
+    class Config(TransformNodeConfig):
+        """No settings."""
+
+    inputs = PortGroup.inputs(input=InputPortSpec(ColorPayload))
+    outputs = PortGroup.outputs(out=OutputPortSpec(ColorPayload, count=1))
+
+    async def pull(self, tick: TickContext) -> None:
+        """Write the input frame as it came."""
+        frame = self.inputs.input.read()
+        if frame is not None:
+            self.outputs.out.write(frame.detach())
+
+
 MATRIX = "node literal m matrix [[1, 0, 0], [0, 0, 1]];"
 SELECT = "node literal sel matrix [[0]];"
 SINK = "node ConsoleSink out {{ fps 10; connect {source}; }}"
@@ -130,11 +147,65 @@ async def test_two_hsl_sources_merged_into_one_color_port_stay_hsl() -> None:
     np.testing.assert_allclose(np.asarray(out.payload), [[0.1, 1, 0.5], [0.6, 0.5, 0.25]], atol=1e-6)
 
 
-@pytest.mark.asyncio
-async def test_colors_of_two_models_merged_into_one_color_port_are_refused_naming_it() -> None:
-    runtime = await _ticked(
+def test_colors_of_two_models_merged_into_one_color_port_are_refused_when_the_config_loads() -> None:
+    # Accent passes nothing on and takes no plain matrix: its input program could not build the frame
+    with pytest.raises(ConfigError, match=r"b\.out brings RgbColorPayload to pick\.input.*one model only") as caught:
+        parse_config(
+            _graph(
+                _hsl("a", 0.1, 1, 0.5),
+                "node literal b color:srgb [[0, 0, 1]];",
+                "node Accent pick { connect a input[0~1]; connect b input[1~2]; }",
+                SINK.format(source="pick"),
+            )
+        )
+    assert (caught.value.line, caught.value.column) == (4, 45)  # the second connect
+
+
+def test_a_color_merged_with_a_plain_matrix_into_a_color_port_is_refused_when_the_config_loads() -> None:
+    with pytest.raises(ConfigError, match=r"b\.out brings MatrixPayload to pick\.input.*one model only"):
+        parse_config(
+            _graph(
+                _hsl("a", 0.1, 1, 0.5),
+                "node literal b matrix [[0, 0, 1]];",
+                "node Accent pick { connect a input[0~1]; connect b input[1~2]; }",
+                SINK.format(source="pick"),
+            )
+        )
+
+
+def test_colors_of_two_models_merged_into_a_port_of_some_models_are_refused_when_the_config_loads() -> None:
+    # Each is a model Lift takes (srgb, oklab); together they share none
+    with pytest.raises(ConfigError, match=r"b\.out brings OklabColorPayload to soft\.input.*one model only"):
+        parse_config(
+            _graph(
+                "node literal a color:srgb [[1, 0, 0]];",
+                "node literal b color:oklab [[0.5, 0.1, 0.0]];",
+                "node literal lvl matrix [[0.5]];",
+                "node Lift soft { connect a input[0~1]; connect b input[1~2]; connect lvl level; }",
+                SINK.format(source="soft"),
+            )
+        )
+
+
+def test_colors_of_two_models_merged_into_a_matrix_port_that_passes_nothing_on_load() -> None:
+    # Energy reads its rows as plain numbers and writes a measure of them: any mix is taken
+    parse_config(
         _graph(
             _hsl("a", 0.1, 1, 0.5),
+            "node literal b color:srgb [[0, 0, 1]];",
+            "node Energy e { connect a input[0~1]; connect b input[1~2]; }",
+            SINK.format(source="e.energy"),
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_source_whose_model_is_known_only_as_it_runs_is_refused_on_its_first_frame() -> None:
+    # TestAnyColor's output is the generic colour type: its model is not known when the config loads
+    runtime = await _ticked(
+        _graph(
+            _hsl("hsl", 0.1, 1, 0.5),
+            "node TestAnyColor a { connect hsl; }",
             "node literal b color:srgb [[0, 0, 1]];",
             "node Accent pick { connect a input[0~1]; connect b input[1~2]; }",
             SINK.format(source="pick"),
@@ -145,21 +216,6 @@ async def test_colors_of_two_models_merged_into_one_color_port_are_refused_namin
     with pytest.raises(CoercionError, match=r"different models.*cannot share pick\.input") as caught:
         program.populate(tick=9, resolve=runtime.executor._resolve)
     assert (caught.value.target.node, caught.value.target.port) == ("pick", "input")
-
-
-@pytest.mark.asyncio
-async def test_a_color_merged_with_a_plain_matrix_into_a_color_port_is_refused() -> None:
-    runtime = await _ticked(
-        _graph(
-            _hsl("a", 0.1, 1, 0.5),
-            "node literal b matrix [[0, 0, 1]];",
-            "node Accent pick { connect a input[0~1]; connect b input[1~2]; }",
-            SINK.format(source="pick"),
-        )
-    )
-    program = runtime.plan.input_programs[("pick", "input")]
-    with pytest.raises(CoercionError, match=r"cannot share pick\.input"):
-        program.populate(tick=9, resolve=runtime.executor._resolve)
 
 
 @pytest.mark.asyncio

@@ -685,16 +685,22 @@ class GraphBuilder:
             except ConnectTypeError as error:
                 raise PortTypeError(edge, error.message) from error
 
-    def _check_pass_through_models(self, incoming_by_node: Dict[str, List[Edge]]) -> None:
-        """Refuse colours of different models, or colours with other rows, sharing a port whose type an output passes on.
+    def _check_fan_in_models(self, incoming_by_node: Dict[str, List[Edge]]) -> None:
+        """Refuse colours of different models, or colours with plain rows, sharing a port that cannot hand them on.
 
-        A port that a pass-through output follows (``OutputPortSpec.same_as``) hands the type of what feeds it
-        on: rows of one model stay that model, but rows of two models (or a colour beside plain rows) share none,
-        so the frame would go on as a plain matrix that the next colour port reads as sRGB. Refused here, when
-        the graph is built, so the colours are converted to one model first (a ``Color`` node). A port that
-        reads its rows as plain numbers (an sACN universe's channels) takes any mix. A colour type is one that
-        names its model (a ``model_name``); a source of the generic colour type has no model known yet, and
-        the port checks its frames (``CoercionError``).
+        A port fed by several edges builds one frame from them. Rows of one model stay that model, but rows of two
+        models (or a colour beside plain rows) share none. Two kinds of port cannot take such a mix, and are
+        checked here, when the graph is built, so the colours are converted to one model first (a ``Color`` node):
+
+        - a port that a pass-through output follows (``OutputPortSpec.same_as``): the frame would go on as a plain
+          matrix that the next colour port reads as sRGB;
+        - a port that takes no plain matrix and converts nothing on input (no ``InputPortSpec.device_model``):
+          its input program would refuse the frame as it runs (``CoercionError``).
+
+        A port that reads its rows as plain numbers and passes nothing on (``Energy``'s ``input``) takes any mix,
+        and a sink's port converts each colour source to its device's model. A colour type is one that names its
+        model (a ``model_name``); a source of the generic colour type has no model known yet, and the port checks
+        its frames (``CoercionError``).
 
         Raises:
             PortTypeError: ``TYPE``, on the first edge whose type differs from an earlier colour source's.
@@ -702,7 +708,12 @@ class GraphBuilder:
         resolved: Dict[tuple[str, str], Optional[Type[FramePayload]]] = {}
         for node_id, node in self._nodes.items():
             followed = {name for port in get_outputs(node) for name in port.spec.follows_types}
-            for port_name in sorted(followed):
+            for port in get_inputs(node):
+                port_name = port.name
+                if port_name not in followed and (
+                    port.spec.accepts_payload_type(MatrixPayload) or port.spec.device_model is not None
+                ):
+                    continue
                 edges = [e for e in incoming_by_node[node_id] if e.target_port == port_name]
                 if len(edges) < 2:
                     continue
@@ -728,11 +739,14 @@ class GraphBuilder:
                     continue
                 edge, other = clash
                 what = other.__name__
+                whose = (
+                    f"one port whose type {node_id} passes on" if port_name in followed else f"{node_id}.{port_name}"
+                )
                 raise PortTypeError(
                     edge,
                     f"Type mismatch: {edge.source}.{edge.source_port} brings {what} to {node_id}.{port_name}, which "
-                    f"{first_edge.source}.{first_edge.source_port} feeds {first_type.__name__}; one port whose type "
-                    f"{node_id} passes on takes colours of one model only: convert them with a Color node",
+                    f"{first_edge.source}.{first_edge.source_port} feeds {first_type.__name__}; {whose} takes "
+                    f"colours of one model only: convert them with a Color node",
                 )
 
     def _check_pass_through_widths(
@@ -1060,7 +1074,8 @@ class GraphBuilder:
                 or if any node's connection requirements are not satisfied.
             PortTypeError: If a pass-through output carries a type its target does
                 not accept (``TYPE``), colours of different models (or a colour beside other
-                rows) feed one port a pass-through output follows (``TYPE``), or a non-matrix into a slice, a repeat or a
+                rows) feed one port a pass-through output follows or one that takes no plain matrix
+                (``TYPE``), or a non-matrix into a slice, a repeat or a
                 port another edge feeds (``NOT_SLICEABLE``).
             PortValuesError: If a port declaring ``values_multiple_of`` is supplied a
                 total number of values that is not a multiple of it (``MULTIPLE``).
@@ -1092,7 +1107,7 @@ class GraphBuilder:
             incoming_by_node[edge.target].append(edge)
 
         self._check_pass_through_types(incoming_by_node)
-        self._check_pass_through_models(incoming_by_node)
+        self._check_fan_in_models(incoming_by_node)
         self._check_pass_through_sliceable(incoming_by_node)
         self._check_value_multiples(incoming_by_node)
 
