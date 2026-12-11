@@ -1,264 +1,122 @@
-"""TCP client utilities for the Govee LAN API."""
+"""UDP client for the Govee LAN API: ``colorwc`` commands sent to one device.
+
+The Govee LAN API is UDP: each command is one JSON datagram, with no framing, sent to the
+device's control port (4003). Devices answer queries (``devStatus``, the multicast ``scan``)
+on the host's fixed port 4002, not the port a query came from; this client sends only
+``colorwc``, which has no answer, so it binds nothing and listens for nothing.
+
+Sending never blocks the event loop: the datagram endpoint is asyncio's, and a send hands a
+datagram to the kernel or reports why it could not. UDP tells a sender of a failure only on a
+later send (an ICMP "port unreachable" arrives after the datagram left), so an error read with
+``take_error`` belongs to an earlier datagram, not necessarily the last one.
+"""
 
 from __future__ import annotations
 
+import asyncio
 import json
-import socket
-import time
-from dataclasses import dataclass
-from typing import Any, Callable, Iterable
 
 DEFAULT_GOVEE_PORT = 4003
-DEFAULT_CONNECT_TIMEOUT = 2.0
-DEFAULT_READ_TIMEOUT = 2.0
-DEFAULT_BASE_BACKOFF = 0.5
-DEFAULT_MAX_BACKOFF = 8.0
+"""The UDP port a Govee device takes commands on."""
 
 
-@dataclass(slots=True)
-class GoveeSegmentInfo:
-    """Metadata for a single Govee lighting segment."""
+def encode_colorwc(r: int, g: int, b: int) -> bytes:
+    """One ``colorwc`` datagram setting the whole light to an RGB colour.
 
-    segment_id: int
-    length: int | None = None
+    Args:
+        r: Red, 0..255.
+        g: Green, 0..255.
+        b: Blue, 0..255.
+
+    Returns:
+        The UTF-8 JSON ``{"msg":{"cmd":"colorwc","data":{"color":{"r","g","b"},"colorTemInKelvin":0}}}``.
+        A colour temperature of 0 tells the device to show the RGB colour.
+
+    Raises:
+        ValueError: A component is outside 0..255.
+    """
+    for name, value in (("r", r), ("g", g), ("b", b)):
+        if not 0 <= value <= 255:
+            raise ValueError(f"{name}={value} is outside 0..255")
+    message = {
+        "msg": {
+            "cmd": "colorwc",
+            "data": {"color": {"r": int(r), "g": int(g), "b": int(b)}, "colorTemInKelvin": 0},
+        }
+    }
+    return json.dumps(message, separators=(",", ":")).encode("utf-8")
 
 
-@dataclass(slots=True)
-class GoveeDeviceInfo:
-    """Basic information returned from ``devStatus`` discovery."""
+class _Protocol(asyncio.DatagramProtocol):
+    """Hands the endpoint's socket errors to its client."""
 
-    segments: list[GoveeSegmentInfo]
-    channels_per_segment: int
-    supports_white_channel: bool
-    raw: dict[str, Any]
+    def __init__(self, client: "GoveeLightClient") -> None:
+        self._client = client
+
+    def error_received(self, exc: Exception) -> None:
+        """Called by asyncio when a send fails, or the socket reports an ICMP error."""
+        self._client._error = exc
 
 
 class GoveeLightClient:
-    """Minimal TCP client for the Govee LAN JSON protocol."""
+    """Sends ``colorwc`` datagrams to one Govee device's control port.
 
-    def __init__(
-        self,
-        host: str,
-        port: int = DEFAULT_GOVEE_PORT,
-        *,
-        connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
-        read_timeout: float = DEFAULT_READ_TIMEOUT,
-        base_backoff: float = DEFAULT_BASE_BACKOFF,
-        max_backoff: float = DEFAULT_MAX_BACKOFF,
-        time_fn: Callable[[], float] = time.monotonic,
-    ) -> None:
+    ``start`` opens a UDP endpoint connected to the device (resolving a host name off the
+    event loop); ``send_color`` sends without blocking; ``take_error`` reports the socket's
+    last error since it was last taken.
+    """
+
+    def __init__(self, host: str, port: int = DEFAULT_GOVEE_PORT) -> None:
+        """A client for the device at ``host`` (an IPv4 address or host name) and UDP ``port``."""
         self.host = host
         self.port = port
-        self._connect_timeout = max(0.1, float(connect_timeout))
-        self._read_timeout = max(0.1, float(read_timeout))
-        self._base_backoff = max(0.1, float(base_backoff))
-        self._max_backoff = max(self._base_backoff, float(max_backoff))
-        self._time_fn = time_fn
+        self._transport: asyncio.DatagramTransport | None = None
+        self._error: Exception | None = None
 
-        self._sock: socket.socket | None = None
-        self._recv_buffer = bytearray()
-        self._next_retry_at = 0.0
-        self._backoff = self._base_backoff
-        self._last_error: Exception | None = None
+    async def start(self) -> None:
+        """Open the UDP endpoint. Sends nothing.
 
-    @property
-    def last_error(self) -> Exception | None:
-        """Return the last socket error, if any."""
-
-        return self._last_error
+        Raises:
+            OSError: The host name does not resolve, or the socket cannot be opened or
+                connected (no route to the address).
+        """
+        loop = asyncio.get_running_loop()
+        transport, _ = await loop.create_datagram_endpoint(
+            lambda: _Protocol(self), remote_addr=(self.host, self.port)
+        )
+        self._transport = transport
 
     def close(self) -> None:
-        """Close the TCP socket."""
+        """Close the endpoint. Closing twice, or before ``start``, does nothing."""
+        if self._transport is not None:
+            self._transport.close()
+            self._transport = None
 
-        if self._sock is not None:
-            try:
-                self._sock.close()
-            finally:
-                self._sock = None
-                self._recv_buffer.clear()
+    def send_color(self, r: int, g: int, b: int) -> bool:
+        """Send one ``colorwc`` datagram (see ``encode_colorwc``) without blocking.
 
-    def send_color_command(
-        self,
-        *,
-        color: dict[str, int] | None = None,
-        color_temperature: int | None = None,
-        segments: Iterable[dict[str, Any]] | None = None,
-    ) -> None:
-        """Emit a ``colorwc`` command."""
+        Returns:
+            True when the datagram was handed to the socket; False when it was not, because a
+            datagram sent earlier is still waiting in the endpoint's buffer (the kernel's send
+            buffer is full), so this one is dropped rather than queued behind it.
 
-        data: dict[str, Any] = {}
-        if color:
-            data["color"] = color
-        if color_temperature is not None:
-            data["colorTemInKelvin"] = int(color_temperature)
-        if segments:
-            data["segments"] = list(segments)
-        if not data:
-            raise ValueError("color or color_temperature must be provided")
+        Raises:
+            RuntimeError: The client is not started.
+            ValueError: A component is outside 0..255.
+        """
+        if self._transport is None:
+            raise RuntimeError("GoveeLightClient is not started")
+        datagram = encode_colorwc(r, g, b)
+        if self._transport.get_write_buffer_size() > 0:
+            return False
+        self._transport.sendto(datagram)
+        return True
 
-        payload = {"msg": {"cmd": "colorwc", "data": data}}
-        self._send_command(payload, expect_reply=False)
+    def take_error(self) -> Exception | None:
+        """The socket's last error since the previous call, or None; clears it.
 
-    def query_status(self) -> dict[str, Any]:
-        """Send ``devStatus`` and return the parsed response."""
-
-        payload = {"msg": {"cmd": "devStatus", "data": {}}}
-        reply = self._send_command(payload, expect_reply=True)
-        return reply or {}
-
-    def discover(self) -> GoveeDeviceInfo | None:
-        """Run ``devStatus`` and interpret core metadata."""
-
-        reply = self.query_status()
-        if not reply:
-            return None
-
-        data = _extract_msg_data(reply)
-        segments = _parse_segments(data)
-        channels = _infer_channels(data, segments)
-        return GoveeDeviceInfo(
-            segments=segments,
-            channels_per_segment=channels,
-            supports_white_channel=(channels == 4),
-            raw=data,
-        )
-
-    def _send_command(
-        self,
-        payload: dict[str, Any],
-        *,
-        expect_reply: bool,
-    ) -> dict[str, Any] | None:
-        message = json.dumps(payload, separators=(",", ":"), ensure_ascii=False)
-        data = (message + "\n").encode("utf-8")
-        sock = self._ensure_connection()
-        if sock is None:
-            raise ConnectionError(f"unable to connect to {self.host}:{self.port}")
-
-        try:
-            sock.sendall(data)
-            if not expect_reply:
-                return None
-            return self._read_reply()
-        except (OSError, socket.timeout) as exc:  # pragma: no cover - exercised via tests
-            self._record_failure(exc)
-            raise
-
-    def _read_reply(self) -> dict[str, Any]:
-        sock = self._sock
-        if sock is None:
-            raise ConnectionError("socket unavailable")
-
-        deadline = self._time_fn() + self._read_timeout
-        while True:
-            newline_index = self._recv_buffer.find(b"\n")
-            if newline_index != -1:
-                line = bytes(self._recv_buffer[:newline_index])
-                del self._recv_buffer[: newline_index + 1]
-                text = line.strip().decode("utf-8")
-                if not text:
-                    continue
-                return json.loads(text)
-
-            if self._time_fn() > deadline:
-                raise TimeoutError("timed out waiting for Govee reply")
-
-            try:
-                chunk = sock.recv(4096)
-            except socket.timeout as exc:
-                raise TimeoutError("timed out waiting for Govee reply") from exc
-
-            if not chunk:
-                raise ConnectionError("connection closed by remote host")
-            self._recv_buffer.extend(chunk)
-
-    def _ensure_connection(self) -> socket.socket | None:
-        now = self._time_fn()
-        if self._sock is not None:
-            return self._sock
-
-        if now < self._next_retry_at:
-            return None
-
-        try:
-            sock = socket.create_connection(
-                (self.host, self.port), timeout=self._connect_timeout
-            )
-            sock.settimeout(self._read_timeout)
-        except OSError as exc:
-            self._record_failure(exc)
-            return None
-
-        self._sock = sock
-        self._recv_buffer.clear()
-        self._backoff = self._base_backoff
-        self._last_error = None
-        return sock
-
-    def _record_failure(self, exc: Exception) -> None:
-        self.close()
-        self._last_error = exc
-        now = self._time_fn()
-        self._next_retry_at = now + self._backoff
-        self._backoff = min(self._backoff * 2.0, self._max_backoff)
-
-
-def _extract_msg_data(response: dict[str, Any]) -> dict[str, Any]:
-    data = response
-    msg = response.get("msg")
-    if isinstance(msg, dict):
-        data = msg.get("data") or msg
-    return data if isinstance(data, dict) else {}
-
-
-def _parse_segments(data: dict[str, Any]) -> list[GoveeSegmentInfo]:
-    raw_segments: list[Any] | None = None
-    ic_segments = data.get("icSegments")
-    if isinstance(ic_segments, dict):
-        segments_obj = ic_segments.get("segments") or ic_segments.get("icSegs")
-        if isinstance(segments_obj, list):
-            raw_segments = segments_obj
-    elif isinstance(ic_segments, list):
-        raw_segments = ic_segments
-
-    if raw_segments is None:
-        segments_field = data.get("segments")
-        if isinstance(segments_field, list):
-            raw_segments = segments_field
-
-    segments: list[GoveeSegmentInfo] = []
-    if raw_segments is None:
-        return segments
-
-    for idx, seg in enumerate(raw_segments):
-        if not isinstance(seg, dict):
-            continue
-        segment_id = int(seg.get("segmentId", idx))
-        length = seg.get("count") or seg.get("len") or seg.get("ledCount")
-        length = int(length) if isinstance(length, (int, float)) else None
-        segments.append(GoveeSegmentInfo(segment_id=segment_id, length=length))
-    return segments
-
-
-def _infer_channels(
-    data: dict[str, Any],
-    segments: list[GoveeSegmentInfo],
-) -> int:
-    color = data.get("color")
-    if isinstance(color, dict) and "w" in color:
-        return 4
-
-    channel_hint = data.get("channelCount")
-    if isinstance(channel_hint, (int, float)):
-        if channel_hint >= 4:
-            return 4
-        if channel_hint >= 3:
-            return 3
-
-    if segments:
-        seg0 = segments[0]
-        if getattr(seg0, "length", None):
-            # Lacking better metadata, assume RGB per pixel.
-            return 3
-
-    return 3
+        A send that fails, and an ICMP error about an earlier datagram (such as
+        ``ConnectionRefusedError`` when nothing listens on the device's port), both land here.
+        """
+        error, self._error = self._error, None
+        return error

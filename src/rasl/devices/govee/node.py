@@ -1,14 +1,14 @@
-"""Sink node that streams ColorPayloads to a Govee light via LAN TCP."""
+"""Sink node that sets a Govee light's colour over the Govee LAN API (UDP)."""
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+from typing import Any
 
 import numpy as np
 from pydantic import Field
 
-from rasl.color import ColorPayload, RgbColorPayload, RgbwColorPayload
-from rasl.devices.govee.client import DEFAULT_GOVEE_PORT, GoveeDeviceInfo, GoveeLightClient, GoveeSegmentInfo
+from rasl.color import ColorPayload, RgbColorPayload
+from rasl.devices.govee.client import DEFAULT_GOVEE_PORT, GoveeLightClient
 from rasl.graph.node import BaseNode, NodeContext, SinkNodeConfig, TickContext, node, pull_rate
 from rasl.graph.ports import InputPortSpec, PortGroup
 from rasl.signal import MatrixPayload
@@ -17,27 +17,20 @@ from rasl.units import Frequency
 
 @node("GoveeLightNode", "GoveeLight")
 class GoveeLightNode(BaseNode):
-    """Pull-driven sink that sends RGB/RGBW segment colors to a Govee light."""
+    """Pull-driven sink that sends one RGB colour per pull to a Govee light as ``colorwc``."""
 
     class Config(SinkNodeConfig):
-        """Device address, pull rate and channel layout for GoveeLightNode."""
+        """Device address, pull rate and input port name for GoveeLightNode."""
 
         host: str = Field(..., description="Target Govee device IPv4/hostname")
         port: int = Field(
             DEFAULT_GOVEE_PORT,
             ge=1,
             le=65535,
-            description="Govee LAN TCP port (default 4003)",
+            description="Govee LAN UDP control port (default 4003)",
         )
         fps: Frequency = Field(Frequency("20hz"), description="Pull rate (e.g. '30', '30hz', '30fps')")
         input_port: str = Field("light", description="Input ColorPayload port name")
-        segment_channels: int | None = Field(
-            None,
-            ge=3,
-            le=4,
-            description="Override discovered channel count (3=RGB, 4=RGBW)",
-        )
-
 
     def __init__(self, config: Config) -> None:
         super().__init__(config)
@@ -46,77 +39,48 @@ class GoveeLightNode(BaseNode):
         self._port = config.port
         self._input_port = config.input_port
         self._fps = config.fps.hz
-        self._interval_s = config.fps.period.seconds
-        self._segment_channels_override = config.segment_channels
 
         self.inputs = PortGroup.inputs(
-            **{self._input_port: InputPortSpec(ColorPayload)}
+            **{
+                self._input_port: InputPortSpec(
+                    ColorPayload,
+                    count=1,
+                    description="one colour of any model, converted to rgb: the whole light's colour",
+                )
+            }
         )
 
         self._client: GoveeLightClient | None = None
         self._ctx: NodeContext | None = None
 
-        self._device_info: GoveeDeviceInfo | None = None
-        self._segments: list[GoveeSegmentInfo] = []
-        self._segment_count: int | None = None
-        self._channels_per_segment: int = (
-            self._segment_channels_override or 3
-        )
-
         self._frames_sent = 0
         self._frames_dropped = 0
+        # Log on state changes only, never once per frame.
+        self._failing = False
+        self._bad_row_count: int | None = None
 
     async def start(self, ctx: NodeContext) -> None:
-        """Create the TCP client and query the device for its segments and channel count.
+        """Open the UDP endpoint to the device. Sends nothing and waits for no answer.
 
-        The ``devStatus`` query is a blocking socket call. If it fails or returns nothing, the node
-        still starts: it uses ``segment_channels`` (3 when unset) and takes the segment count from
-        the first frame. A channel count other than 3 or 4 is logged and replaced by 3.
+        Raises:
+            OSError: The host name does not resolve or the address has no route; the
+                runtime retries the start.
         """
         self._ctx = ctx
-        self._client = GoveeLightClient(self._host, self._port)
-        info: GoveeDeviceInfo | None = None
-        try:
-            info = self._client.discover()
-        except Exception as exc:  # pragma: no cover - defensive logging
-            ctx.logger.warning(
-                event="govee_discovery_failed",
-                host=self._host,
-                port=self._port,
-                error=str(exc),
-            )
-
-        if info is not None:
-            self._device_info = info
-            if info.segments:
-                self._segments = info.segments
-                self._segment_count = len(info.segments)
-            detected_channels = int(info.channels_per_segment)
-            if self._segment_channels_override:
-                self._channels_per_segment = int(self._segment_channels_override)
-            else:
-                self._channels_per_segment = detected_channels
-
-        if self._channels_per_segment not in (3, 4):
-            ctx.logger.warning(
-                event="govee_invalid_channel_count",
-                host=self._host,
-                override=self._segment_channels_override,
-                detected=getattr(info, "channels_per_segment", None),
-            )
-            self._channels_per_segment = 3
-
+        client = GoveeLightClient(self._host, self._port)
+        await client.start()
+        self._client = client
+        self._failing = False
+        self._bad_row_count = None
         ctx.logger.info(
             event="govee_node_started",
             host=self._host,
             port=self._port,
             fps=round(self._fps, 4),
-            segments=self._segment_count,
-            channels_per_segment=self._channels_per_segment,
         )
 
     async def stop(self, ctx: NodeContext) -> None:
-        """Close the TCP socket and log the sent and dropped frame counts."""
+        """Close the UDP endpoint and log the sent and dropped frame counts."""
         if self._client is not None:
             self._client.close()
             self._client = None
@@ -130,15 +94,16 @@ class GoveeLightNode(BaseNode):
 
     @pull_rate(lambda self: self._fps)
     async def pull(self, tick: TickContext) -> None:
-        """Send the input's latest frame as one color per segment.
+        """Send the input's latest frame as the light's colour, without blocking.
 
-        Converts the payload to RGB, or to RGBW for a 4-channel device (a plain MatrixPayload is
-        read as RGB), rounds each component to a byte and sends one ``colorwc`` command: a color
-        for every segment, and the first row as the device color. The send is a blocking socket
-        call.
+        Converts the payload to rgb (a plain MatrixPayload is read as RGB), rounds each component
+        of its one row to a byte (clipped to 0..1 first) and sends one ``colorwc`` datagram.
 
-        Does nothing when the input has no frame. Drops the frame, and counts it, when the
-        conversion fails, the row count differs from the segment count, or the send fails.
+        Does nothing when the input has no frame. Drops the frame, and counts it, when it is not
+        exactly one row, its conversion fails, the previous datagram is still unsent, or the
+        socket reports an error (which UDP reports on a later send, so it may be about an
+        earlier datagram). Never raises for a device that is unreachable: the first failed send
+        logs ``govee_send_failed`` and the next good one ``govee_send_recovered``.
         """
         if self._client is None:
             return
@@ -151,73 +116,62 @@ class GoveeLightNode(BaseNode):
         if frame is None:
             return
 
-        payload = self._coerce_color_payload(frame.payload)
-        if payload is None:
+        rgb = self._to_rgb_row(frame.payload)
+        if rgb is None:
             self._frames_dropped += 1
             return
 
-        target_cls = (
-            RgbwColorPayload if self._channels_per_segment == 4 else RgbColorPayload
-        )
-        if not isinstance(payload, target_cls):
+        sent = self._client.send_color(*rgb)
+        error = self._client.take_error()
+        if error is not None or not sent:
+            self._frames_dropped += 1
+            if not self._failing and self._ctx:
+                self._ctx.logger.warning(
+                    event="govee_send_failed",
+                    host=self._host,
+                    port=self._port,
+                    error=str(error) if error is not None else "send buffer full",
+                )
+            self._failing = True
+            return
+
+        if self._failing and self._ctx:
+            self._ctx.logger.info(event="govee_send_recovered", host=self._host, port=self._port)
+        self._failing = False
+        self._frames_sent += 1
+
+    def _to_rgb_row(self, payload: Any) -> tuple[int, int, int] | None:
+        """The payload's one row as rgb bytes, or None (logged) when it cannot be sent."""
+        color = self._coerce_color_payload(payload)
+        if color is None:
+            return None
+        if not isinstance(color, RgbColorPayload):
             try:
-                payload = payload.to_model(target_cls)
+                color = color.to_model(RgbColorPayload)
             except Exception as exc:
-                self._frames_dropped += 1
                 if self._ctx:
                     self._ctx.logger.error(
                         event="govee_convert_failed",
                         error=str(exc),
-                        source_model=getattr(payload, "model", None),
-                        target_model=target_cls.model_name,
+                        source_model=getattr(color, "model", None),
                     )
-                return
+                return None
 
-        byte_matrix = self._quantize_payload(payload, target_cls.components)
-        if byte_matrix is None:
-            self._frames_dropped += 1
-            return
-
-        count = byte_matrix.shape[0]
-        if self._segment_count is not None and count != self._segment_count:
-            self._frames_dropped += 1
+        arr = np.asarray(color, dtype=np.float32)
+        if arr.ndim != 2 or arr.shape[1] != 3:
             if self._ctx:
-                self._ctx.logger.warning(
-                    event="govee_segment_mismatch",
-                    expected=self._segment_count,
-                    received=count,
-                )
-            return
+                self._ctx.logger.error(event="govee_channel_mismatch", observed_shape=tuple(arr.shape))
+            return None
+        rows = int(arr.shape[0])
+        if rows != 1:
+            if rows != self._bad_row_count and self._ctx:
+                self._ctx.logger.warning(event="govee_row_count", expected=1, received=rows)
+            self._bad_row_count = rows
+            return None
+        self._bad_row_count = None
 
-        if self._segment_count is None:
-            self._segment_count = count
-            if not self._segments:
-                self._segments = [
-                    GoveeSegmentInfo(segment_id=index) for index in range(count)
-                ]
-
-        segment_ids = self._resolve_segment_ids(count)
-        if segment_ids is None:
-            self._frames_dropped += 1
-            return
-
-        segment_payload = self._build_segment_payload(byte_matrix, segment_ids)
-        top_color = self._row_to_color(byte_matrix[0])
-
-        try:
-            self._client.send_color_command(color=top_color, segments=segment_payload)
-        except Exception as exc:
-            self._frames_dropped += 1
-            if self._ctx:
-                self._ctx.logger.error(
-                    event="govee_send_failed",
-                    error=str(exc),
-                    host=self._host,
-                    last_error=str(self._client.last_error) if self._client else None,
-                )
-            return
-
-        self._frames_sent += 1
+        r, g, b = (np.clip(arr[0], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
+        return int(r), int(g), int(b)
 
     def _coerce_color_payload(self, payload: Any) -> ColorPayload | None:
         if isinstance(payload, ColorPayload):
@@ -245,54 +199,3 @@ class GoveeLightNode(BaseNode):
                 payload_type=type(payload).__name__,
             )
         return None
-
-    def _quantize_payload(
-        self,
-        payload: ColorPayload,
-        components: int,
-    ) -> np.ndarray | None:
-        arr = np.asarray(payload, dtype=np.float32)
-        if arr.ndim != 2 or arr.shape[1] != components:
-            if self._ctx:
-                self._ctx.logger.error(
-                    event="govee_channel_mismatch",
-                    expected_components=components,
-                    observed_shape=tuple(arr.shape),
-                )
-            return None
-        clipped = np.clip(arr, 0.0, 1.0)
-        return (clipped * 255.0 + 0.5).astype(np.uint8)
-
-    def _resolve_segment_ids(self, count: int) -> list[int] | None:
-        if self._segments and len(self._segments) == count:
-            return [seg.segment_id for seg in self._segments]
-        if self._segments and len(self._segments) != count:
-            if self._ctx:
-                self._ctx.logger.warning(
-                    event="govee_segment_count_changed",
-                    discovered=len(self._segments),
-                    received=count,
-                )
-            return None
-        return list(range(count))
-
-    def _build_segment_payload(
-        self,
-        matrix: np.ndarray,
-        segment_ids: Iterable[int],
-    ) -> list[dict[str, Any]]:
-        payloads: list[dict[str, Any]] = []
-        for idx, (segment_id, row) in enumerate(zip(segment_ids, matrix)):
-            color = self._row_to_color(row)
-            payloads.append({"segmentId": int(segment_id), **color})
-        return payloads
-
-    def _row_to_color(self, row: np.ndarray) -> dict[str, int]:
-        color = {
-            "r": int(row[0]),
-            "g": int(row[1]),
-            "b": int(row[2]),
-        }
-        if row.size >= 4:
-            color["w"] = int(row[3])
-        return color

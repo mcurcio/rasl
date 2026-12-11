@@ -1290,19 +1290,25 @@ graph {
 
 ### GoveeLight
 
-Sets a Govee light over its LAN API. At start it asks the device for its segments and channel count. Each
-frame sends one color per segment; a frame whose row count differs from the segment count is dropped.
+Sets a Govee light's colour over the Govee LAN API: each pull sends one `colorwc` UDP datagram to the device's
+control port, with the colour as `r`, `g`, `b` bytes and `colorTemInKelvin` 0 (show the RGB colour). The light
+is one colour: the public API has no per-segment command. The node asks the device nothing and waits for no
+answer, so a device that is off or unreachable never holds up a tick.
 
-Its input takes colors of any model, because the format depends on the device: it converts each frame itself, to
-rgb for 3-channel segments and to rgbw for 4-channel ones (input already in that model is sent as it is). A
-plain matrix is read as sRGB.
+Its input takes one colour of any model, converted to rgb (a plain 1 x 3 matrix is read as sRGB). A source of
+more than one colour is refused when the config loads; a frame of more than one row whose count is known only at
+run time is dropped, with one `govee_row_count` warning for each new count.
+
+A send that fails is dropped and counted. UDP reports a refused datagram (nothing listening on the port) on a
+later send, so the first failure logs one `govee_send_failed` warning and the first good send after it one
+`govee_send_recovered`; the node is never disabled for it. A host name that does not resolve fails the node's
+start, which the runtime retries.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `host` | string | required | The device's IPv4 address or host name. |
-| `port` | int | `4003` | The device's LAN TCP port. |
+| `port` | int | `4003` | The device's LAN UDP control port. |
 | `fps` | frequency | `20hz` | Pull rate. |
-| `segment_channels` | `3` or `4` | discovered | Override the channel count: 3 for RGB, 4 for RGBW. |
 | `input_port` | string | `light` | Name of the input port. |
 
 ```nginx
