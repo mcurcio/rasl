@@ -11,6 +11,8 @@ pub mod propagate;
 pub mod random_map;
 pub mod range_map;
 pub mod reshape;
+#[cfg(test)]
+mod same_as_hue_table;
 pub mod seeded_random;
 pub mod select_columns;
 pub mod shares;
