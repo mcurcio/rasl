@@ -44,9 +44,7 @@ pub fn lift(color: &MatrixPayload, level: f64) -> Result<Array2<f32>, String> {
     let color = if dead.iter().any(|&d| d) {
         clean = clone_payload_like(
             color,
-            color
-                .data()
-                .mapv(|v| if v.is_finite() { v } else { 0.0 }),
+            color.data().mapv(|v| if v.is_finite() { v } else { 0.0 }),
         );
         &clean
     } else {
@@ -79,7 +77,10 @@ impl LiftNode {
             "Colours of rgb, linear, rec709, oklab or oklch; another model or a plain matrix is refused at load \
              (add a Color node)",
         );
-        input.accepts = api::LIGHT_TYPES.iter().map(|ty| TypeRef::Type(ty)).collect();
+        input.accepts = api::LIGHT_TYPES
+            .iter()
+            .map(|ty| TypeRef::Type(ty))
+            .collect();
         Self {
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([
@@ -132,7 +133,7 @@ impl Node for LiftNode {
             }
             level = f64::from(values.data()[[0, 0]]);
         }
-        let color = api::coerce_color(frame.payload())?;
+        let color = api::coerce_color(frame.payload()).map_err(NodeError::new)?;
         let rows = lift(&color, level).map_err(NodeError::new)?;
         let out = self
             .base

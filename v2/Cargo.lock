@@ -267,6 +267,7 @@ dependencies = [
  "async-trait",
  "inventory",
  "ndarray",
+ "rasl-color",
  "rasl-graph",
  "rasl-signal",
  "rasl-units",

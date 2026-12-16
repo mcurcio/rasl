@@ -40,7 +40,12 @@ fn test_each_slots_colour_by_its_kind_in_oklab() {
     let picture = cells(&[(pastel, 60), (blue, 30), (GREY, 30), (BLACK, 24)]);
     let table = measure(&picture, 0.07).data().mapv(f64::from);
     let hue = (0..360)
-        .max_by(|&a, &b| table[[a, 0]].partial_cmp(&table[[b, 0]]).unwrap().then(b.cmp(&a)))
+        .max_by(|&a, &b| {
+            table[[a, 0]]
+                .partial_cmp(&table[[b, 0]])
+                .unwrap()
+                .then(b.cmp(&a))
+        })
         .unwrap();
     let mut sums = Array2::<f64>::zeros((4, 7));
     for d in -11i64..11 {
@@ -57,14 +62,27 @@ fn test_each_slots_colour_by_its_kind_in_oklab() {
         [0.0, NAN, NAN],
     ]);
     let f = colors(sums.mapv(|v| v as f32), k).unwrap();
-    assert!(std::ptr::eq(f.payload().as_matrix().unwrap().payload_type(), &api::OKLAB));
+    assert!(std::ptr::eq(
+        f.payload().as_matrix().unwrap().payload_type(),
+        &api::OKLAB
+    ));
     assert_eq!(f.timestamp(), 3.0);
     let lab = f.payload().as_matrix().unwrap().data().mapv(f64::from);
     let inside = sums.mapv(|v| f64::from(v as f32));
     let inside = inside.row(0);
-    let (lm, s, h) = (inside[2] / inside[0], inside[6] / inside[5], inside[4].atan2(inside[3]));
+    let (lm, s, h) = (
+        inside[2] / inside[0],
+        inside[6] / inside[5],
+        inside[4].atan2(inside[3]),
+    );
     let want = [lm, lm * s * h.cos(), lm * s * h.sin()];
-    assert!(lab.row(0).iter().zip(want).all(|(a, b)| (a - b).abs() <= 1e-6), "{lab}");
+    assert!(
+        lab.row(0)
+            .iter()
+            .zip(want)
+            .all(|(a, b)| (a - b).abs() <= 1e-6),
+        "{lab}"
+    );
     for c in 0..3 {
         assert!((lab[[1, c]] - table[[360, 2 + c]] / table[[360, 0]]).abs() <= 1e-6);
     }
@@ -85,13 +103,22 @@ fn test_only_the_kind_is_read_so_a_meter_literal_works() {
 #[test]
 fn test_the_count_follows_sums_and_a_mismatch_with_slots_is_a_load_error_on_slots() {
     let n = node();
-    let size = |count, components| InputSize { count: Some(count), components: Some(components) };
+    let size = |count, components| InputSize {
+        count: Some(count),
+        components: Some(components),
+    };
     let out = n
-        .output_counts(&BTreeMap::from([("sums".into(), size(4, 7)), ("slots".into(), size(4, 3))]))
+        .output_counts(&BTreeMap::from([
+            ("sums".into(), size(4, 7)),
+            ("slots".into(), size(4, 3)),
+        ]))
         .unwrap();
     assert_eq!(out["out"], size(4, 3));
     let error = n
-        .output_counts(&BTreeMap::from([("sums".into(), size(4, 7)), ("slots".into(), size(3, 3))]))
+        .output_counts(&BTreeMap::from([
+            ("sums".into(), size(4, 7)),
+            ("slots".into(), size(3, 3)),
+        ]))
         .unwrap_err();
     assert_eq!(error.port, "slots");
     assert!(error.message.contains("sums has 4 rows and slots 3"));
@@ -100,7 +127,17 @@ fn test_the_count_follows_sums_and_a_mismatch_with_slots_is_a_load_error_on_slot
 #[test]
 fn test_shapes_the_plan_could_not_check_raise_at_run_time() {
     let error = colors(Array2::ones((2, 7)), slots(&[[2.0, 0.0, 0.0]])).unwrap_err();
-    assert!(error.message.starts_with("HueColor color: slots are k x 3"), "{}", error.message);
+    assert!(
+        error.message.starts_with("HueColor color: slots are k x 3"),
+        "{}",
+        error.message
+    );
     let error = colors(Array2::ones((1, 6)), slots(&[[2.0, 0.0, 0.0]])).unwrap_err();
-    assert!(error.message.starts_with("HueColor color: slot sums are k x 7"), "{}", error.message);
+    assert!(
+        error
+            .message
+            .starts_with("HueColor color: slot sums are k x 7"),
+        "{}",
+        error.message
+    );
 }

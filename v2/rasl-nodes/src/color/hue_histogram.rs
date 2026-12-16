@@ -83,15 +83,19 @@ impl Node for HueHistogramNode {
         if let Some(frame) = io.read("input")? {
             if Some(frame.timestamp()) != self.last_stamp {
                 self.last_stamp = Some(frame.timestamp());
-                let cells = api::read_cells(frame.payload())?;
+                let cells = api::read_cells(frame.payload()).map_err(NodeError::new)?;
                 if !cells.peak.is_empty() {
-                    self.table = Some(api::measure(&cells, self.min_saturation));
+                    self.table =
+                        Some(api::measure(&cells, self.min_saturation).map_err(NodeError::new)?);
                     self.stamp = frame.timestamp();
                 }
             }
         }
         if let Some(table) = &self.table {
-            io.write("out", self.base.frame(&self.topic, self.stamp, table.clone()))?;
+            io.write(
+                "out",
+                self.base.frame(&self.topic, self.stamp, table.clone()),
+            )?;
         }
         Ok(())
     }

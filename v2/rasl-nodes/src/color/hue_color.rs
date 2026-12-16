@@ -35,7 +35,9 @@ impl HueColorNode {
                     "sums",
                     InputPortSpec::new(&MATRIX)
                         .components(api::COLUMNS)
-                        .describe("k x 7: each slot's hue-table rows summed (n, peak, L, a, b, chroma, satw)"),
+                        .describe(
+                        "k x 7: each slot's hue-table rows summed (n, peak, L, a, b, chroma, satw)",
+                    ),
                 ),
                 (
                     "slots",
@@ -118,8 +120,8 @@ impl Node for HueColorNode {
             .collect();
         let colors = api::slot_colors(values.mapv(f64::from).view(), &kinds)
             .map_err(|e| NodeError::new(format!("HueColor {id}: {e}")))?;
-        let payload = api::new_color(&api::OKLAB, colors.mapv(|v| v as f32), None)
-            .map_err(NodeError::new)?;
+        let payload =
+            api::new_color(&api::OKLAB, colors.mapv(|v| v as f32), None).map_err(NodeError::new)?;
         let stamp = sums.timestamp().max(slots.timestamp());
         let frame = self.base.frame(&self.topic, stamp, payload);
         io.write("out", frame)

@@ -414,4 +414,6 @@ register_node!(NodeType::new(
 .with_positional(from_positional));
 
 #[cfg(test)]
+mod color_tests;
+#[cfg(test)]
 mod tests;

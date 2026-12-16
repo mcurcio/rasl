@@ -3,13 +3,21 @@
 
 use ndarray::{Array1, Array2, ArrayView2};
 use rasl_signal::bins::SlotKind;
-use rasl_signal::{MatrixPayload, Payload, PayloadCoercionError, PayloadType};
+use rasl_signal::{MatrixPayload, Payload, PayloadType};
 
 pub use rasl_color::hue_table::{
     Cells, COLUMNS, DARK_PEAK, HUE_ROWS, HUE_TABLE, MIN_SATURATION, MIN_SATURATION_CEILING,
     MIN_SATURATION_FLOOR, ROWS, TABLE_LAYOUT,
 };
 pub use rasl_color::{COLOR, LIGHT_TYPES, LINEAR, OKLAB};
+
+/// A hue table payload over `data`, checked.
+///
+/// # Errors
+/// Python's message for data that is no valid table.
+pub fn new_hue_table(data: Array2<f32>) -> Result<MatrixPayload, String> {
+    rasl_color::hue_table::new_hue_table(data).map_err(|e| e.to_string())
+}
 
 /// The registered color type of a model name, aliases taken (`rgb` is sRGB).
 ///
@@ -51,31 +59,25 @@ pub fn to_model(
 /// A payload's colours as `target` (`as_model`): a plain k x 3 matrix is sRGB, NaN rows stay NaN.
 ///
 /// # Errors
-/// [`PayloadCoercionError`] for a payload that is no color by the coercion rule.
-pub fn as_model(
-    payload: &Payload,
-    target: &'static PayloadType,
-) -> Result<MatrixPayload, PayloadCoercionError> {
-    rasl_color::as_model(payload, target)
+/// Python's message for a payload that is no color by the coercion rule.
+pub fn as_model(payload: &Payload, target: &'static PayloadType) -> Result<MatrixPayload, String> {
+    rasl_color::as_model(payload, target).map_err(|e| e.to_string())
 }
 
 /// A payload read as a color by the one coercion rule (`ColorPayload.coerce`).
 ///
 /// # Errors
-/// [`PayloadCoercionError`] when it cannot be.
-pub fn coerce_color(payload: &Payload) -> Result<MatrixPayload, PayloadCoercionError> {
-    match COLOR.coerce(payload)? {
-        Payload::Matrix(m) => Ok(m),
-        Payload::Counter(_) => unreachable!("a color type makes matrices"),
-    }
+/// Python's message when it cannot be.
+pub fn coerce_color(payload: &Payload) -> Result<MatrixPayload, String> {
+    rasl_color::coerce_color(payload).map_err(|e| e.to_string())
 }
 
 /// Each colour's largest linear-light sRGB channel (`peak_light`).
 ///
 /// # Errors
-/// [`PayloadCoercionError`] for a payload that is no color.
+/// Python's message for a payload that is no color.
 pub fn peak_light(color: &MatrixPayload) -> Result<Array1<f64>, String> {
-    rasl_color::light::peak_light_of(color).map_err(|e| e.to_string())
+    rasl_color::light::peak_light(&Payload::Matrix(color.clone())).map_err(|e| e.to_string())
 }
 
 /// The colours' rows with each one's linear light times `factor` (`scale_light`).
@@ -83,7 +85,12 @@ pub fn peak_light(color: &MatrixPayload) -> Result<Array1<f64>, String> {
 /// # Errors
 /// A model whose light does not scale in its own space, or a bad factor.
 pub fn scale_light(color: &MatrixPayload, factor: &Array1<f64>) -> Result<Array2<f32>, String> {
-    rasl_color::light::scale_light_of(color, factor.view()).map_err(|e| e.to_string())
+    let factor = factor.as_slice().expect("a factor array is contiguous");
+    rasl_color::light::scale_light(
+        &Payload::Matrix(color.clone()),
+        rasl_color::light::Factor::PerRow(factor),
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// The sRGB transfer function's inverse for one value (`srgb_decode`).
@@ -94,9 +101,9 @@ pub fn srgb_decode(encoded: f64) -> f64 {
 /// A picture's cells as the hue table reads them (`read_cells`).
 ///
 /// # Errors
-/// [`PayloadCoercionError`] for a payload that is no picture of colours.
-pub fn read_cells(payload: &Payload) -> Result<Cells, PayloadCoercionError> {
-    rasl_color::hue_table::read_cells(payload)
+/// Python's message for a payload that is no picture of colours.
+pub fn read_cells(payload: &Payload) -> Result<Cells, String> {
+    rasl_color::hue_table::read_cells(payload).map_err(|e| e.to_string())
 }
 
 /// Which cells are coloured (`is_coloured`).
@@ -107,8 +114,11 @@ pub fn is_coloured(cells: &Cells, min_saturation: f64) -> Vec<bool> {
 }
 
 /// One picture's hue table (`measure`).
-pub fn measure(cells: &Cells, min_saturation: f64) -> MatrixPayload {
-    rasl_color::hue_table::measure(cells, min_saturation)
+///
+/// # Errors
+/// A picture of no cells.
+pub fn measure(cells: &Cells, min_saturation: f64) -> Result<MatrixPayload, String> {
+    rasl_color::hue_table::measure(cells, min_saturation).map_err(|e| e.to_string())
 }
 
 /// How far apart two hue tables are (`distance`).

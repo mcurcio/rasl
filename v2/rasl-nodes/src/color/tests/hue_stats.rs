@@ -11,7 +11,14 @@ const RED: [f32; 3] = [1.0, 0.0, 0.0];
 const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
 const GREY: [f32; 3] = [0.5, 0.5, 0.5];
 const BLACK: [f32; 3] = [0.0, 0.0, 0.0];
-const SINGLES: [&str; 6] = ["brightness", "dark", "neutral", "coloured", "dark_depth", "saturation"];
+const SINGLES: [&str; 6] = [
+    "brightness",
+    "dark",
+    "neutral",
+    "coloured",
+    "dark_depth",
+    "saturation",
+];
 
 fn node() -> (HueStatsNode, TestIo) {
     let config: PlainConfig = serde_json::from_value(serde_json::json!({"id": "stats"})).unwrap();
@@ -30,15 +37,21 @@ fn value(io: &TestIo, port: &str) -> f32 {
 }
 
 fn table_of(data: Array2<f32>) -> MatrixPayload {
-    MatrixPayload::of_type(&api::HUE_TABLE, data, Default::default()).unwrap()
+    api::new_hue_table(data).unwrap()
 }
 
 #[test]
 fn test_each_output_is_the_tables_reading_stamped_with_its_timestamp() {
     let (mut n, mut io) = node();
     n.pull(&tick_at(0, 50.0), &mut io).unwrap();
-    assert!(SINGLES.iter().chain(["hues"].iter()).all(|p| io.written(p).is_empty()));
-    let table = measure(&cells(&[(RED, 36), (BLUE, 36), (GREY, 36), ([0.05, 0.0, 0.0], 36)]), 0.07);
+    assert!(SINGLES
+        .iter()
+        .chain(["hues"].iter())
+        .all(|p| io.written(p).is_empty()));
+    let table = measure(
+        &cells(&[(RED, 36), (BLUE, 36), (GREY, 36), ([0.05, 0.0, 0.0], 36)]),
+        0.07,
+    );
     let readings = api::readings(&table);
     for round in 1..=3 {
         pull(&mut n, &mut io, &table, 3.25);
@@ -77,7 +90,13 @@ fn test_each_output_is_clipped_only_to_its_own_range() {
     let parts = value(&io, "coloured") + value(&io, "dark") + value(&io, "neutral");
     assert!((parts - 1.0).abs() <= 1e-4);
     assert!((value(&io, "coloured") - 0.75).abs() < 1e-6);
-    let hues = io.last("hues").unwrap().payload().as_matrix().unwrap().flatten();
+    let hues = io
+        .last("hues")
+        .unwrap()
+        .payload()
+        .as_matrix()
+        .unwrap()
+        .flatten();
     assert!((hues.iter().sum::<f32>() - value(&io, "coloured")).abs() <= 1e-6);
     assert!((hues.iter().copied().fold(f32::MIN, f32::max) - 0.75).abs() < 1e-6);
     assert_eq!(hues.iter().copied().fold(f32::MAX, f32::min), 0.0);

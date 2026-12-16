@@ -11,25 +11,44 @@ use crate::color::correction::{ColorCorrectionConfig, ColorCorrectionNode};
 
 fn correct(payload: MatrixPayload, settings: serde_json::Value) -> MatrixPayload {
     let mut config = json!({"id": "c"});
-    config.as_object_mut().unwrap().extend(settings.as_object().unwrap().clone());
+    config
+        .as_object_mut()
+        .unwrap()
+        .extend(settings.as_object().unwrap().clone());
     let mut node = ColorCorrectionNode::new(&ColorCorrectionConfig::parse(&config).unwrap());
     let mut io = TestIo::for_node(&node);
     io.set("input", frame(0.0, payload));
     node.pull(&tick_at(0, 0.0), &mut io).unwrap();
-    let out = io.last("out").unwrap().payload().as_matrix().unwrap().clone();
+    let out = io
+        .last("out")
+        .unwrap()
+        .payload()
+        .as_matrix()
+        .unwrap()
+        .clone();
     assert!(std::ptr::eq(out.payload_type(), &rasl_signal::LEVELS));
     out
 }
 
 fn linear_of(payload: &MatrixPayload) -> Array2<f32> {
-    api::as_model(&Payload::Matrix(payload.clone()), &api::LINEAR).unwrap().data().clone()
+    api::as_model(&Payload::Matrix(payload.clone()), &api::LINEAR)
+        .unwrap()
+        .data()
+        .clone()
 }
 
 #[test]
 fn test_any_number_of_pixels() {
     for pixels in [1, 2, 3, 7] {
-        let out = correct(color("linear", Array2::from_elem((pixels, 3), 0.5)), json!({"gamma": 2.0}));
-        assert!(close(out.view(), Array2::from_elem((pixels, 3), 0.5f32.sqrt()).view(), 1e-5));
+        let out = correct(
+            color("linear", Array2::from_elem((pixels, 3), 0.5)),
+            json!({"gamma": 2.0}),
+        );
+        assert!(close(
+            out.view(),
+            Array2::from_elem((pixels, 3), 0.5f32.sqrt()).view(),
+            1e-5
+        ));
     }
 }
 
@@ -46,8 +65,15 @@ fn test_channel_scale_and_brightness_apply_in_linear_light() {
 
 #[test]
 fn test_saturation_zero_gives_grey_at_the_pixel_luminance() {
-    let out = correct(color("linear", rows(&[[1.0, 0.0, 0.0]])), json!({"gamma": 1.0, "saturation": 0.0}));
-    assert!(close(out.view(), rows(&[[0.2126, 0.2126, 0.2126]]).view(), 1e-6));
+    let out = correct(
+        color("linear", rows(&[[1.0, 0.0, 0.0]])),
+        json!({"gamma": 1.0, "saturation": 0.0}),
+    );
+    assert!(close(
+        out.view(),
+        rows(&[[0.2126, 0.2126, 0.2126]]).view(),
+        1e-6
+    ));
 }
 
 #[test]
@@ -68,7 +94,10 @@ fn test_a_plain_matrix_of_triplets_is_read_as_srgb() {
 
 #[test]
 fn test_a_four_component_model_is_converted() {
-    let hsbk = color("hsbk", Array2::from_shape_vec((1, 4), vec![0.0, 1.0, 1.0, 0.5]).unwrap());
+    let hsbk = color(
+        "hsbk",
+        Array2::from_shape_vec((1, 4), vec![0.0, 1.0, 1.0, 0.5]).unwrap(),
+    );
     let out = correct(hsbk, json!({"gamma": 1.0}));
     assert_eq!(out.data().dim(), (1, 3));
     assert!((out.data()[[0, 0]] - 1.0).abs() <= 1e-3);
@@ -87,7 +116,10 @@ fn test_the_output_is_plain_device_levels_at_every_gamma() {
 #[test]
 fn test_other_models_are_converted_to_linear_light_on_input() {
     for payload in [
-        color("hsbk", Array2::from_shape_vec((1, 4), vec![0.3, 0.7, 0.8, 0.5]).unwrap()),
+        color(
+            "hsbk",
+            Array2::from_shape_vec((1, 4), vec![0.3, 0.7, 0.8, 0.5]).unwrap(),
+        ),
         color("oklab", rows(&[[0.6, 0.05, -0.08]])),
     ] {
         let want = linear_of(&payload).mapv(|v| v.clamp(0.0, 1.0));

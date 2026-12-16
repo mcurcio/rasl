@@ -14,6 +14,7 @@ workspace = true
 [dependencies]
 rasl-graph.workspace = true
 rasl-signal.workspace = true
+rasl-color.workspace = true
 rasl-units.workspace = true
 ndarray.workspace = true
 thiserror.workspace = true

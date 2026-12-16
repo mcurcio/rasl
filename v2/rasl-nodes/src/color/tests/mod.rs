@@ -57,7 +57,7 @@ pub fn color(model: &str, data: Array2<f32>) -> MatrixPayload {
 /// The hue table of a plain N x 3 sRGB picture, read as the nodes read it.
 pub fn measure(picture: &Array2<f32>, min_saturation: f64) -> MatrixPayload {
     let cells = api::read_cells(&Payload::Matrix(MatrixPayload::new(picture.clone()))).unwrap();
-    api::measure(&cells, min_saturation)
+    api::measure(&cells, min_saturation).unwrap()
 }
 
 /// sRGB rows (clipped) of OKLCH colours at one lightness and chroma, one per hue in degrees.
@@ -82,4 +82,3 @@ pub fn frame(stamp: f64, payload: impl Into<Payload>) -> Frame {
 pub fn close(a: ArrayView2<'_, f32>, b: ArrayView2<'_, f32>, atol: f32) -> bool {
     a.dim() == b.dim() && a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() <= atol)
 }
-

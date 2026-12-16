@@ -102,13 +102,19 @@ impl Node for HueStatsNode {
         let table = crate::support::matrix_of(frame, &self.base.id)?.clone();
         let stamp = frame.timestamp();
         for (port, value, top) in api::readings(&table) {
-            io.write(port, self.base.frame(&self.topic, stamp, column(&[value], top)))?;
+            io.write(
+                port,
+                self.base.frame(&self.topic, stamp, column(&[value], top)),
+            )?;
         }
         let hues = api::hues(&table);
         io.write(
             "hues",
-            self.base
-                .frame(&self.topic, stamp, column(hues.as_slice().expect("contiguous"), Some(1.0))),
+            self.base.frame(
+                &self.topic,
+                stamp,
+                column(hues.as_slice().expect("contiguous"), Some(1.0)),
+            ),
         )
     }
 }

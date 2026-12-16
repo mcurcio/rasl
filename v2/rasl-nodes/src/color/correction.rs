@@ -182,7 +182,7 @@ impl Node for ColorCorrectionNode {
         let Some(frame) = io.read("input")? else {
             return Ok(());
         };
-        let linear = api::as_model(frame.payload(), &api::LINEAR)?;
+        let linear = api::as_model(frame.payload(), &api::LINEAR).map_err(NodeError::new)?;
         let levels = self.correct(linear.data());
         debug_assert_eq!(levels.len_of(Axis(1)), 3);
         let payload = MatrixPayload::of_type(&LEVELS, levels, Default::default())?;

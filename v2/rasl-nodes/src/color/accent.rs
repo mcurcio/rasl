@@ -144,7 +144,7 @@ impl Node for AccentNode {
         if let Some(frame) = io.read("input")? {
             if Some(frame.timestamp()) != self.last_stamp {
                 self.last_stamp = Some(frame.timestamp());
-                let cells = api::read_cells(frame.payload())?;
+                let cells = api::read_cells(frame.payload()).map_err(NodeError::new)?;
                 if !cells.peak.is_empty() {
                     self.accent = Some(accent(&cells, self.min_saturation));
                     self.stamp = frame.timestamp();
@@ -152,7 +152,8 @@ impl Node for AccentNode {
             }
         }
         if let Some(accent) = &self.accent {
-            let payload = api::new_color(&api::OKLAB, accent.clone(), None).map_err(NodeError::new)?;
+            let payload =
+                api::new_color(&api::OKLAB, accent.clone(), None).map_err(NodeError::new)?;
             io.write("out", self.base.frame(&self.topic, self.stamp, payload))?;
         }
         Ok(())
