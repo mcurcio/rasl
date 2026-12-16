@@ -150,7 +150,10 @@ pub fn load_document(path: impl AsRef<Path>) -> Result<Rendered, LoadError> {
     let graph = processor(knobly::files::file_source())
         .load(&root)
         .map_err(|e| LoadError::Read(e.to_string()))?;
-    Ok(check_rendered(convert(&knobly::rendered::render(&graph), &root))?)
+    Ok(check_rendered(convert(
+        &knobly::rendered::render(&graph),
+        &root,
+    ))?)
 }
 
 /// Config texts in memory, by path, loaded from `root` (its `@include` lines read the others):
@@ -166,7 +169,10 @@ pub fn load_texts(files: &[(&str, &str)], root: &str) -> Result<Rendered, LoadEr
     let graph = processor(memory_source(Arc::new(RwLock::new(map))))
         .load(root)
         .map_err(|e| LoadError::Read(e.to_string()))?;
-    Ok(check_rendered(convert(&knobly::rendered::render(&graph), root))?)
+    Ok(check_rendered(convert(
+        &knobly::rendered::render(&graph),
+        root,
+    ))?)
 }
 
 /// Parse config text as a rendered tree, named [`TEXT_PATH`] in messages. An `@include` in it
@@ -198,7 +204,8 @@ impl Columns<'_> {
         };
         let offset = at.offset().min(text.len());
         let line_start = offset.saturating_sub(at.column());
-        let chars = |range: std::ops::Range<usize>| text.get(range).map_or(0, |s| s.chars().count());
+        let chars =
+            |range: std::ops::Range<usize>| text.get(range).map_or(0, |s| s.chars().count());
         Position {
             offset: chars(0..offset),
             line: at.line(),
@@ -247,12 +254,16 @@ impl Columns<'_> {
     fn value(&self, value: &ExpandedValue) -> Value {
         let kind = match value.kind() {
             KValueKind::String => ValueKind::String(value.string().unwrap_or_default()),
-            KValueKind::List => ValueKind::List(value.items().iter().map(|v| self.value(v)).collect()),
+            KValueKind::List => {
+                ValueKind::List(value.items().iter().map(|v| self.value(v)).collect())
+            }
             KValueKind::Slice | KValueKind::Index => match value.slice() {
                 Ok(knobly::written::SliceOrIndex::Slice { name, start, end }) => {
                     ValueKind::Slice { name, start, end }
                 }
-                Ok(knobly::written::SliceOrIndex::Index { name, index }) => ValueKind::Index { name, index },
+                Ok(knobly::written::SliceOrIndex::Index { name, index }) => {
+                    ValueKind::Index { name, index }
+                }
                 Err(_) => ValueKind::Word,
             },
             _ => ValueKind::Word,
@@ -317,10 +328,12 @@ fn convert(tree: &knobly::rendered::Rendered, root: &str) -> Rendered {
         place: columns.place(tree.origin().place()),
         via: columns.steps(tree.origin().via()),
     };
-    let top = tree
-        .block()
-        .iter()
-        .map(|d| columns.directive(&d))
-        .collect();
-    Rendered::new(root.to_string(), documents.clone(), origin, top, diagnostics)
+    let top = tree.block().iter().map(|d| columns.directive(&d)).collect();
+    Rendered::new(
+        root.to_string(),
+        documents.clone(),
+        origin,
+        top,
+        diagnostics,
+    )
 }

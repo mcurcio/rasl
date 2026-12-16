@@ -356,7 +356,7 @@ impl<'t> Problems<'t> {
     }
 
     fn extend(&mut self, error: ConfigError) {
-        self.found.extend(error.diagnostics);
+        self.found.extend(error.diagnostics.iter().cloned());
     }
 
     fn finish(self) -> Result<(), ConfigError> {

@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use rasl_config::load::load_texts;
 use rasl_config::{parse_document, ConfigError, ConfigValue, LoadError, Rendered};
 use rasl_graph::{
-    register_node, InputPortSpec, Node, NodeConfigError, NodeKind, NodeType, OutputPortSpec,
-    PortSpecs,
+    register_node, CountSpec, InputPortSpec, Node, NodeConfigError, NodeKind, NodeType,
+    OutputPortSpec, PortSpecs,
 };
 use rasl_signal::{Metadata, MATRIX};
 use serde_json::json;
@@ -57,7 +57,8 @@ pub fn codes(error: &ConfigError) -> Vec<String> {
     error.diagnostics.iter().map(|d| d.code.clone()).collect()
 }
 
-/// A node for tests: its ports and settings come from its type, it computes nothing.
+/// A node for tests: its ports and settings come from its type, it computes nothing. Every
+/// output has 8 elements.
 pub struct TestNode {
     id: String,
     pub config: ConfigValue,
@@ -110,7 +111,12 @@ fn node(
         config: config.clone(),
         metadata: Metadata::new(),
         inputs: PortSpecs::new(inputs.iter().map(|n| (*n, InputPortSpec::new(&MATRIX)))),
-        outputs: PortSpecs::new(outputs.iter().map(|n| (*n, OutputPortSpec::new(&MATRIX)))),
+        // Every output has a fixed count of 8 elements, so connections size without inputs.
+        outputs: PortSpecs::new(
+            outputs
+                .iter()
+                .map(|n| (*n, OutputPortSpec::new(&MATRIX).count(CountSpec::Fixed(8)))),
+        ),
     }))
 }
 
@@ -139,9 +145,17 @@ fn wave(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
     node(config, &[], &["output"])
 }
 fn wave_schema() -> ConfigValue {
-    schema(json!({"fps": {"type": "number"}, "shape": {"type": "string"}}), &[])
+    schema(
+        json!({"fps": {"type": "number"}, "shape": {"type": "string"}}),
+        &[],
+    )
 }
-register_node!(NodeType::new("TestWave", NodeKind::Source, wave, wave_schema));
+register_node!(NodeType::new(
+    "TestWave",
+    NodeKind::Source,
+    wave,
+    wave_schema
+));
 
 /// `TestSmooth` (alias `TestSmoothing`): input `input`, output `output`, optional `alpha`.
 fn smooth(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
@@ -183,7 +197,12 @@ fn needs_schema() -> ConfigValue {
         &["level"],
     )
 }
-register_node!(NodeType::new("TestNeeds", NodeKind::Transform, needs, needs_schema));
+register_node!(NodeType::new(
+    "TestNeeds",
+    NodeKind::Transform,
+    needs,
+    needs_schema
+));
 
 /// `TestModel`: takes one value after its id, its `model` (as Python's Color node does).
 fn model(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {

@@ -15,7 +15,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::document::children;
 use crate::error::{config_error, ConfigError};
-use crate::graph_shim::{ConnectError, ConnectProblem, Endpoint, ErrorClass};
+use rasl_graph::errors::{ConnectError, ConnectProblem, ErrorClass};
+
+use crate::connect::{end, no_end, node_end};
 use crate::py::repr_list;
 use crate::structure::{
     find_type, required_settings, GraphLines, GraphType, NodeLine, ParamValue, PortRef,
@@ -188,8 +190,8 @@ impl ConnectScope for Scope<'_, '_> {
                         ConnectProblem::UnknownPort,
                         ErrorClass::Value,
                         message,
-                        Endpoint::new(&node, port, reference.slice),
-                        Endpoint::node(&self.scope.node),
+                        end(&node, port, reference.slice),
+                        node_end(&self.scope.node),
                     ))
                 }
             };
@@ -205,8 +207,8 @@ impl ConnectScope for Scope<'_, '_> {
             ConnectProblem::UnknownNode,
             ErrorClass::Key,
             format!("Unknown source node '{node}'"),
-            Endpoint::new(&node, reference.port.clone(), reference.slice),
-            Endpoint::node(&self.scope.node),
+            end(&node, reference.port.clone(), reference.slice),
+            node_end(&self.scope.node),
         ))
     }
 
@@ -239,8 +241,8 @@ impl ConnectScope for Scope<'_, '_> {
                     ConnectProblem::UnknownPort,
                     ErrorClass::Value,
                     message,
-                    Endpoint::default(),
-                    Endpoint::new(&self.scope.node, port.map(String::from), None),
+                    no_end(),
+                    end(&self.scope.node, port.map(String::from), None),
                 ))
             }
         }

@@ -3,14 +3,22 @@
 
 use std::fmt;
 
+use rasl_graph::errors::ConnectError;
+
 use crate::tree::{Diagnostic, Directive, Origin, Place, Rendered, Severity, Value};
 
 /// A problem in a config, placed where it was written (Python's `ConfigError`).
 ///
 /// Its `Display` is Python's `str(error)`: every diagnostic with its source line and carets,
-/// or `Line <n>: <message>` / `<message>` for an error made without diagnostics.
+/// or `Line <n>: <message>` / `<message>` for an error made without diagnostics. Its fields
+/// are a [`ConfigErrorDetails`], read through `Deref`; boxed, so a `Result` carrying one
+/// stays small.
 #[derive(Debug, Clone, PartialEq)]
-pub struct ConfigError {
+pub struct ConfigError(Box<ConfigErrorDetails>);
+
+/// What a [`ConfigError`] says.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConfigErrorDetails {
     /// Description of the first problem.
     pub message: String,
     /// Line of the first problem (1-based), or 0 when it has no place.
@@ -22,6 +30,9 @@ pub struct ConfigError {
     /// Every file the load read, the broken ones included (what a watcher must watch to see
     /// the fix). Empty when the error was made without a place.
     pub documents: Vec<String>,
+    /// For a connection the graph refuses (code `rasl/connect`), the graph's error: the
+    /// problem and both ends, ports and slices included. `None` for every other error.
+    pub connection: Option<ConnectError>,
     formatted: String,
 }
 
@@ -34,14 +45,15 @@ impl ConfigError {
         } else {
             message.clone()
         };
-        Self {
+        Self(Box::new(ConfigErrorDetails {
             message,
             line,
             column,
             diagnostics: Vec::new(),
             documents: Vec::new(),
+            connection: None,
             formatted,
-        }
+        }))
     }
 
     /// One error for all of `diagnostics` (never empty), printed with source lines and carets.
@@ -59,14 +71,15 @@ impl ConfigError {
             .map(|d| format_diagnostic(d, Some(tree)))
             .collect::<Vec<_>>()
             .join("\n");
-        Self {
+        Self(Box::new(ConfigErrorDetails {
             message: first.message.clone(),
             line,
             column,
             documents: tree.documents().iter().map(|d| d.path.clone()).collect(),
             diagnostics,
+            connection: None,
             formatted,
-        }
+        }))
     }
 
     /// Several errors as one, their diagnostics in order (Python's pattern of collecting
@@ -75,8 +88,14 @@ impl ConfigError {
     /// # Panics
     /// If no error has a diagnostic.
     pub fn merged(errors: impl IntoIterator<Item = ConfigError>, tree: &Rendered) -> Self {
-        let diagnostics = errors.into_iter().flat_map(|e| e.diagnostics).collect();
+        let diagnostics = errors.into_iter().flat_map(|e| e.0.diagnostics).collect();
         Self::from_diagnostics(diagnostics, tree)
+    }
+
+    /// The error, carrying the graph's refusal of a connection.
+    pub fn with_connection(mut self, connection: ConnectError) -> Self {
+        self.0.connection = Some(connection);
+        self
     }
 
     /// The error as Python's `str(error)` prints it.
@@ -87,6 +106,14 @@ impl ConfigError {
     /// The rasl or knobly code of the first problem, if it has one.
     pub fn code(&self) -> Option<&str> {
         self.diagnostics.first().map(|d| d.code.as_str())
+    }
+}
+
+impl std::ops::Deref for ConfigError {
+    type Target = ConfigErrorDetails;
+
+    fn deref(&self) -> &ConfigErrorDetails {
+        &self.0
     }
 }
 

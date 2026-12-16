@@ -9,10 +9,29 @@ use rasl_graph::{InputPortSpec, Node, OutputPortSpec, PortSpecs, Slice};
 
 use crate::document::{arg_texts, children};
 use crate::expand::ConnectScope;
-use crate::graph_shim::{ConnectError, ConnectProblem, Endpoint, ErrorClass};
 use crate::py::repr_list;
 use crate::structure::{parse_port_ref, PortRef};
 use crate::tree::Directive;
+use rasl_graph::errors::{ConnectError, ConnectProblem, Endpoint, ErrorClass};
+
+/// An end at a node, a port when known, and rows.
+pub(crate) fn end(node: &str, port: Option<String>, slice: Option<Slice>) -> Endpoint {
+    Endpoint {
+        node: node.to_string(),
+        port,
+        slice,
+    }
+}
+
+/// An end that names a node only.
+pub(crate) fn node_end(node: &str) -> Endpoint {
+    end(node, None, None)
+}
+
+/// An end not known yet (Python's `Endpoint("")`).
+pub(crate) fn no_end() -> Endpoint {
+    node_end("")
+}
 
 /// A `connect` line before it is resolved (Python's `ConnectionDescriptor`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -165,9 +184,8 @@ pub fn resolve_connections(
         let mut written_port = None;
         let mut target_slice_base = None;
         if let Some(target) = desc.target.as_deref().filter(|t| !t.is_empty()) {
-            let target_ref = parse_port_ref(target).map_err(|e| {
-                bad_reference(e.to_string(), Endpoint::default(), Endpoint::default())
-            })?;
+            let target_ref = parse_port_ref(target)
+                .map_err(|e| bad_reference(e.to_string(), no_end(), no_end()))?;
             // A target writes a port name, which reads as a node name
             written_port = target_ref.node;
             target_slice_base = target_ref.slice;
@@ -178,24 +196,20 @@ pub fn resolve_connections(
                 ConnectProblem::UnknownNode,
                 ErrorClass::Key,
                 format!("Unknown target node '{target_node_id}'"),
-                Endpoint::default(),
-                Endpoint::node(&target_node_id),
+                no_end(),
+                node_end(&target_node_id),
             ));
         };
         let target_inputs: &PortSpecs<InputPortSpec> = target_node.inputs();
-        let target_end = Endpoint::node(&target_node_id);
+        let target_end = node_end(&target_node_id);
 
         let source_ref = parse_port_ref(&desc.source).map_err(|e| {
-            bad_reference(
-                e.to_string(),
-                Endpoint::node(&desc.source),
-                target_end.clone(),
-            )
+            bad_reference(e.to_string(), node_end(&desc.source), target_end.clone())
         })?;
         if source_ref.node.as_deref().is_none_or(str::is_empty) {
             return Err(bad_reference(
                 format!("Source must specify a node: {}", desc.source),
-                Endpoint::node(&desc.source),
+                node_end(&desc.source),
                 target_end,
             ));
         }
@@ -210,7 +224,7 @@ pub fn resolve_connections(
                 ConnectProblem::UnknownNode,
                 ErrorClass::Key,
                 format!("Unknown source node '{source_node_id}'"),
-                Endpoint::new(&source_node_id, source_port, source_slice),
+                end(&source_node_id, source_port, source_slice),
                 target_end,
             ));
         };
@@ -221,14 +235,14 @@ pub fn resolve_connections(
                 .map_err(|m| {
                     no_default(
                         m,
-                        Endpoint::new(&source_node_id, None, source_slice),
+                        end(&source_node_id, None, source_slice),
                         target_end.clone(),
                     )
                 })?
                 .0
                 .to_string(),
         };
-        let source_end = Endpoint::new(&source_node_id, Some(source_port.clone()), source_slice);
+        let source_end = end(&source_node_id, Some(source_port.clone()), source_slice);
         let Some(source_spec) = source_outputs.get(&source_port) else {
             return Err(ConnectError::new(
                 ConnectProblem::UnknownPort,
@@ -269,7 +283,7 @@ pub fn resolve_connections(
             continue;
         }
 
-        let target_end = Endpoint::new(
+        let target_end = end(
             &target_node_id,
             Some(target_port.clone()),
             target_slice_base,

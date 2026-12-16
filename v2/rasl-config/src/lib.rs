@@ -11,19 +11,16 @@
 //! - [`expand`]: the running graph as the plan nodes it runs (graph types expanded).
 //! - [`connect`]: `connect` lines parsed, and resolved to edges through a scope.
 //! - [`node_directive`]: a `node` line as its registered type and settings.
+//! - [`build`]: a rendered config as an execution plan.
 //! - [`settings`]: the `ui` and `runtime` blocks.
 //! - [`frames`]: the included files an editor draws around their nodes.
 
-// Python's config errors carry the whole story (places, both ends of a connection), and so
-// do these; they are built once per failed load, never on a hot path.
-#![allow(clippy::result_large_err)]
-
+pub mod build;
 pub mod connect;
 pub mod document;
 pub mod error;
 pub mod expand;
 pub mod frames;
-pub mod graph_shim;
 pub mod load;
 pub mod node_directive;
 mod py;
@@ -31,6 +28,7 @@ pub mod settings;
 pub mod structure;
 pub mod tree;
 
+pub use build::{build_plan, load_config, parse_config};
 pub use error::{config_error, config_warning, ConfigError};
 pub use load::{load_document, parse_document, LoadError};
 pub use rasl_graph::ConfigValue;
