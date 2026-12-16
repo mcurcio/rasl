@@ -47,3 +47,4 @@ tests/graph/test_registry.py::TestPayloadDecorator::test_list_payload_types  pay
 tests/graph/test_registry.py::TestBuiltinPayloads::test_array_payload_registered  payload registry: rasl-signal
 tests/graph/test_registry.py::TestBuiltinPayloads::test_color_payloads_registered  colour payloads: rasl-color
 tests/graph/test_registry.py::TestRegistryErrors::test_two_classes_cannot_share_a_name  payload and node registries panic on a duplicate name: rasl-signal
+tests/graph/test_node.py::TestTransformNodeConfig::test_transform_node_config_defaults  TransformNodeConfig aliases BaseNodeConfig in Rust; a node's kind is on NodeType.kind

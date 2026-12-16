@@ -12,6 +12,7 @@ what it recorded, and `v2/rasl-parity` checks Rust output against it.
 | `plans/*.json`, `plans/graphs/*.json` | The execution plan Python builds for each config and graph (node order, edges, routes, counts); `ExecutionPlan::plan_dump` in Rust gives the same JSON (from S4, PR #38) | `python -m tools.parity.plans` |
 | `schema.graphql` | The GraphQL schema the Python server serves (Strawberry's SDL) | `python -m tools.parity.sdl` |
 | `test-exemptions.txt` | Python tests with no Rust counterpart, each with a reason | each stream, by hand |
+| `test-renames.txt` | Python tests ported under other Rust names (a split test, say) | each stream, by hand |
 
 Every generated file is regenerated only by its script, from the repository root with
 `uv run`, and each script has `--check`, which exits 1 when the committed file is stale. A
@@ -81,4 +82,4 @@ the exit code is 0 for a match, 1 for a divergence. In Rust tests, use
 ## Test coverage
 
 `uv run python -m tools.parity.coverage` lists, per domain, how many Python tests have a Rust
-test of the same name in the domain's crate; `--missing <domain>` lists the rest.
+test of the same name (with or without the `test_` prefix, or as `test-renames.txt` lists) in the domain's crate; `--missing <domain>` lists the rest.

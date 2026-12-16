@@ -3,7 +3,10 @@
 Each stream ports its domain's pytest functions to Rust tests with the same names, so test
 coverage is a diff, not a judgment. A Python test ``tests/<domain>/.../test_file.py::test_x``
 (or ``::TestClass::test_x``) counts as ported when the domain's crate (``v2/rasl-<domain>``)
-has a function ``test_x`` marked as a test anywhere in its ``src/`` or ``tests/``. A test that
+has a function ``test_x``, or ``x`` without the prefix, marked as a test anywhere in its ``src/``
+or ``tests/``. A Python test ported under other names (split in two, say) is listed in
+``v2/parity/test-renames.txt`` as ``<pytest id>  <rust name>[, <rust name> ...]``, and counts
+when every one of those names is a test in the crate. A test that
 cannot apply in Rust is listed, with a one-line reason, in ``v2/parity/test-exemptions.txt``
 as ``<pytest id>  <reason>`` (a ``#`` line is a comment).
 
@@ -27,6 +30,7 @@ from typing import Dict, Iterable, List, Optional, Set
 TESTS = Path("tests")
 V2 = Path("v2")
 EXEMPTIONS = V2 / "parity" / "test-exemptions.txt"
+RENAMES = V2 / "parity" / "test-renames.txt"
 
 DOMAINS = ("units", "signal", "color", "graph", "nodes", "devices", "runtime", "config", "app")
 """The Python packages in import order, each ported by the crate ``rasl-<domain>``."""
@@ -100,16 +104,32 @@ def read_exemptions(path: Path) -> Dict[str, str]:
     return out
 
 
+def read_renames(path: Path) -> Dict[str, List[str]]:
+    """``pytest id -> the Rust test names it was ported as`` from the renames file."""
+    return {
+        t: [n.strip() for n in names.split(",") if n.strip()] for t, names in read_exemptions(path).items()
+    }
+
+
+def is_ported(test_id: str, names: Set[str], renames: Dict[str, List[str]]) -> bool:
+    """Whether the crate whose test names are ``names`` ports ``test_id``."""
+    if test_id in renames:
+        return all(n in names for n in renames[test_id])
+    name = test_id.rsplit("::", 1)[1]
+    return name in names or name.removeprefix("test_") in names
+
+
 def survey() -> Dict[str, Domain]:
     """Every domain's tests, what is ported and what is exempt."""
     exemptions = read_exemptions(EXEMPTIONS)
+    renames = read_renames(RENAMES)
     domains: Dict[str, Domain] = {}
     for path in sorted(TESTS.rglob("test_*.py")):
         domain = domains.setdefault(domain_of(path), Domain(domain_of(path)))
         domain.tests.extend(python_tests(path))
     for domain in domains.values():
         names = rust_tests(V2 / f"rasl-{domain.name}")
-        domain.ported = {t for t in domain.tests if t.rsplit("::", 1)[1] in names}
+        domain.ported = {t for t in domain.tests if is_ported(t, names, renames)}
         domain.exempt = {t: r for t, r in exemptions.items() if t in domain.tests}
     return domains
 
