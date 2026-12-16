@@ -30,7 +30,9 @@ pub use diagnostics::{TickTrace, TimingStats};
 pub use executor::Executor;
 pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
-pub use plan::{edge_key, EdgeKey, InputProgram, PlanUpdate, PortKey, RunPlan, SimpleInput};
+pub use plan::{
+    edge_key, EdgeKey, GraphInput, InputProgram, PlanUpdate, PortKey, RunPlan, SimpleInput,
+};
 pub use resources::ResourceRegistry;
 pub use runtime::{
     start_retry_delay, Runtime, RuntimeError, RuntimeHandle, RuntimeOptions, StartRetry,

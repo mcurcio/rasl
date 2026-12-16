@@ -144,6 +144,11 @@ impl Probe {
         self
     }
 
+    /// Replace the input ports.
+    pub fn set_inputs(&mut self, inputs: PortSpecs<InputPortSpec>) {
+        self.inputs = inputs;
+    }
+
     /// No input ports (a source).
     pub fn inputs_none(&mut self) {
         self.inputs = PortSpecs::empty();

@@ -12,11 +12,7 @@ use std::sync::Arc;
 use rasl_graph::{ConfigValue, Edge, Node, NodeError, Wiring};
 use rasl_signal::{Frame, Payload, PayloadType};
 
-/// A port: (node id, port name).
-pub type PortKey = (Arc<str>, Arc<str>);
-
-/// An edge's identity: (source, source port, target, target port).
-pub type EdgeKey = (Arc<str>, Arc<str>, Arc<str>, Arc<str>);
+pub use rasl_graph::{EdgeKey, PortKey};
 
 /// The identity of `edge`.
 pub fn edge_key(edge: &Edge) -> EdgeKey {
@@ -46,6 +42,57 @@ pub trait InputProgram: Send {
 
     /// A copy with its own buffers and caches.
     fn box_clone(&self) -> Box<dyn InputProgram>;
+}
+
+/// rasl-graph's compiled input program, with the colour converter its device-model ports use.
+#[derive(Clone)]
+pub struct GraphInput {
+    /// The program.
+    pub program: rasl_graph::InputPortProgram,
+    /// Converts a colour to a sink's device model (rasl-color's), or `None` before it is
+    /// available: ports without a device model never call it.
+    pub to_model: Option<rasl_graph::ToModelFn>,
+}
+
+impl InputProgram for GraphInput {
+    fn populate(&mut self, resolve: &Resolve<'_>) -> Result<Option<Frame>, NodeError> {
+        self.program
+            .populate(resolve, self.to_model)
+            .map_err(|e| NodeError::new(e.to_string()))
+    }
+
+    fn box_clone(&self) -> Box<dyn InputProgram> {
+        Box::new(self.clone())
+    }
+}
+
+impl RunPlan {
+    /// The plan the graph builder made, as the runtime runs it, and its node objects in the
+    /// order they were added. `to_model` converts colours for sinks' device-model ports.
+    pub fn from_execution_plan(
+        mut plan: rasl_graph::ExecutionPlan,
+        to_model: Option<rasl_graph::ToModelFn>,
+    ) -> (Self, Vec<(Arc<str>, Box<dyn Node>)>) {
+        let nodes = plan.take_nodes();
+        let input_programs = std::mem::take(&mut plan.input_programs)
+            .into_iter()
+            .map(|(key, program)| {
+                (
+                    key,
+                    Box::new(GraphInput { program, to_model }) as Box<dyn InputProgram>,
+                )
+            })
+            .collect();
+        let run = Self {
+            nodes: nodes.iter().map(|(id, _)| Arc::clone(id)).collect(),
+            topological_order: std::mem::take(&mut plan.topological_order),
+            adjacency: std::mem::take(&mut plan.adjacency),
+            back_edges: std::mem::take(&mut plan.back_edges),
+            output_types: std::mem::take(&mut plan.output_types),
+            input_programs,
+        };
+        (run, nodes)
+    }
 }
 
 impl Clone for Box<dyn InputProgram> {
