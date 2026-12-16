@@ -43,6 +43,7 @@ import datetime as _dt
 import io
 import json
 import logging
+import platform
 import socket as _real_socket
 import sys
 from pathlib import Path
@@ -352,6 +353,7 @@ async def _trace(config: Path, ticks: int, emit: Callable[[Dict[str, Any]], None
                 },
                 "numpy": np.__version__,
                 "numpy_kernels": kernels(),
+                "libc": "-".join(platform.libc_ver()),
             }
         )
 

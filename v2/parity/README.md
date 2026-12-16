@@ -25,7 +25,7 @@ count) are what stopping the graph produced, such as an sACN stream's terminatio
 
 | `kind` | Fields |
 |---|---|
-| `header` | `format` (1), `config`, `ticks`, `t0` (0.0), `rates` (sink id to Hz), `order` (the plan's topological order), `cron_epoch`, `sacn_cid`, `lifx_source`, `stimulus`, `numpy`, `numpy_kernels` |
+| `header` | `format` (1), `config`, `ticks`, `t0` (0.0), `rates` (sink id to Hz), `order` (the plan's topological order), `cron_epoch`, `sacn_cid`, `lifx_source`, `stimulus`, `numpy`, `numpy_kernels`, `libc` |
 | `tick` | `tick`, `t` (seconds since `t0`), `sinks` (the rate drivers due) |
 | `frame` | `tick`, `t`, `node`, `port`, `type` (Python payload class), `domain`, `layout` (attributes other than the array: a colour's `model` and `encoding`, a counter's `value` and `modulus`), `dtype`, `shape`, `data` |
 | `packet` | `tick`, `t`, `proto` (`udp` or `tcp`), `dest` (`host:port`), `data` |
@@ -56,7 +56,11 @@ time and no network. A Rust candidate trace must be run the same way:
   numpy calls the C library's maths, as Rust does, and a golden does not depend on the CPU it
   was made on. The header's `numpy_kernels` says `baseline`. On AVX-512 the dispatched kernels
   move results by many ULP where a formula is ill-conditioned, and change DDP bytes in
-  `hyperhdr`. A Rust stream calling `cbrt`/`cbrtf` must use glibc's (see `rasl-color`).
+  `hyperhdr`.
+- **glibc.** Goldens are generated on glibc 2.39 (Ubuntu 24.04); the header's `libc` says
+  which. glibc 2.41 and later round `cbrtf`, `powf` and `atan2f` differently, by up to 5e-4 in
+  colour maths (rasl-c3m), so regenerate, and run any parity CI job, on ubuntu-24.04.
+  A Rust stream calling `cbrt`/`cbrtf` must use glibc's (see `rasl-color`).
 - **Not traced:** frame topics, timestamps and metadata; console output; logs.
   `SineSource` has no golden: it runs on its own wall-clock task.
 
