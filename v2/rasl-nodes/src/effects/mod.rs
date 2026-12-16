@@ -12,5 +12,7 @@ pub mod reshape;
 pub mod seeded_random;
 pub mod select_columns;
 pub mod shares;
+pub mod slot_picker;
+pub mod slot_sum;
 pub mod threshold;
 pub mod waveform;
