@@ -230,3 +230,13 @@ register_node!(
     NodeType::new("TestModel", NodeKind::Source, model, model_schema)
         .with_positional(model_positional)
 );
+
+/// `TestSat`: a source with an optional `min_saturation` (as Python's HueHistogram and Accent).
+fn sat(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    number_field(config, "min_saturation")?;
+    node(config, &["input"], &["output"])
+}
+fn sat_schema() -> ConfigValue {
+    schema(json!({"min_saturation": {"type": "number"}}), &[])
+}
+register_node!(NodeType::new("TestSat", NodeKind::Transform, sat, sat_schema));
