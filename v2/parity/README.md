@@ -9,6 +9,7 @@ what it recorded, and `v2/rasl-parity` checks Rust output against it.
 | `golden/graphs/*.jsonl.gz` | Traces of one small graph per node type, 300 ticks each | the same |
 | `graphs/*.conf` | Those graphs. `ddp`, `sacn_send`, `lifx` and `govee` are the device-packet goldens | by hand |
 | `fixtures/rng.json` | numpy's `SeedSequence`, `PCG64` and `Generator` draws, for `rasl-signal::rng` | `python -m tools.parity.rng_fixture` |
+| `plans/*.json`, `plans/graphs/*.json` | The execution plan Python builds for each config and graph (node order, edges, routes, counts); `ExecutionPlan::plan_dump` in Rust gives the same JSON (from S4, PR #38) | `python -m tools.parity.plans` |
 | `schema.graphql` | The GraphQL schema the Python server serves (Strawberry's SDL) | `python -m tools.parity.sdl` |
 | `test-exemptions.txt` | Python tests with no Rust counterpart, each with a reason | each stream, by hand |
 
