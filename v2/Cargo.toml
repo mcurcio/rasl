@@ -44,6 +44,9 @@ tracing = "0.1"
 async-trait = "0.1"
 base64 = "0.22"
 approx = "0.5"
+socket2 = { version = "0.5", features = ["all"] }
+getrandom = "0.3"
+crc32fast = "1"
 
 [workspace.lints.rust]
 # deny, not forbid: ndarray's s! macro allows unsafe_code locally, which forbid refuses.
