@@ -7,7 +7,7 @@
 //!   share through [`rasl_graph::Resources`].
 
 pub mod protocol;
-// pub mod transport;
+pub mod transport;
 // mod universe;
 
 
