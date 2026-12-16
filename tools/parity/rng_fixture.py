@@ -15,7 +15,7 @@ match those draws bit for bit, so this script records them, layer by layer, in o
 Arrays are ``{"dtype", "shape", "data"}`` with ``data`` the little-endian bytes in base64 (the
 parity trace's encoding), so floats compare bit for bit. Run from the repository root::
 
-    uv run python -m tools.parity.rng_fixture            # writes v2/parity/golden/rng/numpy.json
+    uv run python -m tools.parity.rng_fixture            # writes v2/parity/fixtures/rng.json
     uv run python -m tools.parity.rng_fixture --check    # exits 1 if the file is stale
 
 The output depends only on numpy's version (recorded in the file), never on time or platform.
@@ -33,11 +33,11 @@ from typing import Any, Callable
 import numpy as np
 from numpy.typing import NDArray
 
-OUT = Path("v2/parity/golden/rng/numpy.json")
+OUT = Path("v2/parity/fixtures/rng.json")
 
 # Seeds the shipped configs use (11337, 424242, 7), small edge cases, and seeds wide enough to
 # need two, three and five 32-bit entropy words.
-SEEDS: list[int] = [0, 1, 7, 42, 11337, 424242, 2**32 - 1, 2**32, 2**63 + 12345, 2**128 + 99]
+SEEDS: list[int] = [0, 1, 7, 42, 11337, 12345, 424242, 2**32 - 1, 2**32, 2**63 + 12345, 2**128 + 99]
 
 # The primary seed gets 10,000 draws per method; the others get a shorter script.
 PRIMARY = 42
@@ -49,7 +49,11 @@ def _array(values: NDArray[Any]) -> dict[str, Any]:
     """Encode ``values`` as dtype, shape and base64 little-endian bytes."""
     arr = np.ascontiguousarray(values)
     le = arr.astype(arr.dtype.newbyteorder("<"), copy=False)
-    return {"dtype": str(arr.dtype), "shape": list(arr.shape), "data": base64.b64encode(le.tobytes()).decode()}
+    return {
+        "dtype": str(arr.dtype),
+        "shape": list(arr.shape),
+        "data": base64.b64encode(le.tobytes()).decode(),
+    }
 
 
 Step = tuple[str, dict[str, Any], Callable[[np.random.Generator], NDArray[Any]]]
@@ -63,7 +67,17 @@ def _steps(n: int) -> list[Step]:
     """
     # Population/size pairs for choice(replace=False): numpy shuffles a full permutation when
     # pop > 10000 and size > pop // 50, and uses Floyd's algorithm then a shuffle otherwise.
-    choice_cases = [(1, 1), (5, 0), (5, 3), (10, 10), (300, 17), (300, 299), (20_000, 100), (20_000, 1_000)]
+    choice_cases = [
+        (1, 1),
+        (5, 0),
+        (5, 3),
+        (10, 10),
+        (50, 10),
+        (300, 17),
+        (300, 299),
+        (20_000, 100),
+        (20_000, 1_000),
+    ]
     steps: list[Step] = [
         ("random_raw", {"size": n}, lambda g: g.bit_generator.random_raw(n)),
         ("random", {"size": n, "dtype": "float64"}, lambda g: g.random(n, dtype=np.float64)),
@@ -71,7 +85,7 @@ def _steps(n: int) -> list[Step]:
         ("random", {"size": 1, "dtype": "float64"}, lambda g: g.random(1, dtype=np.float64)),
         ("random", {"size": 3, "dtype": "float32"}, lambda g: g.random(3, dtype=np.float32)),
     ]
-    for high in (1, 2, 7, 300, 2**31, 2**32, 2**32 + 1, 2**62):
+    for high in (1, 2, 7, 300, 1000, 2**31, 2**32, 2**32 + 1, 2**40, 2**62):
         steps.append(
             (
                 "integers",
@@ -115,8 +129,12 @@ def _seed_sequence(seed: int) -> dict[str, Any]:
 
 
 def _script(seed: int, constructor: str) -> dict[str, Any]:
-    """Run the step list on one generator built by ``constructor`` and record each result."""
-    n = LONG if seed == PRIMARY else SHORT
+    """Run the step list on one generator built by ``constructor`` and record each result.
+
+    The primary seed's ``Generator(PCG64(seed))`` script makes the long draws; every other script
+    makes the short ones.
+    """
+    n = LONG if seed == PRIMARY and constructor != "default_rng" else SHORT
     if constructor == "default_rng":
         gen = np.random.default_rng(seed)
     else:
@@ -130,8 +148,8 @@ def _script(seed: int, constructor: str) -> dict[str, Any]:
 def build() -> dict[str, Any]:
     """Build the whole fixture document."""
     scripts = [_script(seed, "Generator(PCG64(seed))") for seed in SEEDS]
-    # default_rng(seed) is the same generator; one script proves it for the Rust port.
-    scripts.append(_script(11337, "default_rng"))
+    # default_rng(seed) builds the same generator; its scripts prove that for the Rust port.
+    scripts += [_script(seed, "default_rng") for seed in SEEDS]
     return {
         "about": "numpy RNG fixture for rasl-signal::rng; written by tools/parity/rng_fixture.py, do not edit",
         "numpy": np.__version__,
