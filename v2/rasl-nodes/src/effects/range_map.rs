@@ -10,7 +10,8 @@ use rasl_signal::MATRIX;
 use serde::Deserialize;
 
 use crate::support::{
-    check, clone_payload_like, matrix_of, node_accessors, parse, schema, NodeBase,
+    check, clone_payload_like, matrix_of, node_accessors, np_maximum, np_minimum, parse, schema,
+    NodeBase,
 };
 
 fn yes() -> bool {
@@ -90,24 +91,6 @@ impl RangeMapNode {
 
     fn build(value: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
         Ok(Box::new(Self::new(&RangeMapConfig::parse(value)?)))
-    }
-}
-
-/// numpy's `maximum`: NaN wins.
-fn np_maximum(a: f32, b: f32) -> f32 {
-    if a.is_nan() || b.is_nan() {
-        f32::NAN
-    } else {
-        a.max(b)
-    }
-}
-
-/// numpy's `minimum`: NaN wins.
-fn np_minimum(a: f32, b: f32) -> f32 {
-    if a.is_nan() || b.is_nan() {
-        f32::NAN
-    } else {
-        a.min(b)
     }
 }
 

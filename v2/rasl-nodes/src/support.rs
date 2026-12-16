@@ -318,6 +318,24 @@ pub fn mod_f64(a: f64, b: f64) -> f64 {
     }
 }
 
+/// `np.maximum`: the larger, NaN if either is NaN.
+pub fn np_maximum(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+/// `np.minimum`: the smaller, NaN if either is NaN.
+pub fn np_minimum(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else {
+        a.min(b)
+    }
+}
+
 /// `np.resize(values, n)`: the values repeated in order until `n` (zeros when there are none).
 pub fn np_resize(values: &[f32], n: usize) -> Vec<f32> {
     if values.is_empty() {

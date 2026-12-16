@@ -4,6 +4,7 @@ pub mod allocate;
 pub mod cron;
 pub mod crossfade;
 pub mod energy;
+pub mod math;
 pub mod matrix_multiply;
 pub mod pad_rows;
 pub mod propagate;
