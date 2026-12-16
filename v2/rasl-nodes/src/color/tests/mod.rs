@@ -14,6 +14,7 @@ use super::api;
 mod accent;
 mod color_node;
 mod correction;
+mod graph;
 mod hue_color;
 mod hue_distance;
 mod hue_histogram;
