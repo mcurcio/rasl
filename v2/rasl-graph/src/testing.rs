@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use rasl_signal::Frame;
+use rasl_signal::{Frame, PayloadType};
 
 use crate::node::context::{
     CloseFn, NodeContext, OpenFn, ResourceError, ResourceKey, Resources, SharedResource,
@@ -22,6 +22,7 @@ pub struct TestIo {
     inputs: BTreeMap<String, Option<Frame>>,
     outputs: BTreeMap<String, Vec<Frame>>,
     output_names: Vec<String>,
+    carries: BTreeMap<String, &'static PayloadType>,
 }
 
 impl TestIo {
@@ -35,6 +36,7 @@ impl TestIo {
                 .collect(),
             outputs: BTreeMap::new(),
             output_names: node.outputs().names().map(str::to_string).collect(),
+            carries: BTreeMap::new(),
         }
     }
 
@@ -47,6 +49,12 @@ impl TestIo {
     /// Mark an input as having no frame (connected, nothing this tick).
     pub fn clear(&mut self, port: &str) -> &mut Self {
         self.inputs.insert(port.to_string(), None);
+        self
+    }
+
+    /// Set the type the plan carries on an output ([`PortIo::carries`]).
+    pub fn set_carries(&mut self, port: &str, ty: &'static PayloadType) -> &mut Self {
+        self.carries.insert(port.to_string(), ty);
         self
     }
 
@@ -86,6 +94,10 @@ impl PortIo for TestIo {
 
     fn connected(&self, port: &str) -> bool {
         self.inputs.contains_key(port)
+    }
+
+    fn carries(&self, port: &str) -> Option<&'static PayloadType> {
+        self.carries.get(port).copied()
     }
 }
 

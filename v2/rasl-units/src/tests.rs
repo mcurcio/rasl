@@ -194,7 +194,7 @@ fn fmt_g_matches_python() {
 mod in_a_config {
     use super::*;
 
-    #[derive(Debug, serde::Deserialize, serde::Serialize)]
+    #[derive(Debug, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
     struct Settings {
         #[serde(default = "default_period")]
         period: Duration,

@@ -479,5 +479,50 @@ mod serde_impls {
     }
 }
 
+/// JSON schemas as Python's pydantic writes them for these types.
+mod schema_impls {
+    use super::{Duration, Frequency};
+    use schemars::gen::SchemaGenerator;
+    use schemars::schema::Schema;
+    use schemars::JsonSchema;
+
+    fn from_json(value: serde_json::Value) -> Schema {
+        serde_json::from_value(value).expect("a valid schema")
+    }
+
+    impl JsonSchema for Duration {
+        fn schema_name() -> String {
+            "Duration".into()
+        }
+        fn is_referenceable() -> bool {
+            false
+        }
+        fn json_schema(_: &mut SchemaGenerator) -> Schema {
+            from_json(serde_json::json!({
+                "type": "string",
+                "format": "rasl-duration",
+                "description": "A number with a time unit",
+                "examples": ["50ms", "2s", "1.5min"]
+            }))
+        }
+    }
+
+    impl JsonSchema for Frequency {
+        fn schema_name() -> String {
+            "Frequency".into()
+        }
+        fn is_referenceable() -> bool {
+            false
+        }
+        fn json_schema(_: &mut SchemaGenerator) -> Schema {
+            from_json(serde_json::json!({
+                "anyOf": [{"type": "number", "exclusiveMinimum": 0}, {"type": "string", "format": "rasl-frequency"}],
+                "description": "A number of hertz, bare or with hz or fps",
+                "examples": [30, "20hz", "30fps"]
+            }))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests;
