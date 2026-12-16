@@ -42,9 +42,10 @@ impl NodeConfigError {
 }
 
 /// Settings every node has (Python's `BaseNodeConfig`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 pub struct BaseNodeConfig {
     /// The node's id, unique in its graph.
+    #[schemars(description = "Unique node identifier")]
     pub id: String,
     /// Key-value metadata attached to the frames the node makes.
     #[serde(default)]

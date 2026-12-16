@@ -1,6 +1,6 @@
 //! [`PortIo`]: how a node's `pull` reads and writes its ports.
 
-use rasl_signal::Frame;
+use rasl_signal::{Frame, PayloadType};
 
 use super::error::NodeError;
 
@@ -31,4 +31,13 @@ pub trait PortIo {
 
     /// Whether an input has at least one edge in the plan.
     fn connected(&self, port: &str) -> bool;
+
+    /// The payload type the plan carries on an output (Python's `OutputPort.carries`): the
+    /// type the plan resolved for it, else the type the port's spec makes. A node whose output
+    /// type follows its inputs (Math) reads it to pick the type it writes. `None` when the
+    /// caller does not know; the default.
+    fn carries(&self, port: &str) -> Option<&'static PayloadType> {
+        let _ = port;
+        None
+    }
 }
