@@ -4,6 +4,14 @@ pub mod compose;
 
 pub use compose::ComposeNode;
 
+/// The settings of a node type whose `Config` adds nothing to the base.
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+pub struct PlainConfig {
+    /// The settings every node has.
+    #[serde(flatten)]
+    pub base: rasl_graph::BaseNodeConfig,
+}
+
 use ndarray::Array2;
 use rasl_signal::{get_payload_type, MatrixPayload, Tags};
 
