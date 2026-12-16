@@ -1,7 +1,7 @@
 //! Python's `tests/nodes/test_literal_node.py`, by name. The config-parsing tests
 //! (`TestLiteralNodeConfig`) run through the config layer (S8) and are listed there.
 
-#![allow(clippy::approx_constant, clippy::type_complexity)]
+#![allow(clippy::approx_constant)]
 
 use super::*;
 use LiteralValue::{Bool, Float, Int, List, Str};
@@ -96,24 +96,10 @@ fn test_build_unknown_kind() {
 
 #[test]
 fn test_build_payload_shapes() {
-    let cases: [(&str, Option<&str>, &str, (usize, usize)); 3] = [
-        ("color", Some("rgbw"), "[[1, 0, 0, 0.5]]", (1, 4)),
-        (
-            "color",
-            Some("hsbk"),
-            "[[0.1, 1, 1, 0.5], [0.2, 1, 1, 0.5]]",
-            (2, 4),
-        ),
-        ("matrix", None, "0.5", (1, 1)),
-    ];
-    for (kind, subtype, value, shape) in cases {
-        let payload = build_payload(kind, subtype, &parse_literal(value).unwrap()).unwrap();
-        assert_eq!(
-            payload.as_matrix().unwrap().data().dim(),
-            shape,
-            "{kind} {value}"
-        );
-    }
+    // Python's two color cases (rgbw 1 x 4, hsbk 2 x 4) are in `color_tests.rs`, which joins the
+    // module tree with rasl-color's payload types (S3).
+    let payload = build_payload("matrix", None, &parse_literal("0.5").unwrap()).unwrap();
+    assert_eq!(payload.as_matrix().unwrap().data().dim(), (1, 1));
 }
 
 #[test]
