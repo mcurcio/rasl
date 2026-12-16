@@ -1,12 +1,21 @@
 [package]
 name = "rasl-config"
-description = "Configuration parser for RASL (nginx-style syntax)"
-version = "0.1.0"
-edition = "2021"
+description = "Config documents through knobly, and building a graph from them (port of rasl.config)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
-rasl-core = { path = "../rasl-core" }
-rasl-nodes = { path = "../rasl-nodes" }
-thiserror = "1.0"
-nom = "7.1"
-tracing = "0.1"
+rasl-runtime.workspace = true
+rasl-nodes.workspace = true
+rasl-devices.workspace = true
+rasl-graph.workspace = true
+rasl-signal.workspace = true
+rasl-units.workspace = true
+thiserror.workspace = true

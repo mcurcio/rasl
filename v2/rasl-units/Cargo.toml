@@ -1,0 +1,19 @@
+[package]
+name = "rasl-units"
+description = "Typed quantities for node settings: Duration and Frequency (port of rasl.units)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

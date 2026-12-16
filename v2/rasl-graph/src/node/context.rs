@@ -1,0 +1,153 @@
+//! [`NodeContext`]: what the runtime gives a node at start and stop. A port of
+//! `graph/node/context.py` and `graph/node/resources.py`.
+
+use std::any::Any;
+use std::fmt;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use rasl_signal::Frame;
+
+use super::wiring::Wiring;
+
+/// A future a node runs in the background, until the node stops.
+pub type BackgroundTask = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
+/// Writes frames to a pushed output from outside `pull` (a background task, as data
+/// arrives). What it writes is published at the start of the next tick.
+#[derive(Clone)]
+pub struct Pusher(Arc<dyn Fn(Frame) + Send + Sync>);
+
+impl Pusher {
+    /// A pusher calling `f` with each frame.
+    pub fn new(f: impl Fn(Frame) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    /// Push a frame.
+    pub fn push(&self, frame: Frame) {
+        (self.0)(frame);
+    }
+}
+
+impl fmt::Debug for Pusher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Pusher")
+    }
+}
+
+/// Which shared resource: its kind, namespaced by package (`sacn.receiver`), and what
+/// tells two of a kind apart (an address and a port). Equal keys share one resource.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ResourceKey {
+    /// The kind.
+    pub kind: Arc<str>,
+    /// The parameters, as text.
+    pub params: Vec<String>,
+}
+
+impl fmt::Display for ResourceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.params.is_empty() {
+            write!(f, "{}", self.kind)
+        } else {
+            write!(f, "{}({})", self.kind, self.params.join(", "))
+        }
+    }
+}
+
+/// A resource that could not be opened.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct ResourceError(pub String);
+
+/// A shared resource, type-erased.
+pub type SharedResource = Arc<dyn Any + Send + Sync>;
+/// Opens a resource.
+pub type OpenFn = Box<
+    dyn FnOnce() -> Pin<Box<dyn Future<Output = Result<SharedResource, ResourceError>> + Send>>
+        + Send,
+>;
+/// Closes a resource once nobody holds it.
+pub type CloseFn =
+    Box<dyn FnOnce(SharedResource) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
+
+/// Shared resources (a socket several nodes use), opened by the first node to ask and
+/// closed when the last holder releases it. The runtime implements it.
+#[async_trait::async_trait]
+pub trait Resources: Send + Sync {
+    /// The resource for `key`, opened with `open` if nobody holds it yet. Release it with
+    /// [`Resources::release`] when done (at the latest in `stop`).
+    async fn acquire(
+        &self,
+        key: ResourceKey,
+        open: OpenFn,
+        close: CloseFn,
+    ) -> Result<SharedResource, ResourceError>;
+
+    /// Give back one hold on `key`; the last release closes it.
+    async fn release(&self, key: &ResourceKey);
+}
+
+/// Spawns a node's background task.
+type SpawnFn = Arc<dyn Fn(BackgroundTask) + Send + Sync>;
+/// Finds the pusher of a pushed output.
+type PushersFn = Arc<dyn Fn(&str) -> Option<Pusher> + Send + Sync>;
+
+/// What the runtime gives a node at start and stop.
+#[derive(Clone)]
+pub struct NodeContext {
+    /// The node's id.
+    pub node_id: Arc<str>,
+    /// A span carrying the node's id; log inside it.
+    pub span: tracing::Span,
+    /// Shared resources.
+    pub resources: Arc<dyn Resources>,
+    /// Which of the node's ports the plan connects.
+    pub wiring: Wiring,
+    spawn: SpawnFn,
+    pushers: PushersFn,
+}
+
+impl NodeContext {
+    /// A context. The runtime builds these; tests may too.
+    pub fn new(
+        node_id: impl Into<Arc<str>>,
+        resources: Arc<dyn Resources>,
+        wiring: Wiring,
+        spawn: impl Fn(BackgroundTask) + Send + Sync + 'static,
+        pushers: impl Fn(&str) -> Option<Pusher> + Send + Sync + 'static,
+    ) -> Self {
+        let node_id = node_id.into();
+        let span = tracing::info_span!("node", node_id = %node_id);
+        Self {
+            node_id,
+            span,
+            resources,
+            wiring,
+            spawn: Arc::new(spawn),
+            pushers: Arc::new(pushers),
+        }
+    }
+
+    /// Run a task in the background until the node stops; the runtime cancels it then.
+    pub fn start_background(&self, task: impl Future<Output = ()> + Send + 'static) {
+        (self.spawn)(Box::pin(task));
+    }
+
+    /// A handle that writes frames to a pushed output, or `None` if the node has no pushed
+    /// output of that name.
+    pub fn pusher(&self, port: &str) -> Option<Pusher> {
+        (self.pushers)(port)
+    }
+}
+
+impl fmt::Debug for NodeContext {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeContext")
+            .field("node_id", &self.node_id)
+            .field("wiring", &self.wiring)
+            .finish()
+    }
+}

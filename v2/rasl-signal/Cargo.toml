@@ -1,0 +1,22 @@
+[package]
+name = "rasl-signal"
+description = "What flows through a graph: frames, payloads, bins, counters, smoothing, numpy-compatible random numbers (port of rasl.signal)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rasl-units.workspace = true
+ndarray.workspace = true
+thiserror.workspace = true
+inventory.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+base64.workspace = true
