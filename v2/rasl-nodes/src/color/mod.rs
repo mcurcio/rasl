@@ -1,5 +1,9 @@
 //! Color nodes. A port of `nodes/color/`.
 
+pub mod compose;
+
+pub use compose::ComposeNode;
+
 use ndarray::Array2;
 use rasl_signal::{get_payload_type, MatrixPayload, Tags};
 
@@ -19,5 +23,17 @@ pub fn model_payload(model: &str, data: Array2<f32>) -> Result<MatrixPayload, St
     };
     let ty = get_payload_type(&format!("color:{name}"))
         .ok_or_else(|| format!("Unknown color model: {name}"))?;
+    MatrixPayload::of_type(ty, data, Tags::default()).map_err(|e| e.0)
+}
+
+/// A payload of type `ty` over `data` (Python's `payload_cls(data)`).
+///
+/// # Errors
+/// The type's refusal of the data.
+pub fn typed_payload(
+    ty: &'static rasl_signal::PayloadType,
+    data: Array2<f32>,
+) -> Result<MatrixPayload, String> {
+    // TODO(S3): a color type's own constructor (its model and encoding tags).
     MatrixPayload::of_type(ty, data, Tags::default()).map_err(|e| e.0)
 }

@@ -1,17 +1,17 @@
 //! `ConsoleSink`: logs the frames it reads. A port of `nodes/debug/console_sink.py`.
 
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError,
-    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
+    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeContext,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
 };
 use rasl_signal::{Payload, MATRIX};
 use rasl_units::Frequency;
 use serde::Deserialize;
 
-use crate::support::{node_accessors, check, placeholder_schema, NodeBase};
+use crate::support::{check, node_accessors, schema, NodeBase};
 
 /// A `ConsoleSink` node's settings (Python's `ConsoleSinkNode.Config`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct ConsoleSinkConfig {
     /// The settings every node has.
     #[serde(flatten)]
@@ -183,6 +183,6 @@ register_node!(NodeType::new(
     "ConsoleSinkNode",
     NodeKind::Sink,
     ConsoleSinkNode::build,
-    placeholder_schema
+    schema::<ConsoleSinkConfig>
 )
 .with_aliases(&["ConsoleSink"]));

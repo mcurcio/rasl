@@ -5,17 +5,17 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeContext,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortSpecs,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
+    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortSpecs,
 };
 use rasl_signal::{Frame, MatrixPayload, MATRIX};
 use rasl_units::Frequency;
 use serde::Deserialize;
 
-use crate::support::{monotonic, node_accessors, check, placeholder_schema, NodeBase};
+use crate::support::{check, monotonic, node_accessors, schema, NodeBase};
 
 /// A `SineSource` node's settings (Python's `SineSourceNode.Config`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct SineSourceConfig {
     /// The settings every node has.
     #[serde(flatten)]
@@ -189,7 +189,7 @@ register_node!(NodeType::new(
     "SineSourceNode",
     NodeKind::Source,
     SineSourceNode::build,
-    placeholder_schema
+    schema::<SineSourceConfig>
 )
 .with_aliases(&["SineSource"]));
 
@@ -199,9 +199,10 @@ mod tests {
 
     #[test]
     fn the_wave_is_offset_plus_amplitude_sine_clipped() {
-        let config: SineSourceConfig =
-            serde_json::from_value(serde_json::json!({"id": "s", "output_channels": 4, "amplitude": 1.0}))
-                .unwrap();
+        let config: SineSourceConfig = serde_json::from_value(
+            serde_json::json!({"id": "s", "output_channels": 4, "amplitude": 1.0}),
+        )
+        .unwrap();
         let node = SineSourceNode::new(&config).unwrap();
         let metadata = Arc::default();
         let at_quarter = node.wave.frame(0.25, 1.0, &metadata);
@@ -211,6 +212,23 @@ mod tests {
         assert_eq!(at_quarter.topic(), "sine.s");
         let at_zero = node.wave.frame(0.0, 1.0, &metadata);
         assert_eq!(at_zero.payload().as_matrix().unwrap().flatten()[0], 0.5);
+    }
+
+    #[test]
+    fn the_schema_lists_base_and_own_settings() {
+        let schema = crate::support::schema::<SineSourceConfig>();
+        let props = schema["properties"].as_object().unwrap();
+        for name in [
+            "id",
+            "metadata",
+            "max_consecutive_errors",
+            "fps",
+            "output_channels",
+            "topic",
+        ] {
+            assert!(props.contains_key(name), "{name} missing from {schema}");
+        }
+        assert_eq!(schema["required"], serde_json::json!(["id"]));
     }
 
     #[test]

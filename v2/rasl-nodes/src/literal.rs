@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::{MatrixPayload, Payload};
 use serde::Deserialize;
@@ -289,7 +289,7 @@ pub fn build_payload(
 }
 
 /// A `Literal` node's settings (Python's `LiteralNode.Config`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct LiteralConfig {
     /// The settings every node has.
     #[serde(flatten)]
@@ -366,7 +366,9 @@ impl LiteralNode {
         // checked against them (rasl-00l)
         let mut spec = OutputPortSpec::new(payload.payload_type());
         if let Payload::Matrix(m) = &payload {
-            spec = spec.components(m.channels()).count(CountSpec::Fixed(m.count()));
+            spec = spec
+                .components(m.channels())
+                .count(CountSpec::Fixed(m.count()));
         }
         Ok(Self {
             base: NodeBase::new(&config.base),
@@ -406,7 +408,7 @@ register_node!(NodeType::new(
     "LiteralNode",
     NodeKind::Source,
     LiteralNode::build,
-    crate::support::placeholder_schema
+    crate::support::schema::<LiteralConfig>
 )
 .with_aliases(&["Literal", "literal"])
 .with_positional(from_positional));
