@@ -1,0 +1,5 @@
+# Python tests ported to Rust under other names, one per line: <pytest id>  <rust name>[, <rust name> ...].
+# Read by tools/parity/coverage.py; the test counts as ported when every name is a test in the domain's crate.
+# A Rust test named like the Python one, with or without the test_ prefix, needs no line here.
+tests/graph/test_ports.py::TestOutputPortSpec::test_count_of_is_never_given_with_same_as_or_a_fixed_count  count_of_is_never_given_with_same_as, count_of_is_never_given_with_a_fixed_count_in_either_order
+tests/graph/test_ports.py::TestCarriedType::test_a_repeated_or_empty_name_list_and_keeps_without_same_as_are_refused  a_repeated_same_as_name_is_refused, an_empty_same_as_is_refused, keeps_without_same_as_is_refused

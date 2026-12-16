@@ -12,8 +12,8 @@ use std::collections::BTreeMap;
 use rasl_config::load::load_texts;
 use rasl_config::{parse_document, ConfigError, ConfigValue, LoadError, Rendered};
 use rasl_graph::{
-    register_node, CountSpec, InputPortSpec, Node, NodeConfigError, NodeKind, NodeType,
-    OutputPortSpec, PortSpecs,
+    register_node, CountSpec, InputCountError, InputPortSpec, InputSize, Node, NodeConfigError,
+    NodeKind, NodeType, OutputPortSpec, OutputSize, PortSpecs, Wiring,
 };
 use rasl_signal::{Metadata, COUNTER, FRAME_PAYLOAD, MATRIX};
 use serde_json::json;
@@ -65,6 +65,10 @@ pub struct TestNode {
     metadata: Metadata,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
+    /// The rate it is pulled at, from its `hz` setting (as a plugin's might be).
+    rate: Option<f64>,
+    /// Two inputs whose row counts must match (as Python's `Math` lerp does).
+    same_rows: Option<(&'static str, &'static str)>,
 }
 
 impl Node for TestNode {
@@ -82,6 +86,38 @@ impl Node for TestNode {
     }
     fn as_any(&self) -> &dyn Any {
         self
+    }
+    fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
+        self.rate
+    }
+    fn output_counts(
+        &self,
+        inputs: &BTreeMap<String, InputSize>,
+    ) -> Result<BTreeMap<String, OutputSize>, InputCountError> {
+        if let Some((a, b)) = self.same_rows {
+            let count = |p: &str| inputs.get(p).and_then(|s| s.count);
+            if let (Some(x), Some(y)) = (count(a), count(b)) {
+                if x != y {
+                    return Err(InputCountError {
+                        port: b.to_string(),
+                        message: format!("'{a}' has {x} rows but '{b}' has {y}"),
+                    });
+                }
+            }
+        }
+        Ok(BTreeMap::new())
+    }
+}
+
+impl TestNode {
+    /// The node with this id in `plan`, as a test node.
+    pub fn in_plan<'p>(plan: &'p rasl_graph::ExecutionPlan, id: &str) -> &'p TestNode {
+        plan.nodes()
+            .get(id)
+            .unwrap_or_else(|| panic!("no node {id}"))
+            .as_any()
+            .downcast_ref::<TestNode>()
+            .expect("a test node")
     }
 }
 
@@ -110,6 +146,8 @@ fn node(
         id,
         config: config.clone(),
         metadata: Metadata::new(),
+        rate: None,
+        same_rows: None,
         inputs: PortSpecs::new(inputs.iter().map(|n| (*n, InputPortSpec::new(&MATRIX)))),
         // Every output has a fixed count of 8 elements, so connections size without inputs.
         outputs: PortSpecs::new(
@@ -250,29 +288,41 @@ register_node!(NodeType::new(
     sat_schema
 ));
 
-/// A test node with the ports given.
+/// A test node with the ports given, boxed.
 fn node_with(
     config: &ConfigValue,
     inputs: Vec<(&'static str, InputPortSpec)>,
     outputs: Vec<(&'static str, OutputPortSpec)>,
 ) -> Result<Box<dyn Node>, NodeConfigError> {
+    Ok(Box::new(test_node(config, inputs, outputs)?))
+}
+
+/// A test node with the ports given.
+fn test_node(
+    config: &ConfigValue,
+    inputs: Vec<(&'static str, InputPortSpec)>,
+    outputs: Vec<(&'static str, OutputPortSpec)>,
+) -> Result<TestNode, NodeConfigError> {
     let id = config
         .get("id")
         .and_then(ConfigValue::as_str)
         .ok_or_else(|| NodeConfigError::field("id", "Field required"))?
         .to_string();
-    Ok(Box::new(TestNode {
+    Ok(TestNode {
         id,
         config: config.clone(),
         metadata: Metadata::new(),
         inputs: PortSpecs::new(inputs),
         outputs: PortSpecs::new(outputs),
-    }))
+        rate: None,
+        same_rows: None,
+    })
 }
 
 /// `TestChannels`: a source whose one output `out` has `output_channels` elements (default 1),
 /// as Python's `SineSource`, `Waveform` and `cron` sources do.
 fn channels(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    number_field(config, "fps")?;
     let count = match config.get("output_channels") {
         None => 1,
         Some(v) => v.as_u64().ok_or_else(|| {
@@ -301,8 +351,10 @@ register_node!(NodeType::new(
     channels_schema
 ));
 
-/// `TestFollow`: output `output` has as many elements as input `input` (as Python's `Smooth`).
+/// `TestFollow`: output `output` has as many elements as input `input`, optional `alpha`
+/// (as Python's `Smooth`).
 fn follow(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    number_field(config, "alpha")?;
     node_with(
         config,
         vec![("input", InputPortSpec::new(&MATRIX))],
@@ -310,7 +362,7 @@ fn follow(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
     )
 }
 fn follow_schema() -> ConfigValue {
-    schema(json!({}), &[])
+    schema(json!({"alpha": {"type": "number"}}), &[])
 }
 register_node!(NodeType::new(
     "TestFollow",
@@ -371,4 +423,45 @@ register_node!(NodeType::new(
     NodeKind::Sink,
     matrix_or_counter,
     follow_schema
+));
+
+/// `TestRate`: a sink pulled at its `hz` setting (default 1), which nothing stops from being 0.
+fn rate(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    number_field(config, "hz")?;
+    let hz = config
+        .get("hz")
+        .and_then(ConfigValue::as_f64)
+        .unwrap_or(1.0);
+    let mut built = test_node(config, vec![("input", InputPortSpec::new(&MATRIX))], vec![])?;
+    built.rate = Some(hz);
+    Ok(Box::new(built))
+}
+fn rate_schema() -> ConfigValue {
+    schema(json!({"hz": {"type": "number", "default": 1.0}}), &[])
+}
+register_node!(NodeType::new("TestRate", NodeKind::Sink, rate, rate_schema));
+
+/// `TestBlend`: inputs `a` and `b` of equal rows, output `out` as wide as `a`, setting `mix`
+/// (as Python's `Math` with `operation lerp`).
+fn blend(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    number_field(config, "mix")?;
+    let mut built = test_node(
+        config,
+        vec![
+            ("a", InputPortSpec::new(&MATRIX)),
+            ("b", InputPortSpec::new(&MATRIX)),
+        ],
+        vec![("out", OutputPortSpec::new(&MATRIX).count_of("a"))],
+    )?;
+    built.same_rows = Some(("a", "b"));
+    Ok(Box::new(built))
+}
+fn blend_schema() -> ConfigValue {
+    schema(json!({"mix": {"type": "number"}}), &[])
+}
+register_node!(NodeType::new(
+    "TestBlend",
+    NodeKind::Transform,
+    blend,
+    blend_schema
 ));

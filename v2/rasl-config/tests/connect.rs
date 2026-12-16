@@ -289,3 +289,35 @@ fn test_a_second_connection_beside_a_counter_is_a_config_error() {
 fn test_one_unsliced_counter_loads() {
     plan("graph {\n    node TestCounterSource count;\n    node TestMatrixOrCounterSink sink { connect count; }\n}\n");
 }
+
+// ── TestEdgeWithSlices ──────────────────────────────────────────────
+
+fn edge(source: &str, sport: &str, target: &str, tport: &str) -> Edge {
+    Edge {
+        source: Arc::from(source),
+        source_port: Arc::from(sport),
+        target: Arc::from(target),
+        target_port: Arc::from(tport),
+        source_slice: None,
+        target_slice: None,
+        repeat: 1,
+        repeat_until: None,
+    }
+}
+
+#[test]
+fn test_edge_without_slices() {
+    let e = edge("sine", "dmx", "console", "dmx");
+    assert_eq!((e.source_slice, e.target_slice), (None, None));
+}
+
+#[test]
+fn test_edge_with_slices() {
+    let e = Edge {
+        source_slice: slice(0, Some(151)),
+        target_slice: slice(0, Some(151)),
+        ..edge("twinkle", "out", "sink", "universe0")
+    };
+    assert_eq!(e.source_slice, slice(0, Some(151)));
+    assert_eq!(e.target_slice, slice(0, Some(151)));
+}
