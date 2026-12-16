@@ -48,3 +48,7 @@ tests/graph/test_registry.py::TestBuiltinPayloads::test_array_payload_registered
 tests/graph/test_registry.py::TestBuiltinPayloads::test_color_payloads_registered  colour payloads: rasl-color
 tests/graph/test_registry.py::TestRegistryErrors::test_two_classes_cannot_share_a_name  payload and node registries panic on a duplicate name: rasl-signal
 tests/graph/test_node.py::TestTransformNodeConfig::test_transform_node_config_defaults  TransformNodeConfig aliases BaseNodeConfig in Rust; a node's kind is on NodeType.kind
+
+# S5b Color nodes (PR 36).
+tests/nodes/test_color_node.py::test_color_node_does_not_pass_on_its_inputs_array  frames share data copy-on-write in Rust (S0 contract), so no node can alter its input's array
+tests/color/test_hue_table.py::test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_table  ported by name in rasl-nodes (src/color/tests/graph.rs): it needs HueStats, which rasl-color cannot depend on
