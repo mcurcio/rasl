@@ -32,7 +32,9 @@ fn with_lines<T>(text: &str, run: impl FnOnce(&GraphLines<'_>) -> T) -> T {
 }
 
 fn with_expansion<T>(text: &str, run: impl FnOnce(&Expansion<'_>) -> T) -> T {
-    with_lines(text, |lines| run(&expand(lines).unwrap_or_else(|e| panic!("{e}"))))
+    with_lines(text, |lines| {
+        run(&expand(lines).unwrap_or_else(|e| panic!("{e}")))
+    })
 }
 
 fn reference(node: &str, port: Option<&str>) -> PortRef {
@@ -51,7 +53,10 @@ fn target(path: &str) -> OutputTarget {
 }
 
 fn pairs(found: &[(String, String)]) -> Vec<(&str, &str)> {
-    found.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect()
+    found
+        .iter()
+        .map(|(a, b)| (a.as_str(), b.as_str()))
+        .collect()
 }
 
 #[test]
@@ -87,7 +92,10 @@ fn test_a_node_of_a_graph_type_runs_as_its_types_nodes() {
         assert_eq!(expansion.plan_ids("left"), ["left/receive", "left/smooth"]);
         assert_eq!(expansion.plan_ids("sink"), ["sink"]);
         // errors about an inner node are placed on its owner's node line
-        assert_eq!(expansion.node("left/receive").unwrap().place, left.line.directive);
+        assert_eq!(
+            expansion.node("left/receive").unwrap().place,
+            left.line.directive
+        );
     });
 }
 
@@ -111,18 +119,47 @@ fn test_settings_become_param_values_of_the_inner_nodes_they_name() {
 #[test]
 fn test_scopes_resolve_names_to_plan_ids() {
     with_expansion(VIEW, |expansion| {
-        let sink = expansion.connect_blocks.iter().find(|b| b.node == "sink").unwrap();
+        let sink = expansion
+            .connect_blocks
+            .iter()
+            .find(|b| b.node == "sink")
+            .unwrap();
         assert!(sink.place.is_none());
         let scope = expansion.scope(&sink.scope);
-        assert_eq!(scope.source(&reference("left", None)).unwrap(), reference("left/smooth", None));
-        assert_eq!(scope.source(&reference("left", Some("raw"))).unwrap(), reference("left/receive", None));
-        assert_eq!(scope.source(&reference("left", Some("nope"))).unwrap_err().class, ErrorClass::Value);
-        assert_eq!(scope.source(&reference("nowhere", None)).unwrap_err().class, ErrorClass::Key);
+        assert_eq!(
+            scope.source(&reference("left", None)).unwrap(),
+            reference("left/smooth", None)
+        );
+        assert_eq!(
+            scope.source(&reference("left", Some("raw"))).unwrap(),
+            reference("left/receive", None)
+        );
+        assert_eq!(
+            scope
+                .source(&reference("left", Some("nope")))
+                .unwrap_err()
+                .class,
+            ErrorClass::Value
+        );
+        assert_eq!(
+            scope.source(&reference("nowhere", None)).unwrap_err().class,
+            ErrorClass::Key
+        );
 
-        let inner = expansion.connect_blocks.iter().find(|b| b.node == "left/smooth").unwrap();
-        assert_eq!(inner.place, Some(expansion.of_type("left").unwrap().line.directive));
+        let inner = expansion
+            .connect_blocks
+            .iter()
+            .find(|b| b.node == "left/smooth")
+            .unwrap();
+        assert_eq!(
+            inner.place,
+            Some(expansion.of_type("left").unwrap().line.directive)
+        );
         let scope = expansion.scope(&inner.scope);
-        assert_eq!(scope.source(&reference("receive", None)).unwrap(), reference("left/receive", None));
+        assert_eq!(
+            scope.source(&reference("receive", None)).unwrap(),
+            reference("left/receive", None)
+        );
         assert_eq!(
             scope.target(Some("input")).unwrap(),
             ("left/smooth".to_string(), Some("input".to_string()))
@@ -174,7 +211,10 @@ mod inputs {
             assert_eq!(pairs(&tint.inputs), [("a", "tint/a"), ("b", "tint/b")]);
             assert_eq!(tint.inner, ["tint/a", "tint/b", "tint/mix"]);
             let found = expansion.node("tint/a").unwrap();
-            assert_eq!((found.kind, found.type_name.as_str(), found.owner.as_str()), (PlanNodeKind::Input, "", "tint"));
+            assert_eq!(
+                (found.kind, found.type_name.as_str(), found.owner.as_str()),
+                (PlanNodeKind::Input, "", "tint")
+            );
             assert_eq!(found.place, tint.line.directive);
         });
     }
@@ -182,7 +222,11 @@ mod inputs {
     #[test]
     fn test_an_outside_connect_fills_the_input_it_names_the_first_by_default() {
         with_expansion(BLEND, |expansion| {
-            let tint = expansion.connect_blocks.iter().find(|b| b.node == "tint").unwrap();
+            let tint = expansion
+                .connect_blocks
+                .iter()
+                .find(|b| b.node == "tint")
+                .unwrap();
             assert!(tint.place.is_none());
             let scope = expansion.scope(&tint.scope);
             let input = |id: &str| (id.to_string(), Some("in".to_string()));
@@ -190,17 +234,31 @@ mod inputs {
             assert_eq!(scope.target(Some("b")).unwrap(), input("tint/b"));
             let error = scope.target(Some("c")).unwrap_err();
             assert_eq!(error.class, ErrorClass::Value);
-            assert!(error.message.contains("no input port 'c'"), "{}", error.message);
+            assert!(
+                error.message.contains("no input port 'c'"),
+                "{}",
+                error.message
+            );
         });
     }
 
     #[test]
     fn test_an_inner_line_reads_its_own_nodes_input_not_a_running_node_of_that_name() {
         with_expansion(BLEND, |expansion| {
-            let mix = expansion.connect_blocks.iter().find(|b| b.node == "tint/mix").unwrap();
+            let mix = expansion
+                .connect_blocks
+                .iter()
+                .find(|b| b.node == "tint/mix")
+                .unwrap();
             let scope = expansion.scope(&mix.scope);
-            assert_eq!(scope.source(&reference("a", None)).unwrap(), reference("tint/a", None));
-            assert_eq!(scope.target(Some("b")).unwrap(), ("tint/mix".to_string(), Some("b".to_string())));
+            assert_eq!(
+                scope.source(&reference("a", None)).unwrap(),
+                reference("tint/a", None)
+            );
+            assert_eq!(
+                scope.target(Some("b")).unwrap(),
+                ("tint/mix".to_string(), Some("b".to_string()))
+            );
         });
     }
 }
@@ -211,13 +269,22 @@ mod types_inside_types {
     #[test]
     fn test_path_ids_reach_every_depth() {
         with_expansion(BLEND, |expansion| {
-            assert_eq!(expansion.plan_ids("room"), ["room/left/a", "room/left/b", "room/left/mix"]);
+            assert_eq!(
+                expansion.plan_ids("room"),
+                ["room/left/a", "room/left/b", "room/left/mix"]
+            );
             let mut ids: Vec<&str> = expansion.of_type.iter().map(|n| n.id.as_str()).collect();
             ids.sort();
             assert_eq!(ids, ["room", "room/left", "tint"]);
             let left = expansion.of_type("room/left").unwrap();
-            assert_eq!(pairs(&left.inputs), [("a", "room/left/a"), ("b", "room/left/b")]);
-            assert_eq!(expansion.of_type("room").unwrap().outputs, [("out".to_string(), target("room/left/mix"))]);
+            assert_eq!(
+                pairs(&left.inputs),
+                [("a", "room/left/a"), ("b", "room/left/b")]
+            );
+            assert_eq!(
+                expansion.of_type("room").unwrap().outputs,
+                [("out".to_string(), target("room/left/mix"))]
+            );
             assert_eq!(expansion.node("room/left/mix").unwrap().owner, "room");
         });
     }
@@ -228,7 +295,13 @@ mod types_inside_types {
             let mix = expansion.node("room/left/mix").unwrap();
             // room's own setting wins over the value Room's graph gives left
             assert_eq!(mix.params.len(), 1);
-            assert_eq!((mix.params[0].key.as_str(), mix.params[0].directive.values()[0].text.as_str()), ("mix", "0.25"));
+            assert_eq!(
+                (
+                    mix.params[0].key.as_str(),
+                    mix.params[0].directive.values()[0].text.as_str()
+                ),
+                ("mix", "0.25")
+            );
         });
     }
 
@@ -264,7 +337,12 @@ graph {
 fn test_a_types_graph_expands_on_its_own_under_its_local_ids() {
     with_lines(ROOM, |lines| {
         let room = expand_type(lines, lines.graph_type("Room").unwrap());
-        let found: Vec<(&str, PlanNodeKind)> = room.expansion.nodes.iter().map(|n| (n.path_id.as_str(), n.kind)).collect();
+        let found: Vec<(&str, PlanNodeKind)> = room
+            .expansion
+            .nodes
+            .iter()
+            .map(|n| (n.path_id.as_str(), n.kind))
+            .collect();
         assert_eq!(
             found,
             [
@@ -310,8 +388,18 @@ mod param_fan_out {
         with_lines(text, |lines| {
             let expansion = expand(lines).unwrap();
             let node = expansion.node(node_id).unwrap();
-            let settings = node_settings(&node.type_name, &node.path_id, node.directive, lines.tree, &node.params).unwrap();
-            settings.config.get("min_saturation").and_then(|v| v.as_f64())
+            let settings = node_settings(
+                &node.type_name,
+                &node.path_id,
+                node.directive,
+                lines.tree,
+                &node.params,
+            )
+            .unwrap();
+            settings
+                .config
+                .get("min_saturation")
+                .and_then(|v| v.as_f64())
         })
     }
 

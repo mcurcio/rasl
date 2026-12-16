@@ -33,7 +33,11 @@ fn slice(start: usize, end: Option<usize>) -> Option<Slice> {
 }
 
 fn endpoint(node: &str, port: &str) -> Endpoint {
-    Endpoint { node: node.into(), port: Some(port.into()), slice: None }
+    Endpoint {
+        node: node.into(),
+        port: Some(port.into()),
+        slice: None,
+    }
 }
 
 // ── TestParsePortWithSlice ──────────────────────────────────────────
@@ -128,7 +132,10 @@ fn test_repeat_until_with_slices_raises() {
          node TestDmx sink {\n        fps 1;\n        connect wave[0~100] { repeat_until 200; }\n    }\n}\n",
     )
     .unwrap_err();
-    assert!(e.to_string().contains("repeat_until is only supported"), "{e}");
+    assert!(
+        e.to_string().contains("repeat_until is only supported"),
+        "{e}"
+    );
 }
 
 // ── TestConnectErrorsArePlaced ──────────────────────────────────────
@@ -157,7 +164,8 @@ fn test_two_connections_into_one_port_are_a_config_error_on_its_connect_line() {
     )
     .unwrap_err();
     assert!(
-        e.to_string().contains("Node 'sink': Overlapping connections into sink.dmx: hour.out writes"),
+        e.to_string()
+            .contains("Node 'sink': Overlapping connections into sink.dmx: hour.out writes"),
         "{e}"
     );
     assert_eq!(e.line, 8);
@@ -166,7 +174,10 @@ fn test_two_connections_into_one_port_are_a_config_error_on_its_connect_line() {
     assert_eq!(c.source, endpoint("hour", "out"));
     assert_eq!(c.target, endpoint("sink", "dmx"));
     assert_eq!(c.other.as_ref(), Some(&endpoint("minute", "out")));
-    assert_eq!((c.rows, c.other_rows), (Some((0, Some(1))), Some((0, Some(1)))));
+    assert_eq!(
+        (c.rows, c.other_rows),
+        (Some((0, Some(1))), Some((0, Some(1))))
+    );
 }
 
 #[test]
@@ -176,7 +187,11 @@ fn test_a_repeat_of_a_source_of_unknown_length_is_a_config_error() {
          connect hue[2~] dmx[0~] { repeat 3; }\n    }\n}\n",
     )
     .unwrap_err();
-    assert!(e.to_string().contains("Node 'sink': Element count unknown: hue.output"), "{e}");
+    assert!(
+        e.to_string()
+            .contains("Node 'sink': Element count unknown: hue.output"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -185,7 +200,10 @@ fn test_a_repeat_of_a_source_with_a_count_from_config_loads() {
         "graph {\n    node TestChannels hue { output_channels 4; }\n    node TestDmx sink {\n        \
          fps 1;\n        connect hue[2~] dmx[0~] { repeat 3; }\n    }\n}\n",
     );
-    assert_eq!(p.input_counts.get(&(Arc::from("sink"), Arc::from("dmx"))), Some(&6));
+    assert_eq!(
+        p.input_counts.get(&(Arc::from("sink"), Arc::from("dmx"))),
+        Some(&6)
+    );
 }
 
 #[test]
@@ -194,7 +212,11 @@ fn test_an_unknown_source_node_is_a_config_error_on_its_connect_line() {
         "\ngraph {\n    node TestDmx sink {\n        fps 1;\n        connect nowhere;\n    }\n}\n",
     )
     .unwrap_err();
-    assert!(e.to_string().contains("Node 'sink': Unknown source node 'nowhere'"), "{e}");
+    assert!(
+        e.to_string()
+            .contains("Node 'sink': Unknown source node 'nowhere'"),
+        "{e}"
+    );
     assert_eq!(e.line, 5);
 }
 
@@ -206,7 +228,8 @@ fn test_an_unknown_source_port_is_a_config_error_naming_the_ports() {
     )
     .unwrap_err();
     assert!(
-        e.to_string().contains("Node 'sink': Node 'hue' has no output port 'nope'. Available: "),
+        e.to_string()
+            .contains("Node 'sink': Node 'hue' has no output port 'nope'. Available: "),
         "{e}"
     );
     assert_eq!(e.line, 8);
@@ -219,7 +242,10 @@ fn test_a_missing_default_port_says_which_node() {
          node TestTwoIn calm {\n        connect wave;\n    }\n}\n",
     )
     .unwrap_err();
-    assert!(e.to_string().contains("Node 'calm': No default port"), "{e}");
+    assert!(
+        e.to_string().contains("Node 'calm': No default port"),
+        "{e}"
+    );
     assert_eq!(e.line, 7);
 }
 
@@ -238,7 +264,10 @@ fn test_a_sliced_counter_is_a_config_error_on_its_connect_line() {
         "{e}"
     );
     assert_eq!(e.line, 5);
-    assert_eq!(e.connection.as_ref().unwrap().problem, ConnectProblem::NotSliceable);
+    assert_eq!(
+        e.connection.as_ref().unwrap().problem,
+        ConnectProblem::NotSliceable
+    );
 }
 
 #[test]
@@ -250,7 +279,10 @@ fn test_a_second_connection_beside_a_counter_is_a_config_error() {
     .unwrap_err();
     assert!(e.to_string().contains("cannot share sink.dmx"), "{e}");
     assert_eq!(e.line, 7);
-    assert_eq!(e.connection.as_ref().unwrap().problem, ConnectProblem::NotSliceable);
+    assert_eq!(
+        e.connection.as_ref().unwrap().problem,
+        ConnectProblem::NotSliceable
+    );
 }
 
 #[test]

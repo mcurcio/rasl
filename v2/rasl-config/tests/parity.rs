@@ -35,14 +35,19 @@ fn outcome(text: &str) -> Value {
 fn every_parity_case_matches_python() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/parity");
     let expected: serde_json::Map<String, Value> =
-        serde_json::from_str(&std::fs::read_to_string(here.join("expected.json")).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(here.join("expected.json")).unwrap())
+            .unwrap();
     let mut cases: Vec<_> = std::fs::read_dir(&here)
         .unwrap()
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|x| x == "conf"))
         .collect();
     cases.sort();
-    assert_eq!(cases.len(), expected.len(), "run parity/generate.py: cases and expected.json differ");
+    assert_eq!(
+        cases.len(),
+        expected.len(),
+        "run parity/generate.py: cases and expected.json differ"
+    );
     let mut failures = Vec::new();
     for case in cases {
         let name = case.file_stem().unwrap().to_string_lossy().into_owned();
@@ -51,10 +56,18 @@ fn every_parity_case_matches_python() {
         if Some(&got) != expected.get(&name) {
             failures.push(format!(
                 "{name}:\n  python: {}\n  rust:   {}",
-                expected.get(&name).map_or("(none)".into(), |v| v.to_string()),
+                expected
+                    .get(&name)
+                    .map_or("(none)".into(), |v| v.to_string()),
                 got
             ));
         }
     }
-    assert!(failures.is_empty(), "{} of {} differ:\n{}", failures.len(), expected.len(), failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{} of {} differ:\n{}",
+        failures.len(),
+        expected.len(),
+        failures.join("\n")
+    );
 }

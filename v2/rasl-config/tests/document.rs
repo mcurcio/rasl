@@ -43,7 +43,10 @@ fn test_children() {
     let t = tree("node { connect a; fps 30; connect b; }");
     let d = first(&t);
     assert_eq!(names(&children(&d, None)), ["connect", "fps", "connect"]);
-    let connects: Vec<Vec<String>> = children(&d, Some("connect")).iter().map(arg_texts).collect();
+    let connects: Vec<Vec<String>> = children(&d, Some("connect"))
+        .iter()
+        .map(arg_texts)
+        .collect();
     assert_eq!(connects, [vec!["a"], vec!["b"]]);
     assert!(children(&d, Some("nonexistent")).is_empty());
     let leaf = tree("fps 30;");
@@ -52,7 +55,9 @@ fn test_children() {
 
 #[test]
 fn test_arg_texts() {
-    let t = tree(r#"x sine 0.5 "10.0.0.1" 'C:\new' up.rgb[0~3] up[4~] up[~8] up[5] [[1, 0], [0.5,0]];"#);
+    let t = tree(
+        r#"x sine 0.5 "10.0.0.1" 'C:\new' up.rgb[0~3] up[4~] up[~8] up[5] [[1, 0], [0.5,0]];"#,
+    );
     assert_eq!(
         arg_texts(&first(&t)),
         [
@@ -70,6 +75,7 @@ fn test_arg_texts() {
 }
 
 #[test]
+#[allow(clippy::approx_constant)] // Python's test writes 3.14
 fn test_scalar() {
     let t = tree(r#"x 42 3.14 on No sine "42" "on" [1, 0.5, off, "a"] up[0~3];"#);
     let values: Vec<ConfigValue> = first(&t).values().iter().map(scalar).collect();
@@ -128,7 +134,10 @@ fn test_load_document_with_include_in_memory() {
     // The same, through the in-memory source the other tests use.
     let t = files(
         &[
-            ("main.conf", "graph {\n    @include \"sink.conf\" { @set $name leds; }\n}\n"),
+            (
+                "main.conf",
+                "graph {\n    @include \"sink.conf\" { @set $name leds; }\n}\n",
+            ),
             ("sink.conf", "node DdpSink $name;\n"),
         ],
         "main.conf",
@@ -153,7 +162,10 @@ fn test_syntax_error_raises_located_config_error() {
     assert_eq!(error.line, 3);
     assert_eq!(error.column, Some(0));
     assert_eq!(common::codes(&error), ["E2001"]);
-    assert_eq!(error.to_string(), "config:3:1: E2001: unexpected token: \"}\"\n}\n^");
+    assert_eq!(
+        error.to_string(),
+        "config:3:1: E2001: unexpected token: \"}\"\n}\n^"
+    );
 }
 
 #[test]
@@ -177,7 +189,12 @@ fn test_every_problem_is_reported() {
 fn test_config_error_is_placed_on_a_directive() {
     let t = tree("graph {\n    node Mystery m;\n}\n");
     let node = first(&t).block().unwrap().get(0).unwrap();
-    let error = config_error(&node, "Unknown node type 'Mystery'", "rasl/unknown-node", &t);
+    let error = config_error(
+        &node,
+        "Unknown node type 'Mystery'",
+        "rasl/unknown-node",
+        &t,
+    );
     assert_eq!(error.message, "Unknown node type 'Mystery'");
     assert_eq!(error.line, 2);
     assert_eq!(
@@ -209,14 +226,26 @@ fn test_node_with_slice() {
     let r = parse_port_ref("upstream[0:100]").unwrap();
     assert_eq!(r.node.as_deref(), Some("upstream"));
     assert_eq!(r.port, None);
-    assert_eq!(r.slice, Some(Slice { start: 0, end: Some(100) }));
+    assert_eq!(
+        r.slice,
+        Some(Slice {
+            start: 0,
+            end: Some(100)
+        })
+    );
 }
 
 #[test]
 fn test_node_with_open_slice() {
     let r = parse_port_ref("upstream[50:]").unwrap();
     assert_eq!(r.node.as_deref(), Some("upstream"));
-    assert_eq!(r.slice, Some(Slice { start: 50, end: None }));
+    assert_eq!(
+        r.slice,
+        Some(Slice {
+            start: 50,
+            end: None
+        })
+    );
 }
 
 #[test]
@@ -224,7 +253,13 @@ fn test_full_syntax() {
     let r = parse_port_ref("upstream[0:151].rgb").unwrap();
     assert_eq!(r.node.as_deref(), Some("upstream"));
     assert_eq!(r.port.as_deref(), Some("rgb"));
-    assert_eq!(r.slice, Some(Slice { start: 0, end: Some(151) }));
+    assert_eq!(
+        r.slice,
+        Some(Slice {
+            start: 0,
+            end: Some(151)
+        })
+    );
 }
 
 #[test]
@@ -289,5 +324,8 @@ fn test_sliced_source() {
 fn test_empty_args_raises() {
     let t = tree("connect;");
     let error = parse_connect_directive(&first(&t)).unwrap_err();
-    assert!(error.0.contains("requires at least one argument"), "{error}");
+    assert!(
+        error.0.contains("requires at least one argument"),
+        "{error}"
+    );
 }

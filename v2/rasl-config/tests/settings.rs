@@ -15,7 +15,10 @@ use rasl_config::settings::{runtime_settings, ui_settings, RuntimeSettings, UiSe
 
 #[test]
 fn test_no_block_means_no_server_from_the_config() {
-    assert_eq!(ui_settings(&tree("graph { }")).unwrap(), UiSettings::default());
+    assert_eq!(
+        ui_settings(&tree("graph { }")).unwrap(),
+        UiSettings::default()
+    );
 }
 
 #[test]
@@ -23,7 +26,11 @@ fn test_host_and_port() {
     let t = tree("ui { host 0.0.0.0; port 9000; }\ngraph { }");
     assert_eq!(
         ui_settings(&t).unwrap(),
-        UiSettings { enabled: true, host: "0.0.0.0".into(), port: 9000 }
+        UiSettings {
+            enabled: true,
+            host: "0.0.0.0".into(),
+            port: 9000
+        }
     );
 }
 
@@ -43,7 +50,10 @@ fn test_a_bad_port_is_a_located_error() {
 fn test_defaults_to_ten() {
     assert_eq!(
         runtime_settings(&tree("graph { }")).unwrap(),
-        RuntimeSettings { max_consecutive_errors: 10, debug_frames: false }
+        RuntimeSettings {
+            max_consecutive_errors: 10,
+            debug_frames: false
+        }
     );
 }
 
@@ -55,10 +65,18 @@ fn test_a_limit_and_zero() {
 
 #[test]
 fn test_a_negative_limit_and_an_unknown_setting_are_errors() {
-    let e = runtime_settings(&tree("runtime { max_consecutive_errors -1; }\ngraph { }")).unwrap_err();
-    assert!(e.to_string().contains("'max_consecutive_errors' must be a whole number 0 or more"), "{e}");
+    let e =
+        runtime_settings(&tree("runtime { max_consecutive_errors -1; }\ngraph { }")).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("'max_consecutive_errors' must be a whole number 0 or more"),
+        "{e}"
+    );
     let e = runtime_settings(&tree("runtime { retries 3; }\ngraph { }")).unwrap_err();
-    assert!(e.to_string().contains("Unknown runtime setting 'retries'"), "{e}");
+    assert!(
+        e.to_string().contains("Unknown runtime setting 'retries'"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -67,10 +85,17 @@ fn test_debug_frames_is_off_unless_set_true() {
     let t = tree("runtime { debug_frames true; }\ngraph { }");
     assert_eq!(
         runtime_settings(&t).unwrap(),
-        RuntimeSettings { max_consecutive_errors: 10, debug_frames: true }
+        RuntimeSettings {
+            max_consecutive_errors: 10,
+            debug_frames: true
+        }
     );
     let e = runtime_settings(&tree("runtime { debug_frames yes; }\ngraph { }")).unwrap_err();
-    assert!(e.to_string().contains("'debug_frames' must be true or false, got 'yes'"), "{e}");
+    assert!(
+        e.to_string()
+            .contains("'debug_frames' must be true or false, got 'yes'"),
+        "{e}"
+    );
 }
 
 // ── test_frames.py ──────────────────────────────────────────────────
@@ -99,5 +124,8 @@ fn test_frames_of_lists_every_prefix_once_parents_first() {
         ]
     );
     assert_eq!(frame_id::<&str>(&[]), None);
-    assert_eq!(frame_id(&["/c/b.conf", "/c/c.conf"]).as_deref(), Some("/c/b.conf|/c/c.conf"));
+    assert_eq!(
+        frame_id(&["/c/b.conf", "/c/c.conf"]).as_deref(),
+        Some("/c/b.conf|/c/c.conf")
+    );
 }

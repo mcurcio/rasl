@@ -179,7 +179,8 @@ fn sink_schema() -> ConfigValue {
 }
 register_node!(NodeType::new("TestSink", NodeKind::Sink, sink, sink_schema));
 
-/// `TestNeeds`: a transform that requires `level` (a number) and takes `universe` blocks.
+/// `TestNeeds`: a transform that requires `level` (a number), as Python's `Threshold` does,
+/// with optional `measure` and `below_for`, and takes `universe` blocks.
 fn needs(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
     if config.get("level").is_none() {
         return Err(NodeConfigError::field("level", "Field required"));
@@ -193,6 +194,8 @@ fn needs_schema() -> ConfigValue {
             "level": {"type": "number"},
             "universe": {"type": "array", "items": {"$ref": "#/definitions/Universe"}},
             "ports": {"type": "array", "items": {"type": "string"}},
+            "measure": {"type": "string", "default": "mean"},
+            "below_for": {"type": "string"},
         }),
         &["level"],
     )
@@ -204,12 +207,13 @@ register_node!(NodeType::new(
     needs_schema
 ));
 
-/// `TestModel`: takes one value after its id, its `model` (as Python's Color node does).
+/// `TestModel`: requires `model`, which it takes as the one value after its id (as Python's
+/// Color node does).
 fn model(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
     node(config, &[], &["output"])
 }
 fn model_schema() -> ConfigValue {
-    schema(json!({"model": {"type": "string"}}), &[])
+    schema(json!({"model": {"type": "string"}}), &["model"])
 }
 fn model_positional(
     words: &[String],
@@ -239,7 +243,12 @@ fn sat(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
 fn sat_schema() -> ConfigValue {
     schema(json!({"min_saturation": {"type": "number"}}), &[])
 }
-register_node!(NodeType::new("TestSat", NodeKind::Transform, sat, sat_schema));
+register_node!(NodeType::new(
+    "TestSat",
+    NodeKind::Transform,
+    sat,
+    sat_schema
+));
 
 /// A test node with the ports given.
 fn node_with(
@@ -273,13 +282,24 @@ fn channels(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
     node_with(
         config,
         vec![],
-        vec![("out", OutputPortSpec::new(&MATRIX).count(CountSpec::Fixed(count)))],
+        vec![(
+            "out",
+            OutputPortSpec::new(&MATRIX).count(CountSpec::Fixed(count)),
+        )],
     )
 }
 fn channels_schema() -> ConfigValue {
-    schema(json!({"output_channels": {"type": "integer"}, "fps": {"type": "number"}}), &[])
+    schema(
+        json!({"output_channels": {"type": "integer"}, "fps": {"type": "number"}}),
+        &[],
+    )
 }
-register_node!(NodeType::new("TestChannels", NodeKind::Source, channels, channels_schema));
+register_node!(NodeType::new(
+    "TestChannels",
+    NodeKind::Source,
+    channels,
+    channels_schema
+));
 
 /// `TestFollow`: output `output` has as many elements as input `input` (as Python's `Smooth`).
 fn follow(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
@@ -292,7 +312,12 @@ fn follow(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
 fn follow_schema() -> ConfigValue {
     schema(json!({}), &[])
 }
-register_node!(NodeType::new("TestFollow", NodeKind::Transform, follow, follow_schema));
+register_node!(NodeType::new(
+    "TestFollow",
+    NodeKind::Transform,
+    follow,
+    follow_schema
+));
 
 /// `TestTwoIn`: two inputs, `input` and `amount`, so no default input port.
 fn two_in(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
@@ -305,7 +330,12 @@ fn two_in(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
         vec![("output", OutputPortSpec::new(&MATRIX).count_of("input"))],
     )
 }
-register_node!(NodeType::new("TestTwoIn", NodeKind::Transform, two_in, follow_schema));
+register_node!(NodeType::new(
+    "TestTwoIn",
+    NodeKind::Transform,
+    two_in,
+    follow_schema
+));
 
 /// `TestDmx`: a sink with one matrix input `dmx` (as Python's `ConsoleSink`).
 fn dmx(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
@@ -321,11 +351,20 @@ register_node!(NodeType::new("TestDmx", NodeKind::Sink, dmx, dmx_schema));
 fn counter(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
     node_with(config, vec![], vec![("out", OutputPortSpec::new(&COUNTER))])
 }
-register_node!(NodeType::new("TestCounterSource", NodeKind::Source, counter, follow_schema));
+register_node!(NodeType::new(
+    "TestCounterSource",
+    NodeKind::Source,
+    counter,
+    follow_schema
+));
 
 /// `TestMatrixOrCounterSink`: `dmx` takes any frame payload, a matrix or a counter.
 fn matrix_or_counter(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
-    node_with(config, vec![("dmx", InputPortSpec::new(&FRAME_PAYLOAD))], vec![])
+    node_with(
+        config,
+        vec![("dmx", InputPortSpec::new(&FRAME_PAYLOAD))],
+        vec![],
+    )
 }
 register_node!(NodeType::new(
     "TestMatrixOrCounterSink",
