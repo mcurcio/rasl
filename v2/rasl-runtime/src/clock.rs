@@ -18,16 +18,31 @@ pub trait Clock: Send + Sync + 'static {
 }
 
 /// The system's monotonic clock through tokio, so `tokio::time::pause` also pauses it.
+///
+/// tokio's timer fires on whole milliseconds, late by up to one. So a sleep ends
+/// [`SystemClock::spin`] early on the timer and waits out the rest yielding to other tasks:
+/// ticks then start within microseconds of their due time, for about a tenth of a core at
+/// 60 Hz. A spin of zero sleeps on the timer alone.
 #[derive(Debug, Clone, Copy)]
 pub struct SystemClock {
     base: tokio::time::Instant,
+    spin: std::time::Duration,
 }
 
 impl SystemClock {
+    /// How long before a deadline the timer hands over to yielding, by default.
+    pub const DEFAULT_SPIN: std::time::Duration = std::time::Duration::from_micros(1500);
+
     /// A clock reading 0 now. Call inside a tokio runtime.
     pub fn new() -> Self {
+        Self::with_spin(Self::DEFAULT_SPIN)
+    }
+
+    /// A clock whose sleeps yield for their last `spin` instead of trusting the timer.
+    pub fn with_spin(spin: std::time::Duration) -> Self {
         Self {
             base: tokio::time::Instant::now(),
+            spin,
         }
     }
 }
@@ -45,7 +60,25 @@ impl Clock for SystemClock {
 
     fn sleep_until(&self, deadline: f64) -> Sleep {
         let at = self.base + std::time::Duration::from_secs_f64(deadline.max(0.0));
-        Box::pin(tokio::time::sleep_until(at))
+        let spin = self.spin;
+        Box::pin(async move {
+            if spin.is_zero() {
+                return tokio::time::sleep_until(at).await;
+            }
+            if let Some(early) = at.checked_sub(spin) {
+                tokio::time::sleep_until(early).await;
+            }
+            let mut before = tokio::time::Instant::now();
+            while before < at {
+                tokio::task::yield_now().await;
+                let now = tokio::time::Instant::now();
+                if now == before {
+                    // A paused clock (tokio's test time) moves only by sleeping
+                    return tokio::time::sleep_until(at).await;
+                }
+                before = now;
+            }
+        })
     }
 }
 
