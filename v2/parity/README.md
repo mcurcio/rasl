@@ -24,7 +24,7 @@ count) are what stopping the graph produced, such as an sACN stream's terminatio
 
 | `kind` | Fields |
 |---|---|
-| `header` | `format` (1), `config`, `ticks`, `t0` (0.0), `rates` (sink id to Hz), `order` (the plan's topological order), `cron_epoch`, `sacn_cid`, `lifx_source`, `stimulus`, `numpy` |
+| `header` | `format` (1), `config`, `ticks`, `t0` (0.0), `rates` (sink id to Hz), `order` (the plan's topological order), `cron_epoch`, `sacn_cid`, `lifx_source`, `stimulus`, `numpy`, `numpy_kernels` |
 | `tick` | `tick`, `t` (seconds since `t0`), `sinks` (the rate drivers due) |
 | `frame` | `tick`, `t`, `node`, `port`, `type` (Python payload class), `domain`, `layout` (attributes other than the array: a colour's `model` and `encoding`, a counter's `value` and `modulus`), `dtype`, `shape`, `data` |
 | `packet` | `tick`, `t`, `proto` (`udp` or `tcp`), `dest` (`host:port`), `data` |
@@ -50,6 +50,12 @@ time and no network. A Rust candidate trace must be run the same way:
   priority 100, sequence `tick % 256`, and 512 slots where slot `i` is
   `(i * 7 + tick * 3 + universe * 11) % 256`. It goes through the receiver as a real packet
   does, so arbitration and counters run.
+- **Kernels.** The tracer re-runs itself with numpy on its baseline float kernels
+  (`NPY_DISABLE_CPU_FEATURES` set to every dispatched feature; `tools/parity/baseline.py`), so
+  numpy calls the C library's maths, as Rust does, and a golden does not depend on the CPU it
+  was made on. The header's `numpy_kernels` says `baseline`. On AVX-512 the dispatched kernels
+  move results by many ULP where a formula is ill-conditioned, and change DDP bytes in
+  `hyperhdr`. A Rust stream calling `cbrt`/`cbrtf` must use glibc's (see `rasl-color`).
 - **Not traced:** frame topics, timestamps and metadata; console output; logs.
   `SineSource` has no golden: it runs on its own wall-clock task.
 

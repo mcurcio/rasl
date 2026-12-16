@@ -13,6 +13,8 @@ no network, so a trace depends only on the config, the tick count and numpy:
   leaves the process. Each datagram (or TCP write) is a ``packet`` row. sACN's CID and LIFX's
   source id, random in Python, are fixed (``FIXED_SACN_CID``, ``FIXED_LIFX_SOURCE``).
   A Govee lamp's status query gets no answer, so the node uses its configured channels.
+- **Kernels.** The command line re-runs itself with numpy on its baseline float kernels
+  (``tools.parity.baseline``), so a trace does not depend on the CPU; the header says which.
 - **Stimulus.** Every universe a ``SacnUniverse`` receives gets one E1.31 data packet
   before each tick (``sacn_stimulus``), decoded and handed to the receiver as a real one is.
 
@@ -51,6 +53,8 @@ from unittest import mock
 import anyio
 import numpy as np
 import structlog
+
+from tools.parity.baseline import ensure_baseline, kernels
 
 TRACE_FORMAT = 1
 
@@ -348,6 +352,7 @@ async def _trace(config: Path, ticks: int, emit: Callable[[Dict[str, Any]], None
                     }
                 },
                 "numpy": np.__version__,
+                "numpy_kernels": kernels(),
             }
         )
 
@@ -466,6 +471,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--ticks", type=int, default=300)
     parser.add_argument("-o", "--out", type=Path, help="write here instead of stdout")
     args = parser.parse_args(argv)
+    ensure_baseline("tools.parity.trace")
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with args.out.open("w") as f:

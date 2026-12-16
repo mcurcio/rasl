@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from tools.parity.baseline import ensure_baseline
 from tools.parity.trace import trace
 
 TICKS = 300
@@ -47,6 +48,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--check", action="store_true", help="fail if a golden is stale or missing")
     parser.add_argument("only", nargs="*", help="only goldens whose name contains one of these")
     args = parser.parse_args(argv)
+    ensure_baseline("tools.parity.goldens")
     stale = []
     for config, golden in goldens():
         if args.only and not any(o in golden.name for o in args.only):
