@@ -1,3 +1,5 @@
+//! Building a plan from a config: the smallest graphs, and a connection error placed on its line.
+
 mod common;
 
 use common::*;

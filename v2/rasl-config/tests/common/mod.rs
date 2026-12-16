@@ -15,7 +15,7 @@ use rasl_graph::{
     register_node, CountSpec, InputPortSpec, Node, NodeConfigError, NodeKind, NodeType,
     OutputPortSpec, PortSpecs,
 };
-use rasl_signal::{Metadata, MATRIX};
+use rasl_signal::{Metadata, COUNTER, FRAME_PAYLOAD, MATRIX};
 use serde_json::json;
 
 /// Config text as Python's `parse_document` reads it (named `config`).
@@ -240,3 +240,96 @@ fn sat_schema() -> ConfigValue {
     schema(json!({"min_saturation": {"type": "number"}}), &[])
 }
 register_node!(NodeType::new("TestSat", NodeKind::Transform, sat, sat_schema));
+
+/// A test node with the ports given.
+fn node_with(
+    config: &ConfigValue,
+    inputs: Vec<(&'static str, InputPortSpec)>,
+    outputs: Vec<(&'static str, OutputPortSpec)>,
+) -> Result<Box<dyn Node>, NodeConfigError> {
+    let id = config
+        .get("id")
+        .and_then(ConfigValue::as_str)
+        .ok_or_else(|| NodeConfigError::field("id", "Field required"))?
+        .to_string();
+    Ok(Box::new(TestNode {
+        id,
+        config: config.clone(),
+        metadata: Metadata::new(),
+        inputs: PortSpecs::new(inputs),
+        outputs: PortSpecs::new(outputs),
+    }))
+}
+
+/// `TestChannels`: a source whose one output `out` has `output_channels` elements (default 1),
+/// as Python's `SineSource`, `Waveform` and `cron` sources do.
+fn channels(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    let count = match config.get("output_channels") {
+        None => 1,
+        Some(v) => v.as_u64().ok_or_else(|| {
+            NodeConfigError::field("output_channels", "Input should be a valid integer")
+        })? as usize,
+    };
+    node_with(
+        config,
+        vec![],
+        vec![("out", OutputPortSpec::new(&MATRIX).count(CountSpec::Fixed(count)))],
+    )
+}
+fn channels_schema() -> ConfigValue {
+    schema(json!({"output_channels": {"type": "integer"}, "fps": {"type": "number"}}), &[])
+}
+register_node!(NodeType::new("TestChannels", NodeKind::Source, channels, channels_schema));
+
+/// `TestFollow`: output `output` has as many elements as input `input` (as Python's `Smooth`).
+fn follow(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    node_with(
+        config,
+        vec![("input", InputPortSpec::new(&MATRIX))],
+        vec![("output", OutputPortSpec::new(&MATRIX).count_of("input"))],
+    )
+}
+fn follow_schema() -> ConfigValue {
+    schema(json!({}), &[])
+}
+register_node!(NodeType::new("TestFollow", NodeKind::Transform, follow, follow_schema));
+
+/// `TestTwoIn`: two inputs, `input` and `amount`, so no default input port.
+fn two_in(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    node_with(
+        config,
+        vec![
+            ("input", InputPortSpec::new(&MATRIX)),
+            ("amount", InputPortSpec::new(&MATRIX)),
+        ],
+        vec![("output", OutputPortSpec::new(&MATRIX).count_of("input"))],
+    )
+}
+register_node!(NodeType::new("TestTwoIn", NodeKind::Transform, two_in, follow_schema));
+
+/// `TestDmx`: a sink with one matrix input `dmx` (as Python's `ConsoleSink`).
+fn dmx(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    number_field(config, "fps")?;
+    node_with(config, vec![("dmx", InputPortSpec::new(&MATRIX))], vec![])
+}
+fn dmx_schema() -> ConfigValue {
+    schema(json!({"fps": {"type": "number"}}), &[])
+}
+register_node!(NodeType::new("TestDmx", NodeKind::Sink, dmx, dmx_schema));
+
+/// `TestCounterSource`: one `RollingCounter` output `out` (Python's test node of that name).
+fn counter(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    node_with(config, vec![], vec![("out", OutputPortSpec::new(&COUNTER))])
+}
+register_node!(NodeType::new("TestCounterSource", NodeKind::Source, counter, follow_schema));
+
+/// `TestMatrixOrCounterSink`: `dmx` takes any frame payload, a matrix or a counter.
+fn matrix_or_counter(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    node_with(config, vec![("dmx", InputPortSpec::new(&FRAME_PAYLOAD))], vec![])
+}
+register_node!(NodeType::new(
+    "TestMatrixOrCounterSink",
+    NodeKind::Sink,
+    matrix_or_counter,
+    follow_schema
+));
