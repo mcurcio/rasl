@@ -78,22 +78,13 @@ pub struct UpdatePending(
 );
 
 /// Settings for a [`Runtime`].
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct RuntimeOptions {
     /// Disable a node whose pull fails this many times in a row, unless the node sets its
     /// own limit. `None` (the default) never disables a node.
     pub max_consecutive_errors: Option<u32>,
     /// The clock ticks are timed on. Defaults to [`SystemClock`].
     pub clock: Option<Arc<dyn Clock>>,
-}
-
-impl Default for RuntimeOptions {
-    fn default() -> Self {
-        Self {
-            max_consecutive_errors: None,
-            clock: None,
-        }
-    }
 }
 
 impl std::fmt::Debug for RuntimeOptions {
@@ -149,7 +140,10 @@ impl RuntimeHandle {
     ///
     /// # Errors
     /// If an earlier update is still waiting.
-    pub fn request_update(&self, update: PlanUpdate) -> Result<oneshot::Receiver<()>, UpdatePending> {
+    pub fn request_update(
+        &self,
+        update: PlanUpdate,
+    ) -> Result<oneshot::Receiver<()>, UpdatePending> {
         let mut pending = self.shared.pending.lock().expect("pending lock");
         if pending.is_some() {
             return Err(UpdatePending(Box::new(update)));
@@ -236,7 +230,9 @@ impl Runtime {
         nodes: impl IntoIterator<Item = (impl Into<Arc<str>>, Box<dyn Node>)>,
         options: RuntimeOptions,
     ) -> Result<Self, RateError> {
-        let clock = options.clock.unwrap_or_else(|| Arc::new(SystemClock::new()));
+        let clock = options
+            .clock
+            .unwrap_or_else(|| Arc::new(SystemClock::new()));
         let monitor = Arc::new(Mutex::new(NodeMonitor::new()));
         let timing = Arc::new(Mutex::new(TimingStats::default()));
         let mut map = NodeMap::new();
@@ -373,8 +369,14 @@ impl Runtime {
         bind_ports(&self.plan, &mut self.nodes);
         let resources: Arc<dyn Resources> = self.resources.clone();
         for id in self.plan.topological_order.clone() {
-            if let Err(source) =
-                start_node(&self.plan, &mut self.nodes, &id, &resources, self.clock.now()).await
+            if let Err(source) = start_node(
+                &self.plan,
+                &mut self.nodes,
+                &id,
+                &resources,
+                self.clock.now(),
+            )
+            .await
             {
                 self.stop_nodes().await;
                 return Err(RuntimeError::Start {
@@ -734,6 +736,12 @@ impl Runtime {
         let _done = self.handle().request_update(update)?;
         self.apply_pending_update().await;
         Ok(())
+    }
+
+    /// Start a tick by hand: publish what pushed outputs produced since the last tick. For
+    /// tests and tools that drive ticks themselves; [`Runtime::tick`] does it too.
+    pub fn begin_tick(&mut self) {
+        self.executor.begin_tick(&mut self.nodes);
     }
 
     pub(crate) fn nodes_mut(&mut self) -> &mut NodeMap {

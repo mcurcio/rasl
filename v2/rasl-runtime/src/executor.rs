@@ -19,6 +19,9 @@ use crate::timing::{is_pushed, NodeSet};
 #[derive(Debug)]
 struct NodeFailed(#[allow(dead_code)] Arc<str>);
 
+/// A node's input programs, by port.
+type Programs = Vec<(Arc<str>, Box<dyn InputProgram>)>;
+
 /// A node's ports during one pull.
 struct NodeIo<'a> {
     ports: &'a mut NodePorts,
@@ -110,7 +113,7 @@ pub struct Executor {
     incoming: HashMap<Arc<str>, Vec<(Edge, bool, bool)>>,
     back_sources: HashMap<Arc<str>, Vec<Arc<str>>>,
     back_ports: Vec<PortKey>,
-    programs: HashMap<Arc<str>, Vec<(Arc<str>, Box<dyn InputProgram>)>>,
+    programs: HashMap<Arc<str>, Programs>,
     pushed_nodes: Vec<Arc<str>>,
     current_trace: Option<TickTrace>,
 }
@@ -235,7 +238,10 @@ impl Executor {
     /// next tick starts.
     pub fn forget<S: AsRef<str>>(&mut self, node_ids: impl IntoIterator<Item = S> + Clone) {
         self.clear_tick();
-        let ids: HashSet<String> = node_ids.into_iter().map(|s| s.as_ref().to_string()).collect();
+        let ids: HashSet<String> = node_ids
+            .into_iter()
+            .map(|s| s.as_ref().to_string())
+            .collect();
         self.latest.retain(|(node, _), _| !ids.contains(&**node));
         self.disabled.retain(|id| !ids.contains(id));
         self.unstarted.retain(|id| !ids.contains(id));
@@ -291,7 +297,11 @@ impl Executor {
         let target_time = tick.wall_time;
         if let Some(last_pull) = timing.sink_last_pull.get(sink_id).copied() {
             let actual = now - last_pull;
-            let target = timing.sink_target_interval.get(sink_id).copied().unwrap_or(0.0);
+            let target = timing
+                .sink_target_interval
+                .get(sink_id)
+                .copied()
+                .unwrap_or(0.0);
             if target > 0.0 {
                 let error_ms = (actual - target) * 1000.0;
                 let threshold_ms = target * 200.0;
@@ -309,7 +319,9 @@ impl Executor {
             }
         }
         timing.sink_last_pull.insert(sink_id.to_string(), now);
-        timing.sink_last_target_time.insert(sink_id.to_string(), target_time);
+        timing
+            .sink_last_target_time
+            .insert(sink_id.to_string(), target_time);
     }
 
     /// Pull the back-edge sources of every node run so far this tick that are not yet
@@ -328,11 +340,11 @@ impl Executor {
 
     fn node_failed(&mut self, nodes: &NodeMap, id: &Arc<str>, error: &NodeError, elapsed_ms: f64) {
         let message = error.to_string();
-        let consecutive =
-            self.monitor
-                .lock()
-                .expect("monitor lock")
-                .record_failure(id, &message, elapsed_ms);
+        let consecutive = self
+            .monitor
+            .lock()
+            .expect("monitor lock")
+            .record_failure(id, &message, elapsed_ms);
         if consecutive == 1 {
             tracing::error!(node_id = %id, error = %message, "pull_failed");
         }
@@ -345,7 +357,12 @@ impl Executor {
     }
 
     /// Pull a node after pulling what feeds it.
-    fn pull_node(&mut self, nodes: &mut NodeMap, id: &Arc<str>, tick: &TickContext) -> Result<(), NodeFailed> {
+    fn pull_node(
+        &mut self,
+        nodes: &mut NodeMap,
+        id: &Arc<str>,
+        tick: &TickContext,
+    ) -> Result<(), NodeFailed> {
         if !self.pulled_this_tick.insert(Arc::clone(id)) {
             return Ok(());
         }
@@ -430,7 +447,10 @@ impl Executor {
         }
         {
             let mut timing = self.timing.lock().expect("timing lock");
-            let samples = timing.node_duration_samples.entry(id.to_string()).or_default();
+            let samples = timing
+                .node_duration_samples
+                .entry(id.to_string())
+                .or_default();
             push_sample(samples, pull_ms);
         }
 

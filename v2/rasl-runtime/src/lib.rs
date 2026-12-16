@@ -38,4 +38,6 @@ pub use runtime::{
 };
 pub use scheduler::Scheduler;
 pub use ticking::{TickOrderError, Ticker};
-pub use timing::{find_rate_drivers, find_undriven, pull_rate_of, DueTimes, NodeSet, RateError, Rates};
+pub use timing::{
+    find_rate_drivers, find_undriven, pull_rate_of, DueTimes, NodeSet, RateError, Rates,
+};

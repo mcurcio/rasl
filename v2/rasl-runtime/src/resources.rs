@@ -39,6 +39,7 @@ struct Entry {
     close: Option<CloseFn>,
     holders: usize,
     open_seq: u64,
+    /// At most one: the first registered.
     hooks: Vec<Arc<dyn EndOfTick>>,
 }
 
@@ -88,7 +89,11 @@ impl Drop for OpenGuard<'_> {
             return;
         }
         let mut inner = self.registry.lock();
-        if inner.entries.get(&self.key).is_some_and(|e| e.id == self.id) {
+        if inner
+            .entries
+            .get(&self.key)
+            .is_some_and(|e| e.id == self.id)
+        {
             let entry = inner.entries.remove(&self.key).expect("checked");
             entry.phase.send_replace(Phase::Retry);
         }
@@ -133,7 +138,7 @@ impl ResourceRegistry {
                 .filter(|(_, e)| e.phase() == Phase::Open && e.holders == 0)
                 .map(|(k, e)| (e.open_seq, k.clone()))
                 .collect();
-            idle.sort_by(|a, b| b.0.cmp(&a.0));
+            idle.sort_by_key(|e| std::cmp::Reverse(e.0));
             idle
         };
         for (_, key) in idle {
@@ -196,7 +201,7 @@ impl ResourceRegistry {
                 .filter(|(_, e)| e.phase() == Phase::Open)
                 .map(|(k, e)| (e.open_seq, k.clone()))
                 .collect();
-            open.sort_by(|a, b| b.0.cmp(&a.0));
+            open.sort_by_key(|e| std::cmp::Reverse(e.0));
             open
         };
         for (_, key) in order {
@@ -367,7 +372,8 @@ impl Resources for ResourceRegistry {
     fn on_end_tick(&self, key: &ResourceKey, hook: Arc<dyn EndOfTick>) {
         let mut inner = self.lock();
         if let Some(entry) = inner.entries.get_mut(key) {
-            if matches!(entry.phase(), Phase::Opening | Phase::Open) {
+            // One resource acts once per tick, however many of its holders register it
+            if matches!(entry.phase(), Phase::Opening | Phase::Open) && entry.hooks.is_empty() {
                 entry.hooks.push(hook);
             }
         }

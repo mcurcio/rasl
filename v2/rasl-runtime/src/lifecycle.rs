@@ -140,7 +140,10 @@ impl NodeSet for NodeMap {
 pub(crate) fn bind_ports(plan: &RunPlan, nodes: &mut NodeMap) {
     let mut wired: HashMap<&str, Vec<&str>> = HashMap::new();
     for edge in plan.edges() {
-        wired.entry(&edge.target).or_default().push(&edge.target_port);
+        wired
+            .entry(&edge.target)
+            .or_default()
+            .push(&edge.target_port);
     }
     for id in &plan.topological_order {
         let Some(runtime) = nodes.get_mut(id) else {
@@ -224,7 +227,12 @@ pub(crate) async fn stop_node(nodes: &mut NodeMap, id: &str) {
         Ok(()) => tracing::debug!(node_id = %id, "node_stopped"),
         Err(e) => tracing::warn!(node_id = %id, error = %e, "node_stop_failed"),
     }
-    for handle in runtime.background.lock().expect("background lock").drain(..) {
+    for handle in runtime
+        .background
+        .lock()
+        .expect("background lock")
+        .drain(..)
+    {
         handle.abort();
     }
 }

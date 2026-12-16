@@ -65,10 +65,7 @@ pub type Rates = Vec<(String, f64)>;
 ///
 /// # Errors
 /// If a declared rate is not a positive, finite number.
-pub fn find_rate_drivers(
-    plan: &RunPlan,
-    nodes: &dyn NodeSet,
-) -> Result<Rates, RateError> {
+pub fn find_rate_drivers(plan: &RunPlan, nodes: &dyn NodeSet) -> Result<Rates, RateError> {
     let mut drivers = Vec::new();
     for id in plan.node_order() {
         let Some(node) = nodes.node(id) else { continue };

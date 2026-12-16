@@ -31,6 +31,9 @@ pub struct Log {
 
 pub type SharedLog = Arc<Mutex<Log>>;
 
+/// Work a probe runs inside its pull, after reading.
+pub type During = Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>;
+
 /// How a probe writes its `out` port each pull.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Writes {
@@ -61,7 +64,7 @@ pub struct Probe {
     /// Pushers handed out at start, for tests that push by hand.
     pub pusher: Arc<Mutex<Option<Pusher>>>,
     /// Called inside pull, after reading.
-    pub during: Arc<Mutex<Option<Box<dyn FnMut() + Send>>>>,
+    pub during: During,
     has_pull: bool,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
@@ -139,6 +142,11 @@ impl Probe {
     pub fn writes(mut self, writes: Writes) -> Self {
         self.writes = writes;
         self
+    }
+
+    /// No input ports (a source).
+    pub fn inputs_none(&mut self) {
+        self.inputs = PortSpecs::empty();
     }
 
     pub fn broken(self) -> Self {

@@ -126,7 +126,9 @@ impl RunPlan {
         );
         let existing = self.input_programs.remove(&key);
         let program = match existing {
-            None => SimpleInput { sources: vec![source] },
+            None => SimpleInput {
+                sources: vec![source],
+            },
             Some(_) => {
                 // Rebuild from every edge into the port, in edge order
                 let mut sources: Vec<_> = self
@@ -255,9 +257,7 @@ impl InputProgram for SimpleInput {
         let data = ndarray::Array2::from_shape_vec((rows.len(), cols), flat)
             .map_err(|e| NodeError::new(e.to_string()))?;
         let source = first.payload().as_matrix().expect("checked above");
-        let payload = source
-            .with_data(data)
-            .map_err(|e| NodeError::new(e.0))?;
+        let payload = source.with_data(data).map_err(|e| NodeError::new(e.0))?;
         Ok(Some(first.with_payload(Payload::from(payload))))
     }
 
