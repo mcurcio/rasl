@@ -256,6 +256,7 @@ dependencies = [
  "rasl-graph",
  "rasl-signal",
  "rasl-units",
+ "schemars",
  "serde",
  "serde_json",
  "thiserror",

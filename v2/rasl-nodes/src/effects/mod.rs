@@ -1,4 +1,10 @@
 //! Effect nodes for animation and modulation. A port of `src/rasl/nodes/effects/`.
 
+pub mod energy;
+pub mod matrix_multiply;
 pub mod pad_rows;
+pub mod range_map;
+pub mod reshape;
+pub mod select_columns;
+pub mod shares;
 pub mod threshold;

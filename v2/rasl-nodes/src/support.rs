@@ -57,7 +57,7 @@ impl NodeBase {
 }
 
 /// Settings every source has beyond the base (Python's `SourceNodeConfig`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct SourceConfig {
     /// The base settings.
     #[serde(flatten)]
@@ -76,10 +76,9 @@ pub fn parse<T: serde::de::DeserializeOwned>(value: &ConfigValue) -> Result<T, N
     rasl_graph::node::config::parse_config::<T>(value)
 }
 
-/// The placeholder schema until `BaseNodeConfig`, `Duration` and `Frequency` implement
-/// `schemars::JsonSchema` and node configs derive it.
-pub fn placeholder_schema() -> serde_json::Value {
-    serde_json::json!({"type": "object"})
+/// The JSON schema of a node type's settings (Python's `Config.model_json_schema()`).
+pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
+    serde_json::to_value(schemars::schema_for!(T)).expect("a schema is JSON")
 }
 
 /// Check a source's `fps` (0.1 to 1000 Hz), with Python's message.
@@ -383,6 +382,15 @@ pub mod testing {
     use ndarray::Array2;
     use rasl_graph::TickContext;
     use rasl_signal::{Frame, MatrixPayload, Payload};
+
+    /// Settings `{"id": id, ..settings}`.
+    pub fn with_id(id: &str, settings: serde_json::Value) -> serde_json::Value {
+        let mut config = serde_json::json!({ "id": id });
+        if let Some(extra) = settings.as_object() {
+            config.as_object_mut().unwrap().extend(extra.clone());
+        }
+        config
+    }
 
     /// A tick.
     pub fn tick(n: u64, t: f64, dt: f64) -> TickContext {
