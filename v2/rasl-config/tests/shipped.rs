@@ -17,9 +17,15 @@ use rasl_config::load::shipped_source;
 
 const GLOW: &str = "graph Glow {\n    node TestWave wave;\n    output out wave;\n}\n";
 
-fn resolve(spec: &str, shipped: &[(&str, &str)], files: &[(&str, &str)]) -> Result<Vec<String>, String> {
-    let map: BTreeMap<String, String> =
-        files.iter().map(|(p, t)| (p.to_string(), t.to_string())).collect();
+fn resolve(
+    spec: &str,
+    shipped: &[(&str, &str)],
+    files: &[(&str, &str)],
+) -> Result<Vec<String>, String> {
+    let map: BTreeMap<String, String> = files
+        .iter()
+        .map(|(p, t)| (p.to_string(), t.to_string()))
+        .collect();
     let source = shipped_source(memory_source(Arc::new(RwLock::new(map))), shipped);
     source
         .resolve(spec, &LoadContext::new("/user/rasl.conf"))
@@ -28,34 +34,58 @@ fn resolve(spec: &str, shipped: &[(&str, &str)], files: &[(&str, &str)]) -> Resu
 
 #[test]
 fn test_a_shipped_name_resolves_to_its_file() {
-    assert_eq!(resolve("rasl:glow", &[("glow", GLOW)], &[]).unwrap(), ["rasl:glow.conf"]);
+    assert_eq!(
+        resolve("rasl:glow", &[("glow", GLOW)], &[]).unwrap(),
+        ["rasl:glow.conf"]
+    );
 }
 
 #[test]
 fn test_a_missing_shipped_file_resolves_to_nothing() {
-    assert!(resolve("rasl:nothing", &[("glow", GLOW)], &[]).unwrap().is_empty());
+    assert!(resolve("rasl:nothing", &[("glow", GLOW)], &[])
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
 fn test_any_other_spelling_is_refused() {
     let shipped = [("glow", GLOW), ("Glow", GLOW), ("a/b", GLOW)];
-    for spec in ["rasl:glow.conf", "rasl:../glow", "rasl:a/b", "rasl:*", "rasl:", "rasl:gl?w", "rasl:Glow"] {
+    for spec in [
+        "rasl:glow.conf",
+        "rasl:../glow",
+        "rasl:a/b",
+        "rasl:*",
+        "rasl:",
+        "rasl:gl?w",
+        "rasl:Glow",
+    ] {
         let error = resolve(spec, &shipped, &[]).unwrap_err();
-        assert!(error.contains("lower-case letters, digits, _ and -"), "{spec}: {error}");
+        assert!(
+            error.contains("lower-case letters, digits, _ and -"),
+            "{spec}: {error}"
+        );
     }
 }
 
 #[test]
 fn test_never_joins_the_including_files_folder() {
     let files = [("/user/local.conf", GLOW), ("/user/rasl:local", GLOW)];
-    assert!(resolve("rasl:local", &[("glow", GLOW)], &files).unwrap().is_empty());
+    assert!(resolve("rasl:local", &[("glow", GLOW)], &files)
+        .unwrap()
+        .is_empty());
 }
 
 #[test]
 fn test_every_other_spec_goes_to_inner_unchanged() {
     let files = [("/user/types.conf", GLOW)];
-    assert_eq!(resolve("types.conf", &[("glow", GLOW)], &files).unwrap(), ["/user/types.conf"]);
-    assert_eq!(resolve("*.conf", &[("glow", GLOW)], &files).unwrap(), ["/user/types.conf"]);
+    assert_eq!(
+        resolve("types.conf", &[("glow", GLOW)], &files).unwrap(),
+        ["/user/types.conf"]
+    );
+    assert_eq!(
+        resolve("*.conf", &[("glow", GLOW)], &files).unwrap(),
+        ["/user/types.conf"]
+    );
 }
 
 #[test]

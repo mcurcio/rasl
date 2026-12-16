@@ -48,3 +48,8 @@ tests/graph/test_registry.py::TestBuiltinPayloads::test_array_payload_registered
 tests/graph/test_registry.py::TestBuiltinPayloads::test_color_payloads_registered  colour payloads: rasl-color
 tests/graph/test_registry.py::TestRegistryErrors::test_two_classes_cannot_share_a_name  payload and node registries panic on a duplicate name: rasl-signal
 tests/graph/test_node.py::TestTransformNodeConfig::test_transform_node_config_defaults  TransformNodeConfig aliases BaseNodeConfig in Rust; a node's kind is on NodeType.kind
+
+# S8 Config: config tests with no rasl-config counterpart.
+tests/config/test_shipped.py::TestIsShipped::test_paths_under_the_folder  shipped graph files are compiled into rasl-config; their path is rasl:<name>.conf, not a folder
+tests/config/test_shipped.py::TestIsShipped::test_a_link_into_the_folder_is_followed  shipped graph files are compiled in: there is no folder to link into
+tests/config/test_shipped.py::TestLoading::test_the_folder_is_read_when_called  shipped graph files are compiled in: there is no folder to read
