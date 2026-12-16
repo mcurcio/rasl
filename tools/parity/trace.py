@@ -53,7 +53,6 @@ from unittest import mock
 import anyio
 import numpy as np
 import structlog
-
 from tools.parity.baseline import ensure_baseline, kernels
 
 TRACE_FORMAT = 1

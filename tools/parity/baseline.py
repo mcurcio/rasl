@@ -23,7 +23,11 @@ def ensure_baseline(module: str) -> None:
     if os.environ.get(_FLAG) == "1":
         return
     dispatched = subprocess.run(
-        [sys.executable, "-c", "from numpy._core._multiarray_umath import __cpu_dispatch__ as d; print(' '.join(d))"],
+        [
+            sys.executable,
+            "-c",
+            "from numpy._core._multiarray_umath import __cpu_dispatch__ as d; print(' '.join(d))",
+        ],
         check=True,
         capture_output=True,
         text=True,
