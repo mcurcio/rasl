@@ -1,0 +1,33 @@
+//! What flows through a graph: frames and their payloads. A port of `src/rasl/signal/`.
+//!
+//! - [`Frame`]: a payload with a topic, a timestamp and metadata; cheap to clone.
+//! - [`Payload`]: what a frame carries: a [`MatrixPayload`] (numeric rows, of a
+//!   [`PayloadType`] such as `matrix`, `bool`, `levels` or a color type) or a
+//!   [`RollingCounter`].
+//! - [`PayloadType`]: a payload type's static descriptor. Types form a single-parent tree
+//!   (Python's class chain) and register by name with [`register_payload_type!`], so
+//!   another crate (`rasl-color`) adds types without this crate knowing them.
+//! - [`smoothing::share`]: how far an exponential filter moves in a step.
+//! - [`rng`]: numpy-compatible random numbers (PCG64, SeedSequence, Generator methods).
+//! - [`bins`]: positions as fractions of a range, the bins of a table, and slots of bins.
+
+pub mod bins;
+pub mod counter;
+pub mod frame;
+pub mod matrix;
+pub mod payload;
+pub mod rng;
+pub mod smoothing;
+
+pub use counter::RollingCounter;
+pub use frame::{Frame, MetaValue, Metadata};
+pub use matrix::{MatrixPayload, Tags};
+pub use payload::{
+    get_payload_type, list_payload_types, payload_registry, Payload, PayloadCoercionError,
+    PayloadDescriptor, PayloadError, PayloadKind, PayloadRegistration, PayloadType, BOOL, COUNTER,
+    FRAME_PAYLOAD, LEVELS, MATRIX,
+};
+pub use smoothing::share;
+
+#[doc(hidden)]
+pub use inventory as __inventory;

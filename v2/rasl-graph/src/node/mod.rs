@@ -1,0 +1,171 @@
+//! The [`Node`] trait and what a node is given. A port of `graph/node/`.
+
+pub mod config;
+pub mod context;
+pub mod error;
+pub mod io;
+pub mod registry;
+pub mod tick;
+pub mod wiring;
+
+use std::any::Any;
+use std::collections::BTreeMap;
+
+use rasl_signal::Metadata;
+
+use crate::edge::Edge;
+use crate::ports::group::PortSpecs;
+use crate::ports::spec::{InputPortSpec, OutputPortSpec};
+
+use self::config::{ConfigValue, NodeConfigError};
+use self::context::NodeContext;
+use self::error::NodeError;
+use self::io::PortIo;
+use self::tick::TickContext;
+use self::wiring::Wiring;
+
+/// An input port's size, as [`Node::output_counts`] is given it (Python's `InputSize`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct InputSize {
+    /// Elements, or `None` when unknown or not connected.
+    pub count: Option<usize>,
+    /// Values per element, or `None` when unknown.
+    pub components: Option<usize>,
+}
+
+/// An output's size from [`Node::output_counts`]: a count, and the components when known.
+pub type OutputSize = InputSize;
+
+/// [`Node::output_counts`] refusing its inputs' counts (Python's `InputCountError`).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct InputCountError {
+    /// The input port the problem is placed on.
+    pub port: String,
+    /// What is wrong.
+    pub message: String,
+}
+
+/// One warning from a node type's plan check, logged on its node's line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanWarning {
+    /// The node it is about.
+    pub node_id: String,
+    /// rasl's code, `rasl/<name>`.
+    pub code: String,
+    /// The problem.
+    pub message: String,
+}
+
+/// What [`Node::update_config`] did with new settings.
+#[derive(Debug)]
+pub enum UpdateOutcome {
+    /// The node cannot take settings in place: the runtime rebuilds and restarts it.
+    Unsupported,
+    /// The node took them.
+    Applied,
+    /// The settings are invalid.
+    Invalid(NodeConfigError),
+}
+
+/// A processing node: reads input ports, computes, writes output ports.
+///
+/// The lifecycle is Python's: [`Node::start`] once before any pull, [`Node::pull`] each
+/// time the scheduler needs the node's outputs, [`Node::stop`] at shutdown. Sources have no
+/// inputs, sinks no outputs; a sink drives the scheduler through [`Node::pull_rate`].
+///
+/// One difference from Python: `pull` is synchronous. Compute never awaits, and device
+/// sinks send without blocking; I/O that waits belongs in a background task
+/// ([`NodeContext::start_background`]). `start` and `stop` stay async.
+///
+/// Every hook after `pull` has a default that does what Python's `BaseNode` does when a
+/// node does not define it. A hook the graph builder or runtime needs later is added here
+/// with a default, so existing nodes keep compiling.
+#[async_trait::async_trait]
+pub trait Node: Send + 'static {
+    /// The node's id, unique in its graph.
+    fn id(&self) -> &str;
+
+    /// The node's input ports (empty for a source).
+    fn inputs(&self) -> &PortSpecs<InputPortSpec>;
+
+    /// The node's output ports (empty for a sink).
+    fn outputs(&self) -> &PortSpecs<OutputPortSpec>;
+
+    /// Metadata the node attaches to the frames it makes (the config's `metadata`).
+    fn metadata(&self) -> &Metadata;
+
+    /// Failed pulls in a row after which the runtime disables the node, or `None` for the
+    /// runtime's default (the config's `max_consecutive_errors`).
+    fn max_consecutive_errors(&self) -> Option<u32> {
+        None
+    }
+
+    /// The rate, in hertz, at which this node drives the scheduler, given which of its
+    /// ports the plan connects; `None` if it does not drive (Python's `@pull_rate`).
+    fn pull_rate(&self, wiring: &Wiring) -> Option<f64> {
+        let _ = wiring;
+        None
+    }
+
+    /// Whether the node does work when pulled. `false` for a pure push source, all of whose
+    /// outputs are pushed (Python's `has_own_pull`).
+    fn has_pull(&self) -> bool {
+        true
+    }
+
+    /// Set up: open connections, acquire resources, start background tasks.
+    async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
+        let _ = ctx;
+        Ok(())
+    }
+
+    /// Compute: read inputs from `io` and write outputs to it.
+    fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
+        let _ = (tick, io);
+        Ok(())
+    }
+
+    /// Clean up: close connections, flush, release resources.
+    async fn stop(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
+        let _ = ctx;
+        Ok(())
+    }
+
+    /// Called once at the end of every tick in which the node ran (Python's `EndOfTick`).
+    fn end_tick(&mut self, tick: &TickContext) {
+        let _ = tick;
+    }
+
+    /// Output sizes computed from input sizes, for outputs whose count the spec cannot say
+    /// (Python's `output_counts`). Ports left out fall back to the spec's rules.
+    fn output_counts(
+        &self,
+        inputs: &BTreeMap<String, InputSize>,
+    ) -> Result<BTreeMap<String, OutputSize>, InputCountError> {
+        let _ = inputs;
+        Ok(BTreeMap::new())
+    }
+
+    /// Check this node's connection requirements once every edge is known (Python's
+    /// `validate_connections`); the message becomes a config error on the node.
+    fn validate_connections(&self, incoming: &[Edge]) -> Result<(), String> {
+        let _ = incoming;
+        Ok(())
+    }
+
+    /// Take changed settings in place, keeping state, on a config reload. The default
+    /// cannot, so the runtime rebuilds and restarts the node.
+    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
+        let _ = config;
+        UpdateOutcome::Unsupported
+    }
+
+    /// Whether a change in which ports the plan connects needs a restart.
+    fn restart_on_wiring_change(&self) -> bool {
+        false
+    }
+
+    /// The node as `Any`, for tests and diagnostics that need its concrete type.
+    fn as_any(&self) -> &dyn Any;
+}

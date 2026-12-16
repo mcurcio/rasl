@@ -19,7 +19,9 @@ use crate::error::{shape_repr, ColorError};
 use crate::light::{peak_light, srgb_encode};
 use crate::models::{clamp_row, Model};
 use crate::np::{self, Real};
-use crate::{bins, convert_finite};
+use rasl_signal::bins::{self, Binning};
+
+use crate::convert_finite;
 
 /// Rows of coloured cells, the hue bins: row i holds OKLCH hues i/360 to (i + 1)/360 turn.
 pub const HUE_ROWS: usize = 360;
@@ -282,6 +284,13 @@ fn coloured_cell(peak: f64, lightness: f64, chroma: f64, min_saturation: f64) ->
     !dark_cell(peak) && chroma >= min_saturation * lightness && chroma > ZERO_CHROMA
 }
 
+/// The hue row a hue in turns falls in: `floor(turns * HUE_ROWS) mod HUE_ROWS`.
+fn hue_bin(turns: f64) -> usize {
+    Binning::new(HUE_ROWS as i64, true)
+        .expect("HUE_ROWS is at least 1")
+        .bin(turns)
+}
+
 /// One picture's hue table.
 ///
 /// A cell is coloured when [`is_coloured`], in the hue bin of its hue in turns
@@ -300,7 +309,7 @@ pub fn measure(cells: &Cells, min_saturation: f64) -> Result<HueTable, ColorErro
         let chroma = a.hypot(b);
         let peak = cells.peak[i];
         let row = if coloured_cell(peak, lightness, chroma, min_saturation) {
-            bins::digitize_circular(b.c_atan2(a) / (2.0 * PI), HUE_ROWS)
+            hue_bin(b.c_atan2(a) / (2.0 * PI))
         } else if dark_cell(peak) {
             DARK_ROW
         } else {

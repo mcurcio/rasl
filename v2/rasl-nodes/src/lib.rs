@@ -1,15 +1,3 @@
-//! RASL Nodes - Built-in node library.
+//! The shipped processing nodes. A port of `src/rasl/nodes/` (streams S5a and S5b).
 //!
-//! This crate provides the standard node implementations:
-//!
-//! - Sources: Waveform, Literal
-//! - Transforms: Color, Compose, Math
-//! - Sinks: ConsoleSink
-
-pub mod sources;
-pub mod transforms;
-pub mod sinks;
-
-pub use sources::{LiteralNode, WaveformNode};
-pub use transforms::{ColorNode, ComposeNode};
-pub use sinks::ConsoleSinkNode;
+//! Empty until its stream lands; the crate exists so the workspace and its layer order are in place.

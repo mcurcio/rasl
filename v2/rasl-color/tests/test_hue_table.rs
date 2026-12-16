@@ -8,11 +8,11 @@ mod common;
 use std::f64::consts::PI;
 
 use ndarray::{concatenate, s, Array1, Array2, Axis};
-use rasl_color::bins::SlotKind;
 use rasl_color::hue_table::{
     self as ht, Col, HueTable, COLUMNS, DARK_PEAK, DARK_ROW, HUE_ROWS, NEUTRAL_ROW, ROWS,
 };
 use rasl_color::{convert, Model};
+use rasl_signal::bins::SlotKind;
 
 const RED: [f32; 3] = [1.0, 0.0, 0.0];
 const BLUE: [f32; 3] = [0.0, 0.0, 1.0];

@@ -17,7 +17,6 @@
 
 #![warn(missing_docs)]
 
-pub mod bins;
 pub mod convert;
 mod error;
 pub mod hue_table;

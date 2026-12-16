@@ -1,9 +1,3 @@
-//! RASL Config - Configuration parser for nginx-style syntax.
+//! Config documents through knobly, and building a graph from them. A port of `src/rasl/config/` (stream S8).
 //!
-//! Parses `.conf` files and builds execution plans.
-
-pub mod parser;
-pub mod loader;
-
-pub use loader::load_config;
-pub use parser::parse_config;
+//! Empty until its stream lands; the crate exists so the workspace and its layer order are in place.

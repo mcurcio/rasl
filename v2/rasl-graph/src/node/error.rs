@@ -1,0 +1,52 @@
+//! [`NodeError`]: a node's failure to start, pull or stop.
+
+/// A node's failure to start, pull or stop. The runtime logs it on the node's line and
+/// counts failed pulls toward disabling the node.
+#[derive(Debug, thiserror::Error)]
+#[error("{message}")]
+pub struct NodeError {
+    /// What went wrong, as the log shows it.
+    pub message: String,
+    /// The underlying error, if any.
+    #[source]
+    pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
+}
+
+impl NodeError {
+    /// An error with a message.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+            source: None,
+        }
+    }
+
+    /// An error wrapping another.
+    pub fn wrap(
+        message: impl Into<String>,
+        source: impl std::error::Error + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            source: Some(Box::new(source)),
+        }
+    }
+}
+
+impl From<rasl_signal::PayloadError> for NodeError {
+    fn from(e: rasl_signal::PayloadError) -> Self {
+        Self::new(e.0)
+    }
+}
+
+impl From<rasl_signal::PayloadCoercionError> for NodeError {
+    fn from(e: rasl_signal::PayloadCoercionError) -> Self {
+        Self::new(e.message)
+    }
+}
+
+impl From<std::io::Error> for NodeError {
+    fn from(e: std::io::Error) -> Self {
+        Self::wrap(e.to_string(), e)
+    }
+}

@@ -102,8 +102,8 @@ fn peak_and_scaled_light_match_python() {
 
 #[test]
 fn hue_tables_match_python() {
-    use rasl_color::bins::SlotKind;
     use rasl_color::hue_table::{self as ht, HueTable, COLUMNS, ROWS};
+    use rasl_signal::bins::SlotKind;
 
     let fixture = &fixtures()["hue_table"];
     let mut tables = Vec::new();

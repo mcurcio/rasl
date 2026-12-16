@@ -1,11 +1,3 @@
-//! RASL Runtime - Scheduler and execution engine.
+//! The scheduler, executor and lifecycle that run a plan. A port of `src/rasl/runtime/` (stream S7).
 //!
-//! This crate provides the scheduler that executes RASL graphs:
-//!
-//! - [`Scheduler`] - Tick-based pull scheduler driven by sink rates
-//! - Frame caching and lazy evaluation
-//! - Deterministic timing with minimal jitter
-
-pub mod scheduler;
-
-pub use scheduler::Scheduler;
+//! Empty until its stream lands; the crate exists so the workspace and its layer order are in place.

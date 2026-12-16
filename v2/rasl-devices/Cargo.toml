@@ -1,0 +1,23 @@
+[package]
+name = "rasl-devices"
+description = "Device nodes and clients: DDP, sACN, Govee, LIFX (port of rasl.devices)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rasl-graph.workspace = true
+rasl-signal.workspace = true
+rasl-units.workspace = true
+ndarray.workspace = true
+thiserror.workspace = true
+inventory.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tracing.workspace = true

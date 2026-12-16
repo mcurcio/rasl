@@ -35,6 +35,7 @@ pub(crate) trait Real: Float + std::fmt::Debug + Default + 'static {
 /// library's (glibc's `cbrtf` is off by an ULP now and then, and Okhsl's saturation of a dark blue
 /// turns that into 1e-4). So those two are looked up at run time in the C library ([`system`]),
 /// falling back to Rust's where there is no dynamic loader.
+#[allow(unsafe_code)]
 mod libm {
     use std::sync::OnceLock;
 
@@ -79,46 +80,70 @@ mod libm {
         }
     }
 
-    extern "C" {
-        pub fn powf(x: f32, y: f32) -> f32;
-        pub fn pow(x: f64, y: f64) -> f64;
-        pub fn atan2f(y: f32, x: f32) -> f32;
-        pub fn atan2(y: f64, x: f64) -> f64;
-        pub fn sinf(x: f32) -> f32;
-        pub fn sin(x: f64) -> f64;
-        pub fn cosf(x: f32) -> f32;
-        pub fn cos(x: f64) -> f64;
-        pub fn logf(x: f32) -> f32;
-        pub fn log(x: f64) -> f64;
+    mod sys {
+        extern "C" {
+            pub fn powf(x: f32, y: f32) -> f32;
+            pub fn pow(x: f64, y: f64) -> f64;
+            pub fn atan2f(y: f32, x: f32) -> f32;
+            pub fn atan2(y: f64, x: f64) -> f64;
+            pub fn sinf(x: f32) -> f32;
+            pub fn sin(x: f64) -> f64;
+            pub fn cosf(x: f32) -> f32;
+            pub fn cos(x: f64) -> f64;
+            pub fn logf(x: f32) -> f32;
+            pub fn log(x: f64) -> f64;
+        }
+    }
+
+    macro_rules! safe {
+        ($($name:ident($($arg:ident: $t:ty),+) -> $r:ty;)+) => {$(
+            pub fn $name($($arg: $t),+) -> $r {
+                // SAFETY: the C library's maths functions take and return plain floats, with no
+                // other effect
+                unsafe { sys::$name($($arg),+) }
+            }
+        )+};
+    }
+
+    safe! {
+        powf(x: f32, y: f32) -> f32;
+        pow(x: f64, y: f64) -> f64;
+        atan2f(y: f32, x: f32) -> f32;
+        atan2(y: f64, x: f64) -> f64;
+        sinf(x: f32) -> f32;
+        sin(x: f64) -> f64;
+        cosf(x: f32) -> f32;
+        cos(x: f64) -> f64;
+        logf(x: f32) -> f32;
+        log(x: f64) -> f64;
     }
 }
 
 macro_rules! c_maths {
     ($cbrt:ident, $pow:ident, $atan2:ident, $sin:ident, $cos:ident, $log:ident) => {
-        // SAFETY: the C library's maths functions take and return plain floats, with no other effect
         #[inline]
         fn c_cbrt(self) -> Self {
             libm::$cbrt(self)
         }
         #[inline]
         fn c_pow(self, exponent: Self) -> Self {
-            unsafe { libm::$pow(self, exponent) }
+            libm::$pow(self, exponent)
         }
         #[inline]
         fn c_atan2(self, x: Self) -> Self {
-            unsafe { libm::$atan2(self, x) }
+            libm::$atan2(self, x)
         }
         #[inline]
         fn c_sin(self) -> Self {
-            unsafe { libm::$sin(self) }
+            libm::$sin(self)
         }
         #[inline]
         fn c_cos(self) -> Self {
-            unsafe { libm::$cos(self) }
+            libm::$cos(self)
         }
         #[inline]
         fn c_ln(self) -> Self {
-            unsafe { libm::$log(self) }
+            libm::$log(self)
         }
     };
 }

@@ -1,4 +1,4 @@
-# Checks only: lint and tests for the Python runtime and the JS workspace.
+# Checks only: lint and tests for the Python runtime, the JS workspace and the Rust port (v2/).
 # Nothing here publishes. Releases are release.yml's job.
 name: CI
 
@@ -65,6 +65,30 @@ jobs:
             - name: Test
               run: pnpm test
             # Not run yet: `pnpm lint` (37 errors) and `pnpm format:check` fail on alpha (rasl-t57)
+
+    rust:
+        # The Rust port in v2/ (one crate per Python domain): format, lint with warnings as
+        # errors (missing docs included), and test.
+        name: Rust (v2)
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: v2
+        steps:
+            - uses: actions/checkout@v4
+            - uses: dtolnay/rust-toolchain@master
+              with:
+                  toolchain: "1.97.0"
+                  components: rustfmt, clippy
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: v2
+            - name: Format
+              run: cargo fmt --all --check
+            - name: Lint
+              run: cargo clippy --workspace --all-targets --locked -- -D warnings
+            - name: Test
+              run: cargo test --workspace --locked
 
     web-editor:
         # The graph editor in Chromium against a running rasl (js/packages/web/e2e): edits made
