@@ -1,0 +1,3 @@
+# Python tests that have no Rust counterpart, one per line: <pytest id>  <one-line reason>.
+# Read by tools/parity/coverage.py. Each stream adds its own, and says so in its PR.
+tests/test_import_layers.py::test_import_contracts_hold  Python import-linter layering; Cargo crate dependencies enforce it in Rust
