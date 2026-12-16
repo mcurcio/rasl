@@ -492,9 +492,10 @@ mod tests {
         assert!(moved.iter().all(|&i| rows[i] == 1 && d.rows()[i] == 3));
         let rows = d.rows();
         d.pull(&[RED, GREEN], &[0.5, 0.5]);
-        for i in 0..530 {
-            if rows[i] < 2 {
-                assert_eq!(d.rows()[i], rows[i]);
+        let after = d.rows();
+        for (now, then) in after.iter().zip(&rows) {
+            if *then < 2 {
+                assert_eq!(now, then);
             }
         }
         assert_eq!(bincount(&d.rows(), 2), [265, 265]);
