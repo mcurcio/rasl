@@ -211,12 +211,14 @@ impl Node for MathNode {
         // The output is as wide as the wider input (one column broadcasts against several)
         let width = a.components.max(b.components);
         let count = match (a.count, b.count) {
-            (Some(x), Some(y)) if x != y && x != 1 && y != 1 => return Err(InputCountError {
-                port: "b".to_string(),
-                message: format!(
+            (Some(x), Some(y)) if x != y && x != 1 && y != 1 => {
+                return Err(InputCountError {
+                    port: "b".to_string(),
+                    message: format!(
                     "Math inputs must have one element count, or one of them 1, got a={x}, b={y}"
                 ),
-            }),
+                })
+            }
             (Some(x), Some(y)) => Some(x.max(y)),
             (x, None) => x,
             (None, y) => y,

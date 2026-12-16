@@ -16,6 +16,7 @@ pub mod select_columns;
 pub mod shares;
 pub mod slot_picker;
 pub mod slot_sum;
+pub mod smooth;
 pub mod threshold;
 pub mod twinkle;
 pub mod waveform;

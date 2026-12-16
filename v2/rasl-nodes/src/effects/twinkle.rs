@@ -389,6 +389,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::excessive_precision)] // numpy's float32 values, written as Python prints them
     fn test_per_pixel_values_and_output_match_numpy() {
         // Recorded from the Python node (numpy 2.5.3): seed 7, three pixels, t = 0.37 s
         let mut node = twinkle(serde_json::from_str(SEVEN).unwrap());
@@ -557,7 +558,7 @@ mod tests {
                 .iter()
                 .fold((1.0f32, 0.0f32), |(l, h), &e| (l.min(e), h.max(e)));
             assert!(0.05 < lo && hi < 0.95); // a mid-fade frame
-            for i in 0..3 {
+            for (i, &level) in envelope.iter().enumerate() {
                 let lin_in: Vec<f64> = srgb_in
                     .row(i)
                     .iter()
@@ -570,13 +571,13 @@ mod tests {
                     .collect();
                 let peak_in = lin_in.iter().copied().fold(f64::MIN, f64::max);
                 let peak_out = lin_out.iter().copied().fold(f64::MIN, f64::max);
-                let want = peak_in * decode(f64::from(envelope[i]));
+                let want = peak_in * decode(f64::from(level));
                 assert!(
                     (peak_out - want).abs() <= 1e-6 + 2e-4 * want.abs(),
                     "{peak_out} vs {want}"
                 );
-                for j in 0..3 {
-                    assert!((lin_out[j] / peak_out - lin_in[j] / peak_in).abs() <= 2e-4);
+                for (o, i) in lin_out.iter().zip(&lin_in) {
+                    assert!((o / peak_out - i / peak_in).abs() <= 2e-4);
                 }
             }
         }
