@@ -172,8 +172,22 @@ impl InputPortSpec {
     }
 
     /// Set the columns per element.
+    ///
+    /// # Panics
+    /// If `n` is 0 (a programming error, as in Python's `InputPortSpec`).
     pub fn components(mut self, n: usize) -> Self {
+        assert!(n >= 1, "components must be at least 1, got {n}");
         self.components = Some(n);
+        self
+    }
+
+    /// Require the total values (rows x components) to be a multiple of `n`.
+    ///
+    /// # Panics
+    /// If `n` is 0.
+    pub fn values_multiple_of(mut self, n: usize) -> Self {
+        assert!(n >= 1, "values_multiple_of must be at least 1, got {n}");
+        self.values_multiple_of = Some(n);
         self
     }
 
@@ -303,8 +317,12 @@ impl OutputPortSpec {
     }
 
     /// Set the count.
+    ///
+    /// # Panics
+    /// If `count_of` is set and `count` is fixed (see [`OutputPortSpec::count_of`]).
     pub fn count(mut self, count: CountSpec) -> Self {
         self.count = count;
+        self.check_count_of();
         self
     }
 
@@ -315,21 +333,65 @@ impl OutputPortSpec {
     }
 
     /// Pass on the type and width received at these inputs.
+    ///
+    /// # Panics
+    /// If `inputs` is empty or names an input twice, or `count_of` is set (a programming
+    /// error, as in Python's `OutputPortSpec`).
     pub fn same_as(mut self, inputs: &[&'static str]) -> Self {
+        let unique: std::collections::BTreeSet<_> = inputs.iter().collect();
+        assert!(
+            !inputs.is_empty() && unique.len() == inputs.len(),
+            "OutputPortSpec.same_as must name each input once, got {inputs:?}"
+        );
         self.same_as = inputs.iter().map(|s| Cow::Borrowed(*s)).collect();
+        self.check_count_of();
+        self
+    }
+
+    /// With [`OutputPortSpec::same_as`] (set first), the family or types a carried type must
+    /// be for the output to pass it on.
+    ///
+    /// # Panics
+    /// If `same_as` is not set yet.
+    pub fn keeps(mut self, keeps: Keeps) -> Self {
+        assert!(
+            !self.same_as.is_empty(),
+            "OutputPortSpec.keeps needs same_as"
+        );
+        self.keeps = Some(keeps);
         self
     }
 
     /// Set the columns per element.
+    ///
+    /// # Panics
+    /// If `n` is 0.
     pub fn components(mut self, n: usize) -> Self {
+        assert!(n >= 1, "components must be at least 1, got {n}");
         self.components = Some(n);
         self
     }
 
     /// Take the element count of an input.
+    ///
+    /// # Panics
+    /// If `same_as` (which implies it) or a count other than [`CountSpec::Any`] is set.
     pub fn count_of(mut self, input: &'static str) -> Self {
         self.count_of = Some(Cow::Borrowed(input));
+        self.check_count_of();
         self
+    }
+
+    fn check_count_of(&self) {
+        if let Some(count_of) = &self.count_of {
+            assert!(
+                self.same_as.is_empty() && self.count == CountSpec::Any,
+                "OutputPortSpec.count_of is never given with same_as (which implies it) or a fixed count \
+                 (count_of={count_of:?}, same_as={:?}, count={:?})",
+                self.same_as,
+                self.count
+            );
+        }
     }
 
     /// Mark as pushed.

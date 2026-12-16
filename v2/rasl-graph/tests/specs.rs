@@ -1,0 +1,115 @@
+//! The spec builders refuse bad shapes, and the source config checks its frame rate, as
+//! Python's `InputPortSpec`, `OutputPortSpec` and `SourceNodeConfig` do.
+
+use rasl_graph::{parse_config, CountSpec, InputPortSpec, Keeps, OutputPortSpec, SourceNodeConfig};
+use rasl_signal::MATRIX;
+
+#[test]
+#[should_panic(expected = "values_multiple_of must be at least 1, got 0")]
+fn values_multiple_of_must_be_positive() {
+    let _ = InputPortSpec::new(&MATRIX).values_multiple_of(0);
+}
+
+#[test]
+#[should_panic(expected = "components must be at least 1, got 0")]
+fn components_must_be_positive() {
+    let _ = InputPortSpec::new(&MATRIX).components(0);
+}
+
+#[test]
+#[should_panic(expected = "OutputPortSpec.count_of is never given with same_as")]
+fn count_of_is_never_given_with_same_as() {
+    let _ = OutputPortSpec::new(&MATRIX).same_as(&["a"]).count_of("a");
+}
+
+#[test]
+#[should_panic(expected = "OutputPortSpec.count_of is never given with same_as")]
+fn count_of_is_never_given_with_a_fixed_count_in_either_order() {
+    let _ = OutputPortSpec::new(&MATRIX)
+        .count_of("a")
+        .count(CountSpec::Fixed(3));
+}
+
+#[test]
+#[should_panic(expected = "OutputPortSpec.same_as must name each input once")]
+fn a_repeated_same_as_name_is_refused() {
+    let _ = OutputPortSpec::new(&MATRIX).same_as(&["a", "a"]);
+}
+
+#[test]
+#[should_panic(expected = "OutputPortSpec.same_as must name each input once")]
+fn an_empty_same_as_is_refused() {
+    let _ = OutputPortSpec::new(&MATRIX).same_as(&[]);
+}
+
+#[test]
+#[should_panic(expected = "OutputPortSpec.keeps needs same_as")]
+fn keeps_without_same_as_is_refused() {
+    let _ = OutputPortSpec::new(&MATRIX).keeps(Keeps::OneOf(vec![&MATRIX]));
+}
+
+#[test]
+fn good_shapes_build() {
+    let out = OutputPortSpec::new(&MATRIX)
+        .same_as(&["a", "b"])
+        .keeps(Keeps::OneOf(vec![&MATRIX]));
+    assert_eq!(out.same_as.len(), 2);
+    let out = OutputPortSpec::new(&MATRIX).count_of("a");
+    assert_eq!(out.count_of.as_deref(), Some("a"));
+    let input = InputPortSpec::new(&MATRIX)
+        .components(3)
+        .values_multiple_of(3);
+    assert_eq!(
+        (input.components, input.values_multiple_of),
+        (Some(3), Some(3))
+    );
+}
+
+#[test]
+fn source_node_config_defaults() {
+    let config: SourceNodeConfig = parse_config(&serde_json::json!({"id": "source"})).unwrap();
+    assert_eq!(config.base.id, "source");
+    assert!(config.fps.is_none());
+}
+
+#[test]
+fn source_node_config_with_fps() {
+    let config: SourceNodeConfig =
+        parse_config(&serde_json::json!({"id": "source", "fps": 30.0})).unwrap();
+    assert_eq!(config.fps.unwrap().hz(), 30.0);
+    let config: SourceNodeConfig =
+        parse_config(&serde_json::json!({"id": "source", "fps": "25hz"})).unwrap();
+    assert_eq!(config.fps.unwrap().hz(), 25.0);
+}
+
+#[test]
+fn source_node_config_fps_validation() {
+    for fps in [serde_json::json!(0.05), serde_json::json!(1001)] {
+        let error = parse_config::<SourceNodeConfig>(&serde_json::json!({"id": "s", "fps": fps}))
+            .unwrap_err();
+        assert!(
+            error
+                .message
+                .contains("fps must be between 0.1hz and 1000hz"),
+            "{}",
+            error.message
+        );
+    }
+}
+
+#[test]
+fn config_json_schema_export() {
+    #[derive(serde::Deserialize, schemars::JsonSchema)]
+    #[allow(dead_code)]
+    struct SchemaConfig {
+        #[serde(flatten)]
+        base: SourceNodeConfig,
+        /// Frequency in Hz
+        #[serde(default)]
+        frequency: f64,
+    }
+    let schema = serde_json::to_value(schemars::schema_for!(SchemaConfig)).unwrap();
+    let props = &schema["properties"];
+    assert_eq!(props["frequency"]["description"], "Frequency in Hz");
+    assert!(props.get("id").is_some() && props.get("fps").is_some());
+}
