@@ -3,9 +3,10 @@ name = "rasl-parity"
 description = "Checks the Rust port of rasl against golden traces recorded from the Python runtime"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish = false
+publish.workspace = true
 
 [dependencies]
 base64 = { workspace = true }
@@ -16,3 +17,6 @@ serde_json = { workspace = true }
 [[bin]]
 name = "rasl-parity"
 path = "src/bin/rasl-parity.rs"
+
+[lints]
+workspace = true

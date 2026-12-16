@@ -13,7 +13,7 @@ members = [
     "rasl-devices",
     "rasl-runtime",
     "rasl-config",
-    "rasl",
+    "rasl-app",
     "rasl-parity",
 ]
 
@@ -26,38 +26,9 @@ repository = "https://github.com/mcurcio/rasl"
 publish = false
 
 [workspace.dependencies]
-# Core
-thiserror = "1.0"
-anyhow = "1.0"
-
-# Async
-tokio = { version = "1.0", features = ["full"] }
-
-# Numeric
-ndarray = "0.16"
-
-# Color
-palette = "0.7"
-
-# Serialization
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-base64 = "0.22"
-flate2 = "1"
-
-# Logging
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-# Config parsing
-nom = "7.1"
-
-# CLI
-clap = { version = "4.0", features = ["derive"] }
-
-# Internal crates
-rasl-core = { path = "rasl-core" }
-rasl-runtime = { path = "rasl-runtime" }
+rasl-units = { path = "rasl-units" }
+rasl-signal = { path = "rasl-signal" }
+rasl-graph = { path = "rasl-graph" }
 rasl-nodes = { path = "rasl-nodes" }
 rasl-devices = { path = "rasl-devices" }
 rasl-runtime = { path = "rasl-runtime" }
@@ -72,6 +43,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net",
 tracing = "0.1"
 async-trait = "0.1"
 base64 = "0.22"
+flate2 = "1"
 approx = "0.5"
 
 [workspace.lints.rust]

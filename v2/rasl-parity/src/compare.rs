@@ -79,59 +79,96 @@ pub fn ulp_distance(a: f32, b: f32) -> u64 {
 pub enum Divergence {
     /// The headers disagree on something both must share (rates, tick count).
     Header {
+        /// The header field.
         field: String,
+        /// The golden trace's value.
         golden: String,
+        /// The candidate trace's value.
         candidate: String,
     },
     /// One trace has fewer ticks.
-    TickCount { golden: usize, candidate: usize },
+    TickCount {
+        /// Ticks in the golden trace.
+        golden: usize,
+        /// Ticks in the candidate trace.
+        candidate: usize,
+    },
     /// A tick's time or due sinks differ.
     Tick {
+        /// The tick number (0 for the first tick).
         tick: u64,
+        /// What differs.
         what: String,
+        /// The golden trace's value.
         golden: String,
+        /// The candidate trace's value.
         candidate: String,
     },
     /// An output published in one trace and not the other.
     MissingFrame {
+        /// The tick number (0 for the first tick).
         tick: u64,
+        /// The node id.
         node: String,
+        /// The output port.
         port: String,
+        /// True when only the golden trace has it.
         in_golden: bool,
     },
     /// A frame's type, domain, layout, dtype or shape differ.
     FrameShape {
+        /// The tick number (0 for the first tick).
         tick: u64,
+        /// The node id.
         node: String,
+        /// The output port.
         port: String,
+        /// What differs.
         what: String,
+        /// The golden trace's value.
         golden: String,
+        /// The candidate trace's value.
         candidate: String,
     },
     /// A frame's values differ at `index` (flat) / `at` (per axis).
     Value {
+        /// The tick number (0 for the first tick).
         tick: u64,
+        /// The node id.
         node: String,
+        /// The output port.
         port: String,
+        /// Flat index into the frame data (C order).
         index: usize,
+        /// Index along each axis of `shape`.
         at: Vec<usize>,
+        /// The golden trace's value.
         golden: String,
+        /// The candidate trace's value.
         candidate: String,
         /// How many of the frame's values are out of tolerance.
         count: usize,
     },
     /// A destination's packets differ.
     Packet {
+        /// The tick number (0 for the first tick).
         tick: u64,
+        /// `proto host:port`.
         dest: String,
+        /// The packet's position among this destination's packets in the tick.
         number: usize,
+        /// What differs.
         what: String,
     },
     /// Failed pulls differ.
     Error {
+        /// The tick number (0 for the first tick).
         tick: u64,
+        /// The node id.
         node: String,
+        /// The golden trace's value.
         golden: Option<String>,
+        /// The candidate trace's value.
         candidate: Option<String>,
     },
 }
@@ -182,9 +219,13 @@ pub struct Report {
     pub divergences: Vec<Divergence>,
     /// Whether more divergences were found than kept.
     pub truncated: bool,
+    /// Ticks compared.
     pub ticks: usize,
+    /// Frames compared.
     pub frames: usize,
+    /// Values compared.
     pub values: usize,
+    /// Packets compared.
     pub packets: usize,
     /// The largest float32 ULP distance seen among values within tolerance or not.
     pub max_f32_ulps: u64,
