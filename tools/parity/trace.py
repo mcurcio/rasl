@@ -12,6 +12,7 @@ no network, so a trace depends only on the config, the tick count and numpy:
 - **Network.** Every socket a device opens is a fake that records what is sent; nothing
   leaves the process. Each datagram (or TCP write) is a ``packet`` row. sACN's CID and LIFX's
   source id, random in Python, are fixed (``FIXED_SACN_CID``, ``FIXED_LIFX_SOURCE``).
+  A Govee lamp's status query gets no answer, so the node uses its configured channels.
 - **Stimulus.** Every universe a ``SacnUniverse`` receives gets one E1.31 data packet
   before each tick (``sacn_stimulus``), decoded and handed to the receiver as a real one is.
 
@@ -278,6 +279,9 @@ def _offline(recorder: _Recorder) -> Iterator[None]:
             mock.patch.object(lifx_client.secrets, "randbits", lambda _bits: FIXED_LIFX_SOURCE)
         )
         stack.enter_context(mock.patch.object(lifx_client.LifxLanClient, "start", _lifx_start))
+        # A Govee lamp that never answers its status query (a failed query would start a
+        # reconnect backoff timed on the wall clock)
+        stack.enter_context(mock.patch.object(govee_client.GoveeLightClient, "discover", lambda self: None))
         yield
 
 
