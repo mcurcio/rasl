@@ -1,5 +1,5 @@
 //! Port of tests/color/test_hue_table.py: how a picture is summed by hue, its validity, merging,
-//! distance and readings. Python's pictures are plain sRGB matrices; here (Model::Srgb, rows).
+//! distance and readings. Python's pictures are plain sRGB matrices, as here.
 //! `test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_table` needs the
 //! graph and the HueStats node, so it lives with the colour nodes.
 
@@ -9,10 +9,24 @@ use std::f64::consts::PI;
 
 use ndarray::{concatenate, s, Array1, Array2, Axis};
 use rasl_color::hue_table::{
-    self as ht, Col, HueTable, COLUMNS, DARK_PEAK, DARK_ROW, HUE_ROWS, NEUTRAL_ROW, ROWS,
+    self as ht, Col, COLUMNS, DARK_PEAK, DARK_ROW, HUE_ROWS, NEUTRAL_ROW, ROWS,
 };
-use rasl_color::{convert, Model};
+use rasl_color::payloads::type_of_model;
+use rasl_color::{convert, new_color, Model};
 use rasl_signal::bins::SlotKind;
+use rasl_signal::{MatrixPayload, Payload};
+
+/// `rows` as a payload of `model`'s own type.
+fn color(model: Model, rows: ndarray::ArrayView2<'_, f32>) -> Payload {
+    new_color(type_of_model(model), rows.to_owned(), None)
+        .unwrap()
+        .into()
+}
+
+/// `rows` as a plain matrix payload.
+fn plain(rows: ndarray::ArrayView2<'_, f32>) -> Payload {
+    MatrixPayload::new(rows.to_owned()).into()
+}
 
 const RED: [f32; 3] = [1.0, 0.0, 0.0];
 const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
@@ -45,9 +59,9 @@ impl Rng {
     }
 }
 
-fn measure(picture: &Array2<f32>, min_saturation: f64) -> HueTable {
+fn measure(picture: &Array2<f32>, min_saturation: f64) -> MatrixPayload {
     ht::measure(
-        &ht::read_cells(Model::Srgb, picture.view()).unwrap(),
+        &ht::read_cells(&plain(picture.view())).unwrap(),
         min_saturation,
     )
     .unwrap()
@@ -55,7 +69,7 @@ fn measure(picture: &Array2<f32>, min_saturation: f64) -> HueTable {
 
 fn is_coloured(picture: &Array2<f32>, min_saturation: f64) -> Vec<bool> {
     ht::is_coloured(
-        &ht::read_cells(Model::Srgb, picture.view()).unwrap(),
+        &ht::read_cells(&plain(picture.view())).unwrap(),
         min_saturation,
     )
     .to_vec()
@@ -115,29 +129,31 @@ fn sunset(n: usize, shift: f64) -> Array2<f32> {
 }
 
 /// The weighted average of `tables` (equal weights by default): what smoothing makes of them.
-fn average(tables: &[&HueTable], weights: Option<&[f64]>) -> HueTable {
+fn average(tables: &[&MatrixPayload], weights: Option<&[f64]>) -> MatrixPayload {
     let equal = vec![1.0 / tables.len() as f64; tables.len()];
     let w = weights.unwrap_or(&equal);
     let mut sum = Array2::<f64>::zeros((ROWS, COLUMNS));
     for (t, wi) in tables.iter().zip(w) {
         sum = sum + t.data().mapv(f64::from) * *wi;
     }
-    HueTable::new(sum.mapv(|v| v as f32)).unwrap()
+    ht::new_hue_table(sum.mapv(|v| v as f32)).unwrap()
 }
 
 fn valid() -> Array2<f32> {
-    measure(&cells(&[(&colour(RED), 3), (&colour(BLACK), 1)]), 0.07).into_data()
+    measure(&cells(&[(&colour(RED), 3), (&colour(BLACK), 1)]), 0.07)
+        .data()
+        .clone()
 }
 
 fn approx(a: f64, b: f64, abs: f64) -> bool {
     (a - b).abs() <= abs.max(1e-6 * b.abs())
 }
 
-fn n_col(t: &HueTable) -> Array1<f32> {
+fn n_col(t: &MatrixPayload) -> Array1<f32> {
     t.data().column(Col::N as usize).to_owned()
 }
 
-fn hue_part(t: &HueTable) -> f64 {
+fn hue_part(t: &MatrixPayload) -> f64 {
     t.data()
         .slice(s![..HUE_ROWS, Col::N as usize])
         .iter()
@@ -160,7 +176,7 @@ fn test_a_cell_is_dark_under_0_11_on_its_largest_channel_whatever_its_hue() {
         ],
     )
     .unwrap();
-    let peak = ht::read_cells(Model::Srgb, picture.view()).unwrap().peak;
+    let peak = ht::read_cells(&plain(picture.view())).unwrap().peak;
     assert_eq!(
         ht::is_dark(peak.view()).to_vec(),
         [true, true, true, true, false, false, false]
@@ -253,12 +269,12 @@ fn test_each_coloured_cell_sits_in_the_row_of_its_hue_and_every_value_is_a_sum_o
 
 #[test]
 fn test_measure_refuses_no_cells_and_read_cells_refuses_a_plain_matrix_that_is_not_3_wide() {
-    let none = ht::read_cells(Model::Srgb, Array2::<f32>::zeros((0, 3)).view()).unwrap();
+    let none = ht::read_cells(&plain(Array2::<f32>::zeros((0, 3)).view())).unwrap();
     assert!(ht::measure(&none, 0.07)
         .unwrap_err()
         .message()
         .contains("at least one cell"));
-    assert!(ht::read_cells(Model::Srgb, Array2::<f32>::zeros((2, 4)).view()).is_err());
+    assert!(ht::read_cells(&plain(Array2::<f32>::zeros((2, 4)).view())).is_err());
 }
 
 // --- read_cells ------------------------------------------------------------------------------------
@@ -267,7 +283,7 @@ fn test_measure_refuses_no_cells_and_read_cells_refuses_a_plain_matrix_that_is_n
 fn test_read_cells_of_an_srgb_picture_is_its_largest_channel_and_oklab_clipped_with_nan_as_0() {
     let data = ndarray::array![[0.2_f32, f32::NAN, 1.5], [-0.1, 0.5, 0.25], [0.3, 0.2, 0.1]];
     let want = data.mapv(|v| if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) });
-    let got = ht::read_cells(Model::Srgb, data.view()).unwrap();
+    let got = ht::read_cells(&plain(data.view())).unwrap();
     let peaks: Vec<f32> = got.peak.iter().map(|&v| v as f32).collect();
     let want_peaks: Vec<f64> = want
         .rows()
@@ -295,7 +311,11 @@ fn test_an_oklab_picture_gives_the_table_of_the_same_picture_in_srgb() {
     ]);
     let srgb = measure(&picture, 0.07);
     let lab = convert(picture.view(), Model::Srgb, Model::Oklab).unwrap();
-    let from_lab = ht::measure(&ht::read_cells(Model::Oklab, lab.view()).unwrap(), 0.07).unwrap();
+    let from_lab = ht::measure(
+        &ht::read_cells(&color(Model::Oklab, lab.view())).unwrap(),
+        0.07,
+    )
+    .unwrap();
     let want: Vec<f64> = srgb.data().iter().map(|&v| f64::from(v)).collect();
     common::assert_allclose(
         &from_lab.data().iter().copied().collect::<Vec<_>>(),
@@ -312,7 +332,11 @@ fn own_row(a: f64, b: f64) -> usize {
 #[test]
 fn test_an_out_of_gamut_oklab_cell_is_binned_by_its_own_hue_not_its_clipped_one() {
     let cell = ndarray::array![[0.6_f32, -0.3, 0.05]]; // greener than sRGB holds
-    let table = ht::measure(&ht::read_cells(Model::Oklab, cell.view()).unwrap(), 0.07).unwrap();
+    let table = ht::measure(
+        &ht::read_cells(&color(Model::Oklab, cell.view())).unwrap(),
+        0.07,
+    )
+    .unwrap();
     let rows: Vec<usize> = (0..HUE_ROWS)
         .filter(|&r| table.data()[[r, 0]] != 0.0)
         .collect();
@@ -335,7 +359,11 @@ fn test_an_infinite_or_huge_chroma_is_held_with_its_hue_and_the_table_stays_fini
             [0.7, 0.11, 0.07]
         };
         let picture = Array2::from_shape_vec((2, 3), [row, good].concat()).unwrap();
-        let table = ht::measure(&ht::read_cells(model, picture.view()).unwrap(), 0.07).unwrap();
+        let table = ht::measure(
+            &ht::read_cells(&color(model, picture.view())).unwrap(),
+            0.07,
+        )
+        .unwrap();
         assert!(table.data().iter().all(|v| v.is_finite()));
         assert!(approx(
             n_col(&table).iter().map(|&v| f64::from(v)).sum(),
@@ -382,7 +410,7 @@ fn test_the_constructor_refuses_an_invalid_table() {
         ),
     ];
     for (data, needle) in cases {
-        let err = HueTable::new(data).unwrap_err();
+        let err = ht::new_hue_table(data).unwrap_err();
         assert!(err.message().contains(needle), "{err} lacks {needle}");
     }
 }
@@ -391,7 +419,7 @@ fn test_the_constructor_refuses_an_invalid_table() {
 fn test_a_sum_within_float32_rounding_is_valid() {
     let mut data = valid();
     data[[DARK_ROW, 0]] += 5e-5;
-    assert!(HueTable::new(data).is_ok());
+    assert!(ht::new_hue_table(data).is_ok());
 }
 
 // --- merging ---------------------------------------------------------------------------------------
@@ -418,7 +446,7 @@ fn test_the_average_of_two_pictures_tables_is_the_table_of_both_pictures() {
         2e-7,
     );
     for (name, read) in [
-        ("lit", ht::lit as fn(&HueTable) -> f64),
+        ("lit", ht::lit as fn(&MatrixPayload) -> f64),
         ("dark", ht::dark),
         ("neutral", ht::neutral),
         ("brightness", ht::brightness),
@@ -436,8 +464,8 @@ fn test_the_average_of_two_pictures_tables_is_the_table_of_both_pictures() {
 // --- distance --------------------------------------------------------------------------------------
 
 /// The distance written out from its definition.
-fn distance_by_the_rule(x: &HueTable, y: &HueTable) -> f64 {
-    let kinds = |t: &HueTable| {
+fn distance_by_the_rule(x: &MatrixPayload, y: &MatrixPayload) -> f64 {
+    let kinds = |t: &MatrixPayload| {
         let n = n_col(t).mapv(f64::from);
         [n.slice(s![..HUE_ROWS]).sum(), n[NEUTRAL_ROW], n[DARK_ROW]]
     };
@@ -477,7 +505,7 @@ fn test_distance_is_its_rule_zero_for_a_table_and_itself_and_symmetric() {
         cells(&[(&colour(GREY), 144)]),
         rng.picture(144),
     ];
-    let tables: Vec<HueTable> = pictures.iter().map(|p| measure(p, 0.07)).collect();
+    let tables: Vec<MatrixPayload> = pictures.iter().map(|p| measure(p, 0.07)).collect();
     for x in &tables {
         assert_eq!(ht::distance(x, x), 0.0);
         for y in &tables {
@@ -566,7 +594,7 @@ fn test_a_few_cells_crossing_the_dark_limit_cost_their_share_not_a_whole_brightn
     assert!((d - 0.25).abs() <= 1e-3);
 }
 
-fn noisy_frames(n: usize, frames: usize, seed: u64) -> Vec<HueTable> {
+fn noisy_frames(n: usize, frames: usize, seed: u64) -> Vec<MatrixPayload> {
     let mut rng = Rng::new(seed);
     let still = sunset(n, 0.0);
     (0..frames)

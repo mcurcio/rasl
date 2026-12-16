@@ -6,7 +6,9 @@ mod common;
 
 use common::{close32, close64, f64s, fixtures, rows, ulps32};
 use ndarray::Array2;
-use rasl_color::light::{peak_light, scale_light, srgb_decode, srgb_encode, Factor, LIGHT_MODELS};
+use rasl_color::light::{
+    peak_light_rows, scale_light_rows, srgb_decode, srgb_encode, Factor, LIGHT_MODELS,
+};
 use rasl_color::{convert, normalize_model, Model};
 
 /// The largest float32 difference between two arrays, and whether every value is within contract 3.
@@ -76,7 +78,7 @@ fn peak_and_scaled_light_match_python() {
     for (name, entry) in light {
         let model: Model = name.parse().unwrap();
         let input = rows(&entry["rows"], model.components());
-        let peaks = peak_light(model, input.view()).expect("peak");
+        let peaks = peak_light_rows(model, input.view()).expect("peak");
         let want = f64s(&entry["peak"]);
         for (i, (&p, &w)) in peaks.iter().zip(&want).enumerate() {
             // float64 out, but read from float32 rows converted in float32 for non-light models
@@ -92,18 +94,20 @@ fn peak_and_scaled_light_match_python() {
         }
         if let Some(factors) = entry.get("factors") {
             let factors = f64s(factors);
-            let got = scale_light(model, input.view(), Factor::PerRow(&factors)).expect("scales");
+            let got =
+                scale_light_rows(model, input.view(), Factor::PerRow(&factors)).expect("scales");
             let (ulp, abs, bad) = compare(&got, &rows(&entry["scaled"], 3));
-            println!("{name:>16} scale_light: max {ulp} ulp, max abs {abs:.3e}");
-            assert_eq!(bad, 0, "{name} scale_light: {bad} values outside");
+            println!("{name:>16} scale_light_rows: max {ulp} ulp, max abs {abs:.3e}");
+            assert_eq!(bad, 0, "{name} scale_light_rows: {bad} values outside");
         }
     }
 }
 
 #[test]
 fn hue_tables_match_python() {
-    use rasl_color::hue_table::{self as ht, HueTable, COLUMNS, ROWS};
+    use rasl_color::hue_table::{self as ht, COLUMNS, ROWS};
     use rasl_signal::bins::SlotKind;
+    use rasl_signal::MatrixPayload;
 
     let fixture = &fixtures()["hue_table"];
     let mut tables = Vec::new();
@@ -115,7 +119,7 @@ fn hue_tables_match_python() {
     {
         let model: Model = picture["model"].as_str().unwrap().parse().unwrap();
         let input = rows(&picture["rows"], model.components());
-        let cells = ht::read_cells(model, input.view()).expect("reads");
+        let cells = ht::read_cells_rows(model, input.view()).expect("reads");
         for (name, got, want) in [
             (
                 "lab",
@@ -151,9 +155,9 @@ fn hue_tables_match_python() {
                 f64s(&entry["coloured_cells"]),
                 "picture {p} is_coloured"
             );
-            let python = HueTable::new(want).expect("Python's table is valid");
+            let python = ht::new_hue_table(want).expect("Python's table is valid");
             for (name, read) in [
-                ("lit", ht::lit as fn(&HueTable) -> f64),
+                ("lit", ht::lit as fn(&MatrixPayload) -> f64),
                 ("dark", ht::dark),
                 ("neutral", ht::neutral),
                 ("coloured", ht::coloured),

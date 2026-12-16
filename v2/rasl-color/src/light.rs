@@ -2,7 +2,7 @@
 //! sRGB transfer function. Port of the array rules in `rasl/color/light.py`.
 //!
 //! "Brightness" in rasl is a colour's largest sRGB channel. [`peak_light`] reads that channel in
-//! linear light from any model, unclipped, and [`scale_light`] scales a colour's light in its own
+//! linear light from any model, unclipped, and [`scale_light_rows`] scales a colour's light in its own
 //! model, exactly, for the models in [`LIGHT_MODELS`]. [`light_linear`] and [`light_scaled`] are the
 //! one home of how each of those models reads as linear light and scales.
 
@@ -12,7 +12,9 @@ use crate::convert::{oklab, rgb};
 use crate::error::{shape_repr, ColorError};
 use crate::models::Model;
 use crate::np::Real;
+use crate::payloads;
 use crate::{convert_finite, np};
+use rasl_signal::{Payload, PayloadType};
 
 /// sRGB values (gamma-encoded) as linear light, unclipped: `v / 12.92` up to 0.04045 (negatives
 /// included), else `((v + 0.055) / 1.055) ** 2.4` (above 1 included). NaN stays NaN.
@@ -26,7 +28,7 @@ pub fn srgb_encode(linear: f64) -> f64 {
     rgb::linear_to_srgb(linear)
 }
 
-/// The models [`scale_light`] scales in their own space, sorted by name: linear, OKLab, OKLCH,
+/// The models [`scale_light_rows`] scales in their own space, sorted by name: linear, OKLab, OKLCH,
 /// Rec. 709 and sRGB.
 ///
 /// Scaling linear light keeps a colour's chromaticity, so in OKLCH the hue and the ratio of chroma
@@ -86,7 +88,7 @@ fn row3(rows: &ArrayView2<'_, f32>, i: usize) -> [f64; 3] {
 ///
 /// # Errors
 /// [`ColorError::Value`] if `rows` does not have the model's number of columns.
-pub fn peak_light(model: Model, rows: ArrayView2<'_, f32>) -> Result<Array1<f64>, ColorError> {
+pub fn peak_light_rows(model: Model, rows: ArrayView2<'_, f32>) -> Result<Array1<f64>, ColorError> {
     if rows.ncols() != model.components() {
         return Err(ColorError::value(format!(
             "{model} values are k x {}, got shape {}",
@@ -106,7 +108,7 @@ pub fn peak_light(model: Model, rows: ArrayView2<'_, f32>) -> Result<Array1<f64>
     ))
 }
 
-/// The factor [`scale_light`] scales each row's light by: one number, or one per row.
+/// The factor [`scale_light_rows`] scales each row's light by: one number, or one per row.
 #[derive(Debug, Clone, Copy)]
 pub enum Factor<'a> {
     /// The same factor for every row.
@@ -125,7 +127,7 @@ pub enum Factor<'a> {
 /// # Errors
 /// [`ColorError::Type`] if `model` is not in [`LIGHT_MODELS`]; [`ColorError::Value`] if a factor is
 /// negative, the factors are not one per row, or `rows` is not k x 3.
-pub fn scale_light(
+pub fn scale_light_rows(
     model: Model,
     rows: ArrayView2<'_, f32>,
     factor: Factor<'_>,
@@ -165,4 +167,36 @@ pub fn scale_light(
         }
     }
     Ok(out)
+}
+
+/// The registered type of each model in [`LIGHT_MODELS`], sorted by model name (linear, oklab,
+/// oklch, rec709_rgb_prime, srgb): the types a node that scales light in a colour's own model
+/// takes as they are.
+pub static LIGHT_TYPES: [&PayloadType; 5] = [
+    &payloads::LINEAR,
+    &payloads::OKLAB,
+    &payloads::OKLCH,
+    &payloads::REC709_RGB_PRIME,
+    &payloads::RGB,
+];
+
+/// Each colour's largest channel in linear-light sRGB, shape (k,), unclipped: [`peak_light_rows`]
+/// of the payload read as a colour by the one coercion rule (a plain k x 3 matrix is sRGB).
+///
+/// # Errors
+/// [`ColorError::Coercion`] if `payload` is not a matrix, or a plain matrix not 3 wide.
+pub fn peak_light(payload: &Payload) -> Result<Array1<f64>, ColorError> {
+    let (model, color) = payloads::rows_of(payload)?;
+    peak_light_rows(model, color.view())
+}
+
+/// The colours' rows (k x 3, in their own model) with each one's linear light times `factor`:
+/// [`scale_light_rows`] of the payload read as a colour by the one coercion rule.
+///
+/// # Errors
+/// [`ColorError::Coercion`] if `payload` is not a matrix, or a plain matrix not 3 wide; else as
+/// [`scale_light_rows`].
+pub fn scale_light(payload: &Payload, factor: Factor<'_>) -> Result<Array2<f32>, ColorError> {
+    let (model, color) = payloads::rows_of(payload)?;
+    scale_light_rows(model, color.view(), factor)
 }

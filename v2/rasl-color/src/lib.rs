@@ -8,7 +8,9 @@
 //! - [`convert()`]: pixels from one model to another
 //! - [`light`]: a colour's largest channel in linear light ([`light::peak_light`]), scaling a
 //!   colour's light in its own model ([`light::scale_light`]) and the sRGB transfer function
-//! - [`hue_table`]: a picture summed by hue ([`hue_table::HueTable`]), and every rule about it
+//! - [`payloads`]: the colour payload types ([`COLOR`], one per model such as [`OKLAB`]), building
+//!   them ([`new_color`]), converting them ([`to_model`], [`as_model`])
+//! - [`hue_table`]: a picture summed by hue ([`hue_table::HUE_TABLE`]), and every rule about it
 //!   ([`hue_table::measure`], [`hue_table::distance`], the readings)
 //!
 //! Each conversion runs in the precision numpy uses for it in Python (most of it float32), so a
@@ -23,13 +25,19 @@ pub mod hue_table;
 pub mod light;
 pub mod models;
 mod np;
+pub mod payloads;
 
 use ndarray::{Array2, ArrayView2};
 
 pub use convert::convert;
 pub use error::ColorError;
+pub use light::LIGHT_TYPES;
 pub use models::{
     clamp_to_model, difference, hue_columns, normalize_model, wrap_hues, Component, Model,
+};
+pub use payloads::{
+    as_model, coerce_color, color_rows, model_type, new_color, new_generic_color, to_model, COLOR,
+    HSBK, HSL, LINEAR, OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW,
 };
 
 /// `rows` of `from` converted to `to`, a row holding NaN or inf converted as 0 and given back as NaN,

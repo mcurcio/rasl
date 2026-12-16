@@ -1,7 +1,7 @@
 //! The hue table: one picture (or a smoothed run of pictures) summed by hue, and every rule about it.
 //! Port of `rasl/color/hue_table.py`.
 //!
-//! A hue table is a 362 x 7 float32 matrix ([`HueTable`]). Hue is in turns (0..1, a full circle).
+//! A hue table is a 362 x 7 float32 matrix (a [`HUE_TABLE`] payload). Hue is in turns (0..1, a full circle).
 //! Rows 0..359 are the bins of the hue wheel (row i holds the coloured cells of OKLCH hue i/360 to
 //! (i + 1)/360 turn); row 360 ([`NEUTRAL_ROW`]) holds its lit neutral cells; row 361 ([`DARK_ROW`]) its
 //! dark cells. Each value is a sum over that row's cells divided by the number of all cells ([`Col`]
@@ -16,10 +16,14 @@ use std::f64::consts::PI;
 use ndarray::{s, Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::error::{shape_repr, ColorError};
-use crate::light::{peak_light, srgb_encode};
+use crate::light::{peak_light_rows, srgb_encode};
 use crate::models::{clamp_row, Model};
 use crate::np::{self, Real};
 use rasl_signal::bins::{self, Binning};
+use rasl_signal::{
+    register_payload_type, MatrixPayload, Payload, PayloadError, PayloadKind, PayloadType, Tags,
+    MATRIX,
+};
 
 use crate::convert_finite;
 
@@ -92,37 +96,54 @@ const ZERO_CHROMA: f64 = 1e-9;
 /// A summed `n` (or chroma) at or under which a slot counts no cell: its colour is black.
 const NO_CELLS: f64 = 1e-9;
 
-/// A valid hue table: 362 x 7 float32, every value a sum over cells divided by all cells.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HueTable(Array2<f32>);
+/// `HueTablePayload`: a hue table, 362 x 7 float32, every value a sum over cells divided by all
+/// cells. Name `hue_table`.
+///
+/// Its construction ([`check`], run by [`MatrixPayload::of_type`] and every retyping) is the one
+/// check of a table's validity, so a payload of this type holds only a valid table. A plain matrix
+/// wired into a hue-table port builds; each frame is checked when the port retypes it, and one that
+/// is not a valid table fails with [`PayloadCoercionError`](rasl_signal::PayloadCoercionError),
+/// [`check`]'s message kept.
+pub static HUE_TABLE: PayloadType = PayloadType {
+    validate: Some(|_, data| check(data.view()).map_err(|e| PayloadError(e.message().to_string()))),
+    ..PayloadType::plain(
+        "HueTablePayload",
+        "hue_table",
+        Some(&MATRIX),
+        Some(COLUMNS),
+        PayloadKind::Matrix,
+    )
+};
 
-impl HueTable {
-    /// Take `data` as a hue table. This is the one check of a table's validity.
-    ///
-    /// # Errors
-    /// [`ColorError::Value`] if its shape is not 362 x 7, a value is not finite, an `n` value is
-    /// negative, or the `n` column does not sum to 1 within 1e-4.
-    pub fn new(data: Array2<f32>) -> Result<Self, ColorError> {
-        check(data.view())?;
-        Ok(Self(data))
-    }
+register_payload_type!(HUE_TABLE, "hue_table");
 
-    /// The table's values, 362 x 7.
-    pub fn data(&self) -> ArrayView2<'_, f32> {
-        self.0.view()
-    }
-
-    /// The table's values, taken out.
-    pub fn into_data(self) -> Array2<f32> {
-        self.0
-    }
-
-    fn wide(&self) -> Array2<f64> {
-        self.0.mapv(f64::from)
-    }
+/// `data` as a hue table payload (Python's `HueTablePayload(data)`).
+///
+/// # Errors
+/// [`ColorError::Value`] if its shape is not 362 x 7, a value is not finite, an `n` value is
+/// negative, or the `n` column does not sum to 1 within 1e-4.
+pub fn new_hue_table(data: Array2<f32>) -> Result<MatrixPayload, ColorError> {
+    MatrixPayload::of_type(&HUE_TABLE, data, Tags::default()).map_err(|e| ColorError::value(e.0))
 }
 
-/// Whether `data` is a valid hue table (the check [`HueTable::new`] makes), with Python's messages.
+/// A hue table's values.
+///
+/// # Panics
+/// If `table` is not a [`HUE_TABLE`] payload: the readings take only valid tables.
+fn values(table: &MatrixPayload) -> &Array2<f32> {
+    assert!(
+        table.payload_type().is_a(&HUE_TABLE),
+        "a hue table reading takes a HueTablePayload, got {}",
+        table.payload_type().class_name
+    );
+    table.data()
+}
+
+fn wide(table: &MatrixPayload) -> Array2<f64> {
+    values(table).mapv(f64::from)
+}
+
+/// Whether `data` is a valid hue table (the check every [`HUE_TABLE`] payload passes), with Python's messages.
 ///
 /// # Errors
 /// [`ColorError::Value`] naming the first rule it breaks.
@@ -202,7 +223,7 @@ pub struct Cells {
 ///
 /// # Errors
 /// [`ColorError::Value`] if `rows` does not have the model's number of columns.
-pub fn read_cells(model: Model, rows: ArrayView2<'_, f32>) -> Result<Cells, ColorError> {
+pub fn read_cells_rows(model: Model, rows: ArrayView2<'_, f32>) -> Result<Cells, ColorError> {
     if rows.ncols() != model.components() {
         return Err(ColorError::value(format!(
             "{model} values are k x {}, got shape {}",
@@ -245,12 +266,23 @@ pub fn read_cells(model: Model, rows: ArrayView2<'_, f32>) -> Result<Cells, Colo
     }
     let peaks = if over_any {
         let held = lab.mapv(|v| v as f32);
-        peak_light(Model::Oklab, held.view())?
+        peak_light_rows(Model::Oklab, held.view())?
     } else {
-        peak_light(model, clean.view())?
+        peak_light_rows(model, clean.view())?
     };
     let peak = peaks.mapv(|v| np::clip(srgb_encode(v), 0.0, 1.0));
     Ok(Cells { lab, peak })
+}
+
+/// A picture's cells as the hue table reads them: [`read_cells_rows`] of the payload read as a
+/// colour by the one coercion rule (a plain N x 3 matrix is sRGB). For an sRGB picture `peak` is the
+/// picture clipped to 0..1, NaN as 0.
+///
+/// # Errors
+/// [`ColorError::Coercion`] if `payload` is not a matrix, or a plain matrix not 3 wide.
+pub fn read_cells(payload: &Payload) -> Result<Cells, ColorError> {
+    let (model, color) = crate::payloads::rows_of(payload)?;
+    read_cells_rows(model, color.view())
 }
 
 /// Which cells are dark: largest sRGB channel under [`DARK_PEAK`], whatever the hue.
@@ -298,7 +330,7 @@ fn hue_bin(turns: f64) -> usize {
 ///
 /// # Errors
 /// [`ColorError::Value`] if `cells` holds no cell.
-pub fn measure(cells: &Cells, min_saturation: f64) -> Result<HueTable, ColorError> {
+pub fn measure(cells: &Cells, min_saturation: f64) -> Result<MatrixPayload, ColorError> {
     let count = cells.peak.len();
     if count == 0 {
         return Err(ColorError::value("measure takes at least one cell"));
@@ -328,7 +360,7 @@ pub fn measure(cells: &Cells, min_saturation: f64) -> Result<HueTable, ColorErro
         }
     }
     let n = count as f64;
-    HueTable::new(table.mapv(|v| (v / n) as f32))
+    new_hue_table(table.mapv(|v| (v / n) as f32))
 }
 
 /// The parts of the three kinds of cell: (coloured, neutral, dark).
@@ -379,8 +411,8 @@ fn median(values: &[f64]) -> f64 {
 /// coloured part over `PART_EPS`, the circular earth mover's distance between their hue
 /// distributions in turns / 0.5, times the smaller coloured part; and the change of [`brightness`],
 /// times the smaller lit part.
-pub fn distance(x: &HueTable, y: &HueTable) -> f64 {
-    let (tx, ty) = (x.wide(), y.wide());
+pub fn distance(x: &MatrixPayload, y: &MatrixPayload) -> f64 {
+    let (tx, ty) = (wide(x), wide(y));
     let (kx, ky) = (kinds(&tx), kinds(&ty));
     let mut total = 0.5
         * np::sum(&[
@@ -407,25 +439,24 @@ pub fn distance(x: &HueTable, y: &HueTable) -> f64 {
 }
 
 /// The part of the picture that is lit: 1 minus the dark row's `n`, 0..1.
-pub fn lit(table: &HueTable) -> f64 {
+pub fn lit(table: &MatrixPayload) -> f64 {
     1.0 - dark(table)
 }
 
 /// The part of the picture that is dark: the dark row's `n`, 0..1.
-pub fn dark(table: &HueTable) -> f64 {
-    f64::from(table.0[[DARK_ROW, 0]])
+pub fn dark(table: &MatrixPayload) -> f64 {
+    f64::from(values(table)[[DARK_ROW, 0]])
 }
 
 /// The part of the picture that is lit and neutral: the neutral row's `n`, 0..1.
-pub fn neutral(table: &HueTable) -> f64 {
-    f64::from(table.0[[NEUTRAL_ROW, 0]])
+pub fn neutral(table: &MatrixPayload) -> f64 {
+    f64::from(values(table)[[NEUTRAL_ROW, 0]])
 }
 
 /// The part of the picture that is coloured: `n` summed over the hue rows, 0..1.
-pub fn coloured(table: &HueTable) -> f64 {
+pub fn coloured(table: &MatrixPayload) -> f64 {
     np::sum(
-        &table
-            .0
+        &values(table)
             .slice(s![..HUE_ROWS, 0])
             .iter()
             .map(|&v| f64::from(v))
@@ -434,22 +465,22 @@ pub fn coloured(table: &HueTable) -> f64 {
 }
 
 /// The lit cells' mean largest sRGB channel, 0..1; 0 when [`lit`] is under `PART_EPS`.
-pub fn brightness(table: &HueTable) -> f64 {
-    brightness_of(&table.wide())
+pub fn brightness(table: &MatrixPayload) -> f64 {
+    brightness_of(&wide(table))
 }
 
 /// The dark cells' mean largest sRGB channel, 0..[`DARK_PEAK`]; 0 when [`dark`] is under `PART_EPS`.
-pub fn dark_depth(table: &HueTable) -> f64 {
+pub fn dark_depth(table: &MatrixPayload) -> f64 {
     part(
-        f64::from(table.0[[DARK_ROW, Col::Peak as usize]]),
+        f64::from(values(table)[[DARK_ROW, Col::Peak as usize]]),
         dark(table),
     )
 }
 
 /// The coloured cells' chroma-weighted mean saturation, >= 0: the sum of `SATW` over the sum of
 /// `CHROMA`, over the hue rows; 0 when the coloured part is under `PART_EPS`.
-pub fn saturation(table: &HueTable) -> f64 {
-    let values = table.wide();
+pub fn saturation(table: &MatrixPayload) -> f64 {
+    let values = wide(table);
     let chroma = column_sum(&values, Col::Chroma, 0, HUE_ROWS);
     if column_sum(&values, Col::N, 0, HUE_ROWS) < bins::PART_EPS || chroma <= 0.0 {
         return 0.0;
@@ -459,8 +490,8 @@ pub fn saturation(table: &HueTable) -> f64 {
 
 /// The coloured cells' chroma share per 1/360 turn: 360 values, scaled so they sum to the coloured
 /// part. All 0 when the coloured part is under `PART_EPS`.
-pub fn hues(table: &HueTable) -> Array1<f64> {
-    let values = table.wide();
+pub fn hues(table: &MatrixPayload) -> Array1<f64> {
+    let values = wide(table);
     let coloured = column_sum(&values, Col::N, 0, HUE_ROWS);
     let total = column_sum(&values, Col::Chroma, 0, HUE_ROWS);
     if coloured < bins::PART_EPS || total <= 0.0 {
