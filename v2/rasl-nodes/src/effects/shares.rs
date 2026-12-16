@@ -28,14 +28,8 @@ const NONE: f64 = 1e-9;
 pub fn shares_of(parts: &[f64], off: f64, spread: bool) -> (Vec<f64>, f64) {
     let counted = sum_f64(parts);
     let lit = 1.0 - off;
-    // Python's max and min, which keep a NaN first argument
-    let mut uncounted = lit - counted;
-    if uncounted < 0.0 {
-        uncounted = 0.0;
-    }
-    if uncounted > 1.0 {
-        uncounted = 1.0;
-    }
+    // Python's min(max(x, 0), 1), which keeps a NaN as f64::clamp does
+    let uncounted = (lit - counted).clamp(0.0, 1.0);
     let mut shares: Vec<f64> = parts.to_vec();
     shares.push(off);
     let k = parts.len();
