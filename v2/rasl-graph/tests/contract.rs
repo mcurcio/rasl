@@ -150,3 +150,16 @@ fn reading_a_port_the_node_lacks_is_an_error_not_silence() {
         )
         .is_err());
 }
+
+#[test]
+fn an_output_carries_what_the_plan_says_and_nothing_by_default() {
+    let ty = get_node_type("TestGain").unwrap();
+    let node = (ty.build)(&serde_json::json!({"id": "g"})).unwrap();
+    let mut io = TestIo::for_node(node.as_ref());
+    assert!(io.carries("data").is_none());
+    io.set_carries("data", &rasl_signal::LEVELS);
+    assert!(std::ptr::eq(
+        io.carries("data").unwrap(),
+        &rasl_signal::LEVELS
+    ));
+}
