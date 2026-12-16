@@ -19,7 +19,10 @@ pub mod testing;
 
 pub use edge::{Edge, Slice};
 pub use node::{
-    config::{BaseNodeConfig, ConfigValue, NodeConfigError},
+    config::{
+        parse_config, BaseNodeConfig, ConfigValue, NodeConfigError, SinkNodeConfig,
+        SourceNodeConfig, TransformNodeConfig,
+    },
     context::{
         BackgroundTask, EndOfTick, NodeContext, Pusher, ResourceError, ResourceKey, Resources,
     },
@@ -35,7 +38,7 @@ pub use node::{
 };
 pub use ports::{
     group::PortSpecs,
-    spec::{CountSpec, InputPortSpec, OutputPortSpec, TypeRef},
+    spec::{CountSpec, InputPortSpec, Keeps, OutputPortSpec, TypeRef},
 };
 
 #[doc(hidden)]
