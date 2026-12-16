@@ -88,13 +88,13 @@ impl Node for Gain {
     }
 }
 
-register_node!(NodeType {
-    name: "TestGain",
-    aliases: &["test_gain"],
-    kind: NodeKind::Transform,
-    build: Gain::build,
-    schema: || serde_json::json!({"type": "object"}),
-});
+register_node!(NodeType::new(
+    "TestGain",
+    NodeKind::Transform,
+    Gain::build,
+    || serde_json::json!({"type": "object"})
+)
+.with_aliases(&["test_gain"]));
 
 #[tokio::test]
 async fn a_node_builds_from_the_registry_and_pulls() {

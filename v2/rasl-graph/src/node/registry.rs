@@ -6,8 +6,10 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
+use crate::edge::Edge;
+
 use super::config::{ConfigValue, NodeConfigError};
-use super::Node;
+use super::{Node, PlanWarning};
 
 /// A node's role (Python's config `kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +27,33 @@ pub type BuildFn = fn(&ConfigValue) -> Result<Box<dyn Node>, NodeConfigError>;
 /// The JSON schema of a node type's settings, as the editor shows them.
 pub type SchemaFn = fn() -> serde_json::Value;
 
-/// A registered node type.
+/// Reads the values written after a node's id on its `node` line (`node Color warm oklch`)
+/// into settings (Python's `Config.from_positional(words, written)`): `words` are the
+/// values as plain words, `written` as the config wrote them. The error is the message the
+/// config shows on that line.
+pub type PositionalFn = fn(
+    words: &[String],
+    written: &[String],
+) -> Result<serde_json::Map<String, ConfigValue>, String>;
+
+/// What a node type's plan check sees of a built plan. The graph builder (S4) implements it.
+pub trait PlanView {
+    /// Every node id in the plan, in plan order.
+    fn node_ids(&self) -> Vec<&str>;
+    /// The registered type name of a node.
+    fn node_type(&self, node_id: &str) -> Option<&str>;
+    /// A node's settings as the config gave them.
+    fn node_config(&self, node_id: &str) -> Option<&ConfigValue>;
+    /// Every edge.
+    fn edges(&self) -> &[Edge];
+}
+
+/// Warnings about a type's nodes taken together (Python's `plan_warnings` class method):
+/// given the plan and the ids of this type's nodes in it.
+pub type PlanWarningsFn = fn(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<PlanWarning>;
+
+/// A registered node type. Build one with [`NodeType::new`] and the `with_*` methods, so a
+/// field added later has a default and existing registrations keep compiling.
 pub struct NodeType {
     /// The name configs use (`Twinkle`).
     pub name: &'static str,
@@ -35,13 +63,54 @@ pub struct NodeType {
     pub kind: NodeKind,
     /// Builds a node.
     pub build: BuildFn,
-    /// Its settings' schema (Python's `Config.model_json_schema()`).
+    /// Its settings' schema (Python's `Config.model_json_schema()`): a JSON Schema with
+    /// `properties` (base settings included) and `required`, as `schemars` writes it. The
+    /// config layer refuses a setting the schema does not list (Python's `extra="forbid"`).
     pub schema: SchemaFn,
+    /// Reads values after the id on the node's line; `None` refuses any (Python's default:
+    /// "this node type takes no values after its name").
+    pub positional: Option<PositionalFn>,
+    /// Warnings about this type's nodes taken together; `None` finds none.
+    pub plan_warnings: Option<PlanWarningsFn>,
+}
+
+impl NodeType {
+    /// A node type with no aliases, no positional values and no plan check.
+    pub const fn new(name: &'static str, kind: NodeKind, build: BuildFn, schema: SchemaFn) -> Self {
+        Self {
+            name,
+            aliases: &[],
+            kind,
+            build,
+            schema,
+            positional: None,
+            plan_warnings: None,
+        }
+    }
+
+    /// With other names configs may use.
+    pub const fn with_aliases(mut self, aliases: &'static [&'static str]) -> Self {
+        self.aliases = aliases;
+        self
+    }
+
+    /// With a reader for values after the id.
+    pub const fn with_positional(mut self, read: PositionalFn) -> Self {
+        self.positional = Some(read);
+        self
+    }
+
+    /// With a plan check.
+    pub const fn with_plan_warnings(mut self, check: PlanWarningsFn) -> Self {
+        self.plan_warnings = Some(check);
+        self
+    }
 }
 
 inventory::collect!(NodeType);
 
-/// Register a node type: `register_node!(NodeType { name: "Twinkle", .. });`
+/// Register a node type:
+/// `register_node!(NodeType::new("Twinkle", NodeKind::Source, Twinkle::build, Twinkle::schema));`
 #[macro_export]
 macro_rules! register_node {
     ($node_type:expr) => {

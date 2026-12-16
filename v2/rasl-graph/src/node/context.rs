@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use rasl_signal::Frame;
 
+use super::tick::TickContext;
 use super::wiring::Wiring;
 
 /// A future a node runs in the background, until the node stops.
@@ -73,6 +74,13 @@ pub type OpenFn = Box<
 pub type CloseFn =
     Box<dyn FnOnce(SharedResource) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
+/// A resource that does work once at the end of every tick (Python's `EndOfTick`): an sACN
+/// sender sends its sync packet, a receiver drops idle universes.
+pub trait EndOfTick: Send + Sync {
+    /// Called once per tick after every pull, also when a pull failed, never during a plan update.
+    fn end_tick(&self, tick: &TickContext);
+}
+
 /// Shared resources (a socket several nodes use), opened by the first node to ask and
 /// closed when the last holder releases it. The runtime implements it.
 #[async_trait::async_trait]
@@ -88,6 +96,13 @@ pub trait Resources: Send + Sync {
 
     /// Give back one hold on `key`; the last release closes it.
     async fn release(&self, key: &ResourceKey);
+
+    /// Have `hook` called at the end of every tick while `key` is open (registered by the
+    /// resource's opener or first holder; the runtime calls hooks in open order and forgets
+    /// them when the key closes). The default ignores it.
+    fn on_end_tick(&self, key: &ResourceKey, hook: Arc<dyn EndOfTick>) {
+        let _ = (key, hook);
+    }
 }
 
 /// Spawns a node's background task.

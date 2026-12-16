@@ -20,10 +20,15 @@ pub mod testing;
 pub use edge::{Edge, Slice};
 pub use node::{
     config::{BaseNodeConfig, ConfigValue, NodeConfigError},
-    context::{BackgroundTask, NodeContext, Pusher, ResourceError, ResourceKey, Resources},
+    context::{
+        BackgroundTask, EndOfTick, NodeContext, Pusher, ResourceError, ResourceKey, Resources,
+    },
     error::NodeError,
     io::PortIo,
-    registry::{get_node_type, list_node_types, node_registry, NodeKind, NodeType},
+    registry::{
+        get_node_type, list_node_types, node_registry, NodeKind, NodeType, PlanView,
+        PlanWarningsFn, PositionalFn,
+    },
     tick::TickContext,
     wiring::Wiring,
     InputCountError, InputSize, Node, OutputSize, PlanWarning, UpdateOutcome,
