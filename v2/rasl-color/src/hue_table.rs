@@ -253,8 +253,14 @@ pub fn read_cells(model: Model, rows: ArrayView2<'_, f32>) -> Result<Cells, Colo
 
 /// Which cells are dark: largest sRGB channel under [`DARK_PEAK`], whatever the hue.
 pub fn is_dark(peak: ArrayView1<'_, f64>) -> Array1<bool> {
-    // DARK_PEAK as float32 is the limit a float32 picture's largest channel was always compared with
-    peak.mapv(|p| p < f64::from(DARK_PEAK as f32))
+    peak.mapv(dark_cell)
+}
+
+/// [`is_dark`] of one cell. `DARK_PEAK` as float32 is the limit a float32 picture's largest channel
+/// was always compared with.
+#[inline]
+fn dark_cell(peak: f64) -> bool {
+    peak < f64::from(DARK_PEAK as f32)
 }
 
 /// Which cells are coloured: not dark, with OKLCH chroma at least `min_saturation` times OKLab
@@ -273,9 +279,7 @@ pub fn is_coloured(cells: &Cells, min_saturation: f64) -> Array1<bool> {
 
 #[inline]
 fn coloured_cell(peak: f64, lightness: f64, chroma: f64, min_saturation: f64) -> bool {
-    !(peak < f64::from(DARK_PEAK as f32))
-        && chroma >= min_saturation * lightness
-        && chroma > ZERO_CHROMA
+    !dark_cell(peak) && chroma >= min_saturation * lightness && chroma > ZERO_CHROMA
 }
 
 /// One picture's hue table.
@@ -297,7 +301,7 @@ pub fn measure(cells: &Cells, min_saturation: f64) -> Result<HueTable, ColorErro
         let peak = cells.peak[i];
         let row = if coloured_cell(peak, lightness, chroma, min_saturation) {
             bins::digitize_circular(b.c_atan2(a) / (2.0 * PI), HUE_ROWS)
-        } else if peak < f64::from(DARK_PEAK as f32) {
+        } else if dark_cell(peak) {
             DARK_ROW
         } else {
             NEUTRAL_ROW
