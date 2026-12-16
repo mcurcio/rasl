@@ -112,3 +112,138 @@ pub(crate) fn has_model(ty: &'static PayloadType) -> bool {
                 .is_some_and(|rest| rest.starts_with(':'))
     })
 }
+
+#[cfg(test)]
+mod tests {
+    //! `TestCarriedType` of `tests/graph/test_ports.py`, by name.
+
+    use super::*;
+    use rasl_signal::{register_payload_type, PayloadKind};
+
+    static COLOR: PayloadType = PayloadType::plain(
+        "ColorPayload",
+        "color",
+        Some(&MATRIX),
+        Some(3),
+        PayloadKind::Matrix,
+    );
+    static RGB: PayloadType = PayloadType::plain(
+        "RgbColorPayload",
+        "color",
+        Some(&COLOR),
+        Some(3),
+        PayloadKind::Matrix,
+    );
+    static HSL: PayloadType = PayloadType::plain(
+        "HslColorPayload",
+        "color",
+        Some(&COLOR),
+        Some(3),
+        PayloadKind::Matrix,
+    );
+    static RGBW: PayloadType = PayloadType::plain(
+        "RgbwColorPayload",
+        "color",
+        Some(&COLOR),
+        Some(4),
+        PayloadKind::Matrix,
+    );
+    register_payload_type!(COLOR, "color");
+    register_payload_type!(RGB, "color:srgb");
+    register_payload_type!(HSL, "color:hsl");
+    register_payload_type!(RGBW, "color:rgbw");
+
+    fn keep_colors() -> OutputPortSpec {
+        let mut spec = OutputPortSpec::new(&MATRIX).same_as(&["a", "b"]);
+        spec.keeps = Some(Keeps::Family("color".into()));
+        spec
+    }
+
+    fn feeds(
+        pairs: &[(&str, Option<&'static PayloadType>)],
+    ) -> BTreeMap<String, Option<&'static PayloadType>> {
+        pairs.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    }
+
+    fn is(found: Option<&'static PayloadType>, ty: &'static PayloadType) -> bool {
+        found.is_some_and(|f| std::ptr::eq(f, ty))
+    }
+
+    #[test]
+    fn test_follows_types_and_the_count_follow_the_first_name() {
+        assert!(OutputPortSpec::new(&MATRIX).follows_types().is_empty());
+        assert_eq!(
+            OutputPortSpec::new(&MATRIX).same_as(&["x"]).follows_types(),
+            ["x"]
+        );
+        let spec = OutputPortSpec::new(&MATRIX).same_as(&["a", "b"]);
+        assert_eq!(spec.follows_types(), ["a", "b"]);
+        assert_eq!(spec.count_follows(), Some("a"));
+        let counted = OutputPortSpec::new(&MATRIX)
+            .same_as(&["a"])
+            .count(crate::CountSpec::Fixed(3));
+        assert_eq!(counted.count_follows(), Some("a"));
+    }
+
+    #[test]
+    fn test_one_name_without_keeps_gives_the_fed_type_as_today() {
+        let spec = OutputPortSpec::new(&MATRIX).same_as(&["x"]);
+        assert!(is(spec.carried_type(&feeds(&[("x", Some(&RGB))])), &RGB));
+        assert!(is(spec.carried_type(&feeds(&[])), &MATRIX));
+        assert!(is(spec.carried_type(&feeds(&[("x", None)])), &MATRIX));
+    }
+
+    #[test]
+    fn test_the_first_input_a_model_type_feeds_sets_the_type() {
+        let spec = keep_colors();
+        assert!(is(
+            spec.carried_type(&feeds(&[("a", Some(&RGB)), ("b", Some(&HSL))])),
+            &RGB
+        ));
+        assert!(is(spec.carried_type(&feeds(&[("b", Some(&HSL))])), &HSL));
+    }
+
+    #[test]
+    fn test_a_plain_or_generic_feed_is_passed_over_and_an_unknown_one_ends_the_search() {
+        let spec = keep_colors();
+        assert!(is(
+            spec.carried_type(&feeds(&[("a", Some(&MATRIX)), ("b", Some(&HSL))])),
+            &HSL
+        ));
+        assert!(is(
+            spec.carried_type(&feeds(&[("a", Some(&COLOR)), ("b", Some(&HSL))])),
+            &HSL
+        ));
+        assert!(is(
+            spec.carried_type(&feeds(&[("a", None), ("b", Some(&HSL))])),
+            &MATRIX
+        ));
+        assert!(is(
+            spec.carried_type(&feeds(&[("a", Some(&MATRIX))])),
+            &MATRIX
+        ));
+    }
+
+    #[test]
+    fn test_components_must_match_the_carried_class() {
+        let mut spec = OutputPortSpec::new(&MATRIX).same_as(&["x"]).components(3);
+        spec.keeps = Some(Keeps::Family("color".into()));
+        assert!(is(spec.carried_type(&feeds(&[("x", Some(&RGB))])), &RGB));
+        assert!(is(
+            spec.carried_type(&feeds(&[("x", Some(&RGBW))])),
+            &MATRIX
+        ));
+    }
+
+    #[test]
+    fn test_an_unregistered_produced_type_with_nothing_fed_gives_none() {
+        let spec = OutputPortSpec::new("no-such-type").same_as(&["x"]);
+        assert!(spec.carried_type(&feeds(&[])).is_none());
+    }
+
+    #[test]
+    fn a_type_has_a_model_when_registered_as_domain_colon_model() {
+        assert!(has_model(&RGB) && has_model(&HSL));
+        assert!(!has_model(&COLOR) && !has_model(&MATRIX));
+    }
+}
