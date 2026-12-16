@@ -10,12 +10,38 @@
 //! - [`NodeContext`], [`TickContext`], [`Wiring`], [`Resources`]: what the runtime gives a node.
 //! - [`NodeType`] and [`register_node!`]: node types by name, collected across crates.
 //!
-//! The builder, routing, counts, plan and order (S4) build on these.
+//! On these (S4 of the Rust port):
+//!
+//! - [`GraphBuilder`]: add nodes, connect them, validate, and build an [`ExecutionPlan`].
+//! - [`errors`]: why a connection or a plan is refused ([`ConnectError`], [`GraphError`]),
+//!   and why a frame cannot reach a port ([`CoercionError`]).
+//! - [`counts`], [`order`], [`routing`]: element counts, the node order and back edges, and
+//!   the program that builds each input port's frame.
 
+pub mod builder;
+pub mod counts;
 pub mod edge;
+pub mod errors;
+pub mod graph_input;
 pub mod node;
+pub mod node_map;
+pub mod order;
+pub mod plan;
 pub mod ports;
+pub mod routing;
+mod spec_ext;
 pub mod testing;
+
+pub use builder::{GraphBuilder, OutputShape};
+pub use counts::PortKey;
+pub use errors::{
+    CoercionError, ConnectDetails, ConnectError, ConnectProblem, Endpoint, ErrorClass, GraphError,
+};
+pub use graph_input::GraphInputNode;
+pub use node_map::NodeMap;
+pub use order::EdgeKey;
+pub use plan::ExecutionPlan;
+pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp, ToModelFn};
 
 pub use edge::{Edge, Slice};
 pub use node::{
