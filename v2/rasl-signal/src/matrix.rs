@@ -116,6 +116,13 @@ impl MatrixPayload {
         Self::of_type(self.ty, data, self.tags.clone())
     }
 
+    /// This payload with other tags, over the same data (Python's `cls(self.data, ...)`: a color
+    /// type's constructor relabels shared data without copying it).
+    pub fn with_tags(mut self, tags: Tags) -> Self {
+        self.tags = tags;
+        self
+    }
+
     /// The payload's type.
     pub fn payload_type(&self) -> &'static PayloadType {
         self.ty
@@ -195,8 +202,26 @@ impl MatrixPayload {
     }
 
     /// The payload's introspection record: shape, channels, dimensions, count, size, dtype.
+    ///
+    /// A color (tagged with a model) is described as Python's `ColorPayload.describe`: model,
+    /// encoding, shape, channels and count.
     pub fn describe(&self) -> PayloadDescriptor {
         let mut attrs = BTreeMap::new();
+        if let Some(model) = &self.tags.model {
+            attrs.insert("model", model.to_string());
+            attrs.insert(
+                "encoding",
+                self.tags.encoding.as_deref().unwrap_or("").to_string(),
+            );
+            attrs.insert("shape", format!("({}, {})", self.count(), self.channels()));
+            attrs.insert("channels", self.channels().to_string());
+            attrs.insert("count", self.count().to_string());
+            return PayloadDescriptor {
+                type_name: self.ty.class_name,
+                domain: self.ty.domain,
+                attrs,
+            };
+        }
         attrs.insert("shape", format!("({}, {})", self.count(), self.channels()));
         attrs.insert("channels", self.channels().to_string());
         attrs.insert("dimensions", self.dimensions().to_string());
@@ -210,7 +235,8 @@ impl MatrixPayload {
         }
     }
 
-    /// Python's `repr`: `MatrixPayload<len=2 data=[[1,0.5],[0,0]]>`, at most 20 rows shown.
+    /// Python's `repr`: `MatrixPayload<len=2 data=[[1,0.5],[0,0]]>`, at most 20 rows shown; a color
+    /// (tagged with a model) adds `model=... encoding=...` before `len`.
     pub fn repr(&self) -> String {
         fn fmt(v: f32) -> String {
             let v = f64::from(v);
@@ -238,7 +264,15 @@ impl MatrixPayload {
             data.push_str(",...");
         }
         data.push(']');
-        format!("{}<len={total} data={data}>", self.ty.class_name)
+        match &self.tags.model {
+            // Python's ColorPayload.__repr__
+            Some(model) => format!(
+                "{}<model={model} encoding={} len={total} data={data}>",
+                self.ty.class_name,
+                self.tags.encoding.as_deref().unwrap_or("")
+            ),
+            None => format!("{}<len={total} data={data}>", self.ty.class_name),
+        }
     }
 }
 
