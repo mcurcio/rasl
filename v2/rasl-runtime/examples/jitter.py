@@ -31,6 +31,7 @@ class Step(BaseNode):
         self.outputs = PortGroup.outputs(out=OutputPortSpec(MatrixPayload, count=ROWS))
 
     async def pull(self, tick: TickContext) -> None:
+        """Write its input plus one, or zeros."""
         frame = self.inputs.get("in").read()
         data = np.zeros((ROWS, 3), dtype=np.float32) if frame is None else np.asarray(frame.payload) + 1.0
         self.outputs.out.write(Frame(topic="x", timestamp=tick.t, payload=MatrixPayload(data)))
@@ -41,11 +42,13 @@ class Sink(Step):
 
     @pull_rate(60.0)
     async def pull(self, tick: TickContext) -> None:
+        """Record how late this pull started, then step."""
         lateness.append((time.monotonic() - tick.wall_time) * 1000)
         await super().pull(tick)
 
 
 async def main(seconds: float) -> None:
+    """Run the chain for ``seconds`` and print the lateness of its sink's pulls."""
     builder = GraphBuilder()
     ids = [f"n{i}" for i in range(10)]
     for i, node_id in enumerate(ids):
