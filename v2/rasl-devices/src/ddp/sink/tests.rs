@@ -26,7 +26,10 @@ const TICK: TickContext = TickContext {
 };
 
 fn bytes(levels: &[f32]) -> Vec<u8> {
-    levels.iter().map(|&v| crate::common::level_byte(v)).collect()
+    levels
+        .iter()
+        .map(|&v| crate::common::level_byte(v))
+        .collect()
 }
 
 fn frame(rows: usize, cols: usize, values: &[f32]) -> Frame {
@@ -42,8 +45,8 @@ async fn sent(mut settings: serde_json::Value, input: Frame) -> (DdpSinkNode, Ve
     let device = Device::new();
     settings["id"] = json!("leds");
     settings["target"] = json!("127.0.0.1");
-    let mut node = DdpSinkNode::new(DdpSinkConfig::parse(&settings).unwrap())
-        .with_port(device.addr().port());
+    let mut node =
+        DdpSinkNode::new(DdpSinkConfig::parse(&settings).unwrap()).with_port(device.addr().port());
     let ctx = test_context("leds", Wiring::default());
     node.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(&node);
@@ -52,7 +55,10 @@ async fn sent(mut settings: serde_json::Value, input: Frame) -> (DdpSinkNode, Ve
     node.pull(&TICK, &mut io).unwrap();
     let datagrams = device.drain(Duration::from_millis(30));
     node.stop(&ctx).await.unwrap();
-    (node, datagrams.into_iter().map(|d| d[10..].to_vec()).collect())
+    (
+        node,
+        datagrams.into_iter().map(|d| d[10..].to_vec()).collect(),
+    )
 }
 
 #[tokio::test]
@@ -85,7 +91,11 @@ async fn max_count_cuts_the_frame_to_that_many_elements() {
 
 #[tokio::test]
 async fn a_named_input_port_is_the_one_read() {
-    let (node, datagrams) = sent(json!({"input_port": "pixels"}), frame(1, 3, &[1.0, 0.0, 1.0])).await;
+    let (node, datagrams) = sent(
+        json!({"input_port": "pixels"}),
+        frame(1, 3, &[1.0, 0.0, 1.0]),
+    )
+    .await;
     assert_eq!(node.inputs().names().collect::<Vec<_>>(), vec!["pixels"]);
     assert_eq!(datagrams, vec![vec![255, 0, 255]]);
 }
@@ -118,20 +128,38 @@ fn bad_settings_are_refused_with_pythons_words() {
     let ty = get_node_type("DdpSink").unwrap();
     let error = (ty.build)(&json!({"id": "leds"})).err().unwrap();
     assert!(error.message.contains("target"), "{}", error.message);
-    let error = (ty.build)(&json!({"id": "leds", "target": "x", "fps": "1001hz"})).err().unwrap();
+    let error = (ty.build)(&json!({"id": "leds", "target": "x", "fps": "1001hz"}))
+        .err()
+        .unwrap();
     assert_eq!(error.message, "Value error, fps too high (max 1000hz)");
-    let error = (ty.build)(&json!({"id": "leds", "target": "x", "max_count": 0})).err().unwrap();
+    let error = (ty.build)(&json!({"id": "leds", "target": "x", "max_count": 0}))
+        .err()
+        .unwrap();
     assert_eq!(error.message, "Input should be greater than or equal to 1");
 }
 
 #[test]
 fn the_schema_lists_every_setting() {
     let schema = (get_node_type("DdpSink").unwrap().schema)();
-    let props: Vec<&str> = schema["properties"].as_object().unwrap().keys().map(String::as_str).collect();
+    let props: Vec<&str> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(
         props,
-        vec!["id", "metadata", "max_consecutive_errors", "kind", "input_port", "target", "fps", "max_count",
-             "push_every_packet"]
+        vec![
+            "id",
+            "metadata",
+            "max_consecutive_errors",
+            "kind",
+            "input_port",
+            "target",
+            "fps",
+            "max_count",
+            "push_every_packet"
+        ]
     );
     assert_eq!(schema["required"], json!(["id", "target"]));
 }

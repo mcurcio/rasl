@@ -25,7 +25,10 @@ impl Device {
     /// The next datagram.
     pub fn recv(&self) -> Vec<u8> {
         let mut buf = vec![0u8; 2048];
-        let n = self.sock.recv(&mut buf).expect("a datagram within a second");
+        let n = self
+            .sock
+            .recv(&mut buf)
+            .expect("a datagram within a second");
         buf.truncate(n);
         buf
     }
@@ -156,7 +159,12 @@ impl Registry {
 
 #[async_trait::async_trait]
 impl Resources for Registry {
-    async fn acquire(&self, key: ResourceKey, open: OpenFn, close: CloseFn) -> Result<SharedResource, ResourceError> {
+    async fn acquire(
+        &self,
+        key: ResourceKey,
+        open: OpenFn,
+        close: CloseFn,
+    ) -> Result<SharedResource, ResourceError> {
         if let Some(entry) = self.entries.lock().unwrap().get_mut(&key) {
             entry.holds += 1;
             return Ok(Arc::clone(&entry.value));
@@ -164,7 +172,12 @@ impl Resources for Registry {
         let value = open().await?;
         self.entries.lock().unwrap().insert(
             key.clone(),
-            Entry { value: Arc::clone(&value), holds: 1, close: Some(close), hooks: Vec::new() },
+            Entry {
+                value: Arc::clone(&value),
+                holds: 1,
+                close: Some(close),
+                hooks: Vec::new(),
+            },
         );
         self.order.lock().unwrap().push(key);
         Ok(value)
@@ -173,7 +186,9 @@ impl Resources for Registry {
     async fn release(&self, key: &ResourceKey) {
         let close = {
             let mut entries = self.entries.lock().unwrap();
-            let Some(entry) = entries.get_mut(key) else { return };
+            let Some(entry) = entries.get_mut(key) else {
+                return;
+            };
             entry.holds = entry.holds.saturating_sub(1);
             entry.holds == 0 && !*self.deferring.lock().unwrap()
         };
@@ -192,4 +207,9 @@ impl Resources for Registry {
 }
 
 /// A tick for tests.
-pub(crate) const TICK: TickContext = TickContext { tick: 0, t: 0.0, dt: 0.0, wall_time: 0.0 };
+pub(crate) const TICK: TickContext = TickContext {
+    tick: 0,
+    t: 0.0,
+    dt: 0.0,
+    wall_time: 0.0,
+};

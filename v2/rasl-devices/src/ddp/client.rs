@@ -196,7 +196,12 @@ impl DdpClient {
         // The sequence advances before the send, as Python's does, so a packet the
         // kernel refuses still uses its number
         self.sequence = (self.sequence % 15) + 1;
-        let flags = DDP_VER1 | if push_every_packet || is_last { DDP_PUSH } else { 0 };
+        let flags = DDP_VER1
+            | if push_every_packet || is_last {
+                DDP_PUSH
+            } else {
+                0
+            };
         let header = encode_header(
             flags,
             self.sequence,

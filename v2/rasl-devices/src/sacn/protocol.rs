@@ -117,7 +117,7 @@ fn flags_and_length(length: usize) -> [u8; 2] {
 }
 
 /// What [`encode_data`] sends besides the CID, universe and slots.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct DataOptions {
     /// Set the stream-terminated option.
     pub terminated: bool,
@@ -125,16 +125,6 @@ pub struct DataOptions {
     pub sync_address: u16,
     /// The DMX start code.
     pub start_code: u8,
-}
-
-impl Default for DataOptions {
-    fn default() -> Self {
-        Self {
-            terminated: false,
-            sync_address: 0,
-            start_code: 0,
-        }
-    }
 }
 
 /// An E1.31 data packet of 126 + `slots.len()` bytes, ready to send. The preview and
@@ -154,7 +144,10 @@ pub fn encode_data(
     options: DataOptions,
 ) -> Result<Vec<u8>, ProtocolError> {
     if cid.len() != 16 {
-        return Err(ProtocolError(format!("cid must be 16 bytes, got {}", cid.len())));
+        return Err(ProtocolError(format!(
+            "cid must be 16 bytes, got {}",
+            cid.len()
+        )));
     }
     if universe > MAX_UNIVERSE {
         return Err(ProtocolError(format!(
@@ -199,7 +192,11 @@ pub fn encode_data(
     out.push(priority);
     out.extend_from_slice(&options.sync_address.to_be_bytes());
     out.push(sequence);
-    out.push(if options.terminated { OPTION_TERMINATED } else { 0 });
+    out.push(if options.terminated {
+        OPTION_TERMINATED
+    } else {
+        0
+    });
     out.extend_from_slice(&universe.to_be_bytes());
     out.extend_from_slice(&flags_and_length(total - 115));
     out.push(VECTOR_DMP_SET_PROPERTY);
@@ -303,7 +300,10 @@ pub struct SyncFrame {
 /// [`ProtocolError`] when `cid` is not 16 bytes or `sync_universe` is outside 1..63999.
 pub fn encode_sync(cid: &[u8], sync_universe: u16, sequence: u8) -> Result<Vec<u8>, ProtocolError> {
     if cid.len() != 16 {
-        return Err(ProtocolError(format!("cid must be 16 bytes, got {}", cid.len())));
+        return Err(ProtocolError(format!(
+            "cid must be 16 bytes, got {}",
+            cid.len()
+        )));
     }
     if !(1..=MAX_UNIVERSE).contains(&sync_universe) {
         return Err(ProtocolError(format!(
@@ -542,9 +542,11 @@ impl UniverseArbiter {
         for s in &self.sources {
             let better = match best {
                 None => true,
-                Some(b) => (std::cmp::Reverse(s.info.priority), s.first_seen)
-                    .partial_cmp(&(std::cmp::Reverse(b.info.priority), b.first_seen))
-                    == Some(std::cmp::Ordering::Less),
+                Some(b) => {
+                    (std::cmp::Reverse(s.info.priority), s.first_seen)
+                        .partial_cmp(&(std::cmp::Reverse(b.info.priority), b.first_seen))
+                        == Some(std::cmp::Ordering::Less)
+                }
             };
             if better {
                 best = Some(s);

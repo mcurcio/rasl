@@ -7,8 +7,12 @@
 use super::*;
 
 const CID_A: Cid = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
-const CID_B: Cid = [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31];
-const CID_C: Cid = [32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47];
+const CID_B: Cid = [
+    16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31,
+];
+const CID_C: Cid = [
+    32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+];
 
 fn oracle() -> serde_json::Value {
     serde_json::from_str(include_str!("../../../tests/fixtures/oracle.json")).unwrap()
@@ -48,7 +52,15 @@ impl Default for P {
 
 impl P {
     fn encode(&self) -> Result<Vec<u8>, ProtocolError> {
-        encode_data(&self.cid, self.universe, self.sequence, self.priority, &self.name, &self.slots, self.options)
+        encode_data(
+            &self.cid,
+            self.universe,
+            self.sequence,
+            self.priority,
+            &self.name,
+            &self.slots,
+            self.options,
+        )
     }
     fn packet(&self) -> Vec<u8> {
         self.encode().unwrap()
@@ -76,7 +88,10 @@ fn frame(cid: Cid, sequence: u8, priority: u8) -> DataFrame {
 }
 
 fn terminated(cid: Cid, sequence: u8, priority: u8) -> DataFrame {
-    DataFrame { terminated: true, ..frame(cid, sequence, priority) }
+    DataFrame {
+        terminated: true,
+        ..frame(cid, sequence, priority)
+    }
 }
 
 fn patched(raw: &[u8], offset: usize, value: &[u8]) -> Vec<u8> {
@@ -95,7 +110,12 @@ fn test_constants() {
 
 #[test]
 fn test_multicast_group() {
-    for (universe, group) in [(1, "239.255.0.1"), (255, "239.255.0.255"), (256, "239.255.1.0"), (63999, "239.255.249.255")] {
+    for (universe, group) in [
+        (1, "239.255.0.1"),
+        (255, "239.255.0.255"),
+        (256, "239.255.1.0"),
+        (63999, "239.255.249.255"),
+    ] {
         assert_eq!(multicast_group(universe).unwrap().to_string(), group);
     }
 }
@@ -162,7 +182,11 @@ fn test_sequence_tracker_forget_makes_the_next_packet_a_first_packet() {
 #[test]
 fn test_round_trip() {
     let slots: Vec<u8> = (0..200).map(|i| i as u8).collect();
-    let options = DataOptions { terminated: true, sync_address: 9, start_code: 0 };
+    let options = DataOptions {
+        terminated: true,
+        sync_address: 9,
+        start_code: 0,
+    };
     let raw = encode_data(&CID_A, 7, 42, 150, "Wohnzimmer ✓", &slots, options).unwrap();
     assert_eq!(raw.len(), 126 + 200);
     assert_eq!(
@@ -184,26 +208,46 @@ fn test_round_trip() {
 
 #[test]
 fn test_three_slots_decode_to_three_slots() {
-    let raw = P { slots: vec![0x0a, 0x0b, 0x0c], ..P::default() }.packet();
+    let raw = P {
+        slots: vec![0x0a, 0x0b, 0x0c],
+        ..P::default()
+    }
+    .packet();
     assert_eq!(decode(&raw).unwrap().slots, vec![0x0a, 0x0b, 0x0c]);
 }
 
 #[test]
 fn test_zero_slots_round_trip() {
-    let raw = P { slots: vec![], ..P::default() }.packet();
+    let raw = P {
+        slots: vec![],
+        ..P::default()
+    }
+    .packet();
     assert_eq!(decode(&raw).unwrap().slots, Vec::<u8>::new());
 }
 
 #[test]
 fn test_universe_zero_round_trips() {
-    let raw = P { universe: 0, ..P::default() }.packet();
+    let raw = P {
+        universe: 0,
+        ..P::default()
+    }
+    .packet();
     assert_eq!(decode(&raw).unwrap().universe, 0);
 }
 
 #[test]
 fn test_per_address_priority_start_code_is_flagged() {
-    let options = DataOptions { start_code: 0xDD, ..DataOptions::default() };
-    let raw = P { slots: vec![100; 512], options, ..P::default() }.packet();
+    let options = DataOptions {
+        start_code: 0xDD,
+        ..DataOptions::default()
+    };
+    let raw = P {
+        slots: vec![100; 512],
+        options,
+        ..P::default()
+    }
+    .packet();
     let frame = decode(&raw).unwrap();
     assert_eq!(frame.start_code, 0xDD);
     assert_eq!(frame.slots.len(), 512);
@@ -223,17 +267,30 @@ fn test_matches_the_sacn_library_byte_for_byte() {
     let slots: Vec<u8> = (0..512).map(|i| ((i * 7) & 0xFF) as u8).collect();
     for case in oracle["sacn"]["library_data"].as_array().unwrap() {
         let universe = case["universe"].as_u64().unwrap() as u16;
-        let options = DataOptions { sync_address: 3, ..DataOptions::default() };
+        let options = DataOptions {
+            sync_address: 3,
+            ..DataOptions::default()
+        };
         let ours = encode_data(&CID_A, universe, 77, 120, "rasl oracle", &slots, options).unwrap();
-        assert_eq!(ours, unhex(case["hex"].as_str().unwrap()), "universe {universe}");
+        assert_eq!(
+            ours,
+            unhex(case["hex"].as_str().unwrap()),
+            "universe {universe}"
+        );
     }
 }
 
 #[test]
 fn test_matches_the_sacn_library_for_a_terminated_packet() {
-    let options = DataOptions { terminated: true, ..DataOptions::default() };
+    let options = DataOptions {
+        terminated: true,
+        ..DataOptions::default()
+    };
     let ours = encode_data(&CID_B, 5, 0, 100, "x", &[0; 512], options).unwrap();
-    assert_eq!(ours, unhex(oracle()["sacn"]["library_terminated"].as_str().unwrap()));
+    assert_eq!(
+        ours,
+        unhex(oracle()["sacn"]["library_terminated"].as_str().unwrap())
+    );
 }
 
 /// Python checks that the `sacn` library decodes our packet; here, that ours equals what
@@ -242,8 +299,14 @@ fn test_matches_the_sacn_library_for_a_terminated_packet() {
 fn test_library_decodes_our_packet() {
     for case in oracle()["sacn"]["rasl_data"].as_array().unwrap() {
         let options = DataOptions {
-            terminated: case.get("terminated").and_then(|v| v.as_bool()).unwrap_or(false),
-            sync_address: case.get("sync_address").and_then(|v| v.as_u64()).unwrap_or(0) as u16,
+            terminated: case
+                .get("terminated")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+            sync_address: case
+                .get("sync_address")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u16,
             start_code: 0,
         };
         let ours = encode_data(
@@ -263,13 +326,37 @@ fn test_library_decodes_our_packet() {
 #[test]
 fn test_encode_rejects_bad_arguments() {
     let bad = [
-        P { cid: vec![0; 15], ..P::default() },
-        P { universe: 64000, ..P::default() },
-        P { priority: 201, ..P::default() },
-        P { name: "x".repeat(64), ..P::default() },
-        P { name: "✓".repeat(22), ..P::default() },
-        P { slots: vec![0; 513], ..P::default() },
-        P { options: DataOptions { sync_address: 64000, ..DataOptions::default() }, ..P::default() },
+        P {
+            cid: vec![0; 15],
+            ..P::default()
+        },
+        P {
+            universe: 64000,
+            ..P::default()
+        },
+        P {
+            priority: 201,
+            ..P::default()
+        },
+        P {
+            name: "x".repeat(64),
+            ..P::default()
+        },
+        P {
+            name: "✓".repeat(22),
+            ..P::default()
+        },
+        P {
+            slots: vec![0; 513],
+            ..P::default()
+        },
+        P {
+            options: DataOptions {
+                sync_address: 64000,
+                ..DataOptions::default()
+            },
+            ..P::default()
+        },
     ];
     for p in bad {
         assert!(p.encode().is_err());
@@ -278,7 +365,12 @@ fn test_encode_rejects_bad_arguments() {
 
 #[test]
 fn test_encode_accepts_a_63_byte_name_and_512_slots() {
-    let raw = P { name: "n".repeat(63), slots: vec![0; 512], ..P::default() }.packet();
+    let raw = P {
+        name: "n".repeat(63),
+        slots: vec![0; 512],
+        ..P::default()
+    }
+    .packet();
     let frame = decode(&raw).unwrap();
     assert_eq!(frame.source_name, "n".repeat(63));
     assert_eq!(frame.slots.len(), 512);
@@ -334,7 +426,10 @@ fn test_decode_returns_none() {
         ("wrong address type", patched(&p, 118, b"\xa0")),
         ("property count 0", patched(&p, 123, b"\x00\x00")),
         ("property count 514", patched(&p, 123, b"\x02\x02")),
-        ("count disagrees with PDU lengths", patched(&p, 123, b"\x00\x03")),
+        (
+            "count disagrees with PDU lengths",
+            patched(&p, 123, b"\x00\x03"),
+        ),
         ("root length wrong", patched(&p, 16, b"\x70\x00")),
         ("framing flags wrong", patched(&p, 38, b"\x60\x5b")),
     ];
@@ -385,7 +480,11 @@ fn test_decode_never_raises_on_random_or_mutated_input() {
         let _ = decode(&raw);
         let _ = decode_sync(&raw);
     }
-    let valid = P { slots: (0..64).collect(), ..P::default() }.packet();
+    let valid = P {
+        slots: (0..64).collect(),
+        ..P::default()
+    }
+    .packet();
     for _ in 0..3000 {
         let mut raw = valid.clone();
         for _ in 0..1 + rng.below(5) {
@@ -406,9 +505,19 @@ fn test_first_source_wins_and_identical_data_is_data_each_time() {
     let mut arbiter = UniverseArbiter::new();
     assert!(arbiter.winner().is_none());
     for seq in 0..5u8 {
-        assert_eq!(arbiter.accept(&frame(CID_A, seq, 100), f64::from(seq) * 0.025), Verdict::Data);
+        assert_eq!(
+            arbiter.accept(&frame(CID_A, seq, 100), f64::from(seq) * 0.025),
+            Verdict::Data
+        );
     }
-    assert_eq!(arbiter.winner(), Some(&SourceInfo { cid: CID_A, name: "src".into(), priority: 100 }));
+    assert_eq!(
+        arbiter.winner(),
+        Some(&SourceInfo {
+            cid: CID_A,
+            name: "src".into(),
+            priority: 100
+        })
+    );
 }
 
 #[test]
@@ -435,8 +544,14 @@ fn test_equal_priority_first_seen_holds() {
     let mut a = UniverseArbiter::new();
     assert_eq!(a.accept(&frame(CID_A, 0, 100), 0.0), Verdict::Data);
     for seq in 1..5u8 {
-        assert_eq!(a.accept(&frame(CID_B, seq, 100), f64::from(seq)), Verdict::Ignored);
-        assert_eq!(a.accept(&frame(CID_A, seq, 100), f64::from(seq)), Verdict::Data);
+        assert_eq!(
+            a.accept(&frame(CID_B, seq, 100), f64::from(seq)),
+            Verdict::Ignored
+        );
+        assert_eq!(
+            a.accept(&frame(CID_A, seq, 100), f64::from(seq)),
+            Verdict::Data
+        );
     }
     assert_eq!(a.winner().unwrap().cid, CID_A);
 }
@@ -485,8 +600,14 @@ fn test_expire_reports_the_loss_of_the_last_source() {
 fn test_three_terminations_from_the_winner_give_one_terminated() {
     let mut a = UniverseArbiter::new();
     assert_eq!(a.accept(&frame(CID_A, 0, 100), 0.0), Verdict::Data);
-    let verdicts: Vec<Verdict> = [1, 2, 3].iter().map(|&s| a.accept(&terminated(CID_A, s, 100), 0.1)).collect();
-    assert_eq!(verdicts, vec![Verdict::Terminated, Verdict::Ignored, Verdict::Ignored]);
+    let verdicts: Vec<Verdict> = [1, 2, 3]
+        .iter()
+        .map(|&s| a.accept(&terminated(CID_A, s, 100), 0.1))
+        .collect();
+    assert_eq!(
+        verdicts,
+        vec![Verdict::Terminated, Verdict::Ignored, Verdict::Ignored]
+    );
     assert!(a.winner().is_none());
     assert_eq!(a.accept(&frame(CID_A, 0, 100), 0.2), Verdict::Data);
 }
@@ -495,8 +616,13 @@ fn test_three_terminations_from_the_winner_give_one_terminated() {
 fn test_identical_repeated_terminations_give_one_terminated() {
     let mut a = UniverseArbiter::new();
     a.accept(&frame(CID_A, 0, 100), 0.0);
-    let verdicts: Vec<Verdict> = (0..3).map(|_| a.accept(&terminated(CID_A, 1, 100), 0.1)).collect();
-    assert_eq!(verdicts, vec![Verdict::Terminated, Verdict::Ignored, Verdict::Ignored]);
+    let verdicts: Vec<Verdict> = (0..3)
+        .map(|_| a.accept(&terminated(CID_A, 1, 100), 0.1))
+        .collect();
+    assert_eq!(
+        verdicts,
+        vec![Verdict::Terminated, Verdict::Ignored, Verdict::Ignored]
+    );
 }
 
 #[test]
@@ -505,7 +631,10 @@ fn test_termination_from_a_non_winner_is_ignored() {
     a.accept(&frame(CID_A, 0, 150), 0.0);
     a.accept(&frame(CID_B, 0, 100), 0.0);
     for seq in [1, 2, 3] {
-        assert_eq!(a.accept(&terminated(CID_B, seq, 100), 0.1), Verdict::Ignored);
+        assert_eq!(
+            a.accept(&terminated(CID_B, seq, 100), 0.1),
+            Verdict::Ignored
+        );
     }
     assert_eq!(a.winner().unwrap().cid, CID_A);
     assert_eq!(a.accept(&frame(CID_A, 1, 150), 0.2), Verdict::Data);
@@ -534,7 +663,10 @@ fn test_winner_termination_with_only_expired_others_is_terminated() {
     a.accept(&frame(CID_B, 0, 100), 0.0);
     a.accept(&frame(CID_A, 0, 150), 0.0);
     a.accept(&frame(CID_A, 1, 150), 2.0);
-    assert_eq!(a.accept(&terminated(CID_A, 2, 150), 3.0), Verdict::Terminated);
+    assert_eq!(
+        a.accept(&terminated(CID_A, 2, 150), 3.0),
+        Verdict::Terminated
+    );
 }
 
 #[test]
@@ -549,7 +681,10 @@ fn test_terminated_packet_failing_the_sequence_rule_is_ignored() {
 fn test_preview_and_per_address_priority_are_ignored() {
     let overrides: [fn(DataFrame) -> DataFrame; 2] = [
         |f| DataFrame { preview: true, ..f },
-        |f| DataFrame { start_code: 0xDD, ..f },
+        |f| DataFrame {
+            start_code: 0xDD,
+            ..f
+        },
     ];
     for o in overrides {
         let mut a = UniverseArbiter::new();
@@ -569,13 +704,23 @@ fn test_preview_and_per_address_priority_are_ignored() {
 fn test_round_trip_sync() {
     let raw = encode_sync(&CID_A, 4000, 17).unwrap();
     assert_eq!(raw.len(), 49);
-    assert_eq!(decode_sync(&raw), Some(SyncFrame { cid: CID_A, sync_universe: 4000, sequence: 17 }));
+    assert_eq!(
+        decode_sync(&raw),
+        Some(SyncFrame {
+            cid: CID_A,
+            sync_universe: 4000,
+            sequence: 17
+        })
+    );
 }
 
 #[test]
 fn test_bytes_match_the_sacn_library() {
     let ours = encode_sync(&CID_A, 63999, 200).unwrap();
-    assert_eq!(ours, unhex(oracle()["sacn"]["library_sync"].as_str().unwrap()));
+    assert_eq!(
+        ours,
+        unhex(oracle()["sacn"]["library_sync"].as_str().unwrap())
+    );
 }
 
 #[test]

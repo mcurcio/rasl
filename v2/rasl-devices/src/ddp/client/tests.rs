@@ -43,7 +43,10 @@ fn test_floats_are_sent_as_bytes_in_one_pushed_packet() {
     let [(flags, sequence, data_type, destination, offset, data)]: [Packet; 1] =
         packets(&device, 1).try_into().unwrap();
     assert_eq!(flags, VERSION_1 | PUSH);
-    assert_eq!((sequence, data_type, destination, offset), (1, 0x00, 0x01, 0));
+    assert_eq!(
+        (sequence, data_type, destination, offset),
+        (1, 0x00, 0x01, 0)
+    );
     assert_eq!(data, vec![0, 127, 255, 255, 0, 63]);
 }
 
@@ -138,7 +141,9 @@ fn an_empty_frame_or_an_offset_past_the_end_sends_nothing() {
     let mut client = client(&device);
     assert_eq!(client.send_nonblocking(&[], 0, false).unwrap(), 0);
     assert_eq!(client.send_nonblocking(&[1, 2, 3], 5, false).unwrap(), 0);
-    assert!(device.drain(std::time::Duration::from_millis(20)).is_empty());
+    assert!(device
+        .drain(std::time::Duration::from_millis(20))
+        .is_empty());
 }
 
 #[test]

@@ -16,7 +16,9 @@ use serde_json::json;
 
 use super::client::{DdpClient, DDP_PORT};
 use crate::color;
-use crate::common::{check_ge, frame_metadata, level_byte, monotonic, node_schema, resolve, value_error};
+use crate::common::{
+    check_ge, frame_metadata, level_byte, monotonic, node_schema, resolve, value_error,
+};
 
 /// `DdpSink`'s settings (Python's `DdpSinkNode.Config`).
 #[derive(Debug, Clone, Deserialize)]
@@ -211,7 +213,8 @@ impl Node for DdpSinkNode {
             return Ok(());
         };
         let send_start = Instant::now();
-        self.diag.run(&self.span, &self.config.target, &self.bytes, channels);
+        self.diag
+            .run(&self.span, &self.config.target, &self.bytes, channels);
         let client = self.client.as_mut().expect("checked above");
         match client.send_nonblocking(&self.bytes, 0, self.config.push_every_packet) {
             Ok(next_offset) => {
@@ -293,8 +296,13 @@ impl Diagnostics {
     }
 }
 
-register_node!(NodeType::new("DdpSinkNode", NodeKind::Sink, DdpSinkNode::build, DdpSinkNode::schema)
-    .with_aliases(&["DdpSink"]));
+register_node!(NodeType::new(
+    "DdpSinkNode",
+    NodeKind::Sink,
+    DdpSinkNode::build,
+    DdpSinkNode::schema
+)
+.with_aliases(&["DdpSink"]));
 
 #[cfg(test)]
 mod tests;

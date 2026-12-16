@@ -15,9 +15,9 @@ use std::sync::{Arc, Mutex};
 use ndarray::Array2;
 use rasl_graph::node::config::parse_config;
 use rasl_graph::{
-    get_node_type, register_node, BaseNodeConfig, ConfigValue, CountSpec, Edge, InputPortSpec, Node,
-    NodeConfigError, NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PlanView, PlanWarning,
-    PortIo, PortSpecs, Pusher, TickContext, Wiring,
+    get_node_type, register_node, BaseNodeConfig, ConfigValue, CountSpec, Edge, InputPortSpec,
+    Node, NodeConfigError, NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PlanView,
+    PlanWarning, PortIo, PortSpecs, Pusher, TickContext, Wiring,
 };
 use rasl_signal::{Frame, MatrixPayload, MetaValue, Metadata, Tags, BOOL, COUNTER, MATRIX};
 use rasl_units::{fmt_g, Frequency};
@@ -26,13 +26,22 @@ use serde_json::json;
 
 use super::protocol::E131_PORT;
 use super::transport::{
-    output_key, receiver_key, SacnOutput, SacnReceiver, Subscription, UniverseUpdate, UpdateCallback,
+    output_key, receiver_key, SacnOutput, SacnReceiver, Subscription, UniverseUpdate,
+    UpdateCallback,
 };
 use crate::color;
 use crate::common::{check_range, frame_metadata, level_byte, monotonic, node_schema, value_error};
 
 /// Settings that only matter when the node sends.
-const SEND_SETTINGS: [&str; 7] = ["target", "fps", "priority", "source_name", "ttl", "send_port", "sync"];
+const SEND_SETTINGS: [&str; 7] = [
+    "target",
+    "fps",
+    "priority",
+    "source_name",
+    "ttl",
+    "send_port",
+    "sync",
+];
 
 /// The settings as written; `None` where the config leaves a setting out.
 #[derive(Debug, Deserialize)]
@@ -106,11 +115,19 @@ impl SacnUniverseConfig {
         check_range("sync", sync, 0, 63999)?;
         let source_name = w.source_name.clone().unwrap_or_else(|| "RASL".into());
         if source_name.len() > 63 {
-            return Err(value_error("source_name", "source_name must be 63 bytes or fewer in UTF-8"));
+            return Err(value_error(
+                "source_name",
+                "source_name must be 63 bytes or fewer in UTF-8",
+            ));
         }
-        let fps = w.fps.unwrap_or_else(|| Frequency::from_hz(40.0).expect("40 Hz"));
+        let fps = w
+            .fps
+            .unwrap_or_else(|| Frequency::from_hz(40.0).expect("40 Hz"));
         if !(1.0..=1000.0).contains(&fps.hz()) {
-            return Err(value_error("fps", format!("fps must be between 1hz and 1000hz (got {fps})")));
+            return Err(value_error(
+                "fps",
+                format!("fps must be between 1hz and 1000hz (got {fps})"),
+            ));
         }
         let set = [
             ("target", w.target.is_some()),
@@ -121,9 +138,15 @@ impl SacnUniverseConfig {
             ("send_port", w.send_port.is_some()),
             ("sync", w.sync.is_some()),
         ];
-        let mut send_settings: Vec<String> = set.iter().filter(|(_, s)| *s).map(|(n, _)| (*n).to_string()).collect();
+        let mut send_settings: Vec<String> = set
+            .iter()
+            .filter(|(_, s)| *s)
+            .map(|(n, _)| (*n).to_string())
+            .collect();
         send_settings.sort();
-        debug_assert!(send_settings.iter().all(|s| SEND_SETTINGS.contains(&s.as_str())));
+        debug_assert!(send_settings
+            .iter()
+            .all(|s| SEND_SETTINGS.contains(&s.as_str())));
         Ok(Self {
             base: w.base,
             universe: w.universe as u16,
@@ -162,17 +185,40 @@ impl Receiving {
         }
         let now = monotonic();
         let mut metadata = Metadata::new();
-        let cid: String = update.source.cid.iter().map(|b| format!("{b:02x}")).collect();
+        let cid: String = update
+            .source
+            .cid
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         metadata.insert("sourceCid".into(), MetaValue::Str(cid.into()));
-        metadata.insert("sourceName".into(), MetaValue::Str(update.source.name.as_str().into()));
-        metadata.insert("priority".into(), MetaValue::Int(i64::from(update.source.priority)));
-        metadata.insert("sequence".into(), MetaValue::Int(i64::from(update.sequence)));
-        metadata.extend(self.metadata.iter().map(|(k, v)| (Arc::clone(k), v.clone())));
+        metadata.insert(
+            "sourceName".into(),
+            MetaValue::Str(update.source.name.as_str().into()),
+        );
+        metadata.insert(
+            "priority".into(),
+            MetaValue::Int(i64::from(update.source.priority)),
+        );
+        metadata.insert(
+            "sequence".into(),
+            MetaValue::Int(i64::from(update.sequence)),
+        );
+        metadata.extend(
+            self.metadata
+                .iter()
+                .map(|(k, v)| (Arc::clone(k), v.clone())),
+        );
         let metadata = Arc::new(metadata);
         let topic: Arc<str> = format!("sacn.universe.{}", self.universe).into();
         let emit = |pusher: &Option<Pusher>, payload: rasl_signal::Payload| {
             if let Some(p) = pusher {
-                p.push(Frame::with_all(Arc::clone(&topic), now, payload, Arc::clone(&metadata)));
+                p.push(Frame::with_all(
+                    Arc::clone(&topic),
+                    now,
+                    payload,
+                    Arc::clone(&metadata),
+                ));
             }
         };
         let flag = |v: f32| {
@@ -229,13 +275,24 @@ pub struct SacnUniverseNode {
 impl SacnUniverseNode {
     /// A node from its settings.
     pub fn new(config: SacnUniverseConfig) -> Self {
-        let mut dmx_in =
-            InputPortSpec::new(&MATRIX).describe("Values to send: a plain matrix raw, a colour of any model as sRGB");
+        let mut dmx_in = InputPortSpec::new(&MATRIX)
+            .describe("Values to send: a plain matrix raw, a colour of any model as sRGB");
         dmx_in.device_model = color::model_type(color::SRGB);
         let outputs = PortSpecs::new([
-            ("dmx", OutputPortSpec::new(&MATRIX).count(CountSpec::Fixed(config.channels)).components(1).pushed()),
+            (
+                "dmx",
+                OutputPortSpec::new(&MATRIX)
+                    .count(CountSpec::Fixed(config.channels))
+                    .components(1)
+                    .pushed(),
+            ),
             ("count", OutputPortSpec::new(&COUNTER).pushed()),
-            ("terminated", OutputPortSpec::new(&BOOL).count(CountSpec::Fixed(1)).pushed()),
+            (
+                "terminated",
+                OutputPortSpec::new(&BOOL)
+                    .count(CountSpec::Fixed(1))
+                    .pushed(),
+            ),
         ])
         .with_default("dmx");
         Self {
@@ -296,25 +353,46 @@ impl SacnUniverseNode {
         if let Some((receiver, subscription, receiving)) = self.receiver.take() {
             receiving.active.store(false, Ordering::Release);
             receiver.unsubscribe(subscription);
-            ctx.resources.release(&receiver_key(&self.config.bind, self.config.port)).await;
+            ctx.resources
+                .release(&receiver_key(&self.config.bind, self.config.port))
+                .await;
         }
         if self.output.take().is_some() {
             let c = &self.config;
-            ctx.resources.release(&output_key(&c.bind, c.send_port, c.universe, c.target.as_deref())).await;
+            ctx.resources
+                .release(&output_key(
+                    &c.bind,
+                    c.send_port,
+                    c.universe,
+                    c.target.as_deref(),
+                ))
+                .await;
         }
     }
 
-    async fn open(&mut self, ctx: &NodeContext, sends: bool, receives: bool) -> Result<(), NodeError> {
+    async fn open(
+        &mut self,
+        ctx: &NodeContext,
+        sends: bool,
+        receives: bool,
+    ) -> Result<(), NodeError> {
         let c = &self.config;
         if sends {
-            let output = SacnOutput::acquire(&ctx.resources, &c.bind, c.send_port, c.universe, c.target.as_deref())
-                .await
-                .map_err(|e| NodeError::new(e.0))?;
+            let output = SacnOutput::acquire(
+                &ctx.resources,
+                &c.bind,
+                c.send_port,
+                c.universe,
+                c.target.as_deref(),
+            )
+            .await
+            .map_err(|e| NodeError::new(e.0))?;
             self.output = Some(output);
         }
         if receives {
-            let receiver =
-                SacnReceiver::acquire(&ctx.resources, &c.bind, c.port).await.map_err(|e| NodeError::new(e.0))?;
+            let receiver = SacnReceiver::acquire(&ctx.resources, &c.bind, c.port)
+                .await
+                .map_err(|e| NodeError::new(e.0))?;
             let receiving = Arc::new(Receiving {
                 active: AtomicBool::new(true),
                 terminated: Mutex::new(None),
@@ -422,6 +500,9 @@ impl Node for SacnUniverseNode {
 
 // ---- plan warnings ---------------------------------------------------------------------
 
+/// Where a sender's packets go: a universe, and a unicast target or its multicast group.
+type Destination = (u16, Option<String>);
+
 /// A rational number, for Python's `Fraction(rate).limit_denominator(10_000)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Ratio {
@@ -441,7 +522,10 @@ impl Ratio {
     fn new(n: i128, d: i128) -> Self {
         let g = gcd(n, d).max(1);
         let s = if d < 0 { -1 } else { 1 };
-        Self { n: s * n / g, d: s * d / g }
+        Self {
+            n: s * n / g,
+            d: s * d / g,
+        }
     }
 
     /// A float's exact value (Python's `Fraction(float)`).
@@ -511,8 +595,16 @@ pub fn plan_warnings(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<PlanWarning>
         .iter()
         .filter_map(|id| Some((*id, SacnUniverseConfig::parse(plan.node_config(id)?).ok()?)))
         .collect();
-    let sends = |id: &str| edges.iter().any(|e| &*e.target == id && &*e.target_port == "dmx");
-    let senders: Vec<&str> = node_ids.iter().copied().filter(|id| configs.contains_key(id) && sends(id)).collect();
+    let sends = |id: &str| {
+        edges
+            .iter()
+            .any(|e| &*e.target == id && &*e.target_port == "dmx")
+    };
+    let senders: Vec<&str> = node_ids
+        .iter()
+        .copied()
+        .filter(|id| configs.contains_key(id) && sends(id))
+        .collect();
     let mut warnings = Vec::new();
     let warn = |node_id: &str, code: &str, message: String| PlanWarning {
         node_id: node_id.to_string(),
@@ -521,7 +613,7 @@ pub fn plan_warnings(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<PlanWarning>
     };
 
     // Keyed on where packets go: one CID per runtime, so two local sockets interleave too
-    let mut by_target: Vec<((u16, Option<String>), Vec<&str>)> = Vec::new();
+    let mut by_target: Vec<(Destination, Vec<&str>)> = Vec::new();
     for id in &senders {
         let c = &configs[id];
         let key = (c.universe, c.target.clone());
@@ -532,7 +624,9 @@ pub fn plan_warnings(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<PlanWarning>
     }
     for ((universe, destination), ids) in &by_target {
         for id in &ids[1..] {
-            let place = destination.clone().unwrap_or_else(|| "its multicast group".into());
+            let place = destination
+                .clone()
+                .unwrap_or_else(|| "its multicast group".into());
             warnings.push(warn(
                 id,
                 "rasl/sacn-duplicate",
@@ -552,14 +646,31 @@ pub fn plan_warnings(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<PlanWarning>
         }
     }
     for (sync, ids) in &by_sync {
-        let rates: Vec<(&str, Ratio)> =
-            ids.iter().map(|id| (*id, Ratio::from_f64(configs[id].fps.hz()).limit_denominator(10_000))).collect();
-        let fastest = rates.iter().map(|(_, r)| *r).max_by(|a, b| (a.n * b.d).cmp(&(b.n * a.d))).expect("one sender");
+        let rates: Vec<(&str, Ratio)> = ids
+            .iter()
+            .map(|id| {
+                (
+                    *id,
+                    Ratio::from_f64(configs[id].fps.hz()).limit_denominator(10_000),
+                )
+            })
+            .collect();
+        let fastest = rates
+            .iter()
+            .map(|(_, r)| *r)
+            .max_by(|a, b| (a.n * b.d).cmp(&(b.n * a.d)))
+            .expect("one sender");
         // fastest / r is whole when r.n * fastest.d divides fastest.n * r.d
-        let uneven: Vec<&str> =
-            rates.iter().filter(|(_, r)| (fastest.n * r.d) % (fastest.d * r.n) != 0).map(|(id, _)| *id).collect();
+        let uneven: Vec<&str> = rates
+            .iter()
+            .filter(|(_, r)| (fastest.n * r.d) % (fastest.d * r.n) != 0)
+            .map(|(id, _)| *id)
+            .collect();
         if let Some(first) = uneven.first() {
-            let listed: Vec<String> = rates.iter().map(|(id, r)| format!("'{id}' at {} Hz", fmt_g(r.as_f64()))).collect();
+            let listed: Vec<String> = rates
+                .iter()
+                .map(|(id, r)| format!("'{id}' at {} Hz", fmt_g(r.as_f64())))
+                .collect();
             warnings.push(warn(
                 first,
                 "rasl/sacn-sync-rate",
@@ -619,22 +730,39 @@ pub fn plan_warnings(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<PlanWarning>
 /// source port's fixed count times its known width. The source node is rebuilt from its
 /// settings to read its port, as the plan view carries settings, not nodes.
 fn supplied_to_dmx(plan: &dyn PlanView, node_id: &str) -> Option<usize> {
-    let edges: Vec<&Edge> = plan.edges().iter().filter(|e| &*e.target == node_id && &*e.target_port == "dmx").collect();
-    let [edge] = edges.as_slice() else { return None };
-    if edge.source_slice.is_some() || edge.target_slice.is_some() || edge.repeat > 1 || edge.repeat_until.is_some() {
+    let edges: Vec<&Edge> = plan
+        .edges()
+        .iter()
+        .filter(|e| &*e.target == node_id && &*e.target_port == "dmx")
+        .collect();
+    let [edge] = edges.as_slice() else {
+        return None;
+    };
+    if edge.source_slice.is_some()
+        || edge.target_slice.is_some()
+        || edge.repeat > 1
+        || edge.repeat_until.is_some()
+    {
         return None;
     }
     let ty = get_node_type(plan.node_type(&edge.source)?)?;
     let source = (ty.build)(plan.node_config(&edge.source)?).ok()?;
     let spec = source.outputs().get(&edge.source_port)?;
     let rows = spec.count.fixed_count()?;
-    let width = spec.components.or_else(|| spec.produces.resolve().and_then(|t| t.components))?;
+    let width = spec
+        .components
+        .or_else(|| spec.produces.resolve().and_then(|t| t.components))?;
     Some(rows * width)
 }
 
-register_node!(NodeType::new("SacnUniverseNode", NodeKind::Transform, SacnUniverseNode::build, SacnUniverseNode::schema)
-    .with_aliases(&["SacnUniverse"])
-    .with_plan_warnings(plan_warnings));
+register_node!(NodeType::new(
+    "SacnUniverseNode",
+    NodeKind::Transform,
+    SacnUniverseNode::build,
+    SacnUniverseNode::schema
+)
+.with_aliases(&["SacnUniverse"])
+.with_plan_warnings(plan_warnings));
 
 #[cfg(test)]
 mod tests;

@@ -132,6 +132,34 @@ pub(crate) async fn resolve(host: &str, port: u16) -> std::io::Result<std::net::
         })
 }
 
+/// The names of the log events a node wrote, kept only in tests (the Python tests read
+/// structlog's captured events; the logs here go to `tracing`).
+#[derive(Debug, Default)]
+pub(crate) struct Events {
+    #[cfg(test)]
+    pub seen: Vec<String>,
+}
+
+impl Events {
+    /// Note that `event` was logged, with `detail` (tests only).
+    pub fn note(&mut self, event: &str, detail: impl std::fmt::Display) {
+        #[cfg(test)]
+        self.seen
+            .push(format!("{event} {detail}").trim_end().to_string());
+        #[cfg(not(test))]
+        let _ = (event, detail.to_string());
+    }
+
+    /// How many times `event` was noted.
+    #[cfg(test)]
+    pub fn count(&self, event: &str) -> usize {
+        self.seen
+            .iter()
+            .filter(|e| e.split(' ').next() == Some(event))
+            .count()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

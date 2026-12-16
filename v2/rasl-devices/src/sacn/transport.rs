@@ -37,21 +37,35 @@ pub const CID_KIND: &str = "sacn.cid";
 
 /// The key of the runtime's CID.
 pub fn cid_key() -> ResourceKey {
-    ResourceKey { kind: CID_KIND.into(), params: Vec::new() }
+    ResourceKey {
+        kind: CID_KIND.into(),
+        params: Vec::new(),
+    }
 }
 
 /// The key of the receiver on (`bind_address`, `port`).
 pub fn receiver_key(bind_address: &str, port: u16) -> ResourceKey {
-    ResourceKey { kind: "sacn.receiver".into(), params: vec![bind_address.into(), port.to_string()] }
+    ResourceKey {
+        kind: "sacn.receiver".into(),
+        params: vec![bind_address.into(), port.to_string()],
+    }
 }
 
 /// The key of the sender on (`bind_address`, `send_port`).
 pub fn sender_key(bind_address: &str, send_port: u16) -> ResourceKey {
-    ResourceKey { kind: "sacn.sender".into(), params: vec![bind_address.into(), send_port.to_string()] }
+    ResourceKey {
+        kind: "sacn.sender".into(),
+        params: vec![bind_address.into(), send_port.to_string()],
+    }
 }
 
 /// The key of `universe` sent to `destination` (`None`: its multicast group).
-pub fn output_key(bind_address: &str, send_port: u16, universe: u16, destination: Option<&str>) -> ResourceKey {
+pub fn output_key(
+    bind_address: &str,
+    send_port: u16,
+    universe: u16,
+    destination: Option<&str>,
+) -> ResourceKey {
     ResourceKey {
         kind: "sacn.output".into(),
         params: vec![
@@ -264,7 +278,10 @@ impl SacnReceiver {
             local_addr: None,
             cid,
             membership: Mutex::new(membership),
-            state: Mutex::new(ReceiverState { open: true, ..ReceiverState::default() }),
+            state: Mutex::new(ReceiverState {
+                open: true,
+                ..ReceiverState::default()
+            }),
             task: Mutex::new(None),
         }
     }
@@ -307,9 +324,16 @@ impl SacnReceiver {
 
     async fn open(bind_address: &str, port: u16, cid: Cid) -> io::Result<Arc<SacnReceiver>> {
         let ip: Ipv4Addr = bind_address.parse().map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, format!("bind address {bind_address:?} is not IPv4"))
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("bind address {bind_address:?} is not IPv4"),
+            )
         })?;
-        let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+        let sock = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::DGRAM,
+            Some(socket2::Protocol::UDP),
+        )?;
         sock.set_reuse_address(true)?;
         sock.set_nonblocking(true)?;
         sock.bind(&SocketAddr::from((ip, port)).into())?;
@@ -319,8 +343,14 @@ impl SacnReceiver {
             bind_address: bind_address.into(),
             local_addr,
             cid,
-            membership: Mutex::new(Box::new(SocketMembership { socket: Arc::clone(&socket), interface: ip })),
-            state: Mutex::new(ReceiverState { open: true, ..ReceiverState::default() }),
+            membership: Mutex::new(Box::new(SocketMembership {
+                socket: Arc::clone(&socket),
+                interface: ip,
+            })),
+            state: Mutex::new(ReceiverState {
+                open: true,
+                ..ReceiverState::default()
+            }),
             task: Mutex::new(None),
         });
         let weak = Arc::downgrade(&receiver);
@@ -347,7 +377,11 @@ impl SacnReceiver {
 
     /// Whether the receive task is running.
     pub fn is_receiving(&self) -> bool {
-        self.task.lock().expect("lock").as_ref().is_some_and(|t| !t.is_finished())
+        self.task
+            .lock()
+            .expect("lock")
+            .as_ref()
+            .is_some_and(|t| !t.is_finished())
     }
 
     /// Leave every group, stop the receive task and close the socket. Closing twice does nothing.
@@ -378,10 +412,14 @@ impl SacnReceiver {
         let mut state = self.state.lock().expect("lock");
         let id = state.next_id;
         state.next_id += 1;
-        state.subscribers.entry(universe).or_default().push((id, callback));
+        state
+            .subscribers
+            .entry(universe)
+            .or_default()
+            .push((id, callback));
         state.idle.remove(&universe);
-        if !state.arbiters.contains_key(&universe) {
-            state.arbiters.insert(universe, protocol::UniverseArbiter::new());
+        if let std::collections::hash_map::Entry::Vacant(e) = state.arbiters.entry(universe) {
+            e.insert(protocol::UniverseArbiter::new());
             state.counters.entry(universe).or_default();
             self.join(&mut state, universe);
         }
@@ -422,7 +460,8 @@ impl SacnReceiver {
 
     fn drop_universe(&self, state: &mut ReceiverState, universe: u16) {
         state.arbiters.remove(&universe);
-        if state.joined.contains(&universe) && !state.sync_joined.contains(&universe) && state.open {
+        if state.joined.contains(&universe) && !state.sync_joined.contains(&universe) && state.open
+        {
             if let Ok(group) = protocol::multicast_group(universe) {
                 let _ = self.membership.lock().expect("lock").leave(group);
             }
@@ -440,7 +479,11 @@ impl SacnReceiver {
 
     /// Whether `universe` has an arbiter (subscribed, or idle within the tick).
     pub fn arbitrating(&self, universe: u16) -> bool {
-        self.state.lock().expect("lock").arbiters.contains_key(&universe)
+        self.state
+            .lock()
+            .expect("lock")
+            .arbiters
+            .contains_key(&universe)
     }
 
     /// Handle one decoded packet received at `now` (monotonic seconds), calling
@@ -472,7 +515,13 @@ impl SacnReceiver {
         }
     }
 
-    fn on_data(&self, state: &mut ReceiverState, frame: &DataFrame, now: f64, out: &mut Vec<UniverseUpdate>) {
+    fn on_data(
+        &self,
+        state: &mut ReceiverState,
+        frame: &DataFrame,
+        now: f64,
+        out: &mut Vec<UniverseUpdate>,
+    ) {
         let Some(arbiter) = state.arbiters.get_mut(&frame.universe) else {
             return;
         };
@@ -489,7 +538,11 @@ impl SacnReceiver {
             slots: (verdict == Verdict::Data).then(|| frame.slots.clone()),
             terminated: verdict == Verdict::Terminated,
             counter: *counter,
-            source: SourceInfo { cid: frame.cid, name: frame.source_name.clone(), priority: frame.priority },
+            source: SourceInfo {
+                cid: frame.cid,
+                name: frame.source_name.clone(),
+                priority: frame.priority,
+            },
             sequence: frame.sequence,
         };
         if verdict == Verdict::Terminated {
@@ -499,7 +552,11 @@ impl SacnReceiver {
         } else if frame.sync_address != 0 {
             let key = (frame.cid, frame.sync_address);
             self.join_sync(state, frame.sync_address);
-            if state.last_sync.get(&key).is_some_and(|&last| now - last <= protocol::LOSS_TIMEOUT_S) {
+            if state
+                .last_sync
+                .get(&key)
+                .is_some_and(|&last| now - last <= protocol::LOSS_TIMEOUT_S)
+            {
                 let held = match state.held.iter_mut().find(|(k, _)| *k == key) {
                     Some((_, held)) => held,
                     None => {
@@ -522,7 +579,12 @@ impl SacnReceiver {
         out.push(update);
     }
 
-    fn on_sync(state: &mut ReceiverState, frame: &SyncFrame, now: f64, out: &mut Vec<UniverseUpdate>) {
+    fn on_sync(
+        state: &mut ReceiverState,
+        frame: &SyncFrame,
+        now: f64,
+        out: &mut Vec<UniverseUpdate>,
+    ) {
         let tracker = state.sync_sequences.entry(frame.sync_universe).or_default();
         if !tracker.accept(&frame.cid, frame.sequence) {
             return;
@@ -535,7 +597,10 @@ impl SacnReceiver {
     }
 
     fn join_sync(&self, state: &mut ReceiverState, sync_universe: u16) {
-        if state.sync_joined.contains(&sync_universe) || state.sync_join_failed.contains(&sync_universe) || !state.open {
+        if state.sync_joined.contains(&sync_universe)
+            || state.sync_join_failed.contains(&sync_universe)
+            || !state.open
+        {
             return;
         }
         if state.joined.contains(&sync_universe) {
@@ -647,14 +712,21 @@ pub struct SacnSender {
 
 impl std::fmt::Debug for SacnSender {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SacnSender").field("dropped", &self.dropped()).finish()
+        f.debug_struct("SacnSender")
+            .field("dropped", &self.dropped())
+            .finish()
     }
 }
 
 impl SacnSender {
     /// A sender over `socket` (tests give a fake).
     pub fn with_socket(cid: Cid, socket: Box<dyn SendSocket>) -> Self {
-        Self { cid, socket: Mutex::new(Some(socket)), state: Mutex::default(), dropped: AtomicU64::new(0) }
+        Self {
+            cid,
+            socket: Mutex::new(Some(socket)),
+            state: Mutex::default(),
+            dropped: AtomicU64::new(0),
+        }
     }
 
     /// A share of the sender on (`bind_address`, `send_port`), opening it if needed, with
@@ -718,10 +790,18 @@ impl SacnSender {
     ///
     /// # Errors
     /// Any other send failure; a closed sender; universe 0 with no destination.
-    pub fn send_to(&self, packet: &[u8], universe: u16, destination: Option<IpAddr>, ttl: u32) -> Result<(), SendError> {
+    pub fn send_to(
+        &self,
+        packet: &[u8],
+        universe: u16,
+        destination: Option<IpAddr>,
+        ttl: u32,
+    ) -> Result<(), SendError> {
         let socket = self.socket.lock().expect("lock");
         let Some(socket) = socket.as_ref() else {
-            return Err(io::Error::new(io::ErrorKind::NotConnected, "sACN sender is closed").into());
+            return Err(
+                io::Error::new(io::ErrorKind::NotConnected, "sACN sender is closed").into(),
+            );
         };
         let ip = match destination {
             Some(ip) => ip,
@@ -768,13 +848,20 @@ impl SacnSender {
         let mut packets: HashMap<u16, Vec<u8>> = HashMap::new();
         let mut error = None;
         for ((sync_universe, destination), ttl) in pending {
-            if !packets.contains_key(&sync_universe) {
+            if let std::collections::hash_map::Entry::Vacant(e) = packets.entry(sync_universe) {
                 let mut state = self.state.lock().expect("lock");
-                let sequence = state.sync_sequence.get(&sync_universe).copied().unwrap_or(0);
-                state.sync_sequence.insert(sync_universe, sequence.wrapping_add(1));
-                packets.insert(sync_universe, protocol::encode_sync(&self.cid, sync_universe, sequence)?);
+                let sequence = state
+                    .sync_sequence
+                    .get(&sync_universe)
+                    .copied()
+                    .unwrap_or(0);
+                state
+                    .sync_sequence
+                    .insert(sync_universe, sequence.wrapping_add(1));
+                e.insert(protocol::encode_sync(&self.cid, sync_universe, sequence)?);
             }
-            if let Err(e) = self.send_to(&packets[&sync_universe], sync_universe, destination, ttl) {
+            if let Err(e) = self.send_to(&packets[&sync_universe], sync_universe, destination, ttl)
+            {
                 error.get_or_insert(e);
             }
         }
@@ -794,9 +881,16 @@ impl EndOfTick for SacnSender {
 
 fn open_send_socket(bind_address: &str, send_port: u16) -> io::Result<std::net::UdpSocket> {
     let ip: Ipv4Addr = bind_address.parse().map_err(|_| {
-        io::Error::new(io::ErrorKind::InvalidInput, format!("bind address {bind_address:?} is not IPv4"))
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("bind address {bind_address:?} is not IPv4"),
+        )
     })?;
-    let sock = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+    let sock = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )?;
     if send_port != 0 {
         sock.set_reuse_address(true)?;
     }
@@ -814,9 +908,17 @@ fn open_send_socket(bind_address: &str, send_port: u16) -> io::Result<std::net::
 /// If it cannot be resolved; the message names it as Python's does.
 pub async fn resolve_target(host: &str) -> io::Result<IpAddr> {
     let fail = |detail: String| {
-        io::Error::new(io::ErrorKind::NotFound, format!("sACN target {} cannot be resolved: {detail}", py_repr_str(host)))
+        io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "sACN target {} cannot be resolved: {detail}",
+                py_repr_str(host)
+            ),
+        )
     };
-    let addrs = tokio::net::lookup_host((host, protocol::E131_PORT)).await.map_err(|e| fail(e.to_string()))?;
+    let addrs = tokio::net::lookup_host((host, protocol::E131_PORT))
+        .await
+        .map_err(|e| fail(e.to_string()))?;
     addrs
         .map(|a| a.ip())
         .find(IpAddr::is_ipv4)
@@ -845,7 +947,10 @@ pub struct SacnOutput {
 
 impl std::fmt::Debug for SacnOutput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SacnOutput").field("universe", &self.universe).field("address", &self.address).finish()
+        f.debug_struct("SacnOutput")
+            .field("universe", &self.universe)
+            .field("address", &self.address)
+            .finish()
     }
 }
 
@@ -921,10 +1026,20 @@ impl SacnOutput {
     ///
     /// # Errors
     /// The send failing (other than a full buffer), or an argument out of range.
-    pub fn send(&self, slots: &[u8], priority: u8, source_name: &str, ttl: u32, sync_universe: u16) -> Result<(), SendError> {
+    pub fn send(
+        &self,
+        slots: &[u8],
+        priority: u8,
+        source_name: &str,
+        ttl: u32,
+        sync_universe: u16,
+    ) -> Result<(), SendError> {
         let packet = {
             let mut state = self.state.lock().expect("lock");
-            let options = protocol::DataOptions { sync_address: sync_universe, ..Default::default() };
+            let options = protocol::DataOptions {
+                sync_address: sync_universe,
+                ..Default::default()
+            };
             let packet = protocol::encode_data(
                 &self.sender.cid(),
                 self.universe,
@@ -934,10 +1049,17 @@ impl SacnOutput {
                 slots,
                 options,
             )?;
-            state.last = Some((slots.to_vec(), priority, source_name.to_string(), ttl, sync_universe));
+            state.last = Some((
+                slots.to_vec(),
+                priority,
+                source_name.to_string(),
+                ttl,
+                sync_universe,
+            ));
             packet
         };
-        self.sender.send_to(&packet, self.universe, self.address, ttl)?;
+        self.sender
+            .send_to(&packet, self.universe, self.address, ttl)?;
         if sync_universe != 0 {
             self.sender.note_sync(sync_universe, self.address, ttl);
         }
@@ -952,11 +1074,26 @@ impl SacnOutput {
             return;
         };
         for _ in 0..Self::TERMINATION_PACKETS {
-            let options = protocol::DataOptions { terminated: true, sync_address: sync_universe, start_code: 0 };
+            let options = protocol::DataOptions {
+                terminated: true,
+                sync_address: sync_universe,
+                start_code: 0,
+            };
             let sequence = Self::next_sequence(&mut state);
-            let result = protocol::encode_data(&self.sender.cid(), self.universe, sequence, priority, &source_name, &slots, options)
-                .map_err(SendError::from)
-                .and_then(|packet| self.sender.send_to(&packet, self.universe, self.address, ttl));
+            let result = protocol::encode_data(
+                &self.sender.cid(),
+                self.universe,
+                sequence,
+                priority,
+                &source_name,
+                &slots,
+                options,
+            )
+            .map_err(SendError::from)
+            .and_then(|packet| {
+                self.sender
+                    .send_to(&packet, self.universe, self.address, ttl)
+            });
             if let Err(e) = result {
                 tracing::warn!(event = "sacn_termination_failed", universe = self.universe, error = %e);
                 return;

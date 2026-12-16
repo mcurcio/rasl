@@ -15,7 +15,10 @@ use crate::testutil::{Registry, TICK};
 const OTHER_CID: Cid = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 fn packet(universe: u16, sequence: u8, slots: &[u8], cid: Cid, terminated: bool) -> Vec<u8> {
-    let options = protocol::DataOptions { terminated, ..Default::default() };
+    let options = protocol::DataOptions {
+        terminated,
+        ..Default::default()
+    };
     protocol::encode_data(&cid, universe, sequence, 100, "test", slots, options).unwrap()
 }
 
@@ -24,12 +27,23 @@ fn data(universe: u16, sequence: u8) -> Vec<u8> {
 }
 
 fn synced(universe: u16, sequence: u8, slots: &[u8], sync: u16) -> Packet {
-    let options = protocol::DataOptions { sync_address: sync, ..Default::default() };
-    Packet::Data(protocol::decode(&protocol::encode_data(&OTHER_CID, universe, sequence, 100, "src", slots, options).unwrap()).unwrap())
+    let options = protocol::DataOptions {
+        sync_address: sync,
+        ..Default::default()
+    };
+    Packet::Data(
+        protocol::decode(
+            &protocol::encode_data(&OTHER_CID, universe, sequence, 100, "src", slots, options)
+                .unwrap(),
+        )
+        .unwrap(),
+    )
 }
 
 fn sync(cid: Cid, sequence: u8) -> Packet {
-    Packet::Sync(protocol::decode_sync(&protocol::encode_sync(&cid, 500, sequence).unwrap()).unwrap())
+    Packet::Sync(
+        protocol::decode_sync(&protocol::encode_sync(&cid, 500, sequence).unwrap()).unwrap(),
+    )
 }
 
 fn feed(receiver: &SacnReceiver, raw: &[u8], now: f64) {
@@ -43,7 +57,10 @@ type Got = Arc<Mutex<Vec<UniverseUpdate>>>;
 fn collector() -> (Got, UpdateCallback) {
     let got: Got = Arc::default();
     let sink = Arc::clone(&got);
-    (got, Arc::new(move |u: &UniverseUpdate| sink.lock().unwrap().push(u.clone())))
+    (
+        got,
+        Arc::new(move |u: &UniverseUpdate| sink.lock().unwrap().push(u.clone())),
+    )
 }
 
 async fn until(condition: impl Fn() -> bool) {
@@ -84,7 +101,9 @@ impl Membership for Calls {
 }
 
 async fn receiver(registry: &Arc<Registry>) -> Arc<SacnReceiver> {
-    SacnReceiver::acquire(&registry.as_resources(), "127.0.0.1", 0).await.unwrap()
+    SacnReceiver::acquire(&registry.as_resources(), "127.0.0.1", 0)
+        .await
+        .unwrap()
 }
 
 fn with_calls(receiver: &SacnReceiver) -> Calls {
@@ -99,7 +118,9 @@ async fn test_receivers_on_one_address_and_port_are_one_socket() {
     let first = receiver(&registry).await;
     let second = receiver(&registry).await;
     assert!(Arc::ptr_eq(&first, &second));
-    let third = SacnReceiver::acquire(&registry.as_resources(), "127.0.0.2", 0).await.unwrap();
+    let third = SacnReceiver::acquire(&registry.as_resources(), "127.0.0.2", 0)
+        .await
+        .unwrap();
     assert!(!Arc::ptr_eq(&first, &third));
     registry.close_all().await;
 }
@@ -134,7 +155,12 @@ async fn test_identical_packets_each_advance_the_counter() {
     for sequence in 0..3 {
         feed(&receiver, &data(1, sequence), 0.0);
     }
-    let counters: Vec<u64> = got.lock().unwrap().iter().map(|u| u.counter.value()).collect();
+    let counters: Vec<u64> = got
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|u| u.counter.value())
+        .collect();
     assert_eq!(counters, vec![1, 2, 3]);
     registry.close_all().await;
 }
@@ -147,11 +173,22 @@ async fn test_a_stream_termination_is_reported_once_and_does_not_advance_the_cou
     receiver.subscribe(1, callback);
     feed(&receiver, &data(1, 0), 0.0);
     for sequence in 1..=3 {
-        feed(&receiver, &packet(1, sequence, &[0x10, 0x20, 0x30], OTHER_CID, true), 0.0);
+        feed(
+            &receiver,
+            &packet(1, sequence, &[0x10, 0x20, 0x30], OTHER_CID, true),
+            0.0,
+        );
     }
-    let seen: Vec<(bool, Option<Vec<u8>>, u64)> =
-        got.lock().unwrap().iter().map(|u| (u.terminated, u.slots.clone(), u.counter.value())).collect();
-    assert_eq!(seen, vec![(false, Some(vec![0x10, 0x20, 0x30]), 1), (true, None, 1)]);
+    let seen: Vec<(bool, Option<Vec<u8>>, u64)> = got
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|u| (u.terminated, u.slots.clone(), u.counter.value()))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![(false, Some(vec![0x10, 0x20, 0x30]), 1), (true, None, 1)]
+    );
     registry.close_all().await;
 }
 
@@ -172,7 +209,9 @@ async fn test_packets_carrying_the_runtimes_own_cid_are_dropped() {
 async fn test_the_cid_is_one_per_runtime() {
     let registry = Registry::new();
     let a = receiver(&registry).await;
-    let b = SacnReceiver::acquire(&registry.as_resources(), "127.0.0.2", 0).await.unwrap();
+    let b = SacnReceiver::acquire(&registry.as_resources(), "127.0.0.2", 0)
+        .await
+        .unwrap();
     assert_eq!(a.cid(), b.cid());
     assert_eq!(a.cid()[6] >> 4, 4, "a UUID4");
     assert!(registry.is_open(&cid_key()));
@@ -209,7 +248,8 @@ async fn test_a_failed_join_warns_and_unicast_still_arrives() {
     receiver.subscribe(3, callback);
     assert!(!receiver.joined(3));
     let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
-    tx.send_to(&data(3, 1), receiver.local_addr().unwrap()).unwrap();
+    tx.send_to(&data(3, 1), receiver.local_addr().unwrap())
+        .unwrap();
     until(|| !got.lock().unwrap().is_empty()).await;
     registry.close_all().await;
 }
@@ -222,7 +262,12 @@ async fn test_hostile_packets_do_not_end_the_receive_thread() {
     receiver.subscribe(1, callback);
     let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
     let addr = receiver.local_addr().unwrap();
-    for junk in [vec![], vec![0u8; 10], vec![0xffu8; 700], data(1, 1)[..60].to_vec()] {
+    for junk in [
+        vec![],
+        vec![0u8; 10],
+        vec![0xffu8; 700],
+        data(1, 1)[..60].to_vec(),
+    ] {
         tx.send_to(&junk, addr).unwrap();
     }
     tx.send_to(&data(1, 1), addr).unwrap();
@@ -248,15 +293,18 @@ async fn test_closing_stops_the_thread_and_closes_the_socket() {
 
 // ---- sending ---------------------------------------------------------------------------
 
+/// A datagram and where it went.
+type Sent = (Vec<u8>, std::net::SocketAddr);
+
 /// Records what a sender sends; can be told to fail.
 #[derive(Clone, Default)]
 struct FakeSocket {
-    sent: Arc<Mutex<Vec<(Vec<u8>, SocketAddr)>>>,
+    sent: Arc<Mutex<Vec<Sent>>>,
     fail: Arc<Mutex<Option<io::ErrorKind>>>,
 }
 
 impl FakeSocket {
-    fn sent(&self) -> Vec<(Vec<u8>, SocketAddr)> {
+    fn sent(&self) -> Vec<Sent> {
         self.sent.lock().unwrap().clone()
     }
     fn clear(&self) {
@@ -280,8 +328,20 @@ impl SendSocket for FakeSocket {
     }
 }
 
-async fn output(registry: &Arc<Registry>, universe: u16, destination: Option<&str>) -> Arc<SacnOutput> {
-    SacnOutput::acquire(&registry.as_resources(), "127.0.0.1", 0, universe, destination).await.unwrap()
+async fn output(
+    registry: &Arc<Registry>,
+    universe: u16,
+    destination: Option<&str>,
+) -> Arc<SacnOutput> {
+    SacnOutput::acquire(
+        &registry.as_resources(),
+        "127.0.0.1",
+        0,
+        universe,
+        destination,
+    )
+    .await
+    .unwrap()
 }
 
 async fn fake_output(registry: &Arc<Registry>, universe: u16) -> (Arc<SacnOutput>, FakeSocket) {
@@ -309,9 +369,15 @@ async fn test_send_goes_to_the_universes_group_or_the_destination() {
     multicast.send(&[1, 2], 100, "rasl", 8, 0).unwrap();
     let unicast = output(&registry, 0, Some("10.0.60.30")).await;
     unicast.send(&[3], 100, "rasl", 8, 0).unwrap();
-    assert_eq!(sock.addresses(), vec!["239.255.1.2:5568", "10.0.60.30:5568"]);
+    assert_eq!(
+        sock.addresses(),
+        vec!["239.255.1.2:5568", "10.0.60.30:5568"]
+    );
     let frame = protocol::decode(&sock.sent()[0].0).unwrap();
-    assert_eq!((frame.universe, frame.slots, frame.sync_address), (258, vec![1, 2], 0));
+    assert_eq!(
+        (frame.universe, frame.slots, frame.sync_address),
+        (258, vec![1, 2], 0)
+    );
     registry.close_all().await;
 }
 
@@ -323,7 +389,11 @@ async fn test_sequence_numbers_count_per_output_and_wrap() {
     for _ in 0..3 {
         output.send(&[0], 100, "x", 8, 0).unwrap();
     }
-    let sequences: Vec<u8> = sock.sent().iter().map(|(p, _)| protocol::decode(p).unwrap().sequence).collect();
+    let sequences: Vec<u8> = sock
+        .sent()
+        .iter()
+        .map(|(p, _)| protocol::decode(p).unwrap().sequence)
+        .collect();
     assert_eq!(sequences, vec![254, 255, 0]);
     registry.close_all().await;
 }
@@ -347,11 +417,25 @@ async fn test_closing_an_output_sends_three_terminated_packets_once() {
     let (output, sock) = fake_output(&registry, 1).await;
     output.send(&[5], 120, "x", 8, 0).unwrap();
     registry.release(&output_key("127.0.0.1", 0, 1, None)).await;
-    let frames: Vec<DataFrame> = sock.sent().iter().map(|(p, _)| protocol::decode(p).unwrap()).collect();
-    assert_eq!(frames.iter().map(|f| f.terminated).collect::<Vec<_>>(), vec![false, true, true, true]);
-    assert_eq!(frames.iter().map(|f| f.sequence).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
+    let frames: Vec<DataFrame> = sock
+        .sent()
+        .iter()
+        .map(|(p, _)| protocol::decode(p).unwrap())
+        .collect();
+    assert_eq!(
+        frames.iter().map(|f| f.terminated).collect::<Vec<_>>(),
+        vec![false, true, true, true]
+    );
+    assert_eq!(
+        frames.iter().map(|f| f.sequence).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3]
+    );
     assert_eq!(frames.last().unwrap().priority, 120);
-    assert_eq!(registry.open_count(), 0, "the sender and CID closed with it");
+    assert_eq!(
+        registry.open_count(),
+        0,
+        "the sender and CID closed with it"
+    );
 }
 
 #[tokio::test]
@@ -372,8 +456,12 @@ async fn test_a_reload_that_keeps_the_universe_sends_no_termination() {
     let second = output(&registry, 1, None).await;
     registry.end_deferring().await;
     second.send(&[6], 100, "x", 8, 0).unwrap();
-    let frames: Vec<(bool, u8)> =
-        sock.sent().iter().map(|(p, _)| protocol::decode(p).unwrap()).map(|f| (f.terminated, f.sequence)).collect();
+    let frames: Vec<(bool, u8)> = sock
+        .sent()
+        .iter()
+        .map(|(p, _)| protocol::decode(p).unwrap())
+        .map(|f| (f.terminated, f.sequence))
+        .collect();
     assert_eq!(frames, vec![(false, 0), (false, 1)]);
     registry.close_all().await;
 }
@@ -389,19 +477,29 @@ async fn test_end_of_tick_sends_one_sync_per_sync_universe_and_destination() {
     }
     sock.clear();
     registry.end_tick(&TICK);
-    let syncs: Vec<(SyncFrame, SocketAddr)> =
-        sock.sent().iter().map(|(p, addr)| (protocol::decode_sync(p).unwrap(), *addr)).collect();
+    let syncs: Vec<(SyncFrame, SocketAddr)> = sock
+        .sent()
+        .iter()
+        .map(|(p, addr)| (protocol::decode_sync(p).unwrap(), *addr))
+        .collect();
     assert_eq!(
         syncs.iter().map(|(_, a)| a.to_string()).collect::<Vec<_>>(),
         vec!["239.255.1.244:5568", "10.0.0.9:5568"]
     );
-    assert!(syncs.iter().all(|(f, _)| f.sync_universe == 500 && f.sequence == 0));
+    assert!(syncs
+        .iter()
+        .all(|(f, _)| f.sync_universe == 500 && f.sequence == 0));
     sock.clear();
     registry.end_tick(&TICK);
     assert!(sock.sent().is_empty());
     a.send(&[1], 100, "x", 8, 500).unwrap();
     registry.end_tick(&TICK);
-    assert_eq!(protocol::decode_sync(&sock.sent().last().unwrap().0).unwrap().sequence, 1);
+    assert_eq!(
+        protocol::decode_sync(&sock.sent().last().unwrap().0)
+            .unwrap()
+            .sequence,
+        1
+    );
     registry.close_all().await;
 }
 
@@ -437,7 +535,10 @@ async fn test_real_packets_reach_a_receiver_over_loopback() {
 
 fn detached() -> (SacnReceiver, Calls) {
     let calls = Calls::default();
-    (SacnReceiver::detached("127.0.0.1", [0xAA; 16], Box::new(calls.clone())), calls)
+    (
+        SacnReceiver::detached("127.0.0.1", [0xAA; 16], Box::new(calls.clone())),
+        calls,
+    )
 }
 
 #[test]
@@ -446,7 +547,14 @@ fn test_data_is_delivered_at_once_until_the_source_sends_sync() {
     let (got, callback) = collector();
     receiver.subscribe(1, callback);
     receiver.on_packet(synced(1, 0, &[1], 500), 0.0);
-    assert_eq!(got.lock().unwrap().iter().map(|u| u.slots.clone()).collect::<Vec<_>>(), vec![Some(vec![1])]);
+    assert_eq!(
+        got.lock()
+            .unwrap()
+            .iter()
+            .map(|u| u.slots.clone())
+            .collect::<Vec<_>>(),
+        vec![Some(vec![1])]
+    );
 }
 
 #[test]
@@ -461,8 +569,12 @@ fn test_after_a_sync_data_is_held_until_the_next_sync_releases_all_universes() {
     receiver.on_packet(synced(1, 1, &[3], 500), 0.02);
     assert!(got.lock().unwrap().is_empty());
     receiver.on_packet(sync(OTHER_CID, 1), 0.03);
-    let mut seen: Vec<(u16, Vec<u8>, u64)> =
-        got.lock().unwrap().iter().map(|u| (u.universe, u.slots.clone().unwrap(), u.counter.value())).collect();
+    let mut seen: Vec<(u16, Vec<u8>, u64)> = got
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|u| (u.universe, u.slots.clone().unwrap(), u.counter.value()))
+        .collect();
     seen.sort();
     assert_eq!(seen, vec![(1, vec![3], 2), (2, vec![2], 1)]);
 }
@@ -476,7 +588,14 @@ fn test_when_sync_packets_stop_data_flows_again_after_the_timeout() {
     receiver.on_packet(synced(1, 0, &[1], 500), 1.0);
     assert!(got.lock().unwrap().is_empty());
     receiver.on_packet(synced(1, 1, &[2], 500), 2.6);
-    assert_eq!(got.lock().unwrap().iter().map(|u| u.slots.clone()).collect::<Vec<_>>(), vec![Some(vec![2])]);
+    assert_eq!(
+        got.lock()
+            .unwrap()
+            .iter()
+            .map(|u| u.slots.clone())
+            .collect::<Vec<_>>(),
+        vec![Some(vec![2])]
+    );
 }
 
 #[test]
@@ -540,8 +659,20 @@ async fn test_a_target_is_resolved_once_when_the_output_opens() {
 #[tokio::test]
 async fn test_a_target_that_cannot_be_resolved_names_itself() {
     let registry = Registry::new();
-    let error = SacnOutput::acquire(&registry.as_resources(), "127.0.0.1", 0, 1, Some("10.0.0.300")).await.unwrap_err();
-    assert!(error.0.contains("target '10.0.0.300' cannot be resolved"), "{}", error.0);
+    let error = SacnOutput::acquire(
+        &registry.as_resources(),
+        "127.0.0.1",
+        0,
+        1,
+        Some("10.0.0.300"),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error.0.contains("target '10.0.0.300' cannot be resolved"),
+        "{}",
+        error.0
+    );
 }
 
 #[test]
@@ -555,7 +686,12 @@ fn test_when_sync_stops_the_other_universes_held_data_is_delivered_not_dropped()
     receiver.on_packet(synced(2, 0, &[2], 500), 0.1);
     assert!(got.lock().unwrap().is_empty());
     receiver.on_packet(synced(1, 1, &[3], 500), 3.0);
-    let mut seen: Vec<(u16, Vec<u8>)> = got.lock().unwrap().iter().map(|u| (u.universe, u.slots.clone().unwrap())).collect();
+    let mut seen: Vec<(u16, Vec<u8>)> = got
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|u| (u.universe, u.slots.clone().unwrap()))
+        .collect();
     seen.sort();
     assert_eq!(seen, vec![(1, vec![3]), (2, vec![2])]);
 }
@@ -569,13 +705,20 @@ fn test_a_failed_sync_join_does_not_stop_a_data_subscription_joining() {
     receiver.on_packet(synced(1, 1, &[1], 5), 0.0);
     calls.fail.lock().unwrap().clear();
     receiver.subscribe(5, Arc::new(|_| {}));
-    assert_eq!(calls.log(), vec!["join 239.255.0.1", "join 239.255.0.5", "join 239.255.0.5"]);
+    assert_eq!(
+        calls.log(),
+        vec!["join 239.255.0.1", "join 239.255.0.5", "join 239.255.0.5"]
+    );
     assert!(receiver.joined(5));
 }
 
 #[tokio::test]
 async fn test_a_sender_whose_socket_cannot_bind_releases_the_cid() {
     let registry = Registry::new();
-    assert!(SacnOutput::acquire(&registry.as_resources(), "10.9.9.9", 0, 1, None).await.is_err());
+    assert!(
+        SacnOutput::acquire(&registry.as_resources(), "10.9.9.9", 0, 1, None)
+            .await
+            .is_err()
+    );
     assert_eq!(registry.open_count(), 0);
 }

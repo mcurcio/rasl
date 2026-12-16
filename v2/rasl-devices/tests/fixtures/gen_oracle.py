@@ -68,8 +68,19 @@ def lifx_targets() -> list:
     return cases
 
 
+def lifx_rows() -> list:
+    import numpy as np
+
+    from rasl.devices.lifx.node import LifxSinkNode
+
+    node = LifxSinkNode(LifxSinkNode.Config(id="l", target="10.0.0.1"))
+    rows = [[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 1.0, 1.0], [0.5, 0.5, 0.5, 0.5], [0.25, 0.75, 0.1, 0.3333],
+            [-0.5, 1.5, 0.999999, 0.0001], [0.123456, 0.654321, 0.5000076, 0.2000001]]
+    return [{"row": row, "hsbk": list(node._row_to_lifx_color(np.asarray(row, dtype=np.float32)))} for row in rows]
+
+
 def main() -> None:
-    data = {"sacn": sacn(), "lifx": lifx(), "lifx_targets": lifx_targets()}
+    data = {"sacn": sacn(), "lifx": lifx(), "lifx_targets": lifx_targets(), "lifx_rows": lifx_rows()}
     path = Path(__file__).with_name("oracle.json")
     path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")
 
