@@ -31,7 +31,8 @@ pub use executor::Executor;
 pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{
-    edge_key, EdgeKey, GraphInput, InputProgram, PlanUpdate, PortKey, RunPlan, SimpleInput,
+    edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, PlanUpdate, PortKey, RunPlan,
+    SimpleInput,
 };
 pub use resources::ResourceRegistry;
 pub use runtime::{

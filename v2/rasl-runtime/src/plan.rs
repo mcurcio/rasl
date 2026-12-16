@@ -14,6 +14,9 @@ use rasl_signal::{Frame, Payload, PayloadType};
 
 pub use rasl_graph::{EdgeKey, PortKey};
 
+/// A node object with its id.
+pub type NamedNode = (Arc<str>, Box<dyn Node>);
+
 /// The identity of `edge`.
 pub fn edge_key(edge: &Edge) -> EdgeKey {
     (
@@ -72,7 +75,7 @@ impl RunPlan {
     pub fn from_execution_plan(
         mut plan: rasl_graph::ExecutionPlan,
         to_model: Option<rasl_graph::ToModelFn>,
-    ) -> (Self, Vec<(Arc<str>, Box<dyn Node>)>) {
+    ) -> (Self, Vec<NamedNode>) {
         let nodes = plan.take_nodes();
         let input_programs = std::mem::take(&mut plan.input_programs)
             .into_iter()
