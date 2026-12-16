@@ -1,0 +1,327 @@
+//! What the runtime runs: a plan's topology and routing ([`RunPlan`]), and a change to it
+//! ([`PlanUpdate`]). A port of the parts of `graph/plan.py` the runtime reads, and of
+//! `runtime/plan_update.py`.
+//!
+//! The runtime owns the node objects; a plan is data. The graph builder's `ExecutionPlan`
+//! hands its nodes over and converts into a [`RunPlan`].
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::sync::Arc;
+
+use rasl_graph::{ConfigValue, Edge, Node, NodeError, Wiring};
+use rasl_signal::{Frame, Payload, PayloadType};
+
+/// A port: (node id, port name).
+pub type PortKey = (Arc<str>, Arc<str>);
+
+/// An edge's identity: (source, source port, target, target port).
+pub type EdgeKey = (Arc<str>, Arc<str>, Arc<str>, Arc<str>);
+
+/// The identity of `edge`.
+pub fn edge_key(edge: &Edge) -> EdgeKey {
+    (
+        Arc::clone(&edge.source),
+        Arc::clone(&edge.source_port),
+        Arc::clone(&edge.target),
+        Arc::clone(&edge.target_port),
+    )
+}
+
+/// Finds the frame a source port holds for a reader: called with (node id, output port,
+/// whether the edge is a back edge). A back edge reads what the port had published when
+/// the tick started.
+pub type Resolve<'a> = dyn Fn(&str, &str, bool) -> Option<Frame> + 'a;
+
+/// The compiled steps that build one input port's frame each pull (Python's
+/// `InputPortProgram`): routing, slices, repeats, merges and coercion.
+pub trait InputProgram: Send {
+    /// The frame the port reads this pull, built from its sources' frames; `None` when no
+    /// source has one.
+    ///
+    /// # Errors
+    /// When a source's payload is one the port cannot take (Python's `CoercionError`); the
+    /// node then fails this pull.
+    fn populate(&mut self, resolve: &Resolve<'_>) -> Result<Option<Frame>, NodeError>;
+
+    /// A copy with its own buffers and caches.
+    fn box_clone(&self) -> Box<dyn InputProgram>;
+}
+
+impl Clone for Box<dyn InputProgram> {
+    fn clone(&self) -> Self {
+        self.box_clone()
+    }
+}
+
+/// A plan as the runtime runs it: nodes in order, the edges, which edges close a cycle,
+/// each output's type and each connected input's program.
+#[derive(Clone, Default)]
+pub struct RunPlan {
+    /// Node ids in the order they were added (Python's dict order); empty for
+    /// `topological_order`'s.
+    pub nodes: Vec<Arc<str>>,
+    /// Node ids, sources first.
+    pub topological_order: Vec<Arc<str>>,
+    /// Each node's outgoing edges, in node insertion order (Python's dict order).
+    pub adjacency: Vec<(Arc<str>, Vec<Edge>)>,
+    /// The edges a node reads from the previous tick: those closing a cycle, and those into
+    /// a feedback port.
+    pub back_edges: BTreeSet<EdgeKey>,
+    /// The type each output carries, where the builder resolved one.
+    pub output_types: BTreeMap<PortKey, &'static PayloadType>,
+    /// What builds each connected input's frame.
+    pub input_programs: BTreeMap<PortKey, Box<dyn InputProgram>>,
+}
+
+impl fmt::Debug for RunPlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RunPlan")
+            .field("topological_order", &self.topological_order)
+            .field("edges", &self.edges().count())
+            .field("back_edges", &self.back_edges.len())
+            .finish()
+    }
+}
+
+impl RunPlan {
+    /// A plan of `order` with no edges.
+    pub fn new<S: Into<Arc<str>>>(order: impl IntoIterator<Item = S>) -> Self {
+        let topological_order: Vec<Arc<str>> = order.into_iter().map(Into::into).collect();
+        let adjacency = topological_order
+            .iter()
+            .map(|id| (Arc::clone(id), Vec::new()))
+            .collect();
+        Self {
+            topological_order,
+            adjacency,
+            ..Self::default()
+        }
+    }
+
+    /// Add an edge, fed by a [`SimpleInput`] program unless the port already has one, which
+    /// then also reads this edge.
+    pub fn connect(mut self, edge: Edge) -> Self {
+        self.add_edge(edge, false);
+        self
+    }
+
+    /// Add an edge that the target reads from the previous tick.
+    pub fn connect_back(mut self, edge: Edge) -> Self {
+        self.add_edge(edge, true);
+        self
+    }
+
+    fn add_edge(&mut self, edge: Edge, back: bool) {
+        if back {
+            self.back_edges.insert(edge_key(&edge));
+        }
+        let key = (Arc::clone(&edge.target), Arc::clone(&edge.target_port));
+        let source = (
+            Arc::clone(&edge.source),
+            Arc::clone(&edge.source_port),
+            back,
+            edge.source_slice,
+            edge.target_slice,
+        );
+        let existing = self.input_programs.remove(&key);
+        let program = match existing {
+            None => SimpleInput { sources: vec![source] },
+            Some(_) => {
+                // Rebuild from every edge into the port, in edge order
+                let mut sources: Vec<_> = self
+                    .edges()
+                    .filter(|e| e.target == key.0 && e.target_port == key.1)
+                    .map(|e| {
+                        let is_back = self.back_edges.contains(&edge_key(e));
+                        (
+                            Arc::clone(&e.source),
+                            Arc::clone(&e.source_port),
+                            is_back,
+                            e.source_slice,
+                            e.target_slice,
+                        )
+                    })
+                    .collect();
+                sources.push(source);
+                SimpleInput { sources }
+            }
+        };
+        self.input_programs.insert(key, Box::new(program));
+        match self.adjacency.iter_mut().find(|(id, _)| *id == edge.source) {
+            Some((_, edges)) => edges.push(edge),
+            None => self.adjacency.push((Arc::clone(&edge.source), vec![edge])),
+        }
+    }
+
+    /// Node ids in the order they were added.
+    pub fn node_order(&self) -> &[Arc<str>] {
+        if self.nodes.is_empty() {
+            &self.topological_order
+        } else {
+            &self.nodes
+        }
+    }
+
+    /// Every edge, grouped by source in adjacency order.
+    pub fn edges(&self) -> impl Iterator<Item = &Edge> {
+        self.adjacency.iter().flat_map(|(_, edges)| edges.iter())
+    }
+
+    /// Whether the plan has a node.
+    pub fn contains(&self, node_id: &str) -> bool {
+        self.topological_order.iter().any(|id| &**id == node_id)
+    }
+
+    /// Whether `edge` is read from the previous tick.
+    pub fn is_back_edge(&self, edge: &Edge) -> bool {
+        self.back_edges.contains(&edge_key(edge))
+    }
+
+    /// Which of a node's ports have an edge in this plan (a back edge counts).
+    pub fn wiring(&self, node_id: &str) -> Wiring {
+        let mut wiring = Wiring::default();
+        for edge in self.edges() {
+            if &*edge.target == node_id {
+                wiring.inputs.insert(Arc::clone(&edge.target_port));
+            }
+            if &*edge.source == node_id {
+                wiring.outputs.insert(Arc::clone(&edge.source_port));
+            }
+        }
+        wiring
+    }
+}
+
+/// Minimal routing: each source's rows (its `source_slice`) written into the port's rows
+/// (its `target_slice`); one whole-port source is handed over as it is. No coercion and no
+/// repeats. For tests, and for plans built by hand; the graph builder's programs do the rest.
+#[derive(Clone, Debug)]
+pub struct SimpleInput {
+    #[allow(clippy::type_complexity)]
+    sources: Vec<(
+        Arc<str>,
+        Arc<str>,
+        bool,
+        Option<rasl_graph::Slice>,
+        Option<rasl_graph::Slice>,
+    )>,
+}
+
+impl InputProgram for SimpleInput {
+    fn populate(&mut self, resolve: &Resolve<'_>) -> Result<Option<Frame>, NodeError> {
+        if let [(node, port, back, None, None)] = self.sources.as_slice() {
+            return Ok(resolve(node, port, *back));
+        }
+        let mut rows: Vec<Vec<f32>> = Vec::new();
+        let mut cols = 0;
+        let mut first: Option<Frame> = None;
+        for (node, port, back, source_slice, target_slice) in &self.sources {
+            let Some(frame) = resolve(node, port, *back) else {
+                continue;
+            };
+            let Some(matrix) = frame.payload().as_matrix() else {
+                return Err(NodeError::new(format!(
+                    "{node}.{port}: only matrix payloads can be sliced"
+                )));
+            };
+            let data = matrix.data();
+            cols = cols.max(data.ncols());
+            let start = source_slice.map_or(0, |s| s.start);
+            let end = source_slice
+                .and_then(|s| s.end)
+                .unwrap_or(data.nrows())
+                .min(data.nrows());
+            let at = target_slice.map_or(0, |s| s.start);
+            for (i, r) in (start..end).enumerate() {
+                let row = data.row(r).to_vec();
+                if rows.len() <= at + i {
+                    rows.resize(at + i + 1, Vec::new());
+                }
+                rows[at + i] = row;
+            }
+            if first.is_none() {
+                first = Some(frame);
+            }
+        }
+        let Some(first) = first else {
+            return Ok(None);
+        };
+        let mut flat = Vec::with_capacity(rows.len() * cols);
+        for row in &rows {
+            flat.extend(row.iter().copied());
+            flat.extend(std::iter::repeat_n(0.0, cols - row.len()));
+        }
+        let data = ndarray::Array2::from_shape_vec((rows.len(), cols), flat)
+            .map_err(|e| NodeError::new(e.to_string()))?;
+        let source = first.payload().as_matrix().expect("checked above");
+        let payload = source
+            .with_data(data)
+            .map_err(|e| NodeError::new(e.0))?;
+        Ok(Some(first.with_payload(Payload::from(payload))))
+    }
+
+    fn box_clone(&self) -> Box<dyn InputProgram> {
+        Box::new(self.clone())
+    }
+}
+
+/// A new plan for a running runtime, and how it differs from the running one (Python's
+/// `PlanUpdate`). A node id appears in at most one of `added`, `removed`, `restarted`,
+/// `updated` and `rerouted`.
+#[derive(Default)]
+pub struct PlanUpdate {
+    /// The new plan.
+    pub plan: RunPlan,
+    /// The new node objects: one for each id in `added` and `restarted`.
+    pub nodes: Vec<(Arc<str>, Box<dyn Node>)>,
+    /// Nodes to start.
+    pub added: Vec<Arc<str>>,
+    /// Nodes to stop.
+    pub removed: Vec<Arc<str>>,
+    /// Nodes to stop, whose new objects (in `nodes`) are then started.
+    pub restarted: Vec<Arc<str>>,
+    /// New settings for running nodes to take in place, by node id.
+    pub updated: Vec<(Arc<str>, ConfigValue)>,
+    /// Running nodes whose connections alone changed.
+    pub rerouted: Vec<Arc<str>>,
+    /// Every change found, for people (`changed graph > node "leds" > max_count`).
+    pub changes: Vec<String>,
+    /// The changes among them that have no effect until a restart.
+    pub ignored: Vec<String>,
+}
+
+impl fmt::Debug for PlanUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PlanUpdate")
+            .field("plan", &self.plan)
+            .field("added", &self.added)
+            .field("removed", &self.removed)
+            .field("restarted", &self.restarted)
+            .field(
+                "updated",
+                &self.updated.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            )
+            .field("rerouted", &self.rerouted)
+            .finish()
+    }
+}
+
+impl PlanUpdate {
+    /// An update to `plan` that changes no node.
+    pub fn new(plan: RunPlan) -> Self {
+        Self {
+            plan,
+            ..Self::default()
+        }
+    }
+
+    /// False when every change is ignored: there is nothing to swap.
+    pub fn changes_graph(&self) -> bool {
+        !(self.added.is_empty()
+            && self.removed.is_empty()
+            && self.restarted.is_empty()
+            && self.updated.is_empty()
+            && self.rerouted.is_empty())
+    }
+}

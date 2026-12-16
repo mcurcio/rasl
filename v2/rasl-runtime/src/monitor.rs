@@ -1,0 +1,147 @@
+//! Per-node pull outcomes: counts, timings and the last error. A port of `runtime/monitor.py`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Statistics for one node's pulls.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NodeStats {
+    /// The node's id.
+    pub node_id: String,
+    /// Pulls attempted.
+    pub handle_count: u64,
+    /// Pulls that succeeded.
+    pub success_count: u64,
+    /// Pulls that failed.
+    pub failure_count: u64,
+    /// The current run of failures in a row.
+    pub consecutive_failures: u32,
+    /// Total pull time, milliseconds.
+    pub total_execution_time_ms: f64,
+    /// The last failure's message.
+    pub last_error: Option<String>,
+    /// When the last failure happened, Unix seconds.
+    pub last_error_time: Option<f64>,
+}
+
+impl NodeStats {
+    fn new(node_id: &str) -> Self {
+        Self {
+            node_id: node_id.to_string(),
+            ..Self::default()
+        }
+    }
+
+    /// Mean pull time in milliseconds; 0 before the first pull.
+    pub fn avg_execution_time_ms(&self) -> f64 {
+        if self.handle_count == 0 {
+            0.0
+        } else {
+            self.total_execution_time_ms / self.handle_count as f64
+        }
+    }
+
+    /// Fraction of pulls that succeeded, 0 to 1; 1 before the first pull.
+    pub fn success_rate(&self) -> f64 {
+        if self.handle_count == 0 {
+            1.0
+        } else {
+            self.success_count as f64 / self.handle_count as f64
+        }
+    }
+}
+
+/// Tracks every node's pull outcomes.
+#[derive(Debug, Clone, Default)]
+pub struct NodeMonitor {
+    stats: BTreeMap<String, NodeStats>,
+}
+
+impl NodeMonitor {
+    /// An empty monitor.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn entry(&mut self, node_id: &str) -> &mut NodeStats {
+        self.stats
+            .entry(node_id.to_string())
+            .or_insert_with(|| NodeStats::new(node_id))
+    }
+
+    /// Record a pull that succeeded, taking `execution_time_ms`.
+    pub fn record_success(&mut self, node_id: &str, execution_time_ms: f64) {
+        let stats = self.entry(node_id);
+        stats.handle_count += 1;
+        stats.success_count += 1;
+        stats.consecutive_failures = 0;
+        stats.total_execution_time_ms += execution_time_ms;
+    }
+
+    /// Record a pull that failed with `error`; returns the node's failures in a row.
+    pub fn record_failure(&mut self, node_id: &str, error: &str, execution_time_ms: f64) -> u32 {
+        let stats = self.entry(node_id);
+        stats.handle_count += 1;
+        stats.failure_count += 1;
+        stats.consecutive_failures += 1;
+        stats.total_execution_time_ms += execution_time_ms;
+        stats.last_error = Some(error.to_string());
+        stats.last_error_time = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs_f64());
+        let consecutive = stats.consecutive_failures;
+        tracing::warn!(
+            node_id,
+            error,
+            consecutive_failures = consecutive,
+            "node_handle_failed"
+        );
+        consecutive
+    }
+
+    /// One node's statistics, if it has been pulled.
+    pub fn get_stats(&self, node_id: &str) -> Option<&NodeStats> {
+        self.stats.get(node_id)
+    }
+
+    /// Every node's statistics, by id.
+    pub fn get_all_stats(&self) -> &BTreeMap<String, NodeStats> {
+        &self.stats
+    }
+
+    /// Drop these nodes' statistics: a removed node is no longer listed, a restarted one
+    /// counts from zero.
+    pub fn forget<S: AsRef<str>>(&mut self, node_ids: impl IntoIterator<Item = S>) {
+        for id in node_ids {
+            self.stats.remove(id.as_ref());
+        }
+    }
+
+    /// Clear these nodes' runs of failures, keeping every other count: a node given new
+    /// settings gets a fresh chance before it is disabled again.
+    pub fn end_streak<S: AsRef<str>>(&mut self, node_ids: impl IntoIterator<Item = S>) {
+        for id in node_ids {
+            if let Some(stats) = self.stats.get_mut(id.as_ref()) {
+                stats.consecutive_failures = 0;
+            }
+        }
+    }
+
+    /// Reset one node's statistics, or every node's with `None`.
+    pub fn reset(&mut self, node_id: Option<&str>) {
+        match node_id {
+            Some(id) => {
+                if self.stats.contains_key(id) {
+                    self.stats.insert(id.to_string(), NodeStats::new(id));
+                }
+            }
+            None => self.stats.clear(),
+        }
+    }
+
+    /// The ids of every node with statistics.
+    pub fn node_ids(&self) -> BTreeSet<&str> {
+        self.stats.keys().map(String::as_str).collect()
+    }
+}
