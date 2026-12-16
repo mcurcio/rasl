@@ -99,3 +99,106 @@ fn peak_and_scaled_light_match_python() {
         }
     }
 }
+
+#[test]
+fn hue_tables_match_python() {
+    use rasl_color::bins::SlotKind;
+    use rasl_color::hue_table::{self as ht, HueTable, COLUMNS, ROWS};
+
+    let fixture = &fixtures()["hue_table"];
+    let mut tables = Vec::new();
+    for (p, picture) in fixture["pictures"]
+        .as_array()
+        .expect("pictures")
+        .iter()
+        .enumerate()
+    {
+        let model: Model = picture["model"].as_str().unwrap().parse().unwrap();
+        let input = rows(&picture["rows"], model.components());
+        let cells = ht::read_cells(model, input.view()).expect("reads");
+        for (name, got, want) in [
+            (
+                "lab",
+                cells.lab.iter().copied().collect::<Vec<_>>(),
+                f64s(&picture["lab"]),
+            ),
+            ("peak", cells.peak.to_vec(), f64s(&picture["peak"])),
+        ] {
+            assert_eq!(got.len(), want.len(), "picture {p} {name}");
+            for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+                assert!(
+                    close64(*g, *w),
+                    "picture {p} ({model}) {name}[{i}]: {g} vs Python {w}"
+                );
+            }
+        }
+        for entry in picture["tables"].as_array().unwrap() {
+            let min_saturation = entry["min_saturation"].as_f64().unwrap();
+            let table = ht::measure(&cells, min_saturation).expect("measures");
+            let want = rows(&entry["data"], COLUMNS);
+            assert_eq!(want.shape(), &[ROWS, COLUMNS]);
+            let (ulp, abs, bad) = compare(&table.data().to_owned(), &want);
+            println!(
+                "picture {p:>2} ({model}) at {min_saturation}: table max {ulp} ulp, {abs:.1e} abs"
+            );
+            assert_eq!(bad, 0, "picture {p} table at {min_saturation}");
+            let coloured: Vec<f64> = ht::is_coloured(&cells, min_saturation)
+                .iter()
+                .map(|&b| f64::from(u8::from(b)))
+                .collect();
+            assert_eq!(
+                coloured,
+                f64s(&entry["coloured_cells"]),
+                "picture {p} is_coloured"
+            );
+            let python = HueTable::new(want).expect("Python's table is valid");
+            for (name, read) in [
+                ("lit", ht::lit as fn(&HueTable) -> f64),
+                ("dark", ht::dark),
+                ("neutral", ht::neutral),
+                ("coloured", ht::coloured),
+                ("brightness", ht::brightness),
+                ("dark_depth", ht::dark_depth),
+                ("saturation", ht::saturation),
+            ] {
+                let want = entry["readings"][name].as_f64().unwrap();
+                assert!(
+                    close64(read(&python), want),
+                    "picture {p} {name}: {} vs Python {want}",
+                    read(&python)
+                );
+            }
+            for (g, w) in ht::hues(&python).iter().zip(f64s(&entry["hues"])) {
+                assert!(close64(*g, w), "picture {p} hues: {g} vs {w}");
+            }
+            tables.push(python);
+        }
+    }
+    let distances = f64s(&fixture["distances"]);
+    let n = tables.len();
+    for (i, x) in tables.iter().enumerate() {
+        for (j, y) in tables.iter().enumerate() {
+            let (got, want) = (ht::distance(x, y), distances[i * n + j]);
+            assert!(
+                close64(got, want),
+                "distance({i}, {j}): {got} vs Python {want}"
+            );
+        }
+    }
+    let sums = f64s(&fixture["slot_sums"]);
+    let sums = Array2::from_shape_vec((sums.len() / COLUMNS, COLUMNS), sums).unwrap();
+    let kinds: Vec<SlotKind> = fixture["slot_kinds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|k| match k.as_u64().unwrap() {
+            0 => SlotKind::Empty,
+            1 => SlotKind::Range,
+            _ => SlotKind::Extra,
+        })
+        .collect();
+    let colors = ht::slot_colors(sums.view(), &kinds).expect("slot colours");
+    for (g, w) in colors.iter().zip(f64s(&fixture["slot_colors"])) {
+        assert!(close64(*g, w), "slot_colors: {g} vs Python {w}");
+    }
+}

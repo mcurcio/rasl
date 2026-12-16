@@ -218,6 +218,38 @@ pub(crate) fn min3<F: Float>(v: [F; 3]) -> F {
     minimum(minimum(v[0], v[1]), v[2])
 }
 
+/// `np.sum` of float64 values: numpy's pairwise summation (blocks of 128, eight accumulators), so a
+/// sum matches numpy's to the bit.
+pub(crate) fn sum(values: &[f64]) -> f64 {
+    let n = values.len();
+    if n < 8 {
+        let mut res = 0.0;
+        for &v in values {
+            res += v;
+        }
+        res
+    } else if n <= 128 {
+        let mut r = [0.0; 8];
+        r.copy_from_slice(&values[..8]);
+        let mut i = 8;
+        while i < n - n % 8 {
+            for (j, acc) in r.iter_mut().enumerate() {
+                *acc += values[i + j];
+            }
+            i += 8;
+        }
+        let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        for &v in &values[i..] {
+            res += v;
+        }
+        res
+    } else {
+        let half = n / 2;
+        let half = half - half % 8;
+        sum(&values[..half]) + sum(&values[half..])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,6 +262,13 @@ mod tests {
         assert!(rem(f64::INFINITY, 1.0).is_nan());
         assert_eq!(rem(-1e-9_f32, 1.0), 1.0); // float32 rounds 1 - 1e-9 to 1
         assert!(rem(-1.0_f64, 1.0).is_sign_positive());
+    }
+
+    #[test]
+    fn sum_is_pairwise() {
+        // numpy: np.sum([1e16] + [1.0] * 15) == 1.0000000000000014e16 (sequentially 1e16)
+        let values: Vec<f64> = (0..16).map(|i| if i == 0 { 1e16 } else { 1.0 }).collect();
+        assert_eq!(sum(&values), 1.0000000000000014e16);
     }
 
     #[test]

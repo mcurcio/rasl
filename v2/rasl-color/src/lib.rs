@@ -8,6 +8,8 @@
 //! - [`convert()`]: pixels from one model to another
 //! - [`light`]: a colour's largest channel in linear light ([`light::peak_light`]), scaling a
 //!   colour's light in its own model ([`light::scale_light`]) and the sRGB transfer function
+//! - [`hue_table`]: a picture summed by hue ([`hue_table::HueTable`]), and every rule about it
+//!   ([`hue_table::measure`], [`hue_table::distance`], the readings)
 //!
 //! Each conversion runs in the precision numpy uses for it in Python (most of it float32), so a
 //! result matches Python's within a few float32 ULP (`tests/parity.rs` measures it against
@@ -15,8 +17,10 @@
 
 #![warn(missing_docs)]
 
+pub mod bins;
 pub mod convert;
 mod error;
+pub mod hue_table;
 pub mod light;
 pub mod models;
 mod np;
