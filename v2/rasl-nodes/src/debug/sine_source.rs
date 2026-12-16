@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, CountSpec, Node, NodeConfigError, NodeContext,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeContext,
     NodeError, NodeKind, NodeType, OutputPortSpec, PortSpecs,
 };
 use rasl_signal::{Frame, MatrixPayload, MATRIX};
 use rasl_units::Frequency;
 use serde::Deserialize;
 
-use crate::base::{monotonic, node_core_methods, object_schema, within, NodeCore};
+use crate::support::{monotonic, node_accessors, check, placeholder_schema, NodeBase};
 
 /// A `SineSource` node's settings (Python's `SineSourceNode.Config`).
 #[derive(Debug, Clone, Deserialize)]
@@ -64,10 +64,10 @@ impl SineSourceConfig {
                 ));
             }
         }
-        within("output_channels", self.output_channels, 1, 65536)?;
-        within("frequency_hz", self.frequency_hz, 0.001, 100.0)?;
-        within("amplitude", self.amplitude, 0.0, 1.0)?;
-        within("offset", self.offset, 0.0, 1.0)
+        check::range("output_channels", self.output_channels as f64, 1.0, 65536.0)?;
+        check::range("frequency_hz", self.frequency_hz, 0.001, 100.0)?;
+        check::range("amplitude", self.amplitude, 0.0, 1.0)?;
+        check::range("offset", self.offset, 0.0, 1.0)
     }
 }
 
@@ -102,7 +102,9 @@ impl Wave {
 /// `output_channels` rows of `dmx`, `fps` times a second, from a background task.
 #[derive(Debug)]
 pub struct SineSourceNode {
-    core: NodeCore,
+    base: NodeBase,
+    inputs: PortSpecs<InputPortSpec>,
+    outputs: PortSpecs<OutputPortSpec>,
     wave: Wave,
 }
 
@@ -118,18 +120,16 @@ impl SineSourceNode {
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
         let fps = config.fps.map_or(30, |f| f.hz() as u32);
         Ok(Self {
-            core: NodeCore::new(
-                &config.base,
-                PortSpecs::empty(),
-                // The element count is fixed by config (rasl-00l)
-                PortSpecs::new([(
-                    "dmx",
-                    OutputPortSpec::new(&MATRIX)
-                        .count(CountSpec::Fixed(channels))
-                        .components(1)
-                        .pushed(),
-                )]),
-            ),
+            base: NodeBase::new(&config.base),
+            inputs: PortSpecs::empty(),
+            // The element count is fixed by config (rasl-00l)
+            outputs: PortSpecs::new([(
+                "dmx",
+                OutputPortSpec::new(&MATRIX)
+                    .count(CountSpec::Fixed(channels))
+                    .components(1)
+                    .pushed(),
+            )]),
             wave: Wave {
                 channels,
                 frequency_hz: config.frequency_hz,
@@ -153,7 +153,7 @@ impl SineSourceNode {
 
 #[async_trait::async_trait]
 impl Node for SineSourceNode {
-    node_core_methods!();
+    node_accessors!();
 
     fn has_pull(&self) -> bool {
         false
@@ -171,7 +171,7 @@ impl Node for SineSourceNode {
             return Err(NodeError::new("float division by zero"));
         }
         let wave = self.wave.clone();
-        let metadata = Arc::new(self.core.metadata.clone());
+        let metadata = Arc::clone(&self.base.metadata);
         ctx.start_background(async move {
             let interval = std::time::Duration::from_secs_f64(1.0 / f64::from(wave.fps));
             let t0 = monotonic();
@@ -189,7 +189,7 @@ register_node!(NodeType::new(
     "SineSourceNode",
     NodeKind::Source,
     SineSourceNode::build,
-    object_schema
+    placeholder_schema
 )
 .with_aliases(&["SineSource"]));
 

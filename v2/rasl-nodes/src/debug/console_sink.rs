@@ -2,13 +2,13 @@
 
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError,
-    NodeContext, NodeError, NodeKind, NodeType, PortIo, PortSpecs, TickContext, Wiring,
+    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
 };
 use rasl_signal::{Payload, MATRIX};
 use rasl_units::Frequency;
 use serde::Deserialize;
 
-use crate::base::{node_core_methods, object_schema, within, NodeCore};
+use crate::support::{node_accessors, check, placeholder_schema, NodeBase};
 
 /// A `ConsoleSink` node's settings (Python's `ConsoleSinkNode.Config`).
 #[derive(Debug, Clone, Deserialize)]
@@ -55,7 +55,7 @@ impl ConsoleSinkConfig {
     /// # Errors
     /// [`NodeConfigError`] on the first field out of range.
     pub fn validate(&self) -> Result<(), NodeConfigError> {
-        within("max_channels", self.max_channels, 1, 512)?;
+        check::range("max_channels", self.max_channels as f64, 1.0, 512.0)?;
         if !(1.0..=120.0).contains(&self.fps.hz()) {
             return Err(NodeConfigError::field(
                 "fps",
@@ -69,7 +69,9 @@ impl ConsoleSinkConfig {
 /// Logs each frame its one input reads, at `fps`, which it drives the scheduler at.
 #[derive(Debug)]
 pub struct ConsoleSinkNode {
-    core: NodeCore,
+    base: NodeBase,
+    inputs: PortSpecs<InputPortSpec>,
+    outputs: PortSpecs<OutputPortSpec>,
     input_port: String,
     fps: f64,
     include_metadata: bool,
@@ -86,11 +88,9 @@ impl ConsoleSinkNode {
     pub fn new(config: &ConsoleSinkConfig) -> Result<Self, NodeConfigError> {
         config.validate()?;
         Ok(Self {
-            core: NodeCore::new(
-                &config.base,
-                PortSpecs::new([(config.input_port.clone(), InputPortSpec::new(&MATRIX))]),
-                PortSpecs::empty(),
-            ),
+            base: NodeBase::new(&config.base),
+            inputs: PortSpecs::new([(config.input_port.clone(), InputPortSpec::new(&MATRIX))]),
+            outputs: PortSpecs::empty(),
             input_port: config.input_port.clone(),
             fps: config.fps.hz(),
             include_metadata: config.include_metadata,
@@ -124,7 +124,7 @@ fn shown(payload: &Payload) -> String {
 
 #[async_trait::async_trait]
 impl Node for ConsoleSinkNode {
-    node_core_methods!();
+    node_accessors!();
 
     fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
         Some(self.fps)
@@ -183,6 +183,6 @@ register_node!(NodeType::new(
     "ConsoleSinkNode",
     NodeKind::Sink,
     ConsoleSinkNode::build,
-    object_schema
+    placeholder_schema
 )
 .with_aliases(&["ConsoleSink"]));

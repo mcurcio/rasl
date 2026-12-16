@@ -6,15 +6,17 @@
 //! node literal gains matrix [[1.0, 0.9, 0.8, 0.7]];
 //! ```
 
+use std::sync::Arc;
+
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, CountSpec, Node, NodeConfigError, NodeError,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
     NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
-use rasl_signal::{Frame, MatrixPayload, Payload};
+use rasl_signal::{MatrixPayload, Payload};
 use serde::Deserialize;
 
-use crate::base::{node_core_methods, NodeCore};
+use crate::support::{node_accessors, NodeBase};
 
 /// A value as Python's `ast.literal_eval` reads it, with rasl's word forms for booleans
 /// and null (`parse_literal`).
@@ -333,9 +335,11 @@ pub fn from_positional(
 /// A source of one constant payload, written on every pull.
 #[derive(Debug)]
 pub struct LiteralNode {
-    core: NodeCore,
+    base: NodeBase,
+    inputs: PortSpecs<InputPortSpec>,
+    outputs: PortSpecs<OutputPortSpec>,
     payload: Payload,
-    topic: String,
+    topic: Arc<str>,
 }
 
 impl LiteralNode {
@@ -365,13 +369,11 @@ impl LiteralNode {
             spec = spec.components(m.channels()).count(CountSpec::Fixed(m.count()));
         }
         Ok(Self {
-            core: NodeCore::new(
-                &config.base,
-                PortSpecs::empty(),
-                PortSpecs::new([("out", spec)]),
-            ),
+            base: NodeBase::new(&config.base),
+            inputs: PortSpecs::empty(),
+            outputs: PortSpecs::new([("out", spec)]),
             payload,
-            topic: format!("literal.{id}"),
+            topic: format!("literal.{id}").into(),
         })
     }
 
@@ -388,18 +390,14 @@ impl LiteralNode {
 
 #[async_trait::async_trait]
 impl Node for LiteralNode {
-    node_core_methods!();
+    node_accessors!();
 
     /// Write the constant payload to `out`, stamped with the tick's wall time.
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         io.write(
             "out",
-            Frame::with_all(
-                self.topic.as_str(),
-                tick.wall_time,
-                self.payload.clone(),
-                std::sync::Arc::new(self.core.metadata.clone()),
-            ),
+            self.base
+                .frame(&self.topic, tick.wall_time, self.payload.clone()),
         )
     }
 }
@@ -408,7 +406,7 @@ register_node!(NodeType::new(
     "LiteralNode",
     NodeKind::Source,
     LiteralNode::build,
-    crate::base::object_schema
+    crate::support::placeholder_schema
 )
 .with_aliases(&["Literal", "literal"])
 .with_positional(from_positional));
