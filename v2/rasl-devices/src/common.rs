@@ -96,6 +96,16 @@ pub(crate) fn node_schema(title: &str, kind: &str, own: Value, required: &[&str]
     if let Value::Object(own) = own {
         properties.extend(own);
     }
+    // A rate takes the units crate's Frequency schema (number or "20hz"), as derived configs do
+    if let Some(Value::Object(fps)) = properties.get_mut("fps") {
+        if let Ok(Value::Object(freq)) =
+            serde_json::to_value(schemars::schema_for!(rasl_units::Frequency).schema)
+        {
+            for (k, v) in freq {
+                fps.entry(k).or_insert(v);
+            }
+        }
+    }
     let mut req = vec![Value::from("id")];
     req.extend(required.iter().map(|r| Value::from(*r)));
     json!({"title": title, "type": "object", "properties": properties, "required": req})

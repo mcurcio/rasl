@@ -51,13 +51,8 @@ fn sink(targets: &[&Device]) -> LifxSinkNode {
 }
 
 fn hsbk(rows: &[[f32; 4]]) -> MatrixPayload {
-    let ty = crate::color::model_type("hsbk");
     let data = Array2::from_shape_vec((rows.len(), 4), rows.concat()).unwrap();
-    match ty {
-        Some(ty) => MatrixPayload::of_type(ty, data, Default::default()).unwrap(),
-        // Without rasl-color there is no hsbk type: a plain matrix stands in
-        None => MatrixPayload::new(data),
-    }
+    rasl_color::new_color(&rasl_color::HSBK, data, None).unwrap()
 }
 
 async fn pull(node: &mut LifxSinkNode, payload: MatrixPayload) {
@@ -72,14 +67,6 @@ async fn one_row_goes_to_every_target_and_rows_match_targets_one_to_one() {
     let mut node = sink(&[&a, &b]);
     let ctx = test_context("l", Wiring::default());
     node.start(&ctx).await.unwrap();
-    // Built-in tests have no rasl-color: send hsbk rows only when the type is known
-    if crate::color::model_type("hsbk").is_none() {
-        // A plain matrix is read as rgb, which needs a conversion: dropped and logged
-        pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
-        assert_eq!(node.stats(), (0, 1));
-        assert_eq!(node.events.count("lifx_hsbk_convert_failed"), 1);
-        return;
-    }
     pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
     let expect = |sequence: u8, raw: &[u8]| {
         let color = SetColor {
@@ -115,4 +102,27 @@ fn a_target_list_with_no_address_is_refused() {
         .err()
         .unwrap();
     assert_eq!(e.message, "Input should be less than or equal to 60000");
+}
+
+#[test]
+fn an_rgb_matrix_is_converted_to_the_lifx_units_python_sends() {
+    let mut node = LifxSinkNode::new(
+        LifxSinkConfig::parse(&json!({"id": "l", "target": "127.0.0.1"})).unwrap(),
+    )
+    .unwrap();
+    let rgb = MatrixPayload::new(
+        Array2::from_shape_vec((2, 3), vec![1.0, 0.0, 0.0, 0.2, 0.4, 0.9]).unwrap(),
+    );
+    let hsbk = node.hsbk_of(&rgb).unwrap();
+    let got: Vec<[u16; 4]> = hsbk
+        .data()
+        .rows()
+        .into_iter()
+        .map(|r| LifxSinkNode::row_to_lifx_color(&r.to_vec()).unwrap())
+        .collect();
+    // Python: RgbColorPayload(rows).to_model(HsbkColorPayload), then _row_to_lifx_color
+    assert_eq!(
+        got,
+        vec![[0, 65535, 65535, 6600], [40574, 47816, 58982, 9000]]
+    );
 }

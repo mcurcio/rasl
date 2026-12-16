@@ -162,4 +162,9 @@ fn the_schema_lists_every_setting() {
         ]
     );
     assert_eq!(schema["required"], json!(["id", "target"]));
+    assert_eq!(schema["properties"]["fps"]["default"], json!("20hz"));
+    assert_eq!(
+        schema["properties"]["fps"]["anyOf"][1]["format"],
+        json!("rasl-frequency")
+    );
 }

@@ -2,9 +2,8 @@
 //! (`tests/devices/govee/test_node.py` on PR 32).
 //!
 //! Python ticks a runtime built from a config; these start the node and pull it with
-//! `TestIo` against a loopback socket. `test_an_oklab_colour_is_converted_to_rgb` waits
-//! for rasl-color, and `test_a_source_of_more_than_one_colour_is_refused_when_the_config_loads`
-//! for the config loader (the port's count of 1 is declared here).
+//! `TestIo` against a loopback socket. `test_a_source_of_more_than_one_colour_is_refused_when_the_config_loads`
+//! waits for the config loader (the port's count of 1 is declared here).
 
 use std::time::{Duration, Instant};
 
@@ -46,6 +45,23 @@ async fn test_an_srgb_colour_is_sent_as_its_bytes() {
     assert_eq!(
         device.drain(Duration::from_millis(30)),
         vec![encode_colorwc(0, 128, 255).unwrap()]
+    );
+    node.stop(&ctx).await.unwrap();
+}
+
+#[tokio::test]
+async fn test_an_oklab_colour_is_converted_to_rgb() {
+    let device = Device::new();
+    let mut node = lamp("127.0.0.1", device.addr().port());
+    let ctx = test_context("lamp", Wiring::default());
+    node.start(&ctx).await.unwrap();
+    let lab = Array2::from_shape_vec((1, 3), vec![0.628, 0.2249, 0.1258]).unwrap();
+    let oklab = rasl_color::new_color(&rasl_color::OKLAB, lab, None).unwrap();
+    pull_once(&mut node, oklab).await;
+    // Python's bytes for this colour (OklabColorPayload.to_model(RgbColorPayload), +0.5 rounding)
+    assert_eq!(
+        device.drain(Duration::from_millis(30)),
+        vec![encode_colorwc(255, 0, 0).unwrap()]
     );
     node.stop(&ctx).await.unwrap();
 }
