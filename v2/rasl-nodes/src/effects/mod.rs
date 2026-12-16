@@ -16,4 +16,5 @@ pub mod shares;
 pub mod slot_picker;
 pub mod slot_sum;
 pub mod threshold;
+pub mod twinkle;
 pub mod waveform;
