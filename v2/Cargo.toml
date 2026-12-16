@@ -6,6 +6,7 @@ members = [
     "rasl-nodes",
     "rasl-config",
     "rasl",
+    "rasl-color",
 ]
 
 [workspace.package]
@@ -25,6 +26,7 @@ tokio = { version = "1.0", features = ["full"] }
 
 # Numeric
 ndarray = "0.16"
+num-traits = "0.2"
 
 # Color
 palette = "0.7"
