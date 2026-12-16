@@ -48,3 +48,7 @@ tests/graph/test_registry.py::TestBuiltinPayloads::test_array_payload_registered
 tests/graph/test_registry.py::TestBuiltinPayloads::test_color_payloads_registered  colour payloads: rasl-color
 tests/graph/test_registry.py::TestRegistryErrors::test_two_classes_cannot_share_a_name  payload and node registries panic on a duplicate name: rasl-signal
 tests/graph/test_node.py::TestTransformNodeConfig::test_transform_node_config_defaults  TransformNodeConfig aliases BaseNodeConfig in Rust; a node's kind is on NodeType.kind
+
+# S6 Devices (PR 40)
+tests/devices/sacn/test_transport.py::test_a_closed_loop_does_not_raise_on_the_receive_thread  no library receive thread in Rust: the receive task ends with its socket
+tests/devices/sacn/test_protocol.py::test_decode_tolerates_non_bytes  decode takes &[u8]; non-bytes cannot reach it
