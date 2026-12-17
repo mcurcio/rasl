@@ -63,6 +63,24 @@ mod base_node_config {
     }
 }
 
+mod base_node_config_extra {
+    use super::*;
+    use rasl_graph::node::config::parse_node_config;
+
+    #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct NoSettings {}
+
+    #[test]
+    fn test_base_node_config_rejects_extra_fields() {
+        let err = parse_node_config::<NoSettings>(&json!({"id": "test", "unknown_field": "value"}))
+            .unwrap_err();
+        assert_eq!(err.field.as_deref(), Some("unknown_field"));
+        let (base, _) = parse_node_config::<NoSettings>(&json!({"id": "test"})).unwrap();
+        assert_eq!(base.id, "test");
+    }
+}
+
 mod registry {
     use super::*;
 
