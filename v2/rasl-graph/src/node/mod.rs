@@ -230,6 +230,13 @@ pub trait Node: Send + 'static {
         TimeModel::Stateful
     }
 
+    /// A jitter buffer for this node's pushed outputs, or `None` (the default): their
+    /// stamped batches are then published at the next tick start, latest wins. Read once,
+    /// when the runtime makes the node's push slots; a change needs a restart.
+    fn push_jitter(&self) -> Option<crate::JitterSpec> {
+        None
+    }
+
     /// Whether a change in which ports the plan connects needs a restart.
     fn restart_on_wiring_change(&self) -> bool {
         false

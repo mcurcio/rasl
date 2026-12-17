@@ -1373,7 +1373,8 @@ impl Runtime {
     /// tests and tools that drive ticks themselves; [`Runtime::tick`] does it too.
     pub fn begin_tick(&mut self) {
         let show = self.show_mut();
-        show.executor.begin_tick(&mut show.nodes);
+        let now = show.clock.now();
+        show.executor.begin_tick(&mut show.nodes, now);
     }
 
     pub(crate) fn nodes_mut(&mut self) -> &mut NodeMap {

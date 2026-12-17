@@ -26,6 +26,7 @@ mod events;
 pub mod executor;
 mod fade;
 pub mod histogram;
+pub mod jitter;
 mod ledger;
 pub mod lifecycle;
 pub mod monitor;

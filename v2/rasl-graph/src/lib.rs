@@ -56,8 +56,9 @@ pub use node::{
         NodeConfigError, BASE_SETTINGS,
     },
     context::{
-        BackgroundTask, ClockFn, EndOfTick, Lease, NodeContext, PushBatchError, PushRefusal,
-        PushSink, Pusher, ResourceError, ResourceKey, Resources,
+        BackgroundTask, ClockFn, EndOfTick, JitterMode, JitterSpec, Lease, NodeContext,
+        PushBatchError, PushRefusal, PushSink, PushStamp, Pusher, ResourceError, ResourceKey,
+        Resources,
     },
     error::NodeError,
     io::{Acquired, FrameHeader, PortIo},

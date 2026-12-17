@@ -876,6 +876,8 @@ fn test_after_a_sync_data_is_held_until_the_next_sync_releases_all_universes() {
     assert!(got.lock().unwrap().is_empty());
     receiver.on_packet(sync(OTHER_CID, 1), 0.03);
     receiver.deliver();
+    // A jitter buffer schedules the release by the sync packet's sequence number
+    assert!(got.lock().unwrap().iter().all(|u| u.release == 1));
     let mut seen: Vec<(u16, Vec<u8>, u64)> = got
         .lock()
         .unwrap()

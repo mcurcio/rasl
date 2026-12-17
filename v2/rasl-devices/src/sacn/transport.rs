@@ -270,6 +270,10 @@ pub struct UniverseUpdate {
     pub source: SourceInfo,
     /// The packet's sequence number.
     pub sequence: u8,
+    /// The sequence number of the packet that released the update: the data packet's own,
+    /// or for a synchronized universe the synchronization packet's. A jitter buffer
+    /// schedules the update by it ([`rasl_graph::PushStamp`]).
+    pub release: u8,
 }
 
 /// Frames to push together: everything one received packet released.
@@ -708,14 +712,18 @@ impl SacnReceiver {
                 })
                 .collect()
         };
-        if deliveries.is_empty() {
-            return;
-        }
+        // One batch per releasing packet, stamped with its sequence number and arrival
+        // (the frames' timestamp, which the receiving nodes read on the runtime's clock)
         let mut batch = PushBatch::new();
+        let mut release = None;
         for (callback, update) in deliveries {
+            if release.is_some_and(|r| r != update.release) {
+                self.push_batch(std::mem::take(&mut batch), release);
+            }
+            release = Some(update.release);
             callback(&update, &mut batch);
         }
-        self.push_batch(batch);
+        self.push_batch(batch, release);
     }
 
     /// Batches of received frames dropped because the runtime had no room for them (its
@@ -726,8 +734,15 @@ impl SacnReceiver {
 
     /// Push one delivery's frames together. A runtime with no room drops the batch and the
     /// drop is counted; pushers from different runtimes are a bug, logged.
-    fn push_batch(&self, batch: PushBatch) {
-        let Err(e) = Pusher::push_all(batch) else {
+    fn push_batch(&self, batch: PushBatch, release: Option<u8>) {
+        let Some(arrival) = batch.first().map(|(_, f)| f.timestamp()) else {
+            return;
+        };
+        let pushed = match release {
+            Some(seq) => Pusher::push_all_stamped(batch, rasl_graph::PushStamp { seq, arrival }),
+            None => Pusher::push_all(batch),
+        };
+        let Err(e) = pushed else {
             return;
         };
         match e.reason {
@@ -775,6 +790,7 @@ impl SacnReceiver {
                 priority: frame.priority,
             },
             sequence: frame.sequence,
+            release: frame.sequence,
         };
         if verdict == Verdict::Terminated {
             for (_, held) in &mut state.held {
@@ -823,7 +839,10 @@ impl SacnReceiver {
         let key = (frame.cid, frame.sync_universe);
         state.last_sync.insert(key, now);
         if let Some(i) = state.held.iter().position(|(k, _)| *k == key) {
-            out.extend(state.held.remove(i).1);
+            out.extend(state.held.remove(i).1.into_iter().map(|mut update| {
+                update.release = frame.sequence;
+                update
+            }));
         }
     }
 

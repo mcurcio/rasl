@@ -49,7 +49,7 @@ use crate::lifecycle::{bind_ports, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
 use crate::plan::{PlanUpdate, RunPlan};
-use crate::push::{NewSlot, SlotOutput};
+use crate::push::{NewSlot, SlotEnd};
 use crate::resources::{EndTicks, ResourceRegistry};
 use crate::runtime::UpdateRefused;
 use crate::scheduler::Scheduler;
@@ -130,6 +130,8 @@ pub struct Counters {
     /// Reload crossfades cut at a swap because the show's list of fades had no room for
     /// them (sized on the control side from the fades it last knew of).
     pub fades_cut_for_room: u64,
+    /// The jitter buffers on pushed outputs ([`crate::jitter`]), summed.
+    pub jitter: crate::jitter::JitterCounts,
 }
 
 /// Settings a running node takes in place: its id, base settings and own settings.
@@ -204,7 +206,7 @@ pub(crate) struct Swap {
 pub(crate) struct Retired {
     pub(crate) nodes: Vec<(Arc<str>, NodeRuntime)>,
     /// The show's ends of the push slots it stopped reading, to free on the control side.
-    pub(crate) slots: Vec<SlotOutput>,
+    pub(crate) slots: Vec<SlotEnd>,
     /// What the swap replaced or used up, freed on the control side, not the show thread.
     pub(crate) spent: Option<Spent>,
     /// After a swap, how many fades the show holds (the most a later swap must make room for).
@@ -349,7 +351,7 @@ impl Show {
     /// One tick: pull each due sink and what feeds it, then let the shared resources
     /// finish the tick.
     pub(crate) fn tick<S: AsRef<str>>(&mut self, tick: &TickContext, sinks: &[S]) {
-        self.executor.begin_tick(&mut self.nodes);
+        self.executor.begin_tick(&mut self.nodes, tick.t);
         self.executor.fades.begin_tick(tick.t);
         self.executor.clocks.begin_tick(tick.t);
         for sink in sinks {
@@ -420,10 +422,13 @@ impl Show {
 
     /// The real-time escape hatches, counted so far.
     pub(crate) fn counters(&self) -> Counters {
+        let (jitter, jitter_fallbacks) = self.executor.pushes.jitter();
         Counters {
+            jitter,
             pushes_superseded: self.executor.pushes.superseded(),
             pushes_deferred: self.executor.pushes.deferred,
             buffer_fallbacks: self.executor.retired_fallbacks
+                + jitter_fallbacks
                 + self.executor.input_fallbacks()
                 + self.executor.fades.fallbacks
                 + self

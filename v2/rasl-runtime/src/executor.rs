@@ -331,7 +331,10 @@ impl Executor {
 
     /// Start a tick: nothing computed in an earlier tick is this tick's, and what pushed
     /// outputs produced since the last tick is published.
-    pub fn begin_tick(&mut self, nodes: &mut NodeMap) {
+    ///
+    /// `now` is the tick's time on the runtime's clock: jitter buffers publish what has
+    /// fallen due by then.
+    pub fn begin_tick(&mut self, nodes: &mut NodeMap, now: f64) {
         self.clear_tick();
         // Outputs published at this tick start, for the observer (only kept when one is set)
         let mut published: Vec<PortKey> = Vec::new();
@@ -353,16 +356,21 @@ impl Executor {
         }
         // The frame a push replaces goes back to its slot, to be freed off this thread
         let latest = &mut self.latest;
+        let trash = &mut self.trash;
         let observing = self.observer.is_some();
-        self.pushes.take(|key, frame| {
-            if observing {
-                published.push(key.clone());
-            }
-            match latest.get_mut(key) {
-                Some(held) => Some(std::mem::replace(held, frame)),
-                None => latest.insert(key.clone(), frame),
-            }
-        });
+        self.pushes.take(
+            now,
+            |key, frame| {
+                if observing {
+                    published.push(key.clone());
+                }
+                match latest.get_mut(key) {
+                    Some(held) => Some(std::mem::replace(held, frame)),
+                    None => latest.insert(key.clone(), frame),
+                }
+            },
+            |frame| trash.discard(frame),
+        );
         // The observer sees what each output publishes: the last frame given to it
         if let Some(observer) = self.observer.as_deref_mut() {
             let mut seen = HashSet::new();

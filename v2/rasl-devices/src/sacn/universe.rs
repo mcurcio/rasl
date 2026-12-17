@@ -100,6 +100,22 @@ struct Written {
     )]
     #[serde(default, deserialize_with = "present")]
     sync: Option<i64>,
+    #[schemars(
+        description = "Jitter buffer on received frames (Rust only): play them out evenly on the sender's timeline, delay seconds behind it"
+    )]
+    #[serde(default, deserialize_with = "present")]
+    jitter: Option<JitterWritten>,
+}
+
+/// The `jitter { delay; mode; }` block as written.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct JitterWritten {
+    #[schemars(description = "Seconds behind the sender's timeline, above 0 and at most 1")]
+    delay: f64,
+    #[schemars(description = "hold (the default: never interpolate DMX) or linear")]
+    #[serde(default)]
+    mode: rasl_graph::JitterMode,
 }
 
 /// A setting that may be left out but, as in Python, not written as null.
@@ -139,6 +155,8 @@ pub struct SacnUniverseConfig {
     pub sync: u16,
     /// Send-only settings the config sets, sorted (Python's `model_fields_set` ∩ send settings).
     pub send_settings: Vec<String>,
+    /// The jitter buffer on received frames, if any (Rust only).
+    pub jitter: Option<rasl_graph::JitterSpec>,
 }
 
 impl SacnUniverseConfig {
@@ -178,6 +196,22 @@ impl SacnUniverseConfig {
                 format!("fps must be between 1hz and 1000hz (got {fps})"),
             ));
         }
+        let jitter = match &w.jitter {
+            Some(j) if !(j.delay > 0.0 && j.delay <= 1.0) => {
+                return Err(value_error(
+                    "jitter",
+                    format!(
+                        "jitter delay must be above 0 and at most 1 second (got {})",
+                        j.delay
+                    ),
+                ));
+            }
+            Some(j) => Some(rasl_graph::JitterSpec {
+                delay: j.delay,
+                mode: j.mode,
+            }),
+            None => None,
+        };
         let set = [
             ("target", w.target.is_some()),
             ("fps", w.fps.is_some()),
@@ -209,6 +243,7 @@ impl SacnUniverseConfig {
             send_port: send_port as u16,
             sync: sync as u16,
             send_settings,
+            jitter,
         };
         Ok((base, config))
     }
@@ -489,6 +524,11 @@ impl SacnUniverseNode {
 
 #[async_trait::async_trait]
 impl Node for SacnUniverseNode {
+    /// The `jitter` setting: one buffer over the received outputs.
+    fn push_jitter(&self) -> Option<rasl_graph::JitterSpec> {
+        self.config.jitter
+    }
+
     /// External: Sends to and receives from the network.
     fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
         rasl_graph::TimeModel::External

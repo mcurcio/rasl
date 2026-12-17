@@ -70,6 +70,18 @@ pub(crate) struct NodePorts {
 impl NodePorts {
     fn for_node(id: &Arc<str>, node: &dyn Node, hub: &PushHub) -> Self {
         let pull_less = !node.has_pull();
+        let pushed: Vec<PortKey> = node
+            .outputs()
+            .iter()
+            .filter(|(_, spec)| pull_less || spec.pushed)
+            .map(|(name, _)| (Arc::clone(id), name.into()))
+            .collect();
+        // A jitter buffer is one group over all the node's pushed outputs
+        let mut group = match node.push_jitter() {
+            Some(spec) if !pushed.is_empty() => hub.allocate_group(pushed, spec).into_iter(),
+            _ => Vec::new().into_iter(),
+        };
+        let jittered = group.len() > 0;
         Self {
             inputs: node
                 .inputs()
@@ -88,7 +100,13 @@ impl NodePorts {
                     let pushed = pull_less || spec.pushed;
                     OutSlot {
                         name: name.into(),
-                        push_slot: pushed.then(|| hub.allocate(key.clone())),
+                        push_slot: pushed.then(|| {
+                            if jittered {
+                                group.next().expect("one group slot per pushed output")
+                            } else {
+                                hub.allocate(key.clone())
+                            }
+                        }),
                         key,
                         pushed,
                         carries: spec.produces.resolve(),
