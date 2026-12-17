@@ -122,6 +122,10 @@ async fn a_running_device_sink_pull_allocates_and_frees_nothing() {
         )
         .with_bell(bell.clone());
         node.start(&ctx).await.unwrap();
+        // Let the sending task take its first look at the mailbox and park. A first look
+        // that lands after some puts reads one, rotating a third, not yet grown, slot into
+        // the writer's reach: a growth allocation, not a steady one.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         let mut io = TestIo::for_node(node.as_ref());
         run(node.as_mut(), &mut io, input, frame, &resources, 8); // the first ticks size every mailbox slot
         let calls = run(node.as_mut(), &mut io, input, frame, &resources, 50);
