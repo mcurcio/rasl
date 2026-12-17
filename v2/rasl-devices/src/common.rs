@@ -138,7 +138,10 @@ type LookupFn = std::sync::Arc<
 /// - A good address is looked up again every [`RESOLVE_REFRESH`], and [`RESOLVE_RETRY`] after a
 ///   send error. A failed lookup is retried after [`RESOLVE_RETRY`], doubling per failure up to
 ///   [`RESOLVE_REFRESH`]; so is the lookup after a send error while lookups keep finding the
-///   same address (a device that is off).
+///   same address (a device that is off). A device that comes back at the same address
+///   recovers on its next frame; one that comes back at a new address waits for that
+///   backed-off lookup, at most [`RESOLVE_REFRESH`]. A send error while a lookup is already in
+///   flight is not counted (that lookup answers it).
 /// - Dropping the resolver aborts its lookup task. The `getaddrinfo` under it runs on a blocking
 ///   thread that cannot be cancelled, so the binary bounds its exit wait (`shutdown_timeout`).
 /// - On the offline network (`net::set_offline`, the parity tracer) a host name is looked up
