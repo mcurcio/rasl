@@ -210,6 +210,14 @@ pub trait Node: Send + 'static {
         false
     }
 
+    /// The node type's name as `describe()` shows it (Python's class name): by default the
+    /// Rust type's name without its path.
+    fn type_name(&self) -> &'static str {
+        let full = std::any::type_name::<Self>();
+        let base = full.split('<').next().unwrap_or(full);
+        base.rsplit("::").next().unwrap_or(base)
+    }
+
     /// The node as `Any`, for tests and diagnostics that need its concrete type.
     fn as_any(&self) -> &dyn Any;
 }
