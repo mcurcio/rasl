@@ -60,20 +60,20 @@ pub enum Row {
     /// A tick began; `sinks` are the rate drivers due at it.
     Tick {
         /// The tick number (0 for the first tick).
-        tick: u64,
+        tick: i64,
         /// Seconds since `t0`.
         t: f64,
         /// The rate drivers due at this tick.
         sinks: Vec<String>,
     },
     /// An output published a frame.
-    Frame(FrameRow),
+    Frame(Box<FrameRow>),
     /// A device sent bytes.
     Packet(PacketRow),
     /// A node's pull failed.
     Error {
         /// The tick number (0 for the first tick).
-        tick: u64,
+        tick: i64,
         /// Seconds since `t0`.
         t: f64,
         /// The node id.
@@ -87,13 +87,23 @@ pub enum Row {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct FrameRow {
     /// The tick number (0 for the first tick).
-    pub tick: u64,
+    pub tick: i64,
     /// Seconds since `t0`.
     pub t: f64,
     /// The node id.
     pub node: String,
-    /// The output port.
+    /// The port.
     pub port: String,
+    /// `out`: an output published this frame. `in`: an input port was filled with it (what
+    /// the node read, after slices, repeats and coercion).
+    #[serde(default = "out")]
+    pub io: String,
+    /// The frame's topic.
+    #[serde(default)]
+    pub topic: Option<String>,
+    /// The frame's metadata (JSON object), or null.
+    #[serde(default)]
+    pub metadata: Value,
     /// The payload's class name in Python (`MatrixPayload`, `RgbColorPayload`, ...).
     #[serde(rename = "type")]
     pub type_name: String,
@@ -109,11 +119,31 @@ pub struct FrameRow {
     pub data: Option<String>,
 }
 
+fn out() -> String {
+    "out".into()
+}
+
+impl FrameRow {
+    /// What identifies the frame within a tick: `(node, io, port)`.
+    pub fn key(&self) -> (&str, &str, &str) {
+        (self.node.as_str(), self.io.as_str(), self.port.as_str())
+    }
+
+    /// The port as reports show it: `out` for an output, `in:dmx` for an input.
+    pub fn port_label(&self) -> String {
+        if self.io == "in" {
+            format!("in:{}", self.port)
+        } else {
+            self.port.clone()
+        }
+    }
+}
+
 /// A `packet` row: bytes a device sent.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct PacketRow {
     /// The tick number (0 for the first tick).
-    pub tick: u64,
+    pub tick: i64,
     /// Seconds since `t0`.
     pub t: f64,
     /// `udp` or `tcp`.
@@ -135,7 +165,7 @@ impl PacketRow {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TickRows {
     /// The tick number (0 for the first tick).
-    pub tick: u64,
+    pub tick: i64,
     /// Seconds since `t0`.
     pub t: f64,
     /// The rate drivers due at this tick.
@@ -155,6 +185,8 @@ pub struct Trace {
     pub header: Value,
     /// One entry per tick.
     pub ticks: Vec<TickRows>,
+    /// What starting the graph produced, before the first tick (`tick` -1).
+    pub startup: TickRows,
     /// What came after the last tick: stopping the graph (an sACN stream's termination).
     pub shutdown: TickRows,
 }
@@ -172,88 +204,110 @@ impl Trace {
     }
 
     /// Read a trace from JSON Lines.
+    ///
+    /// Every row's `tick` and `t` must be those of the block it falls in: `-1` before the
+    /// first `tick` row (starting the graph), the last `tick` row's after it, and the
+    /// header's tick count for what stopping the graph produced, after the last tick.
     pub fn read(reader: impl BufRead) -> Result<Trace, TraceError> {
         let mut header: Option<Value> = None;
         let mut ticks: Vec<TickRows> = Vec::new();
-        let mut before_first = TickRows::default();
+        let mut startup = TickRows {
+            tick: -1,
+            ..TickRows::default()
+        };
+        let mut shutdown: Option<TickRows> = None;
         for (i, line) in reader.lines().enumerate() {
             let line = line?;
             if line.trim().is_empty() {
                 continue;
             }
-            let row: Row = serde_json::from_str(&line).map_err(|e| TraceError::Row {
+            let bad = |message: String| TraceError::Row {
                 line: i + 1,
-                message: e.to_string(),
-            })?;
+                message,
+            };
+            let row: Row = serde_json::from_str(&line).map_err(|e| bad(e.to_string()))?;
+            if let Row::Header(h) = row {
+                let format = h.get("format").and_then(Value::as_u64);
+                if format != Some(TRACE_FORMAT) {
+                    return Err(TraceError::Header(format!(
+                        "format {format:?}, this reader takes {TRACE_FORMAT}"
+                    )));
+                }
+                header = Some(h);
+                continue;
+            }
+            let Some(h) = &header else {
+                return Err(bad("a row before the header".into()));
+            };
+            let total = h.get("ticks").and_then(Value::as_i64).unwrap_or(-1);
+            if let Row::Tick { tick, t, sinks } = row {
+                if shutdown.is_some() {
+                    return Err(bad(format!("tick {tick} after shutdown rows")));
+                }
+                if ticks.last().is_some_and(|last| tick <= last.tick) || tick < 0 || tick >= total {
+                    return Err(bad(format!("tick {tick} out of order or out of range")));
+                }
+                ticks.push(TickRows {
+                    tick,
+                    t,
+                    sinks,
+                    ..TickRows::default()
+                });
+                continue;
+            }
+            let (tick, t) = row.tick_t().expect("every other row has a tick");
+            let block = if tick == total && !ticks.is_empty() {
+                shutdown.get_or_insert_with(|| TickRows {
+                    tick: total,
+                    ..TickRows::default()
+                })
+            } else if ticks.is_empty() {
+                &mut startup
+            } else {
+                ticks.last_mut().expect("not empty")
+            };
+            if tick != block.tick {
+                return Err(bad(format!(
+                    "a row of tick {tick} in the block of tick {}",
+                    block.tick
+                )));
+            }
+            if block.tick >= 0 && block.tick < total && t != block.t {
+                return Err(bad(format!(
+                    "t {t} in the block of tick {} at t {}",
+                    block.tick, block.t
+                )));
+            }
             match row {
-                Row::Header(h) => {
-                    let format = h.get("format").and_then(Value::as_u64);
-                    if format != Some(TRACE_FORMAT) {
-                        return Err(TraceError::Header(format!(
-                            "format {format:?}, this reader takes {TRACE_FORMAT}"
-                        )));
-                    }
-                    header = Some(h);
-                }
-                Row::Tick { tick, t, sinks } => {
-                    ticks.push(TickRows {
-                        tick,
-                        t,
-                        sinks,
-                        ..TickRows::default()
-                    });
-                }
-                Row::Frame(f) => target(&mut ticks, &mut before_first, f.tick).frames.push(f),
-                Row::Packet(p) => target(&mut ticks, &mut before_first, p.tick)
-                    .packets
-                    .push(p),
-                Row::Error {
-                    tick, node, error, ..
-                } => target(&mut ticks, &mut before_first, tick)
-                    .errors
-                    .push((node, error)),
+                Row::Frame(f) => block.frames.push(*f),
+                Row::Packet(p) => block.packets.push(p),
+                Row::Error { node, error, .. } => block.errors.push((node, error)),
+                Row::Header(_) | Row::Tick { .. } => unreachable!("handled above"),
             }
         }
         let header = header.ok_or_else(|| TraceError::Header("no header row".into()))?;
-        // Rows written after the last tick row belong to shutdown, not to that tick
-        let mut shutdown = TickRows {
-            tick: ticks.len() as u64,
+        let shutdown = shutdown.unwrap_or(TickRows {
+            tick: ticks.len() as i64,
             ..TickRows::default()
-        };
-        if let Some(last) = ticks.last_mut() {
-            let n = last.tick;
-            let (keep, after): (Vec<_>, Vec<_>) = last.frames.drain(..).partition(|f| f.tick == n);
-            last.frames = keep;
-            shutdown.frames = after;
-            let (keep, after): (Vec<_>, Vec<_>) = last.packets.drain(..).partition(|p| p.tick == n);
-            last.packets = keep;
-            shutdown.packets = after;
-        }
-        if !before_first.frames.is_empty() || !before_first.packets.is_empty() {
-            // What starting the graph produced is compared as part of tick 0
-            if let Some(first) = ticks.first_mut() {
-                before_first.frames.append(&mut first.frames);
-                before_first.packets.append(&mut first.packets);
-                first.frames = before_first.frames;
-                first.packets = before_first.packets;
-            }
-        }
+        });
         Ok(Trace {
             header,
+            startup,
             ticks,
             shutdown,
         })
     }
 }
 
-fn target<'a>(
-    ticks: &'a mut [TickRows],
-    before_first: &'a mut TickRows,
-    tick: u64,
-) -> &'a mut TickRows {
-    match ticks.last_mut() {
-        Some(last) if tick >= last.tick => last,
-        _ => before_first,
+impl Row {
+    /// The `tick` and `t` of a frame, packet or error row.
+    fn tick_t(&self) -> Option<(i64, f64)> {
+        match self {
+            Row::Frame(f) => Some((f.tick, f.t)),
+            Row::Packet(p) => Some((p.tick, p.t)),
+            Row::Error { tick, t, .. } => Some((*tick, *t)),
+            Row::Header(_) | Row::Tick { .. } => None,
+        }
     }
 }
 

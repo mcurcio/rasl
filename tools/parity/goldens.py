@@ -2,7 +2,10 @@
 
 The goldens are the shipped configs (``family_room.conf``, ``hyperhdr.conf``, ``virtual.conf``)
 and one small graph per node type (``v2/parity/graphs/*.conf``), each traced for ``TICKS``
-ticks by ``tools.parity.trace`` and stored gzipped (no timestamp, so the bytes repeat).
+ticks by ``tools.parity.trace``, and the shipped configs again over ``LONG_TICKS`` ticks keeping
+every ``LONG_EVERY``-th (about ten minutes at 20 Hz, so slow waveforms, cron minutes and the
+stimulus's later phases are covered). They are stored gzipped (no timestamp, so the bytes
+repeat), and only made on the platform the tracer checks for.
 Run from the repository root::
 
     uv run python -m tools.parity.goldens            # rewrite every golden
@@ -20,25 +23,34 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from tools.parity.baseline import ensure_baseline
-from tools.parity.trace import trace
+from tools.parity.trace import check_platform, trace
 
 TICKS = 300
+LONG_TICKS = 12_000
+LONG_EVERY = 40
 SHIPPED = ("family_room.conf", "hyperhdr.conf", "virtual.conf")
 GRAPHS = Path("v2/parity/graphs")
 GOLDEN = Path("v2/parity/golden")
 
 
-def goldens() -> List[Tuple[Path, Path]]:
-    """Every ``(config, golden trace)`` pair, shipped configs first."""
-    pairs = [(Path(name), GOLDEN / f"{Path(name).stem}.jsonl.gz") for name in SHIPPED]
-    pairs += [(conf, GOLDEN / "graphs" / f"{conf.stem}.jsonl.gz") for conf in sorted(GRAPHS.glob("*.conf"))]
-    return pairs
+def goldens() -> List[Tuple[Path, Path, int, int]]:
+    """Every ``(config, golden trace, ticks, record_every)``, shipped configs first."""
+    out = [(Path(name), GOLDEN / f"{Path(name).stem}.jsonl.gz", TICKS, 1) for name in SHIPPED]
+    out += [
+        (Path(name), GOLDEN / "long" / f"{Path(name).stem}.jsonl.gz", LONG_TICKS, LONG_EVERY)
+        for name in SHIPPED
+    ]
+    out += [
+        (conf, GOLDEN / "graphs" / f"{conf.stem}.jsonl.gz", TICKS, 1)
+        for conf in sorted(GRAPHS.glob("*.conf"))
+    ]
+    return out
 
 
-def render(config: Path) -> bytes:
+def render(config: Path, ticks: int, record_every: int) -> bytes:
     """The trace of ``config`` as uncompressed JSON Lines."""
     out = io.StringIO()
-    trace(config, TICKS, out)
+    trace(config, ticks, out, record_every=record_every)
     return out.getvalue().encode()
 
 
@@ -49,11 +61,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("only", nargs="*", help="only goldens whose name contains one of these")
     args = parser.parse_args(argv)
     ensure_baseline("tools.parity.goldens")
+    check_platform(force=False)
     stale = []
-    for config, golden in goldens():
-        if args.only and not any(o in golden.name for o in args.only):
+    for config, golden, ticks, every in goldens():
+        if args.only and not any(o in golden.as_posix() for o in args.only):
             continue
-        text = render(config)
+        text = render(config, ticks, every)
         if args.check:
             if not golden.exists() or gzip.decompress(golden.read_bytes()) != text:
                 stale.append(golden)
