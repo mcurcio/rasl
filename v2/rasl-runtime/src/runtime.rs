@@ -424,7 +424,9 @@ impl Runtime {
         // Every node has its statistics entry from the start, and so does every slot of the
         // statistics buffer (cloned from these below): a slot the control side frees late
         // never makes the show thread allocate to fill it
-        executor.monitor.seed(plan.node_order().iter().map(|id| &**id));
+        executor
+            .monitor
+            .seed(plan.node_order().iter().map(|id| &**id));
         let resources = Arc::new(ResourceRegistry::with_clock(Arc::clone(&clock)));
         // Nobody waits on the statistics (they are read when asked for): an immediate bell
         // with no waiter costs the show one atomic operation

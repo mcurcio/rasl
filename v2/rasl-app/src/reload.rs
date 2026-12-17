@@ -143,11 +143,11 @@ pub fn plan_update(
 ) -> Result<Option<PlanUpdate>, ReloadRefused> {
     let new = &engine.plan;
     if new.clocks != running.clocks || new.clock_inputs != running.clock_inputs {
-        return Err(ReloadRefused(
-            "a reload cannot change the show clocks yet (a clock block's rate, parent, name \
-             or live input); restart rasl to apply it"
-                .to_owned(),
-        ));
+        return Err(ReloadRefused(format!(
+            "a reload cannot change the show clocks yet ({}); none of this save's edits were \
+             applied: revert the clock edit to apply the others, or restart rasl to apply all",
+            clock_changes(running, new).join(", ")
+        )));
     }
     let incoming = |plan: &RunPlan, id: &str| -> Vec<Edge> {
         let mut edges: Vec<Edge> = plan.edges().filter(|e| &*e.target == id).cloned().collect();
@@ -248,6 +248,31 @@ pub fn plan_update(
         ignored: Vec::new(),
         transition: engine.runtime.transition.seconds(),
     }))
+}
+
+/// What changed between two plans' show clocks, each as `clock <name>: <what>`.
+fn clock_changes(running: &RunPlan, new: &RunPlan) -> Vec<String> {
+    let mut changes = Vec::new();
+    for clock in &running.clocks {
+        match new.clocks.iter().find(|c| c.name == clock.name) {
+            None => changes.push(format!("clock {} removed", clock.name)),
+            Some(c) if c.rate != clock.rate => changes.push(format!(
+                "clock {}: rate {} to {}",
+                clock.name, clock.rate, c.rate
+            )),
+            Some(c) if c != clock => changes.push(format!("clock {} moved", clock.name)),
+            Some(_) => {}
+        }
+    }
+    for clock in &new.clocks {
+        if !running.clocks.iter().any(|c| c.name == clock.name) {
+            changes.push(format!("clock {} added", clock.name));
+        }
+    }
+    if changes.is_empty() {
+        changes.push("a clock's live rate input".to_owned());
+    }
+    changes
 }
 
 /// Reload the config `started` was loaded from whenever its files change, until the task

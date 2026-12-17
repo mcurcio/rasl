@@ -212,6 +212,11 @@ fn a_reload_that_changes_a_clock_is_refused() {
         panic!("a clock change was not refused");
     };
     assert!(why.contains("show clocks"), "{why}");
+    assert!(why.contains("clock one: rate 1 to 2"), "{why}");
+    assert!(
+        why.contains("none of this save's edits were applied"),
+        "{why}"
+    );
 }
 
 /// Settings that apply only at the next start are reported, `transition` is not.
