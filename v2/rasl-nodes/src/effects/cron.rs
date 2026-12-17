@@ -8,6 +8,7 @@
 //! of week given together are both required.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDateTime, Timelike};
@@ -241,6 +242,13 @@ impl Fields {
 pub const MINUTE_WAKE_MARGIN: std::time::Duration = std::time::Duration::from_millis(5);
 
 /// How long from `now` until just after the next minute starts, when the match can change.
+/// How long the clock task sleeps before it reads the clock again: until just after the next
+/// minute begins, or one second, whichever is sooner, so a wall-clock step shows within a
+/// second.
+fn until_next_read(now: NaiveDateTime) -> std::time::Duration {
+    until_next_minute(now).min(std::time::Duration::from_secs(1))
+}
+
 fn until_next_minute(now: NaiveDateTime) -> std::time::Duration {
     let into = std::time::Duration::new(u64::from(now.second()), now.nanosecond());
     std::time::Duration::from_secs(60).saturating_sub(into) + MINUTE_WAKE_MARGIN
@@ -250,9 +258,12 @@ fn until_next_minute(now: NaiveDateTime) -> std::time::Duration {
 /// clock (the system's local time unless one is given) matches the schedule.
 ///
 /// The clock is read off the show thread: [`Node::start`] reads it once and starts a task
-/// that reads it again as each minute begins and hands the match over through a
-/// [`rasl_graph::mailbox`], which `pull` reads without blocking or allocating. Before
-/// `start` (a node pulled on its own, as in tests), `pull` reads the clock itself.
+/// that reads it again every second (and just after each minute begins) and hands a changed
+/// match over through a [`rasl_graph::mailbox`], which `pull` reads without blocking or
+/// allocating. Python reads the clock on every pull; here a wall-clock step (NTP, a manual
+/// set, a resume) shows within a second. If the task stops, `pull` fails instead of holding
+/// the last match. Before `start` (a node pulled on its own, as in tests), `pull` reads the
+/// clock itself.
 pub struct CronNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
@@ -262,6 +273,17 @@ pub struct CronNode {
     clock: Clock,
     fields: Fields,
     matched: Option<MailboxReader<bool>>,
+    /// Whether the clock task still runs: cleared when it ends, panics or is dropped.
+    alive: Arc<AtomicBool>,
+}
+
+/// Clears its flag when dropped, so the task's end, panic or cancellation all show.
+struct Alive(Arc<AtomicBool>);
+
+impl Drop for Alive {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl CronNode {
@@ -287,8 +309,11 @@ impl CronNode {
         let bad = |e: String| NodeConfigError::field("schedule", e);
         let fields = coerce_schedule(&config.schedule).map_err(bad)?;
         let base = &config.base;
+        // The header shares this base's metadata, so the first pull frees nothing
+        let node_base = NodeBase::new(base);
+        let header = header(&node_base, &format!("cron.{}", base.id).into(), 0.0, &BOOL);
         Ok(Self {
-            base: NodeBase::new(base),
+            base: node_base,
             inputs: PortSpecs::empty(),
             outputs: PortSpecs::new([(
                 "out",
@@ -296,12 +321,7 @@ impl CronNode {
                     .count(CountSpec::Fixed(1))
                     .components(1),
             )]),
-            header: header(
-                &NodeBase::new(base),
-                &format!("cron.{}", base.id).into(),
-                0.0,
-                &BOOL,
-            ),
+            header,
             clock,
             fields: Fields {
                 minutes: expand_field(&fields[0], 0, 59).map_err(bad)?,
@@ -311,6 +331,7 @@ impl CronNode {
                 days_of_week: expand_day_of_week(&fields[4]).map_err(bad)?,
             },
             matched: None,
+            alive: Arc::new(AtomicBool::new(true)),
         })
     }
 
@@ -329,11 +350,19 @@ impl Node for CronNode {
         // The writer is the clock task, not the show thread: it rings at once
         let (mut matched, reader) = mailbox(fields.matches(clock()), &Bell::immediate());
         self.matched = Some(reader);
+        self.alive.store(true, Ordering::Release);
+        // Made outside the task, so a task dropped before it ever runs shows as stopped too
+        let alive = Alive(Arc::clone(&self.alive));
         ctx.start_background(async move {
+            let _alive = alive;
+            let mut last = None;
             loop {
-                tokio::time::sleep(until_next_minute(clock())).await;
+                tokio::time::sleep(until_next_read(clock())).await;
                 let now = fields.matches(clock());
-                matched.put(|slot| *slot = now);
+                if last != Some(now) {
+                    matched.put(|slot| *slot = now);
+                    last = Some(now);
+                }
             }
         });
         Ok(())
@@ -341,6 +370,12 @@ impl Node for CronNode {
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let matched = match &mut self.matched {
+            Some(_) if !self.alive.load(Ordering::Acquire) => {
+                return Err(NodeError::new(format!(
+                    "cron {}: its clock task stopped",
+                    self.base.id()
+                )));
+            }
             Some(reader) => *reader.latest().0,
             None => self.fields.matches((self.clock)()),
         };
@@ -543,10 +578,9 @@ mod tests {
             }),
         )
         .unwrap();
-        let ctx = rasl_graph::testing::test_context("c", Default::default());
-        node.start(&ctx).await.unwrap();
-        // The test context never runs the clock task, so the pull keeps the match read at
-        // start: the pull itself does not read the clock
+        node.start(&running_context()).await.unwrap();
+        // The test does not yield, so the clock task has not run: the pull keeps the match
+        // read at start, and does not read the clock itself
         late.store(true, Ordering::SeqCst);
         let mut io = TestIo::for_node(&node);
         rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
@@ -559,5 +593,65 @@ mod tests {
         assert_eq!(d, std::time::Duration::from_millis(1005));
         let d = until_next_minute(at(2026, 1, 1, 6, 30));
         assert_eq!(d, std::time::Duration::from_millis(60_005));
+        // and reads the clock at least every second, so a wall-clock step shows soon
+        let d = until_next_read(at(2026, 1, 1, 6, 30));
+        assert_eq!(d, std::time::Duration::from_secs(1));
+        let d = until_next_read(at(2026, 1, 1, 6, 30) + chrono::Duration::milliseconds(59_500));
+        assert_eq!(d, std::time::Duration::from_millis(505));
+    }
+
+    /// A context whose background tasks run on the test's tokio runtime.
+    fn running_context() -> NodeContext {
+        NodeContext::new(
+            "c",
+            Arc::new(rasl_graph::testing::UnsharedResources::default()),
+            Default::default(),
+            |task| {
+                tokio::spawn(task);
+            },
+            |_| None,
+        )
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wall_clock_step_shows_within_a_second() {
+        let minute = Arc::new(std::sync::atomic::AtomicU32::new(30));
+        let read = Arc::clone(&minute);
+        let config: CronConfig = parse(&with_id("c", json!({"schedule": "30 6 * * *"}))).unwrap();
+        let mut node = CronNode::with_clock(
+            &config,
+            Arc::new(move || at(2026, 1, 1, 6, read.load(Ordering::SeqCst))),
+        )
+        .unwrap();
+        node.start(&running_context()).await.unwrap();
+        let mut io = TestIo::for_node(&node);
+        let mut out = |node: &mut CronNode| {
+            rasl_graph::testing::pull(node, &tick(0, 0.0, 0.0), &mut io).unwrap();
+            data(io.last("out").unwrap())[[0, 0]]
+        };
+        assert_eq!(out(&mut node), 1.0);
+        // The clock steps to 6:45 mid-minute (the frozen test clock never reaches a minute)
+        minute.store(45, Ordering::SeqCst);
+        tokio::time::sleep(std::time::Duration::from_millis(1010)).await;
+        assert_eq!(out(&mut node), 0.0);
+    }
+
+    #[tokio::test]
+    async fn a_pull_fails_once_the_clock_task_has_stopped() {
+        let config: CronConfig = parse(&with_id("c", json!({"schedule": "* * * * *"}))).unwrap();
+        let mut node = CronNode::with_clock(&config, Arc::new(|| at(2026, 1, 1, 6, 30))).unwrap();
+        // A context that drops the task without running it, as a runtime that lost it would
+        node.start(&NodeContext::new(
+            "c",
+            Arc::new(rasl_graph::testing::UnsharedResources::default()),
+            Default::default(),
+            drop,
+            |_| None,
+        ))
+        .await
+        .unwrap();
+        let mut io = TestIo::for_node(&node);
+        let error = rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap_err();
+        assert!(error.to_string().contains("clock task stopped"), "{error}");
     }
 }

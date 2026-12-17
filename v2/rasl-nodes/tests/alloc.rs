@@ -4,10 +4,11 @@
 
 use ndarray::Array2;
 use rasl_graph::testing::alloc::{allocations, CountingAllocator};
-use rasl_graph::testing::{test_context, TestIo};
-use rasl_graph::{get_node_type, Node, TickContext};
+use rasl_graph::testing::{TestIo, UnsharedResources};
+use rasl_graph::{get_node_type, Node, NodeContext, TickContext};
 use rasl_signal::{Frame, MatrixPayload};
 use serde_json::json;
+use std::sync::Arc;
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
@@ -40,6 +41,20 @@ fn steady_pull_calls(node: &mut dyn Node, io: &mut TestIo) -> u64 {
     drop(published);
     assert_eq!(io.buffers("out").unwrap().fallbacks(), 0);
     calls
+}
+
+/// A context whose background tasks run on the test's tokio runtime (cron fails its pulls
+/// once its clock task is gone).
+fn running_context() -> NodeContext {
+    NodeContext::new(
+        "n",
+        Arc::new(UnsharedResources::default()),
+        Default::default(),
+        |task| {
+            tokio::spawn(task);
+        },
+        |_| None,
+    )
 }
 
 fn build(name: &str, settings: serde_json::Value) -> Box<dyn Node> {
@@ -82,8 +97,47 @@ fn a_waveform_pull_allocates_nothing_with_or_without_modulation() {
 #[tokio::test]
 async fn a_started_cron_pull_allocates_nothing() {
     let mut node = build("cron", json!({"id": "c", "schedule": "* * * * *"}));
-    let ctx = test_context("c", Default::default());
+    let ctx = running_context();
     node.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(node.as_ref());
     assert_eq!(steady_pull_calls(node.as_mut(), &mut io), 0);
+}
+
+/// Allocator calls of the first pull of a node built from `settings`, on outputs that an
+/// earlier node of the same settings already warmed (so only the new node's own first pull
+/// is counted: its kept frame header must already share its metadata).
+async fn first_pull_calls(name: &str, settings: serde_json::Value) -> u64 {
+    let start = |mut node: Box<dyn Node>| async move {
+        node.start(&running_context()).await.unwrap();
+        node
+    };
+    let mut warm = start(build(name, settings.clone())).await;
+    let mut io = TestIo::for_node(warm.as_ref());
+    let mut published = None;
+    for k in 0..2 {
+        warm.pull(&tick(k), &mut io).unwrap();
+        published = io.buffers_mut("out").unwrap().publish();
+    }
+    let mut node = start(build(name, settings)).await;
+    let calls = allocations(|| {
+        node.pull(&tick(2), &mut io).unwrap();
+        published = io.buffers_mut("out").unwrap().publish();
+    });
+    drop(published);
+    calls
+}
+
+#[tokio::test]
+async fn a_new_node_s_first_pull_frees_nothing() {
+    let cases = [
+        (
+            "SeededRandomNode",
+            json!({"id": "n", "output_channels": 30}),
+        ),
+        ("WaveformNode", json!({"id": "n", "output_channels": 30})),
+        ("cron", json!({"id": "n", "schedule": "* * * * *"})),
+    ];
+    for (name, settings) in cases {
+        assert_eq!(first_pull_calls(name, settings).await, 0, "{name}");
+    }
 }
