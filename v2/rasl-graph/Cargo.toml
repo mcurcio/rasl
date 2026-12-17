@@ -22,6 +22,7 @@ thiserror.workspace = true
 inventory.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
+serde_path_to_error.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
