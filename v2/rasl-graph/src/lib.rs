@@ -41,9 +41,9 @@ pub use errors::{
 pub use graph_input::GraphInputNode;
 pub use node_map::NodeMap;
 pub use order::EdgeKey;
-pub use plan::ExecutionPlan;
+pub use plan::{ExecutionPlan, NodeShape};
 pub use plan_dump::PLAN_DUMP_FORMAT;
-pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp, ToModelFn};
+pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp};
 
 pub use edge::{Edge, Slice};
 pub use node::{

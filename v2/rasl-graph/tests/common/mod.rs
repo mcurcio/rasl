@@ -10,12 +10,12 @@ use std::sync::{Arc, Mutex};
 
 use ndarray::Array2;
 use rasl_graph::{
-    Edge, GraphBuilder, InputCountError, InputPortSpec, InputSize, Node, OutputPortSpec,
-    OutputSize, PortSpecs, Slice,
+    BaseNodeConfig, Edge, GraphBuilder, InputCountError, InputPortSpec, InputSize, Node, NodeBase,
+    OutputPortSpec, OutputSize, PortSpecs, Slice,
 };
 use rasl_signal::{
-    register_payload_type, Frame, MatrixPayload, Metadata, Payload, PayloadCoercionError,
-    PayloadKind, PayloadType, Tags, MATRIX,
+    register_payload_type, Frame, MatrixPayload, Payload, PayloadCoercionError, PayloadKind,
+    PayloadType, Tags, MATRIX,
 };
 
 type Validate = fn(&[Edge]) -> Result<(), String>;
@@ -27,8 +27,7 @@ type Hook = Arc<
 
 /// A node of the given ports that does nothing when pulled.
 pub struct Mock {
-    id: String,
-    metadata: Metadata,
+    base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     hook: Option<Hook>,
@@ -43,8 +42,11 @@ impl Mock {
         outputs: Vec<(&'static str, OutputPortSpec)>,
     ) -> Self {
         Self {
-            id: id.to_string(),
-            metadata: Metadata::new(),
+            base: NodeBase::new(&BaseNodeConfig {
+                id: id.to_string(),
+                metadata: BTreeMap::new(),
+                max_consecutive_errors: None,
+            }),
             inputs: PortSpecs::new(inputs),
             outputs: PortSpecs::new(outputs),
             hook: None,
@@ -98,17 +100,17 @@ impl Mock {
 
 #[async_trait::async_trait]
 impl Node for Mock {
-    fn id(&self) -> &str {
-        &self.id
+    fn base(&self) -> &NodeBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut NodeBase {
+        &mut self.base
     }
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
         &self.inputs
     }
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
-    }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
     }
     fn output_counts(
         &self,
@@ -187,13 +189,7 @@ pub fn typed_frame(ty: &'static PayloadType, model: Option<&str>, data: Array2<f
 // Colour types, as rasl.color declares them (rasl-color is the real home; S3).
 
 fn model_of(ty: &'static PayloadType) -> Option<&'static str> {
-    match ty.class_name {
-        "RgbColorPayload" => Some("srgb"),
-        "HsbkColorPayload" => Some("hsbk"),
-        "OklabColorPayload" => Some("oklab"),
-        "HslColorPayload" => Some("hsl"),
-        _ => None,
-    }
+    ty.model
 }
 
 fn colour_from_data(
@@ -232,10 +228,26 @@ pub static COLOR: PayloadType = PayloadType {
     )
 };
 
+/// The test types' colour conversion (rasl-color's real one is S3's): the values plus 100,
+/// tagged with the target's model, so a test sees that a conversion ran.
+pub fn plus_100_to_model(
+    target: &'static PayloadType,
+    m: &MatrixPayload,
+) -> Result<MatrixPayload, rasl_signal::PayloadError> {
+    let tags = Tags {
+        model: target.model.map(Arc::from),
+        encoding: None,
+    };
+    MatrixPayload::of_type(target, m.data().mapv(|v| v + 100.0), tags)
+        .map_err(|e| rasl_signal::PayloadError(e.to_string()))
+}
+
 macro_rules! colour {
-    ($name:ident, $class:literal, $width:literal) => {
+    ($name:ident, $class:literal, $model:literal, $width:literal) => {
         pub static $name: PayloadType = PayloadType {
             from_data: Some(colour_from_data),
+            model: Some($model),
+            to_model: Some(plus_100_to_model),
             ..PayloadType::plain(
                 $class,
                 "color",
@@ -247,10 +259,10 @@ macro_rules! colour {
     };
 }
 
-colour!(RGB, "RgbColorPayload", 3);
-colour!(HSBK, "HsbkColorPayload", 4);
-colour!(OKLAB, "OklabColorPayload", 3);
-colour!(HSL, "HslColorPayload", 3);
+colour!(RGB, "RgbColorPayload", "srgb", 3);
+colour!(HSBK, "HsbkColorPayload", "hsbk", 4);
+colour!(OKLAB, "OklabColorPayload", "oklab", 3);
+colour!(HSL, "HslColorPayload", "hsl", 3);
 
 register_payload_type!(COLOR, "color");
 register_payload_type!(RGB, "color:rgb", "color:srgb");
