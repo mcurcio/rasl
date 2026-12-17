@@ -26,8 +26,8 @@ use crate::node::io::{Acquired, FrameHeader};
 /// commits, when it needs more values than it has held, and when every buffer but the front
 /// is still held by a reader (a frame kept past the next publish): that last case is
 /// counted ([`OutputBuffers::fallbacks`]). A payload type that normalises values
-/// (`validate`, `BoolPayload`) is normalised in the buffer at commit, without a copy (Python
-/// copies, and loses `previous`); one that reshapes the data (a single column committed as
+/// (`validate`, `BoolPayload`) is normalised in the buffer at commit, without a copy; as in
+/// Python (which copies), there is no `previous` after its publish. One that reshapes the data (a single column committed as
 /// a fixed-width colour) copies it and is published without a swap.
 ///
 /// In debug builds every acquired buffer is filled with NaN, so a node that leaves values
@@ -41,6 +41,7 @@ pub struct OutputBuffers {
     pending: Option<Frame>,
     ready: bool,
     swap: bool,
+    keeps_previous: bool,
     acquired: bool,
     shape: (usize, usize),
     published_shape: (usize, usize),
@@ -134,6 +135,9 @@ impl OutputBuffers {
         ));
         self.ready = true;
         self.swap = swap;
+        // Python copies a normalising type's data, so its previous is None after the
+        // publish; the buffer here swaps (no copy) but keeps that rule.
+        self.keeps_previous = swap && ty.validate.is_none();
         Ok(())
     }
 
@@ -165,7 +169,7 @@ impl OutputBuffers {
             std::mem::swap(&mut self.front, &mut self.back);
             self.published_shape = self.shape;
         }
-        self.previous_ok = self.swap;
+        self.previous_ok = self.swap && self.keeps_previous;
         frame
     }
 
