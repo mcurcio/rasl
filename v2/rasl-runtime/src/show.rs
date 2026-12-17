@@ -596,14 +596,15 @@ impl Show {
         rets: rtrb::Producer<Ret>,
         options: &ShowThreadOptions,
         stop_at: Option<f64>,
-        wake_control: &(dyn Fn() + Send + Sync),
+        replied: Mailbox<u64>,
     ) -> ShowExit {
         crate::realtime::set_up(options);
         quiet_panics_on_this_thread();
         let mut replies = Replies {
             rets,
             held: VecDeque::with_capacity(HELD_RETURNS),
-            wake: wake_control,
+            replied,
+            bell: self.bell.clone(),
         };
         // A panic outside a node's own calls (which are caught one by one) ends the show
         // early, but the show still goes back, so the control side can stop its nodes
@@ -623,7 +624,7 @@ impl Show {
     fn run_loop(
         &mut self,
         cmds: &mut rtrb::Consumer<Cmd>,
-        replies: &mut Replies<'_>,
+        replies: &mut Replies,
         options: &ShowThreadOptions,
         stop_at: Option<f64>,
     ) {
@@ -631,9 +632,19 @@ impl Show {
         let mut sinks = DueSinks::default();
         let mut resume = false;
         let mut reached = false;
+        let mut deferred = false;
         'boundary: loop {
             replies.send(None);
-            while let Ok(cmd) = cmds.pop() {
+            // Commands wait while the next tick is too close to take them first, but only
+            // once: at the boundary after that tick they are taken whatever comes next
+            let near = !deferred
+                && !cmds.is_empty()
+                && due.as_ref().is_some_and(|due| {
+                    due.next_into(&mut sinks)
+                        .is_some_and(|t| t - self.clock.now() <= COMMAND_SLACK_SECONDS)
+                });
+            deferred = near;
+            while let Some(cmd) = if near { None } else { cmds.pop().ok() } {
                 match cmd {
                     Cmd::Prepare(checked, unstarted) => {
                         let outcome = self.prepare(*checked, unstarted);
@@ -714,13 +725,16 @@ pub(crate) struct ShowExit {
 /// The show thread's replies. One the queue has no room for waits here, in order, and goes
 /// at the next boundary: none is ever dropped. The control side has one request out at a
 /// time, so this stays within its capacity.
-struct Replies<'a> {
+struct Replies {
     rets: rtrb::Producer<Ret>,
     held: VecDeque<Ret>,
-    wake: &'a (dyn Fn() + Send + Sync),
+    /// Counts the replies sent; its reader is the control side's wake-up.
+    replied: Mailbox<u64>,
+    /// Rung after a reply: the relay, not the show, wakes the control side.
+    bell: Bell,
 }
 
-impl Replies<'_> {
+impl Replies {
     /// Send `ret`, after any held before it; with `None`, only those.
     fn send(&mut self, ret: Option<Ret>) {
         self.held.extend(ret);
@@ -733,7 +747,9 @@ impl Replies<'_> {
                 break;
             }
         }
-        (self.wake)();
+        // A triple-buffer write and two atomic stores, then at most a futex wake of the relay
+        self.replied.put(|n| *n += 1);
+        self.bell.ring();
     }
 }
 
@@ -755,8 +771,8 @@ fn quiet_panics_on_this_thread() {
 /// The show thread's name.
 pub(crate) const SHOW_THREAD_NAME: &str = "rasl-show";
 
-/// A command that arrives while the show thread sleeps is taken before the tick only if
-/// the tick is at least this far off; otherwise after it.
+/// A command is taken before the next tick only if the tick is at least this far off;
+/// otherwise right after it. This holds at every boundary, waking or not.
 const COMMAND_SLACK_SECONDS: f64 = 0.005;
 
 /// Replies the show thread can hold without allocating while the return queue is full.

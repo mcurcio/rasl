@@ -714,17 +714,16 @@ impl Runtime {
         let (mut cmds, cmd_rx) = rtrb::RingBuffer::<Cmd>::new(8);
         let (ret_tx, mut rets) = rtrb::RingBuffer::<Ret>::new(8);
         let stop_at = self.stop_at;
-        let shared = Arc::clone(&self.shared);
-        // A reply wakes the control side: Notify's notify_one is an atomic update when this
-        // task is not waiting, else one short lock
-        let wake_control = move || shared.wake.notify_one();
+        // A reply wakes this side through the show's bell, so the show takes no lock: the
+        // relay thread does the waking
+        let (replied, mut replies_seen) = mailbox(0u64, &self.bell);
         // The show thread logs into rings the control side drains (crate::events)
         let (subscriber, mut events) = event_rings(tracing::level_filters::LevelFilter::current());
         let thread = std::thread::Builder::new()
             .name(crate::show::SHOW_THREAD_NAME.into())
             .spawn(move || {
                 let _logging = tracing::subscriber::set_default(subscriber);
-                show.run_thread(cmd_rx, ret_tx, &options, stop_at, &wake_control)
+                show.run_thread(cmd_rx, ret_tx, &options, stop_at, replied)
             })
             .map_err(|e| RuntimeError::ShowThread(e.to_string()))?;
         let show_thread = thread.thread().clone();
@@ -783,6 +782,7 @@ impl Runtime {
             };
             tokio::select! {
                 () = self.shared.wake.notified() => {}
+                _ = replies_seen.next() => {}
                 () = tokio::time::sleep(wait) => {}
             }
         }
