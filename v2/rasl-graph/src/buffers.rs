@@ -26,7 +26,9 @@ use crate::node::io::{Acquired, FrameHeader};
 /// commits, when it needs more values than it has held, and when every buffer but the front
 /// is still held by a reader (a frame kept past the next publish): that last case is
 /// counted ([`OutputBuffers::fallbacks`]). A payload type that normalises values
-/// (`validate`) copies them at commit, as Python's does, and is published without a swap.
+/// (`validate`, `BoolPayload`) is normalised in the buffer at commit, without a copy (Python
+/// copies, and loses `previous`); one that reshapes the data (a single column committed as
+/// a fixed-width colour) copies it and is published without a swap.
 ///
 /// In debug builds every acquired buffer is filled with NaN, so a node that leaves values
 /// unwritten shows it (Python's `DebugFrameBuffers`); in release builds the values are the
@@ -94,7 +96,7 @@ impl OutputBuffers {
 
     /// Mark the lent buffer complete, as a frame with `header`, to publish (replacing any
     /// commit or write not yet published). Clones the header's fields; allocates nothing
-    /// unless the header's type normalises values (then the copy is published without a
+    /// unless the header's type reshapes the data (then the copy is published without a
     /// swap, as Python publishes a frame not over the buffer).
     ///
     /// # Errors
@@ -103,9 +105,22 @@ impl OutputBuffers {
         if !self.acquired {
             return Err(NodeError::new("commit() needs an acquire() first"));
         }
-        let back = Arc::clone(self.back.as_ref().expect("acquired"));
-        let payload = MatrixPayload::shared(header.payload_type, back, header.tags.clone())
-            .map_err(|e| NodeError::new(e.to_string()))?;
+        let ty = header.payload_type;
+        let back = self.back.as_mut().expect("acquired");
+        // A normalising type (BoolPayload) is normalised in the buffer itself, so it is
+        // published with a swap and nothing is copied. Only a reshaping one copies.
+        let in_place = MatrixPayload::normalize_in_place(
+            ty,
+            Arc::get_mut(back).expect("an acquired buffer is unique"),
+        )
+        .map_err(|e| NodeError::new(e.to_string()))?;
+        let back = Arc::clone(back);
+        let payload = if in_place {
+            MatrixPayload::shared_normalized(ty, back, header.tags.clone())
+        } else {
+            MatrixPayload::shared(ty, back, header.tags.clone())
+        }
+        .map_err(|e| NodeError::new(e.to_string()))?;
         let swap = self
             .back
             .as_ref()

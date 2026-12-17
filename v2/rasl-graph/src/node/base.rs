@@ -125,6 +125,18 @@ pub fn prepare_update(
     })
 }
 
+/// Check a prepared update against the running node's state ([`Node::check_update`]), on
+/// the show thread, before any node of the reload commits: a restart needs no check.
+///
+/// # Errors
+/// The node's refusal.
+pub fn check_update(node: &dyn Node, prepared: &PreparedUpdate) -> Result<(), NodeConfigError> {
+    match prepared {
+        PreparedUpdate::InPlace { own, .. } => node.check_update(own.as_ref()),
+        PreparedUpdate::Restart(_) => Ok(()),
+    }
+}
+
 /// Apply settings [`prepare_update`] accepted in place: the node's own, then the base ones
 /// (Python's `_apply_base_config` in `update_config`). Runs on the show thread between
 /// ticks; it moves values in, and drops the ones they replace there (a reload is not the
