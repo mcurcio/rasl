@@ -10,6 +10,7 @@ use rasl_graph::{Acquired, Edge, FrameHeader, NodeError, PortIo, TickContext};
 use rasl_signal::{Frame, PayloadType};
 
 use crate::diagnostics::{push_sample, TickTrace, TimingStats};
+use crate::fade::FadeSet;
 use crate::lifecycle::{NodeMap, NodePorts, OutSlot};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
@@ -249,6 +250,8 @@ pub struct Executor {
     pub(crate) trash: Trash,
     /// Buffer fallbacks of the nodes swapped out, so the count never falls.
     pub(crate) retired_fallbacks: u64,
+    /// Sink inputs fading from the frame they held before a plan update ([`crate::fade`]).
+    pub(crate) fades: FadeSet,
 }
 
 impl std::fmt::Debug for Executor {
@@ -287,6 +290,7 @@ impl Executor {
             observer: None,
             trash,
             retired_fallbacks: 0,
+            fades: FadeSet::default(),
         }
     }
 
@@ -550,7 +554,16 @@ impl Executor {
                         catch(|| program.populate(&|n, p, b| self.resolve(id, n, p, b)))
                             .unwrap_or_else(|m| Err(panicked(&m)));
                     match populated {
-                        Ok(frame) => {
+                        Ok(mut frame) => {
+                            // A sink input fading after a plan update takes the mix instead
+                            if let Some(f) = frame.as_ref().filter(|_| !self.fades.list.is_empty())
+                            {
+                                if let Some(blended) = self.fades.apply(id, port, f, tick.t) {
+                                    if let Some(raw) = frame.replace(blended) {
+                                        self.trash.discard(raw);
+                                    }
+                                }
+                            }
                             if let (Some(observer), Some(f)) =
                                 (self.observer.as_deref_mut(), frame.as_ref())
                             {

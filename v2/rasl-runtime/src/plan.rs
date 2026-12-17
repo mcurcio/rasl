@@ -401,6 +401,11 @@ pub struct PlanUpdate {
     pub changes: Vec<String>,
     /// The changes among them that have no effect until a restart.
     pub ignored: Vec<String>,
+    /// Seconds over which the update is shown, measured on tick time (`tick.t`). A sink the
+    /// update keeps, whose input it changes, fades from the last frame it was given to the
+    /// new graph's output over this time (crossfade on reload). 0 (the default) switches at
+    /// once, as before. Refused when negative or not finite.
+    pub transition: f64,
 }
 
 impl fmt::Debug for PlanUpdate {
@@ -415,6 +420,7 @@ impl fmt::Debug for PlanUpdate {
                 &self.updated.iter().map(|u| &u.id).collect::<Vec<_>>(),
             )
             .field("rerouted", &self.rerouted)
+            .field("transition", &self.transition)
             .finish()
     }
 }

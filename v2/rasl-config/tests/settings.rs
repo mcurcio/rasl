@@ -52,7 +52,8 @@ fn test_defaults_to_ten() {
         runtime_settings(&tree("graph { }")).unwrap(),
         RuntimeSettings {
             max_consecutive_errors: 10,
-            debug_frames: false
+            debug_frames: false,
+            transition: 0.0,
         }
     );
 }
@@ -87,7 +88,8 @@ fn test_debug_frames_is_off_unless_set_true() {
         runtime_settings(&t).unwrap(),
         RuntimeSettings {
             max_consecutive_errors: 10,
-            debug_frames: true
+            debug_frames: true,
+            transition: 0.0,
         }
     );
     let e = runtime_settings(&tree("runtime { debug_frames yes; }\ngraph { }")).unwrap_err();
@@ -140,4 +142,27 @@ fn test_a_node_can_set_its_own_limit() {
         plan.nodes().get("c").unwrap().max_consecutive_errors(),
         Some(3)
     );
+}
+
+#[test]
+fn test_transition_is_seconds_zero_or_more() {
+    assert_eq!(
+        runtime_settings(&tree("graph { }")).unwrap().transition,
+        0.0
+    );
+    let t = tree("runtime { transition 0.75; }\ngraph { }");
+    assert_eq!(runtime_settings(&t).unwrap().transition, 0.75);
+    let t = tree("runtime { transition 2; }\ngraph { }");
+    assert_eq!(runtime_settings(&t).unwrap().transition, 2.0);
+    for bad in ["-1", "nan", "inf", "soon"] {
+        let e = runtime_settings(&tree(&format!(
+            "runtime {{ transition {bad}; }}\ngraph {{ }}"
+        )))
+        .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("'transition' must be a number of seconds, 0 or more"),
+            "{bad}: {e}"
+        );
+    }
 }

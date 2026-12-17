@@ -21,6 +21,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::diagnostics::TimingStats;
 use crate::events::event_rings;
 use crate::executor::{panicked, Executor};
+use crate::fade::Fades;
 use crate::lifecycle::{bind_ports, start_node, stop_all, stop_node, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
@@ -265,6 +266,8 @@ pub struct Runtime {
     mode: ShowMode,
     stop_after: Option<f64>,
     stop_at: Option<f64>,
+    /// How many fades the show held after the last swap ([`crate::fade`]).
+    fades_live: usize,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -377,6 +380,7 @@ impl Runtime {
             mode: options.show,
             stop_after: None,
             stop_at: None,
+            fades_live: 0,
         })
     }
 
@@ -829,6 +833,7 @@ impl Runtime {
                         nodes,
                         slots: Vec::new(),
                         spent: None,
+                        fades_live: None,
                     })
                     .await;
                 }
@@ -887,6 +892,7 @@ impl Runtime {
                     nodes,
                     slots: Vec::new(),
                     spent: None,
+                    fades_live: None,
                 })
                 .await;
             }
@@ -962,9 +968,11 @@ impl Runtime {
         let Prepared {
             mut update,
             commits,
+            fades,
             derived,
             mut unstarted,
         } = prepared;
+        let fades = Fades::new(update.transition, fades, self.fades_live);
         let plan = Arc::new(std::mem::take(&mut update.plan));
         let stopping: Vec<Arc<str>> = update
             .removed
@@ -1046,12 +1054,16 @@ impl Runtime {
             gone_slots,
             // Taken after the new nodes started: pushes from their start on are kept
             new_slots: self.hub.take_new(),
+            fades,
         };
         (swap, summary)
     }
 
     /// After a swap: stop the nodes it took out, downstream first, and free them here.
     async fn retire(&mut self, retired: Retired) {
+        if let Some(live) = retired.fades_live {
+            self.fades_live = live;
+        }
         drop(retired.slots);
         drop(retired.spent);
         for (id, runtime) in retired.nodes {
@@ -1141,6 +1153,7 @@ impl Runtime {
                     nodes: vec![detached],
                     slots: Vec::new(),
                     spent: None,
+                    fades_live: None,
                 })
                 .await;
             }

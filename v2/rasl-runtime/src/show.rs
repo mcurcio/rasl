@@ -43,6 +43,7 @@ use rasl_graph::{commit_update, BaseUpdate, Node, TickContext};
 use crate::clock::Clock;
 use crate::diagnostics::{push_sample, TimingStats};
 use crate::executor::{panicked, Executor, Routing};
+use crate::fade::{fill_shapes, FadeTarget, Fades, SpentFades};
 use crate::lifecycle::{bind_ports, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
@@ -142,6 +143,8 @@ pub(crate) struct Prepared {
     pub(crate) update: PlanUpdate,
     /// Settings the running nodes take in place, applied at the swap.
     pub(crate) commits: Vec<Commit>,
+    /// The sink inputs the update changes, with the shape of the frame each holds.
+    pub(crate) fades: Vec<FadeTarget>,
     pub(crate) derived: Derived,
     /// The control side's unstarted nodes, lent for the check.
     pub(crate) unstarted: NodeMap,
@@ -153,6 +156,8 @@ pub(crate) struct Checked {
     pub(crate) update: PlanUpdate,
     /// Settings the running nodes take in place, applied at the swap.
     pub(crate) commits: Vec<Commit>,
+    /// The inputs of kept nodes whose upstream the update changes ([`crate::fade`]).
+    pub(crate) fades: Vec<FadeTarget>,
 }
 
 /// What [`Show::prepare`] found.
@@ -185,6 +190,8 @@ pub(crate) struct Swap {
     pub(crate) gone_slots: Vec<usize>,
     /// Push slots made since the last swap, with any frames already pushed to them.
     pub(crate) new_slots: Vec<NewSlot>,
+    /// Sink inputs to fade into the new plan, or to cut ([`crate::fade`]).
+    pub(crate) fades: Fades,
 }
 
 /// The nodes a swap took out, in the order to stop them (downstream first).
@@ -194,6 +201,8 @@ pub(crate) struct Retired {
     pub(crate) slots: Vec<SlotOutput>,
     /// What the swap replaced or used up, freed on the control side, not the show thread.
     pub(crate) spent: Option<Spent>,
+    /// After a swap, how many fades the show holds (the most a later swap must make room for).
+    pub(crate) fades_live: Option<usize>,
 }
 
 /// What a swap replaced or used up. Never read: it is carried back only to be freed.
@@ -204,6 +213,7 @@ pub(crate) struct Spent {
     pub(crate) stopping: Vec<Arc<str>>,
     pub(crate) updated: Vec<Arc<str>>,
     pub(crate) failed: Vec<Arc<str>>,
+    pub(crate) fades: SpentFades,
 }
 
 /// From the control side to the show thread.
@@ -397,6 +407,7 @@ impl Show {
             pushes_deferred: self.executor.pushes.deferred,
             buffer_fallbacks: self.executor.retired_fallbacks
                 + self.executor.input_fallbacks()
+                + self.executor.fades.fallbacks
                 + self
                     .nodes
                     .values()
@@ -451,13 +462,21 @@ impl Show {
     /// out its rates and routing ([`crate::prepare`] checked it on the control side).
     /// Changes nothing. A refused update goes back whole, to be freed on the control side.
     pub(crate) fn prepare(&self, checked: Checked, unstarted: NodeMap) -> PrepareOutcome {
-        let Checked { update, commits } = checked;
+        let Checked {
+            update,
+            commits,
+            mut fades,
+        } = checked;
         // Each running node checks its new settings against its state before any commits
         // (`Node::check_update`): one refusal refuses the whole update
         if let Err(why) = self.check_commits(&commits, &unstarted) {
             return PrepareOutcome::Refused {
                 unstarted,
-                checked: Some(Box::new(Checked { update, commits })),
+                checked: Some(Box::new(Checked {
+                    update,
+                    commits,
+                    fades,
+                })),
                 why,
             };
         }
@@ -469,15 +488,24 @@ impl Show {
             unstarted: &unstarted,
         };
         match derive(&update.plan, &lookup) {
-            Ok(derived) => PrepareOutcome::Ready(Box::new(Prepared {
-                update,
-                commits,
-                derived,
-                unstarted,
-            })),
+            Ok(derived) => {
+                // Only sinks fade, each at the shape its input holds now
+                fill_shapes(&mut fades, &derived.drivers, &self.nodes);
+                PrepareOutcome::Ready(Box::new(Prepared {
+                    update,
+                    commits,
+                    fades,
+                    derived,
+                    unstarted,
+                }))
+            }
             Err(e) => PrepareOutcome::Refused {
                 unstarted,
-                checked: Some(Box::new(Checked { update, commits })),
+                checked: Some(Box::new(Checked {
+                    update,
+                    commits,
+                    fades,
+                })),
                 why: UpdateRefused(e.to_string()),
             },
         }
@@ -510,6 +538,7 @@ impl Show {
             derived,
             gone_slots,
             new_slots,
+            fades,
         } = swap;
         let old_plan = std::mem::replace(&mut self.plan, plan);
         let mut retired = Vec::new();
@@ -526,6 +555,10 @@ impl Show {
                 }
             }
         }
+
+        // Inputs the update changes fade from the frame they hold now, before the new plan
+        // binds the ports (which empties a port it disconnects)
+        let fades = self.executor.fades.swap(fades, &self.nodes, &stopping);
 
         // Nothing computed or measured for the old plan may leak into the new one
         let ids = stopping.iter().map(|s| &**s);
@@ -572,7 +605,9 @@ impl Show {
                 stopping,
                 updated,
                 failed,
+                fades,
             }),
+            fades_live: Some(self.executor.fades.list.len()),
         }
     }
 

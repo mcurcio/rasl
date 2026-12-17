@@ -8,6 +8,7 @@ ui {
 runtime {
     max_consecutive_errors 10;   # disable a node after this many failed pulls in a row; 0 = never
     debug_frames false;          # true: fail a node that keeps or passes on a frame past its lifetime (slower)
+    transition 0;                # seconds a reload fades over (Rust runtime only; 0 = at once)
 }
 ```
 
@@ -18,6 +19,7 @@ effect at the next restart (a reload reports it as a change that needs one).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Final
 
@@ -56,19 +58,22 @@ class RuntimeSettings:
         debug_frames: Check frame lifetimes (``Runtime(debug_frames=True)``): a node
             that keeps or passes on a frame after its port recycled the buffer behind it
             fails, naming the port. Slower; for debugging nodes.
+        transition: Seconds over which a reload is shown: a sink the reload keeps, whose
+            input it changes, fades from its last frame to the new graph's output. 0 (the
+            default) switches at once. Only the Rust runtime fades; this runtime reads
+            the setting, checks it, and applies every reload at once.
     """
 
     max_consecutive_errors: int = DEFAULT_MAX_CONSECUTIVE_ERRORS
     debug_frames: bool = False
+    transition: float = 0.0
 
 
 def _single_value(child: Directive, tree: Rendered) -> str:
     """The one value of a setting directive, or a located error."""
     values = arg_texts(child)
     if len(values) != 1 or child.block is not None:
-        raise config_error(
-            child, f"'{child.name}' takes exactly one value", code="rasl/settings", tree=tree
-        )
+        raise config_error(child, f"'{child.name}' takes exactly one value", code="rasl/settings", tree=tree)
     return values[0]
 
 
@@ -84,6 +89,23 @@ def _integer(child: Directive, tree: Rendered, low: int, high: int | None) -> in
         raise config_error(
             child,
             f"'{child.name}' must be a whole number {bound}, got {text!r}",
+            code="rasl/settings",
+            tree=tree,
+        )
+    return value
+
+
+def _seconds(child: Directive, tree: Rendered) -> float:
+    """The one value of a setting directive as a finite number of seconds, 0 or more."""
+    text = _single_value(child, tree)
+    try:
+        value = float(text.replace("_", ""))
+    except ValueError:
+        value = None
+    if value is None or not math.isfinite(value) or value < 0:
+        raise config_error(
+            child,
+            f"'{child.name}' must be a number of seconds, 0 or more, got {text!r}",
             code="rasl/settings",
             tree=tree,
         )
@@ -131,16 +153,19 @@ def runtime_settings(tree: Rendered) -> RuntimeSettings:
         return RuntimeSettings()
     limit = DEFAULT_MAX_CONSECUTIVE_ERRORS
     debug_frames = False
+    transition = 0.0
     for child in children(blocks[0]):
         if child.name == "max_consecutive_errors":
             limit = _integer(child, tree, 0, None)
         elif child.name == "debug_frames":
             debug_frames = _boolean(child, tree)
+        elif child.name == "transition":
+            transition = _seconds(child, tree)
         else:
             raise config_error(
                 child,
-                f"Unknown runtime setting '{child.name}' (known: max_consecutive_errors, debug_frames)",
+                f"Unknown runtime setting '{child.name}' (known: max_consecutive_errors, debug_frames, transition)",
                 code="rasl/settings",
                 tree=tree,
             )
-    return RuntimeSettings(max_consecutive_errors=limit, debug_frames=debug_frames)
+    return RuntimeSettings(max_consecutive_errors=limit, debug_frames=debug_frames, transition=transition)

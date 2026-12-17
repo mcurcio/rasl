@@ -29,3 +29,17 @@ pub fn share_each(dt: f64, period: f64, rates: &[f32]) -> Vec<f32> {
         .map(|&r| share(dt, period, f64::from(r)) as f32)
         .collect()
 }
+
+/// The quintic ease (smootherstep) `6x^5 - 15x^4 + 10x^3`, continuous in value, speed and
+/// acceleration at both ends: the curve every transition fade follows. `x` is the share of
+/// the fade's time gone; it is clamped to 0..1, and the result is exactly 1.0 at `x >= 1`
+/// (and 0.0 for NaN).
+pub fn quintic(x: f64) -> f64 {
+    if x >= 1.0 {
+        return 1.0;
+    }
+    if x.is_nan() || x <= 0.0 {
+        return 0.0;
+    }
+    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+}

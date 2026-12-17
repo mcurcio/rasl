@@ -190,6 +190,9 @@ syntax. rasl reads these directives:
   0 means never. A node's own `max_consecutive_errors` setting overrides it.
   `debug_frames true;` in the same block checks frame lifetimes while you develop a node: a node that keeps or
   passes on a frame after its port reused the buffer behind it fails (see `docs/writing-nodes.md`, Frame lifetimes).
+  `transition 0.5;` (seconds, default 0) makes a reload fade instead of cut, in the Rust runtime (`v2/`): an output
+  device the reload keeps, whose input it changes, fades from the last frame it showed to the new graph's output.
+  The Python runtime checks the value and still applies every reload at once.
 
 A larger example, with a variable, a snippet and a slice:
 

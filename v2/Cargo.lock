@@ -580,6 +580,7 @@ dependencies = [
  "async-trait",
  "libc",
  "ndarray",
+ "rasl-color",
  "rasl-graph",
  "rasl-signal",
  "rasl-units",

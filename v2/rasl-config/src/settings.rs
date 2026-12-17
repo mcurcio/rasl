@@ -37,13 +37,18 @@ impl Default for UiSettings {
     }
 }
 
-/// How the runtime treats failing nodes, from the `runtime` block.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// How the runtime treats failing nodes and reloads, from the `runtime` block.
+#[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeSettings {
     /// A node whose pull fails this many times in a row is disabled; 0 means never.
     pub max_consecutive_errors: u64,
     /// Check frame lifetimes (slower; for debugging nodes).
     pub debug_frames: bool,
+    /// Seconds over which a reload is shown (`rasl_runtime::PlanUpdate::transition`): a sink
+    /// the reload keeps, whose input it changes, fades from its last frame to the new
+    /// graph's output. 0 (the default) switches at once. Finite, 0 or more. Python reads and
+    /// checks it the same way but applies every reload at once.
+    pub transition: f64,
 }
 
 impl Default for RuntimeSettings {
@@ -51,6 +56,7 @@ impl Default for RuntimeSettings {
         Self {
             max_consecutive_errors: DEFAULT_MAX_CONSECUTIVE_ERRORS,
             debug_frames: false,
+            transition: 0.0,
         }
     }
 }
@@ -92,6 +98,30 @@ fn integer(
             child,
             &format!(
                 "'{}' must be a whole number {bound}, got {}",
+                child.name(),
+                repr(&text)
+            ),
+            "rasl/settings",
+            tree,
+        )
+    })
+}
+
+fn seconds(child: &Directive<'_>, tree: &Rendered) -> Result<f64, ConfigError> {
+    let text = single_value(child, tree)?;
+    // As Python's float(): surrounding whitespace, a sign, `inf` and `nan` parse; the last
+    // two are refused with negatives below
+    let value = text
+        .replace('_', "")
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0);
+    value.ok_or_else(|| {
+        config_error(
+            child,
+            &format!(
+                "'{}' must be a number of seconds, 0 or more, got {}",
                 child.name(),
                 repr(&text)
             ),
@@ -154,11 +184,12 @@ pub fn runtime_settings(tree: &Rendered) -> Result<RuntimeSettings, ConfigError>
         match child.name() {
             "max_consecutive_errors" => settings.max_consecutive_errors = integer(&child, tree, 0, None)?,
             "debug_frames" => settings.debug_frames = boolean(&child, tree)?,
+            "transition" => settings.transition = seconds(&child, tree)?,
             other => {
                 return Err(config_error(
                     &child,
                     &format!(
-                        "Unknown runtime setting '{other}' (known: max_consecutive_errors, debug_frames)"
+                        "Unknown runtime setting '{other}' (known: max_consecutive_errors, debug_frames, transition)"
                     ),
                     "rasl/settings",
                     tree,

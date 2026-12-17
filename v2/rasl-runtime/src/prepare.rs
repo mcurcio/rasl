@@ -21,9 +21,21 @@ pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked
     // The plan and the objects travel apart: refuse an update where they disagree before
     // anything is touched
     check_objects(current, &update).map_err(|e| UpdateRefused(e.to_string()))?;
+    if update.transition.is_nan() || update.transition < 0.0 || update.transition.is_infinite() {
+        return Err(UpdateRefused(format!(
+            "transition must be a finite number of seconds, 0 or more, got {}",
+            update.transition
+        )));
+    }
     let commits = prepare_settings(current, &mut update)?;
     carry_settings(current, &mut update);
-    Ok(Checked { update, commits })
+    // After prepare_settings: a node rebuilt for its settings counts as restarted
+    let fades = crate::fade::targets(current, &update);
+    Ok(Checked {
+        update,
+        commits,
+        fades,
+    })
 }
 
 /// An update brings exactly one object for each node it adds or restarts, and none for any

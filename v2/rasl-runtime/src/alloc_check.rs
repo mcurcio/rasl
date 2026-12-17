@@ -481,3 +481,83 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     assert_eq!(calls, 0, "allocator calls in 300 steady ticks");
     tokio.block_on(rt.stop_nodes());
 }
+
+/// Ticks `a -> sink` at 100 Hz, replaces `a` by a new source with `transition`, and
+/// returns the allocator calls of the first 100 ticks after the swap (1 s, where the new
+/// source's first buffers and statistics are made and grow), of the 300 after (3 s), and
+/// whether a fade was running at the end of each.
+fn crossfade_run(transition: f64) -> (u64, u64, bool, bool) {
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let clock = SimClock::new();
+    let plan = RunPlan::new(["a", "sink"]).connect(Edge::new("a", "out", "sink", "in"));
+    let nodes: Vec<(String, Box<dyn Node>)> = vec![
+        ("a".into(), Box::new(Step::shaped("a", None, &[]))),
+        (
+            "sink".into(),
+            Box::new(Step::shaped("sink", Some(100.0), &[("in", ROWS, false)])),
+        ),
+    ];
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(clock.clone()) as Arc<dyn Clock>),
+        show: ShowMode::Inline,
+        ..RuntimeOptions::default()
+    };
+    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    tokio.block_on(rt.start_nodes()).unwrap();
+    // As on its own thread: the control side writes the timing report
+    rt.show_mut().on_own_thread();
+    let mut due = rt.show_mut().due_times(false);
+    let mut sinks = crate::timing::DueSinks::default();
+    let mut run = |show: &mut crate::show::Show, ticks: usize| {
+        for _ in 0..ticks {
+            let target = due.next_into(&mut sinks).expect("a driver");
+            clock.advance(target - clock.now());
+            show.tick_due(target, sinks.as_slice(), &mut due);
+        }
+    };
+    run(rt.show_mut(), 50);
+
+    let mut update = crate::plan::PlanUpdate::new(
+        RunPlan::new(["b", "sink"]).connect(Edge::new("b", "out", "sink", "in")),
+    );
+    update.nodes = vec![("b".into(), Box::new(Step::shaped("b", None, &[])))];
+    update.added = vec!["b".into()];
+    update.removed = vec!["a".into()];
+    update.rerouted = vec!["sink".into()];
+    update.transition = transition;
+    tokio.block_on(rt.apply_update(update)).unwrap();
+    rt.empty_trash();
+
+    let show = rt.show_mut();
+    let first = allocations(|| run(show, 100));
+    let fading = show.executor.fades.running();
+    let rest = allocations(|| run(show, 300));
+    let counters = show.counters();
+    let still = show.executor.fades.running();
+    assert_eq!(counters.buffer_fallbacks, 0);
+    assert_eq!(counters.frames_freed_on_show, 0);
+    tokio.block_on(rt.stop_nodes());
+    (first, rest, fading, still)
+}
+
+/// Crossfade on reload: a fade's ticks (its start, every blended fill, its end) allocate
+/// and free nothing on the show; its buffers were sized on the control side at the update.
+/// The first second after the swap allocates for the new source (its first buffers and its
+/// statistics' first samples, rasl-s7a) exactly as much as with no fade; the next three,
+/// in which the 3 s fade runs on and ends, not at all.
+#[test]
+fn test_a_crossfade_after_a_plan_update_allocates_nothing() {
+    let (first, rest, fading, still) = crossfade_run(3.0);
+    assert!(fading, "the sink fades");
+    assert_eq!(
+        rest, 0,
+        "allocator calls in 300 ticks of a fade and its end"
+    );
+    assert!(!still, "the fade ended");
+    let (first_cut, _, fading_cut, _) = crossfade_run(0.0);
+    assert!(!fading_cut, "0 s cuts");
+    assert_eq!(first, first_cut, "the fade's start allocates nothing");
+}

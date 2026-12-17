@@ -56,7 +56,7 @@
     "error": "config:2:5: rasl/settings: 'debug_frames' must be true or false, got 'maybe'\n    debug_frames maybe;\n    ^^^^^^^^^^^^"
   },
   "settings_unknown": {
-    "error": "config:3:5: rasl/settings: Unknown runtime setting 'speed' (known: max_consecutive_errors, debug_frames)\n    speed 2;\n    ^^^^^"
+    "error": "config:3:5: rasl/settings: Unknown runtime setting 'speed' (known: max_consecutive_errors, debug_frames, transition)\n    speed 2;\n    ^^^^^"
   },
   "snippet_graph": {
     "error": "config:1:16: rasl/graph-type-place: graph Kit is made by a @use of a snippet; a named graph is written at the top level of the root file or of a file included once\n@snippet kit { graph Kit { node Waveform w; output out w; } }\n               ^^^^^\n  via use kit at config:2:1"
