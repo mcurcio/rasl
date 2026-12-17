@@ -278,9 +278,16 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         }
     };
     let code = rt.block_on(run_until_signal(runtime, watch));
+    // A device's host lookup runs getaddrinfo on a blocking thread that cannot be cancelled;
+    // during a DNS outage it can hang for the resolver's timeout. Don't let it hold up exit.
+    rt.shutdown_timeout(SHUTDOWN_WAIT);
     tracing::info!("shutdown_complete");
     code
 }
+
+/// How long exit waits for the runtime's blocking threads (a hung host lookup) after every
+/// node has stopped.
+const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Run until SIGINT or SIGTERM, then stop every node (at a tick boundary) and close every
 /// resource.
