@@ -285,8 +285,9 @@ pub fn trace<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
 }
 
 /// Run `run` as [`trace`] does (the same clocks, stimulus and offline devices) but record
-/// nothing: instead, the allocator calls this thread made in each tick's
-/// [`rasl_runtime::Runtime::tick`], one per tick. They count only when
+/// nothing: instead, the allocator calls this thread made in each tick as the show thread
+/// runs it ([`rasl_runtime::Runtime::tick_as_show_thread`]: lateness, statistics and due
+/// times included; the control side's turn after it is not counted), one per tick. They count only when
 /// [`rasl_graph::testing::alloc::CountingAllocator`] is the global allocator (else all 0).
 /// Offline device sends, which a running runtime makes on each device's task, are not
 /// counted ([`rasl_graph::testing::alloc::uncounted`]).
@@ -417,11 +418,16 @@ async fn trace_on<W: Write>(
             receiver.deliver();
         }
 
-        let tick = TickContext::new(n as u64, target - t0, 0.0, target);
-        let before = rasl_graph::testing::alloc::calls();
-        runtime.tick(&tick, &sinks).await;
         if let Some(calls) = calls.as_deref_mut() {
+            // The show thread's own tick, as it runs there (lateness, statistics, due
+            // times), counted alone; then the control side's turn, not counted
+            let before = rasl_graph::testing::alloc::calls();
+            runtime.tick_as_show_thread(target, &sinks, due);
             calls.push(rasl_graph::testing::alloc::calls() - before);
+            runtime.control_turn();
+        } else {
+            let tick = TickContext::new(n as u64, target - t0, 0.0, target);
+            runtime.tick(&tick, &sinks).await;
         }
         settle(&runtime).await;
         for receiver in offline.receivers() {
@@ -431,7 +437,9 @@ async fn trace_on<W: Write>(
         if keep {
             write_events(&mut writer, events)?;
         }
-        due.advance(&sinks, target);
+        if calls.is_none() {
+            due.advance(&sinks, target);
+        }
     }
 
     // Stopping the graph: tick == ticks

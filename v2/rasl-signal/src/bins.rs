@@ -863,6 +863,10 @@ pub fn assign_into(
     let bins = binning.bins;
     let freed = &mut s.freed;
     freed.clear();
+    // Room for every slot row at once, so a scene that frees more rows than any before
+    // does not grow these mid-show
+    freed.reserve(shown.len());
+    s.own.reserve(shown.len());
     freed.extend((0..shown.len()).filter(|&j| shown[j].is_some() && rows[j].is_none()));
     let own = &mut s.own;
     for slot in chosen {

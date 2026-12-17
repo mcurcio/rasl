@@ -385,6 +385,7 @@ impl JitterGroup {
     /// Publish what has fallen due by `now` (the newest per output; older ones go to
     /// `discard`), and in linear mode the blend towards each output's next frame.
     /// `publish` puts a frame on an output and returns the one it replaced.
+    #[cfg(test)]
     pub(crate) fn play(
         &mut self,
         now: f64,

@@ -53,6 +53,9 @@ pub struct PropagateNode {
     history: VecDeque<(f64, Array2<f32>)>,
     /// Copies let go of, refilled before any new one is made.
     spare: Vec<Array2<f32>>,
+    /// Whether the history has been sized for the spread at the pull rate seen (done once
+    /// per shape, at the first pull with a time step).
+    sized: bool,
     /// `i / (N - 1)` per row.
     weights: Vec<f64>,
     header: rasl_graph::FrameHeader,
@@ -77,6 +80,7 @@ impl PropagateNode {
             started: false,
             history: VecDeque::new(),
             spare: Vec::new(),
+            sized: false,
             weights: Vec::new(),
             header: header(
                 &NodeBase::new(&config.base),
@@ -108,6 +112,9 @@ impl PropagateNode {
         }
     }
 }
+
+/// The most frames the history is sized for ahead of time (beyond that it grows as needed).
+const MAX_PRESIZED: usize = 4096;
 
 #[async_trait::async_trait]
 impl Node for PropagateNode {
@@ -141,12 +148,27 @@ impl Node for PropagateNode {
         if self.history.front().is_none_or(|(_, d)| d.dim() != shape) {
             self.spare.clear();
             self.history.clear();
+            self.sized = false;
             let rows = shape.0;
             self.weights = if rows > 1 {
                 (0..rows).map(|i| i as f64 / (rows - 1) as f64).collect()
             } else {
                 vec![0.0; rows]
             };
+        }
+        if !self.sized && tick.dt > 0.0 {
+            // Every frame the spread can reach at this pull rate, made now rather than one
+            // per pull for the first `spread` seconds: the history then only recycles. A
+            // longer spread or a faster rate later grows it again (a bounded ramp).
+            self.sized = true;
+            let reach = self.spread.value().max(self.spread.target()) / tick.dt;
+            let frames = (reach.ceil() as usize).saturating_add(2).min(MAX_PRESIZED);
+            let have = self.history.len() + self.spare.len();
+            self.history.reserve(frames);
+            self.spare.reserve(frames);
+            for _ in have..frames {
+                self.spare.push(Array2::zeros(shape));
+            }
         }
         let mut copy = self.spare.pop().unwrap_or_else(|| Array2::zeros(shape));
         copy.assign(payload.data());

@@ -35,7 +35,7 @@ use crate::show::{
     derive, Cmd, Lookup, PrepareOutcome, Prepared, Ret, Retired, Show, ShowExit, ShowMode,
     ShowThreadOptions, Stats, Swap,
 };
-use crate::timing::{RateError, Rates};
+use crate::timing::{DueTimes, RateError, Rates};
 use crate::trash::{trash, TrashBin};
 /// A node a plan update could not start is retried after this many seconds, doubling after
 /// each failure up to [`START_RETRY_MAX_SECONDS`] (owner, 2026-11-21, rasl-blc).
@@ -1356,6 +1356,24 @@ impl Runtime {
             self.retry_starts().await;
         }
         self.show_mut().tick(tick, sinks);
+        self.wake_marked();
+        self.publish_events_due();
+    }
+
+    /// Run the tick due at `target` for `sinks` as the show thread runs it: its lateness
+    /// and statistics recorded, the nodes pulled, the due times moved on, with the timing
+    /// report left to the control side (as on its own thread). Nothing of the control side
+    /// runs: follow it with [`Runtime::control_turn`]. For tools that measure the show
+    /// thread's own work tick by tick (the steady-state allocation check).
+    pub fn tick_as_show_thread(&mut self, target: f64, sinks: &[String], due: &mut DueTimes) {
+        let show = self.show_mut();
+        show.on_own_thread();
+        show.tick_due(target, sinks, due);
+    }
+
+    /// The control side's turn after a tick: wake the readers the tick marked and send the
+    /// node events due ([`Runtime::tick`] does both).
+    pub fn control_turn(&mut self) {
         self.wake_marked();
         self.publish_events_due();
     }

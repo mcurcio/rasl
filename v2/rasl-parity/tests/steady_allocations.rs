@@ -1,6 +1,14 @@
 //! The show thread allocates nothing in steady state: every shipped config (at the
 //! repository root) and every per-node graph in `v2/parity/graphs/` ticks, after a warm-up,
-//! with no allocator call in [`rasl_runtime::Runtime::tick`] (the show's tick, inline).
+//! with no allocator call in the show thread's own tick
+//! ([`rasl_runtime::Runtime::tick_as_show_thread`]: lateness, statistics and due times
+//! included; the control side's turn after it is not counted).
+//!
+//! Not covered: a reader that holds a frame longer than the ideal schedule here lets it
+//! (the tracer lets every task run before each tick, so the double buffers never fall
+//! back), the first pull of nodes a reload makes, and the paths the shipped graphs do not
+//! reach (a model outside Lift's light models, Compose widening, Propagate on a type it
+//! cannot keep).
 //!
 //! Each graph runs as the parity tracer runs it ([`tracer::tick_allocations`]: simulated
 //! clocks, the sACN stimulus, offline devices), recording nothing. Offline device sends are
@@ -19,6 +27,10 @@ static ALLOCATOR: CountingAllocator = CountingAllocator;
 const TICKS: i64 = 600;
 /// Ticks not counted at the start.
 const WARM_UP: usize = 150;
+/// The last tick of the warm-up that may allocate: a graph still allocating later is
+/// ramping up slowly (a history growing with a spread), which a longer setting would
+/// carry past any fixed warm-up.
+const SETTLED_BY: usize = 100;
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -55,6 +67,15 @@ fn every_shipped_config_and_parity_graph_ticks_without_allocating() {
             record_every: 1,
         };
         let calls = tracer::tick_allocations(&run).unwrap_or_else(|e| panic!("{label}: {e}"));
+        if let Some(last) = calls[..WARM_UP.min(calls.len())]
+            .iter()
+            .rposition(|&c| c > 0)
+            .filter(|&last| last > SETTLED_BY)
+        {
+            failures.push(format!(
+                "{label}: still allocating at tick {last} of the warm-up (settled by {SETTLED_BY})"
+            ));
+        }
         let steady = &calls[WARM_UP.min(calls.len())..];
         let total: u64 = steady.iter().sum();
         if total > 0 {
