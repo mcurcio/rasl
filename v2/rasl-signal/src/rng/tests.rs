@@ -174,7 +174,7 @@ fn generator_scripts_match_numpy() {
                     let low = args["low"].as_i64().unwrap();
                     let high: i64 = count(&args["high"]) as i64;
                     let n = count(&args["size"]);
-                    assert_eq!(rng.integers(low, high, n), ints(result), "{what}");
+                    assert_eq!(rng.integers(low, high, n).unwrap(), ints(result), "{what}");
                 }
                 "permutation" => {
                     let got = match &args["x"] {
@@ -185,11 +185,23 @@ fn generator_scripts_match_numpy() {
                 }
                 "choice" => {
                     let values = arange(args["a"].as_str().unwrap());
-                    let got = rng.choice(&values, count(&args["size"]));
+                    let got = rng.choice(&values, count(&args["size"])).unwrap();
                     assert_eq!(got, ints(result), "{what}");
                 }
                 other => panic!("method {other}"),
             }
         }
     }
+}
+
+#[test]
+fn what_numpy_refuses_is_an_error_not_a_panic() {
+    let mut rng = Generator::new(42);
+    assert_eq!(rng.integers(0, 0, 1).unwrap_err().0, "high <= low");
+    let error = rng.choice(&[1, 2], 3).unwrap_err();
+    assert_eq!(
+        error.0,
+        "Cannot take a larger sample than population when replace is False"
+    );
+    assert_eq!(rng.choice_indices(0, 0).unwrap(), Vec::<i64>::new());
 }

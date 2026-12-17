@@ -23,3 +23,6 @@ tracing.workspace = true
 [[bin]]
 name = "rasl"
 path = "src/main.rs"
+
+[dev-dependencies]
+serde_json.workspace = true

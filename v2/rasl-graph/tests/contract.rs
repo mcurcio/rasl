@@ -7,28 +7,32 @@ use std::any::Any;
 use ndarray::Array2;
 use rasl_graph::testing::{test_context, TestIo};
 use rasl_graph::{
-    get_node_type, register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node,
-    NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
-    UpdateOutcome, Wiring,
+    commit_update, get_node_type, parse_node_config, prepare_update, register_node, ConfigValue,
+    InputPortSpec, Node, NodeBase, NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec,
+    PortIo, PortSpecs, PreparedUpdate, TickContext, UpdatePlan, Wiring,
 };
-use rasl_signal::{Frame, MatrixPayload, Metadata, MATRIX};
+use std::sync::Arc;
+
+use rasl_signal::{Frame, MatrixPayload, MetaValue, MATRIX};
 use serde::Deserialize;
 
 /// Multiplies every value by `gain`.
 struct Gain {
-    id: String,
+    base: NodeBase,
     gain: f32,
-    metadata: Metadata,
+    // Fixed when the graph is built (Python's `restart_on_change`): a change restarts the node.
+    width: usize,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct GainConfig {
-    #[serde(flatten)]
-    base: BaseNodeConfig,
     #[serde(default = "one")]
     gain: f32,
+    #[serde(default)]
+    width: usize,
 }
 
 fn one() -> f32 {
@@ -37,11 +41,11 @@ fn one() -> f32 {
 
 impl Gain {
     fn build(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
-        let config: GainConfig = rasl_graph::node::config::parse_config(config)?;
+        let (base, config): (_, GainConfig) = parse_node_config(config)?;
         Ok(Box::new(Gain {
-            id: config.base.id,
+            base: NodeBase::new(&base),
             gain: config.gain,
-            metadata: Metadata::new(),
+            width: config.width,
             inputs: PortSpecs::new([("data", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([("data", OutputPortSpec::new(&MATRIX).same_as(&["data"]))]),
         }))
@@ -50,17 +54,17 @@ impl Gain {
 
 #[async_trait::async_trait]
 impl Node for Gain {
-    fn id(&self) -> &str {
-        &self.id
+    fn base(&self) -> &NodeBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut NodeBase {
+        &mut self.base
     }
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
         &self.inputs
     }
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
-    }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
     }
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("data")?.cloned() else {
@@ -72,16 +76,27 @@ impl Node for Gain {
             .ok_or_else(|| NodeError::new("not a matrix"))?;
         let mut out = matrix.clone();
         out.data_mut().mapv_inplace(|v| v * self.gain);
-        io.write("data", frame.with_payload(out))
+        let out = Frame::with_all(
+            frame.topic(),
+            frame.timestamp(),
+            out,
+            Arc::clone(self.base.metadata_arc()),
+        );
+        io.write("data", out)
     }
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
-        match rasl_graph::node::config::parse_config::<GainConfig>(config) {
-            Ok(c) => {
-                self.gain = c.gain;
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
+    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+        let (_, new): (_, GainConfig) = parse_node_config(config)?;
+        // compared after parsing, as Python's restart_on_change
+        if new.width != self.width {
+            return Ok(UpdatePlan::Restart);
         }
+        Ok(UpdatePlan::InPlace(Box::new(new)))
+    }
+    fn apply_update(&mut self, update: Box<dyn Any + Send>) {
+        let new = update
+            .downcast::<GainConfig>()
+            .expect("prepared by this node");
+        self.gain = new.gain;
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -119,10 +134,17 @@ async fn a_node_builds_from_the_registry_and_pulls() {
     let out = io.last("data").unwrap().payload().as_matrix().unwrap();
     assert_eq!(out.flatten(), vec![2.0, 0.5]);
 
-    assert!(matches!(
-        node.update_config(&serde_json::json!({"id": "g", "gain": 3.0})),
-        UpdateOutcome::Applied
-    ));
+    reload(node.as_mut(), serde_json::json!({"id": "g", "gain": 3.0}));
+    node.pull(&tick, &mut io).unwrap();
+    assert_eq!(
+        io.last("data")
+            .unwrap()
+            .payload()
+            .as_matrix()
+            .unwrap()
+            .flatten(),
+        vec![3.0, 0.75]
+    );
     node.stop(&ctx).await.unwrap();
 }
 
@@ -162,4 +184,73 @@ fn an_output_carries_what_the_plan_says_and_nothing_by_default() {
         io.carries("data").unwrap(),
         &rasl_signal::LEVELS
     ));
+}
+
+#[test]
+fn the_base_settings_reach_the_node_and_its_frames_and_a_reload_reapplies_them() {
+    let ty = get_node_type("TestGain").unwrap();
+    let config =
+        serde_json::json!({"id": "g", "metadata": {"room": "den"}, "max_consecutive_errors": 3});
+    let mut node = (ty.build)(&config).unwrap();
+    assert_eq!(node.id(), "g");
+    assert_eq!(node.max_consecutive_errors(), Some(3));
+    assert_eq!(
+        node.metadata().get("room"),
+        Some(&MetaValue::Str("den".into()))
+    );
+
+    let mut io = TestIo::for_node(node.as_ref());
+    io.set(
+        "data",
+        Frame::new("t", 0.0, MatrixPayload::new(Array2::zeros((1, 1)))),
+    );
+    let tick = TickContext {
+        tick: 0,
+        t: 0.0,
+        dt: 0.0,
+        wall_time: 0.0,
+    };
+    node.pull(&tick, &mut io).unwrap();
+    let out = io.last("data").unwrap();
+    assert_eq!(
+        out.metadata().get("room"),
+        Some(&MetaValue::Str("den".into()))
+    );
+
+    reload(node.as_mut(), serde_json::json!({"id": "g", "gain": 2.0}));
+    assert_eq!(node.max_consecutive_errors(), None);
+    assert!(node.metadata().is_empty());
+}
+
+#[test]
+fn a_setting_that_cannot_change_in_place_restarts_and_nothing_changes_before_commit() {
+    let ty = get_node_type("TestGain").unwrap();
+    let node = (ty.build)(&serde_json::json!({"id": "g", "max_consecutive_errors": 3})).unwrap();
+    let restart = serde_json::json!({"id": "g", "width": 4, "max_consecutive_errors": 1});
+    assert!(matches!(
+        prepare_update(node.as_ref(), &restart),
+        Ok(PreparedUpdate::Restart)
+    ));
+    let in_place = serde_json::json!({"id": "g", "gain": 5.0, "max_consecutive_errors": 1});
+    assert!(matches!(
+        prepare_update(node.as_ref(), &in_place),
+        Ok(PreparedUpdate::InPlace { .. })
+    ));
+    assert_eq!(node.max_consecutive_errors(), Some(3));
+
+    let bad = serde_json::json!({"id": "g", "max_consecutive_errors": -1});
+    let error = prepare_update(node.as_ref(), &bad).unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("max_consecutive_errors"));
+    let typo = serde_json::json!({"id": "g", "gian": 2.0});
+    let error = prepare_update(node.as_ref(), &typo).unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("gian"), "{error:?}");
+    assert!((ty.build)(&typo).is_err());
+}
+
+/// A reload as the runtime does it: prepare, then commit.
+fn reload(node: &mut dyn Node, config: ConfigValue) {
+    match prepare_update(node, &config).unwrap() {
+        PreparedUpdate::InPlace { base, own } => commit_update(node, &base, own),
+        PreparedUpdate::Restart => panic!("expected an in-place update"),
+    }
 }

@@ -7,8 +7,9 @@ pub struct TickContext {
     pub tick: u64,
     /// Seconds since the scheduler started.
     pub t: f64,
-    /// Seconds since this node was last pulled.
+    /// Seconds since this node was last pulled; never negative (Python clamps it at 0).
     pub dt: f64,
-    /// The monotonic clock at this tick, seconds.
+    /// The runtime's monotonic clock at this tick, seconds ([`crate::NodeContext::now`]); the
+    /// clock every frame is stamped on.
     pub wall_time: f64,
 }
