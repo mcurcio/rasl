@@ -15,6 +15,9 @@ when every one of those names is a test; a name written ``rasl-<crate>::<name>``
 that crate instead of the domain's, and a name may carry its inline module path
 (``duration::test_x``).
 
+A stream may keep its lines in ``v2/parity/test-map/<stream>.renames.txt`` and
+``<stream>.exemptions.txt`` instead, so they are reviewed in its own pull request.
+
 ``v2/parity/test-exemptions.txt`` lists ``<pytest id>  <reason>`` (a ``#`` line is a comment):
 
 * a reason ``deferred rasl-<crate>: ...`` moves the test to that crate. It counts as ported
@@ -45,6 +48,9 @@ TESTS = Path("tests")
 V2 = Path("v2")
 EXEMPTIONS = V2 / "parity" / "test-exemptions.txt"
 RENAMES = V2 / "parity" / "test-renames.txt"
+PER_STREAM = V2 / "parity" / "test-map"
+"""Per-stream files, ``<stream>.exemptions.txt`` and ``<stream>.renames.txt``, read with the two
+shared ones, so a stream's lines land, and are reviewed, in its own pull request."""
 
 DOMAINS = ("units", "signal", "color", "graph", "nodes", "devices", "runtime", "config", "app")
 """The Python packages in import order, each ported by the crate ``rasl-<domain>``."""
@@ -143,15 +149,25 @@ def rust_tests(crate: Path) -> Set[str]:
     return names
 
 
-def read_exemptions(path: Path) -> Dict[str, str]:
-    """``pytest id -> reason`` from the exemptions file (empty if there is none)."""
+def _with_streams(path: Path, suffix: str) -> List[Path]:
+    """``path`` and every per-stream file ending in ``suffix``."""
+    return [path, *sorted(PER_STREAM.glob(f"*{suffix}"))] if PER_STREAM.is_dir() else [path]
+
+
+def read_exemptions(path: Path, suffix: str = ".exemptions.txt") -> Dict[str, str]:
+    """``pytest id -> reason`` from a file and the per-stream files ending in ``suffix``; a test
+    listed twice is an error."""
     out: Dict[str, str] = {}
-    if path.exists():
-        for line in path.read_text().splitlines():
+    for one in _with_streams(path, suffix):
+        if not one.exists():
+            continue
+        for line in one.read_text().splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
             test_id, _, reason = line.partition(" ")
+            if test_id in out:
+                raise SystemExit(f"{one}: {test_id} is listed twice")
             out[test_id] = reason.strip() or "(no reason given)"
     return out
 
@@ -159,7 +175,8 @@ def read_exemptions(path: Path) -> Dict[str, str]:
 def read_renames(path: Path) -> Dict[str, List[str]]:
     """``pytest id -> the Rust test names it was ported as`` from the renames file."""
     return {
-        t: [n.strip() for n in names.split(",") if n.strip()] for t, names in read_exemptions(path).items()
+        t: [n.strip() for n in names.split(",") if n.strip()]
+        for t, names in read_exemptions(path, ".renames.txt").items()
     }
 
 

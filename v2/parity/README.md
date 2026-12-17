@@ -12,9 +12,9 @@ what it recorded, and `v2/rasl-parity` checks Rust output against it.
 | `run-rules.json` | The fixed values every trace uses: `t0`, the cron epoch, the sACN CID, the LIFX source id, the sACN stimulus. The Python tracer and the Rust writer both read it | by hand |
 | `fixtures/stimulus.json` | Every packet the stimulus delivers over 610 ticks, decoded, for `rasl_parity::SacnStimulus` | `python -m tools.parity.stimulus_fixture` |
 | `fixtures/rng.json` | numpy's `SeedSequence`, `PCG64` and `Generator` draws, for `rasl-signal::rng` | `python -m tools.parity.rng_fixture` |
-| `plans/*.json`, `plans/graphs/*.json` | The execution plan Python builds for each config and graph (node order, edges, routes, counts); `ExecutionPlan::plan_dump` in Rust gives the same JSON (written by the graph stream, PR #38) | `python -m tools.parity.plans` |
 | `schema.graphql` | The GraphQL schema the Python server serves (Strawberry's SDL) | `python -m tools.parity.sdl` |
 | `test-exemptions.txt` | Python tests with no Rust counterpart, each with a reason, or moved to another crate (`deferred rasl-<crate>: ...`) | each stream, by hand |
+| `test-map/<stream>.exemptions.txt`, `.renames.txt` | The same, kept by one stream so its lines are reviewed in its own PR | that stream |
 | `test-renames.txt` | Python tests ported under other Rust names (a split test, a test in another crate, one of two tests sharing a name) | each stream, by hand |
 
 Every generated file is regenerated only by its script, from the repository root with
