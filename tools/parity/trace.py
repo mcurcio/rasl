@@ -10,7 +10,8 @@ no network, so a trace depends only on the config, the tick count and numpy. The
   and sinks due at the same instant share a tick, as in ``Scheduler``, but nothing sleeps and
   no tick is ever late, so none is dropped. Each node's last-run time is set to the current
   synthetic time whenever it starts (or restarts after errors), so its first ``dt`` is
-  measured from then. A ``cron`` node reads ``cron_epoch + t`` instead of ``datetime.now``.
+  measured from then. A received sACN universe stamps its frames with synthetic time too.
+  A ``cron`` node reads ``cron_epoch + t`` instead of ``datetime.now``.
 - **Network.** Every socket a device opens is a fake that records what is sent; nothing
   leaves the process. Each datagram (or TCP write) is a ``packet`` row. sACN's CID and LIFX's
   source id, random in Python, are fixed. A Govee lamp's status query gets no answer, so the
@@ -371,6 +372,7 @@ async def _trace(config: Path, ticks: int, record_every: int, emit: Callable[[Di
     ``record_every``-th tick (and of starting and stopping the graph)."""
     from rasl.config.reload import ConfigSession
     from rasl.devices.sacn import protocol as sacn_protocol
+    from rasl.devices.sacn import universe as sacn_universe
     from rasl.graph.node import TickContext, get_outputs
     from rasl.graph.ports import OutputPort
     from rasl.graph.routing import InputPortProgram
@@ -383,7 +385,11 @@ async def _trace(config: Path, ticks: int, record_every: int, emit: Callable[[Di
     now = [T0]
     stimulus = SacnStimulus()
 
-    with _offline(recorder):
+    # A received universe stamps its frames with time.monotonic(); Smooth, Energy and Threshold
+    # tell a new frame from a held one by that stamp, so on a coarse clock two ticks' frames
+    # could share one and the trace would depend on the machine. Stamp with synthetic time.
+    synthetic_time = SimpleNamespace(monotonic=lambda: now[0])
+    with _offline(recorder), mock.patch.object(sacn_universe, "time", synthetic_time):
         session = ConfigSession(config)
         plan = session.plan
         runtime = Runtime(plan, max_consecutive_errors=session.runtime.max_consecutive_errors or None)

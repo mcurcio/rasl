@@ -54,6 +54,20 @@ def render(config: Path, ticks: int, record_every: int) -> bytes:
     return out.getvalue().encode()
 
 
+def first_difference(golden: Path, committed: bytes, fresh: bytes, width: int = 400) -> str:
+    """Where a regenerated golden first differs from the committed one: the row number and
+    both rows (cut to ``width`` characters), so a stale check in CI says what changed."""
+    old, new = committed.splitlines(), fresh.splitlines()
+    for n, (a, b) in enumerate(zip(old, new), start=1):
+        if a != b:
+            return (
+                f"{golden}: row {n} differs\n"
+                f"  committed: {a[:width].decode(errors='replace')}\n"
+                f"  now:       {b[:width].decode(errors='replace')}"
+            )
+    return f"{golden}: committed has {len(old)} rows, now {len(new)}"
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Write or check the goldens; returns the exit code."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -68,8 +82,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             continue
         text = render(config, ticks, every)
         if args.check:
-            if not golden.exists() or gzip.decompress(golden.read_bytes()) != text:
+            if not golden.exists():
                 stale.append(golden)
+            else:
+                committed = gzip.decompress(golden.read_bytes())
+                if committed != text:
+                    stale.append(golden)
+                    print(first_difference(golden, committed, text), file=sys.stderr)
             continue
         golden.parent.mkdir(parents=True, exist_ok=True)
         golden.write_bytes(gzip.compress(text, compresslevel=9, mtime=0))
