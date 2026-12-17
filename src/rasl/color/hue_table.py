@@ -247,10 +247,7 @@ def is_coloured(cells: Cells, min_saturation: float) -> NDArray[np.bool_]:
 
 
 def _coloured(
-    peak: NDArray[np.float64],
-    lightness: NDArray[np.float64],
-    chroma: NDArray[np.float64],
-    min_saturation: float,
+    peak: NDArray[np.float64], lightness: NDArray[np.float64], chroma: NDArray[np.float64], min_saturation: float
 ) -> NDArray[np.bool_]:
     """``is_coloured`` of cells whose largest sRGB channel, OKLab lightness and OKLCH chroma are already known.
 
@@ -423,9 +420,7 @@ def slot_colors(sums: NDArray[np.float64], kinds: Sequence[bins.SlotKind]) -> ND
     if values.ndim != 2 or values.shape[1] != COLUMNS:
         raise ValueError(f"slot sums are k x {COLUMNS}, got {values.shape!r}")
     if len(kinds) != values.shape[0]:
-        raise ValueError(
-            f"slot colours take one kind per row of sums: {values.shape[0]} rows, {len(kinds)} kinds"
-        )
+        raise ValueError(f"slot colours take one kind per row of sums: {values.shape[0]} rows, {len(kinds)} kinds")
     colors = np.zeros((values.shape[0], 3), dtype=np.float64)
     for row, (inside, kind) in enumerate(zip(values, kinds)):
         cells = inside[Col.N]
@@ -437,9 +432,5 @@ def slot_colors(sums: NDArray[np.float64], kinds: Sequence[bins.SlotKind]) -> ND
         lightness = inside[Col.L] / cells
         saturation = inside[Col.SATW] / max(inside[Col.CHROMA], _NO_CELLS)
         hue = math.atan2(inside[Col.B], inside[Col.A])
-        colors[row] = (
-            lightness,
-            lightness * saturation * math.cos(hue),
-            lightness * saturation * math.sin(hue),
-        )
+        colors[row] = (lightness, lightness * saturation * math.cos(hue), lightness * saturation * math.sin(hue))
     return colors

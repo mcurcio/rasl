@@ -12,10 +12,7 @@ def _hue_table_inputs() -> list[tuple[str, str, str]]:
     found = []
     for cls in set(get_node_registry().values()):
         for port in getattr(cls, "inputs", ()):
-            if any(
-                isinstance(t, type) and issubclass(t, HueTablePayload)
-                for t in port.spec.resolve_payload_types()
-            ):
+            if any(isinstance(t, type) and issubclass(t, HueTablePayload) for t in port.spec.resolve_payload_types()):
                 found.append((cls.__name__, port.name, port.spec.description))
     return found
 
@@ -34,11 +31,4 @@ def test_the_generic_slot_nodes_take_any_matrix_not_a_hue_table() -> None:
     """``SlotPicker``, ``SlotSum`` and ``SelectColumns`` read a hue table as a plain matrix (lowest input type): no
     hue-table port."""
     names = {node for node, _, _ in _hue_table_inputs()}
-    assert not names & {
-        "SlotPickerNode",
-        "SlotSumNode",
-        "SelectColumnsNode",
-        "PadRowsNode",
-        "SharesNode",
-        "HueColorNode",
-    }
+    assert not names & {"SlotPickerNode", "SlotSumNode", "SelectColumnsNode", "PadRowsNode", "SharesNode", "HueColorNode"}

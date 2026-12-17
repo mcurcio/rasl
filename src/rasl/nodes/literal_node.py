@@ -36,26 +36,26 @@ if TYPE_CHECKING:
 
 def parse_literal(literal_str: str) -> Any:
     """Parse a literal string into a Python value.
-
+    
     Supports:
     - Numbers: 1, 1.5, -0.3
     - Strings: "hello", 'world'
     - Lists/nested lists: [1, 2, 3], [[1, 0, 0], [0.5, 0, 0]]
     - Booleans: true, false, True, False
     - None/null: none, null, None
-
+    
     Args:
         literal_str: String representation of the literal.
-
+        
     Returns:
         Parsed Python value.
-
+        
     Raises:
         ValueError: If the literal cannot be parsed.
     """
     # Normalize common variants
     normalized = literal_str.strip()
-
+    
     # Handle boolean/null variants
     lower = normalized.lower()
     if lower in ("true", "on", "yes"):
@@ -64,7 +64,7 @@ def parse_literal(literal_str: str) -> Any:
         return False
     if lower in ("none", "null"):
         return None
-
+    
     # Try ast.literal_eval for safe parsing of Python literals
     try:
         return ast.literal_eval(normalized)
@@ -74,17 +74,17 @@ def parse_literal(literal_str: str) -> Any:
 
 def build_payload(kind: str, subtype: str | None, value: Any) -> FramePayload:
     """Build a payload from parsed literal value.
-
+    
     Delegates to existing payload constructors based on kind.
-
+    
     Args:
         kind: Payload family (color, matrix, etc.)
         subtype: Optional subtype (hsl, oklch, etc.)
         value: Parsed literal value
-
+        
     Returns:
         Constructed FramePayload instance.
-
+        
     Raises:
         ValueError: If kind is unknown or value is incompatible.
     """
@@ -101,18 +101,16 @@ def build_payload(kind: str, subtype: str | None, value: Any) -> FramePayload:
         # port that takes only some models (rgb|oklab) judges the literal when the graph is built
         model = normalize_model(subtype or "srgb")
         color_type = get_payload_type(f"color:{model}")
-        assert color_type is not None and issubclass(
-            color_type, ColorPayload
-        )  # rasl.color registers each model
+        assert color_type is not None and issubclass(color_type, ColorPayload)  # rasl.color registers each model
         return color_type(arr)
-
+    
     elif kind == "matrix":
         # Matrix payload - pass through as-is
         arr = np.asarray(value, dtype=np.float32)
         if arr.ndim == 0:
             arr = arr.reshape(1, 1)  # a single number is one element of one component
         return MatrixPayload(arr)
-
+    
     else:
         raise ValueError(f"Unknown literal payload kind: {kind!r}")
 
@@ -120,25 +118,26 @@ def build_payload(kind: str, subtype: str | None, value: Any) -> FramePayload:
 @node("LiteralNode", "Literal", "literal")
 class LiteralNode(BaseNode):
     """Source node that outputs a constant literal payload.
-
+    
     LiteralNode parses a literal value from config and wraps it in
     the appropriate payload type. The payload is computed once at
     construction and returned unchanged on every pull.
-
+    
     Example config:
         graph {
             node literal static_hsl color:hsl [[1, 0, 0], [0.5, 0, 0]];
             node literal gains matrix [[1.0, 0.9, 0.8]];
         }
     """
-
+    
     class Config(SourceNodeConfig):
         """Configuration for LiteralNode."""
-
+        
         kind: TypingLiteral["source"] = "source"
         payload_kind: str = Field(..., description="Payload type (color, matrix, etc.)")
         payload_subtype: str | None = Field(None, description="Payload subtype (hsl, oklch, etc.)")
         literal_value: str = Field(..., description="Literal value as string")
+    
 
         @classmethod
         def from_positional(cls, words: Sequence[str], written: Sequence[str]) -> dict[str, Any]:
@@ -154,17 +153,17 @@ class LiteralNode(BaseNode):
             }
 
     outputs = PortGroup.outputs(out=OutputPortSpec(MatrixPayload))
-
+    
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         self._config = config
-
+        
         # Parse the literal string into a Python value
         try:
             parsed_value = parse_literal(config.literal_value)
         except ValueError as e:
             raise ValueError(f"Invalid literal in node '{config.id}': {e}") from e
-
+        
         # Build the payload using the appropriate constructor
         try:
             self._payload = build_payload(
@@ -173,8 +172,10 @@ class LiteralNode(BaseNode):
                 parsed_value,
             )
         except (ValueError, TypeError) as e:
-            raise ValueError(f"Cannot create {config.payload_kind} payload in node '{config.id}': {e}") from e
-
+            raise ValueError(
+                f"Cannot create {config.payload_kind} payload in node '{config.id}': {e}"
+            ) from e
+        
         # The output carries the literal's own type and element count, so connections are
         # checked against them (rasl-00l)
         data = getattr(self._payload, "data", None)
@@ -187,7 +188,7 @@ class LiteralNode(BaseNode):
         )
 
         self._topic = f"literal.{self.id}"
-
+    
     async def pull(self, tick: "TickContext") -> None:
         """Output the constant payload."""
         frame = Frame(

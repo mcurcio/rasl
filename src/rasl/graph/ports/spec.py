@@ -49,19 +49,29 @@ def _parse_count_spec(
             # (min,) - variable with minimum only
             min_count = spec[0]
             if not isinstance(min_count, int) or min_count < 0:
-                raise ValueError(f"Minimum count must be non-negative int, got {min_count}")
+                raise ValueError(
+                    f"Minimum count must be non-negative int, got {min_count}"
+                )
             return (None, min_count, None)
         if len(spec) == 2:
             # (min, max) - variable with bounds
             min_count, max_count = spec
             if not isinstance(min_count, int) or min_count < 0:
-                raise ValueError(f"Minimum count must be non-negative int, got {min_count}")
+                raise ValueError(
+                    f"Minimum count must be non-negative int, got {min_count}"
+                )
             if not isinstance(max_count, int) or max_count < 0:
-                raise ValueError(f"Maximum count must be non-negative int, got {max_count}")
+                raise ValueError(
+                    f"Maximum count must be non-negative int, got {max_count}"
+                )
             if max_count < min_count:
-                raise ValueError(f"Maximum count ({max_count}) must be >= minimum ({min_count})")
+                raise ValueError(
+                    f"Maximum count ({max_count}) must be >= minimum ({min_count})"
+                )
             return (None, min_count, max_count)
-        raise ValueError(f"Count tuple must have 1 or 2 elements, got {len(spec)}")
+        raise ValueError(
+            f"Count tuple must have 1 or 2 elements, got {len(spec)}"
+        )
     raise ValueError(f"Invalid count spec type: {type(spec).__name__}")
 
 
@@ -160,7 +170,7 @@ class InputPortSpec:
     @property
     def accepted_types(self) -> tuple[str, ...]:
         """Return tuple of accepted payload type names.
-
+        
         Handles both string-based accepts (new style) and class-based
         accepts (legacy) for backwards compatibility.
         """
@@ -171,7 +181,9 @@ class InputPortSpec:
             if self.accepts and isinstance(self.accepts[0], str):
                 return self.accepts
             # Tuple of classes - convert to domain names
-            return tuple(getattr(cls, "domain", cls.__name__) for cls in self.accepts)
+            return tuple(
+                getattr(cls, "domain", cls.__name__) for cls in self.accepts
+            )
         # Single class - convert to domain name
         return (getattr(self.accepts, "domain", self.accepts.__name__),)
 
@@ -381,9 +393,7 @@ class OutputPortSpec:
         _parse_count_spec(self.count)
         if isinstance(self.produces, tuple):
             raise ValueError("OutputPortSpec.produces must be a single type")
-        if isinstance(self.same_as, tuple) and (
-            not self.same_as or len(set(self.same_as)) != len(self.same_as)
-        ):
+        if isinstance(self.same_as, tuple) and (not self.same_as or len(set(self.same_as)) != len(self.same_as)):
             raise ValueError(f"OutputPortSpec.same_as must name each input once, got {self.same_as!r}")
         if self.keeps is not None and self.same_as is None:
             raise ValueError("OutputPortSpec.keeps needs same_as")

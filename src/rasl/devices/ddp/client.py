@@ -20,8 +20,8 @@ DDP_HEADER_LEN = 10
 DDP_MAX_DATALEN = 1440
 
 # Flags
-DDP_VER1 = 0x40  # Version 1
-DDP_PUSH = 0x01  # Push flag - display data after this packet
+DDP_VER1 = 0x40      # Version 1
+DDP_PUSH = 0x01      # Push flag - display data after this packet
 
 # Real-world compatible data type
 DDP_DATATYPE_RGB = 0x00
@@ -31,18 +31,18 @@ DDP_DEFAULT_DEST_ID = 0x01  # Default output device ID
 
 class DDPClient:
     """UDP client for sending DDP packets to LED controllers.
-
+    
     DDP (Distributed Display Protocol) is a simple protocol for
     transmitting pixel data over UDP. It supports large pixel counts
     by splitting data across multiple packets.
-
+    
     Example:
         client = DDPClient("192.168.1.100")
         client.connect()
         client.send(pixel_data)  # numpy array of RGB values
         client.close()
     """
-
+    
     def __init__(
         self,
         host: str,
@@ -70,11 +70,11 @@ class DDPClient:
 
     def send(self, data: ArrayLike) -> None:
         """Send pixel data as DDP packets.
-
+        
         Args:
             data: Pixel data as numpy array. Float values are scaled
                   from [0, 1] to [0, 255]. Integer values are used directly.
-
+        
         Raises:
             RuntimeError: If client is not connected.
         """
@@ -105,7 +105,7 @@ class DDPClient:
         for i in range(num_packets):
             byte_offset = i * DDP_MAX_DATALEN
             chunk = byte_data[byte_offset : byte_offset + DDP_MAX_DATALEN]
-            is_last = i == num_packets - 1
+            is_last = (i == num_packets - 1)
             self._sequence = (self._sequence % 15) + 1
 
             # Avoid copying chunk to bytes when possible.

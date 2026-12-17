@@ -71,11 +71,7 @@ def test_an_edge_into_a_feedback_port_is_a_back_edge_outside_a_cycle_too() -> No
 
 def test_the_search_never_follows_a_feedback_edge() -> None:
     """Followed, c -> a.rate would reach a first and leave a -> b as the back edge for b, c, a."""
-    edges = [
-        _edge("b", "c"),
-        Edge(source="c", source_port="out", target="a", target_port="rate"),
-        _edge("a", "b"),
-    ]
+    edges = [_edge("b", "c"), Edge(source="c", source_port="out", target="a", target_port="rate"), _edge("a", "b")]
     back = find_back_edges(_adjacency(["b", "c", "a"], edges), frozenset({("a", "rate")}))
     assert back == {("c", "out", "a", "rate")}
 
@@ -83,6 +79,4 @@ def test_the_search_never_follows_a_feedback_edge() -> None:
 def test_a_cycle_with_no_feedback_edge_is_found_as_before() -> None:
     ring = [_edge("a", "b"), _edge("b", "c"), _edge("c", "a")]
     assert find_back_edges(_adjacency(["a", "b", "c"], ring)) == {("c", "out", "a", "in")}
-    assert find_back_edges(_adjacency(["b", "c", "a"], ring), frozenset({("x", "rate")})) == {
-        ("a", "out", "b", "in")
-    }
+    assert find_back_edges(_adjacency(["b", "c", "a"], ring), frozenset({("x", "rate")})) == {("a", "out", "b", "in")}

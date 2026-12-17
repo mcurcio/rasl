@@ -218,9 +218,7 @@ class SmoothNode(BaseNode):
             self._out_stamp = tick.wall_time
         out = frame.with_payload(clone_payload_like(payload, output_matrix))
         if out.timestamp != self._out_stamp:
-            out = Frame(
-                topic=out.topic, timestamp=self._out_stamp, payload=out.payload, metadata=out.metadata
-            )
+            out = Frame(topic=out.topic, timestamp=self._out_stamp, payload=out.payload, metadata=out.metadata)
         self.outputs.output.write(out)
 
     def _read_rate(self, shape: tuple[int, ...]) -> float | NDArray[np.float32]:

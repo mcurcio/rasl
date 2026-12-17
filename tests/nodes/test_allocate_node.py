@@ -21,19 +21,11 @@ class _Driver:
         self.node = AllocateNode(AllocateNode.Config(id="lights", count=count, seed=seed))
         self.n = 0
 
-    async def pull(
-        self, colors: list[tuple[float, float, float]] | np.ndarray, shares: list[float]
-    ) -> np.ndarray:
+    async def pull(self, colors: list[tuple[float, float, float]] | np.ndarray, shares: list[float]) -> np.ndarray:
         """One pull; returns the lights (count x 3 sRGB)."""
-        self.node.inputs.colors._write(
-            Frame(topic="c", timestamp=self.n, payload=RgbColorPayload(np.asarray(colors, np.float32)))
-        )
+        self.node.inputs.colors._write(Frame(topic="c", timestamp=self.n, payload=RgbColorPayload(np.asarray(colors, np.float32))))
         self.node.inputs.shares._write(
-            Frame(
-                topic="s",
-                timestamp=self.n,
-                payload=MatrixPayload(np.asarray(shares, np.float32).reshape(-1, 1)),
-            )
+            Frame(topic="s", timestamp=self.n, payload=MatrixPayload(np.asarray(shares, np.float32).reshape(-1, 1)))
         )
         await self.node.pull(TickContext(tick=self.n, t=self.n * 0.025, dt=0.025, wall_time=self.n * 0.025))
         self.n += 1
@@ -163,7 +155,7 @@ async def test_a_row_that_comes_or_goes_in_the_middle_leaves_the_others_lights_a
     assert set(rows[moved].tolist()) == {1} and set(d.node._row[moved].tolist()) == {3}
     rows = d.node._row.copy()
     await d.pull([RED, GREEN], [0.5, 0.5])  # fewer rows: the lights of the rows gone are shared out again
-    assert np.array_equal(d.node._row[rows < 2], rows[rows < 2])
+    assert np.array_equal(d.node._row[rows < 2] , rows[rows < 2])
     assert np.bincount(d.node._row, minlength=2).tolist() == [265, 265]
 
 
@@ -188,26 +180,18 @@ async def test_odd_inputs() -> None:
     lights = await d.pull([RED, BLUE], [0.0, 0.0])
     assert np.array_equal(lights, np.zeros((10, 3)))  # every share 0: every light free and black
     lights = await d.pull([RED, (np.nan, 0.0, 0.0), BLUE], [-1.0, 0.5, np.nan, 0.5])
-    assert (
-        _count(lights, BLACK) == 10
-    )  # red's share counts 0, the NaN colour is black, the 4th share has no colour
+    assert _count(lights, BLACK) == 10  # red's share counts 0, the NaN colour is black, the 4th share has no colour
 
 
 # --- Any type and width, kept --------------------------------------------------------------------
 
 
-async def _allocate(
-    colors: MatrixPayload, shares: list[float], count: int = 10, stamps: tuple[float, float] = (1.0, 1.0)
-) -> Frame:
+async def _allocate(colors: MatrixPayload, shares: list[float], count: int = 10, stamps: tuple[float, float] = (1.0, 1.0)) -> Frame:
     """One pull of a fresh Allocate node of ``count`` lights; returns the frame written."""
     node = AllocateNode(AllocateNode.Config(id="lights", count=count, seed=1))
     node.inputs.colors._write(Frame(topic="c", timestamp=stamps[0], payload=colors))
     node.inputs.shares._write(
-        Frame(
-            topic="s",
-            timestamp=stamps[1],
-            payload=MatrixPayload(np.asarray(shares, np.float32).reshape(-1, 1)),
-        )
+        Frame(topic="s", timestamp=stamps[1], payload=MatrixPayload(np.asarray(shares, np.float32).reshape(-1, 1)))
     )
     await node.pull(TickContext(tick=0, t=0.0, dt=0.0, wall_time=1000.0))
     out = node.outputs.out._publish()
@@ -264,10 +248,7 @@ async def test_update_config_keeps_the_draw_and_a_new_count_or_seed_takes_a_rest
     rows = d.node._row.copy()
     d.node.update_config(AllocateNode.Config(id="lights", count=530, seed=3, metadata={"room": "den"}))
     assert d.node._metadata == {"room": "den"}
-    assert AllocateNode.restart_on_change == {
-        "count",
-        "seed",
-    }  # a reload rebuilds it (tests/config/test_reload.py)
+    assert AllocateNode.restart_on_change == {"count", "seed"}  # a reload rebuilds it (tests/config/test_reload.py)
     await d.pull([RED, BLUE], [0.5, 0.5])
     assert np.array_equal(d.node._row, rows)
     assert d.node._metadata == {"room": "den"}

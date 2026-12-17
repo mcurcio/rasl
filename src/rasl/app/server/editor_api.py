@@ -745,7 +745,8 @@ def _outcome(result: EditResult) -> EditOutcome:
         ok=result.ok,
         version=result.version,
         changes=[
-            FileChange(path=c.path, before=c.before, after=c.after, diff=c.diff()) for c in result.changes
+            FileChange(path=c.path, before=c.before, after=c.after, diff=c.diff())
+            for c in result.changes
         ],
         saved=list(result.saved),
         error=None if result.error is None else _problem(result.error),
@@ -755,9 +756,7 @@ def _outcome(result: EditResult) -> EditOutcome:
     )
 
 
-def _not_done(
-    base_version: str, *, refused: Refusal | None = None, conflict: str | None = None
-) -> EditOutcome:
+def _not_done(base_version: str, *, refused: Refusal | None = None, conflict: str | None = None) -> EditOutcome:
     return EditOutcome(
         ok=False,
         version=base_version,
@@ -829,18 +828,14 @@ class EditorQuery:
     async def node_types(self) -> list[NodeType]:
         """Every node type a ``node`` line may name, sorted by name."""
         types = await anyio.to_thread.run_sync(node_types)
-        return [
-            NodeType(name=t.name, aliases=list(t.aliases), summary=t.summary, schema=t.schema) for t in types
-        ]
+        return [NodeType(name=t.name, aliases=list(t.aliases), summary=t.summary, schema=t.schema) for t in types]
 
     @strawberry.field
     async def payload_types(self) -> list[PayloadType]:
         """Every payload type, with the types a port of it takes (for connection hints)."""
         views = await anyio.to_thread.run_sync(payload_types)
         return [
-            PayloadType(
-                name=v.name, components=v.components, takes=list(v.takes), coerces_from=list(v.coerces_from)
-            )
+            PayloadType(name=v.name, components=v.components, takes=list(v.takes), coerces_from=list(v.coerces_from))
             for v in views
         ]
 
@@ -855,17 +850,8 @@ class EditorQuery:
             view = await anyio.to_thread.run_sync(preview_node, type, values, pairs)
         except ConfigError as error:
             return ConfigNode(
-                id="preview",
-                type=type,
-                place=SourcePlace(path="", line=0),
-                locked=None,
-                values=values,
-                use=None,
-                settings=[],
-                inputs=[],
-                outputs=[],
-                error=error.message,
-                plan_nodes=["preview"],
+                id="preview", type=type, place=SourcePlace(path="", line=0), locked=None, values=values,
+                use=None, settings=[], inputs=[], outputs=[], error=error.message, plan_nodes=["preview"],
             )
         return _node(view)
 
@@ -900,7 +886,9 @@ class EditorSubscription:
     """Editor subscriptions, merged into the server's ``Subscription``."""
 
     @strawberry.subscription
-    async def config_changed(self, info: Info, interval_ms: int = 1000) -> AsyncGenerator[ConfigChange, None]:
+    async def config_changed(
+        self, info: Info, interval_ms: int = 1000
+    ) -> AsyncGenerator[ConfigChange, None]:
         """The files' version now, then each time it, or the last reload's outcome,
         changes (checked every ``interval_ms``, at least 200). Nothing when the config
         is not watched."""

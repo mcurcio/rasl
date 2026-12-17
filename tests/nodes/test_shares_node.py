@@ -59,9 +59,7 @@ def test_a_90_percent_black_picture_gives_its_tenth_to_its_one_part() -> None:
 
 async def test_shares_and_uncounted_are_written_once_both_have_a_frame_stamped_with_the_newer() -> None:
     node = SharesNode(SharesNode.Config(id="shares", rest="off"))
-    node.inputs.parts._write(
-        Frame(topic="p", timestamp=4.0, payload=MatrixPayload(np.float32([[0.5], [0.2]])))
-    )
+    node.inputs.parts._write(Frame(topic="p", timestamp=4.0, payload=MatrixPayload(np.float32([[0.5], [0.2]]))))
     await node.pull(_tick(0))
     assert node.outputs.shares._publish() is None and node.outputs.uncounted._publish() is None
     node.inputs.off._write(Frame(topic="o", timestamp=2.0, payload=MatrixPayload(np.float32([[0.1]]))))
@@ -89,18 +87,12 @@ def test_shares_has_one_row_more_than_parts_when_the_plan_is_built() -> None:
 
 async def test_wrong_shapes_raise_at_run_time() -> None:
     node = SharesNode(SharesNode.Config(id="shares"))
-    node.inputs.parts._write(
-        Frame(topic="p", timestamp=0.0, payload=MatrixPayload(np.zeros((2, 2), np.float32)))
-    )
+    node.inputs.parts._write(Frame(topic="p", timestamp=0.0, payload=MatrixPayload(np.zeros((2, 2), np.float32))))
     node.inputs.off._write(Frame(topic="o", timestamp=0.0, payload=MatrixPayload(np.float32([[0.1]]))))
     with pytest.raises(ValueError, match=r"Shares shares: parts are k x 1"):
         await node.pull(_tick())
-    node.inputs.parts._write(
-        Frame(topic="p", timestamp=0.0, payload=MatrixPayload(np.zeros((2, 1), np.float32)))
-    )
-    node.inputs.off._write(
-        Frame(topic="o", timestamp=0.0, payload=MatrixPayload(np.zeros((2, 1), np.float32)))
-    )
+    node.inputs.parts._write(Frame(topic="p", timestamp=0.0, payload=MatrixPayload(np.zeros((2, 1), np.float32))))
+    node.inputs.off._write(Frame(topic="o", timestamp=0.0, payload=MatrixPayload(np.zeros((2, 1), np.float32))))
     with pytest.raises(ValueError, match=r"Shares shares: off is 1 x 1"):
         await node.pull(_tick())
 

@@ -221,7 +221,8 @@ def resolve_connections(
             # spec is read below, before the graph would see the port
             raise ConnectValueError(
                 ConnectProblem.UNKNOWN_PORT,
-                f"Node '{source_node_id}' has no output port '{source_port}'. Available: {src_outputs.names}",
+                f"Node '{source_node_id}' has no output port '{source_port}'. "
+                f"Available: {src_outputs.names}",
                 source=source_end,
                 target=target_end,
             )
@@ -336,3 +337,4 @@ def resolve_connections(
                 target_slice,
                 repeat=1,
             )
+

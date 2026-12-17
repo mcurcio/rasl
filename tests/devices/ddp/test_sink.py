@@ -32,9 +32,7 @@ class _FakeClient:
     def close(self) -> None:
         """Nothing to close."""
 
-    def send_nonblocking(
-        self, data: np.ndarray, *, start_offset: int = 0, push_every_packet: bool = False
-    ) -> int:
+    def send_nonblocking(self, data: np.ndarray, *, start_offset: int = 0, push_every_packet: bool = False) -> int:
         """Keep ``data``; report the whole frame sent."""
         _FakeClient.sent.append(np.asarray(data).copy())
         return 0
@@ -80,10 +78,8 @@ async def test_an_oklab_colour_arrives_as_its_srgb_bytes(fake_client: type[_Fake
 @pytest.mark.parametrize(
     ("source", "levels"),
     [
-        (
-            "node literal src matrix [[1.2, 0.5, -0.1, 0.3], [0.25, 0.75, 1.0, 0.0]];",
-            [[1.2, 0.5, -0.1, 0.3], [0.25, 0.75, 1.0, 0.0]],
-        ),
+        ("node literal src matrix [[1.2, 0.5, -0.1, 0.3], [0.25, 0.75, 1.0, 0.0]];",
+         [[1.2, 0.5, -0.1, 0.3], [0.25, 0.75, 1.0, 0.0]]),
         ("node literal src matrix [0.1, 0.2, 0.3, 0.4, 0.5];", [0.1, 0.2, 0.3, 0.4, 0.5]),
     ],
     ids=["4-wide", "flat"],
@@ -122,19 +118,14 @@ async def test_a_color_correction_at_gamma_1_drives_it_as_it_is(fake_client: typ
 
 
 @pytest.mark.asyncio
-async def test_colours_of_two_models_merged_into_the_port_each_arrive_as_srgb(
-    fake_client: type[_FakeClient],
-) -> None:
+async def test_colours_of_two_models_merged_into_the_port_each_arrive_as_srgb(fake_client: type[_FakeClient]) -> None:
     """Each colour source is converted to rgb on input before the rows are merged; a plain one beside them is raw."""
     lab_red = OklabColorPayload(np.array([[0.628, 0.2249, 0.1258]], dtype=np.float32))
     config = _graph(
         "node literal a color:srgb [[0, 0, 1]];",
         "node literal b color:oklab [[0.628, 0.2249, 0.1258]];",
         "node literal p matrix [[0.2, 0.4, 0.6]];",
-    ).replace(
-        "connect src;",
-        "connect a pixels[0~1]; connect b pixels[1~2]; connect p pixels[2~3]; input_port pixels;",
-    )
+    ).replace("connect src;", "connect a pixels[0~1]; connect b pixels[1~2]; connect p pixels[2~3]; input_port pixels;")
     _, sent = await _sent(config)
     red = np.asarray(lab_red.to_model(RgbColorPayload).data)
     np.testing.assert_array_equal(sent, _bytes(np.concatenate([[[0.0, 0.0, 1.0]], red, [[0.2, 0.4, 0.6]]])))

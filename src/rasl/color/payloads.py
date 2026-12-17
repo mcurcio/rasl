@@ -111,6 +111,7 @@ class RgbColorPayload(ColorPayload):
         self._set_channel(2, value)
 
 
+
 @payload("color:rgbw")
 class RgbwColorPayload(ColorPayload):
     """RGBW color frame with dedicated white channel."""
@@ -171,6 +172,7 @@ class HslColorPayload(ColorPayload):
         self._set_channel(2, value)
 
 
+
 @payload("color:oklch")
 class OklchColorPayload(ColorPayload):
     """OKLCH color frame - perceptually uniform cylindrical space.
@@ -190,6 +192,7 @@ class OklchColorPayload(ColorPayload):
         super().__init__(data, model="oklch", encoding=encoding)
 
 
+
 @payload("color:oklab")
 class OklabColorPayload(ColorPayload):
     """Oklab color frame - perceptually uniform cartesian space.
@@ -206,6 +209,7 @@ class OklabColorPayload(ColorPayload):
 
     def __init__(self, data: NDArray[np.float32], encoding: str = "srgb") -> None:
         super().__init__(data, model="oklab", encoding=encoding)
+
 
 
 @payload("color:okhsl")
@@ -227,6 +231,7 @@ class OkhslColorPayload(ColorPayload):
         super().__init__(data, model="okhsl", encoding=encoding)
 
 
+
 @payload("color:okhsv")
 class OkhsvColorPayload(ColorPayload):
     """OkHSV color frame - perceptually uniform HSV-like space.
@@ -244,6 +249,7 @@ class OkhsvColorPayload(ColorPayload):
 
     def __init__(self, data: NDArray[np.float32], encoding: str = "srgb") -> None:
         super().__init__(data, model="okhsv", encoding=encoding)
+
 
 
 @payload("color:linear")
@@ -265,6 +271,7 @@ class LinearRgbColorPayload(ColorPayload):
 
     def __init__(self, data: NDArray[np.float32], encoding: str = "linear") -> None:
         super().__init__(data, model="linear", encoding=encoding)
+
 
 
 @payload("color:rec709_rgb_prime")
@@ -338,3 +345,4 @@ def color_rows(payload: FramePayload, target: type[ColorPayload]) -> NDArray[np.
             whose columns are not 3.
     """
     return np.asarray(as_model(payload, target).data, dtype=np.float32)
+

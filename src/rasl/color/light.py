@@ -94,9 +94,7 @@ light in their own space.
 def _model_type(model: str) -> type[ColorPayload]:
     """The registered colour type of ``model`` (``color:<model>``)."""
     cls = get_payload_type(f"color:{model}")
-    assert isinstance(cls, type) and issubclass(
-        cls, ColorPayload
-    )  # rasl.color.payloads registers every model
+    assert isinstance(cls, type) and issubclass(cls, ColorPayload)  # rasl.color.payloads registers every model
     return cls
 
 
@@ -163,18 +161,14 @@ def scale_light(payload: FramePayload, factor: ArrayLike) -> NDArray[np.float32]
     model, rows = _rows(payload)
     light = _LIGHT.get(model)
     if light is None:
-        raise TypeError(
-            f"the light of {model} colours cannot be scaled in {model}: convert them to one of {sorted(LIGHT_MODELS)}"
-        )
+        raise TypeError(f"the light of {model} colours cannot be scaled in {model}: convert them to one of {sorted(LIGHT_MODELS)}")
     scale = np.asarray(factor, dtype=np.float64)
     if scale.ndim == 0:
         scale = np.full((rows.shape[0], 1), float(scale))
     elif scale.shape in {(rows.shape[0],), (rows.shape[0], 1)}:
         scale = scale.reshape(-1, 1)
     else:
-        raise ValueError(
-            f"factor must be one number or one per row ({rows.shape[0]}), got shape {scale.shape!r}"
-        )
+        raise ValueError(f"factor must be one number or one per row ({rows.shape[0]}), got shape {scale.shape!r}")
     if (scale < 0).any():
         raise ValueError("factor must be 0 or more")
     return np.asarray(light.scaled(rows, scale), dtype=np.float32)

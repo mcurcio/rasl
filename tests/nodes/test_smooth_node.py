@@ -232,7 +232,9 @@ class TestRate:
         node = SmoothNode(SmoothNode.Config(id="s", smooth_period="100ms"))
         await _step(node, _col(0.0, 0.0), 0.0)
         out = await _step(node, _col(1.0, 1.0), 0.05, rate=_col(bad, 10.0))
-        np.testing.assert_allclose(out[:, 0], [1.0 - math.exp(-0.5), 1.0 - math.exp(-0.05 * 20.0)], rtol=1e-5)
+        np.testing.assert_allclose(
+            out[:, 0], [1.0 - math.exp(-0.5), 1.0 - math.exp(-0.05 * 20.0)], rtol=1e-5
+        )
 
     async def test_with_no_rate_frame_the_rate_is_zero(self) -> None:
         node = SmoothNode(SmoothNode.Config(id="s", smooth_period="100ms"))

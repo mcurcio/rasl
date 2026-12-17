@@ -34,7 +34,7 @@ def free_port() -> int:
 PORT = free_port()
 
 
-def universe_node(settings: str = f'universe 1; channels 6; bind "127.0.0.1"; port {PORT};'):
+def universe_node(settings: str = f"universe 1; channels 6; bind \"127.0.0.1\"; port {PORT};"):
     """A SacnUniverse built from config, with nothing connected."""
     plan = parse_config(f"graph {{\n    node SacnUniverse u {{ {settings} }}\n}}\n")
     return plan.nodes["u"]
@@ -56,7 +56,6 @@ class Context:
     async def start(self, node) -> None:
         """Start ``node`` with this context, recording every frame it writes to an output."""
         for port in node.outputs:
-
             def record(frame, name=port.name, write=port.write) -> None:
                 self.frames.append((name, frame))
                 write(frame)
@@ -176,9 +175,7 @@ class FakeSocket:
         pass
 
 
-async def started_sender(
-    registry: ResourceRegistry, settings: str = "universe 3; channels 4;"
-) -> tuple[Any, Context, FakeSocket]:
+async def started_sender(registry: ResourceRegistry, settings: str = "universe 3; channels 4;") -> tuple[Any, Context, FakeSocket]:
     node = universe_node(settings)
     c = Context(registry, Wiring(inputs=frozenset({"dmx"})))
     await c.start(node)
@@ -190,14 +187,10 @@ async def started_sender(
 
 def feed(node, values) -> None:
     """Put a frame on the node's dmx input, as routing would."""
-    node.inputs.dmx._write(
-        Frame(topic="t", timestamp=0.0, payload=MatrixPayload(np.asarray(values, dtype=np.float32)))
-    )
+    node.inputs.dmx._write(Frame(topic="t", timestamp=0.0, payload=MatrixPayload(np.asarray(values, dtype=np.float32))))
 
 
-async def test_a_wired_input_opens_only_the_output_and_sends_encoded_slots(
-    registry: ResourceRegistry,
-) -> None:
+async def test_a_wired_input_opens_only_the_output_and_sends_encoded_slots(registry: ResourceRegistry) -> None:
     node, c, sock = await started_sender(registry)
     assert node._receiver is None
     await node.pull(None)
@@ -252,18 +245,16 @@ def test_dmx_is_the_input_as_a_target_and_the_output_as_a_source() -> None:
 
 def test_sending_universe_0_needs_a_target() -> None:
     with pytest.raises((ConfigError, ValueError), match="target"):
-        parse_config(
-            "graph {\n    node SineSource s { output_channels 4; }\n    node SacnUniverse u { universe 0; connect s; }\n}\n"
-        )
+        parse_config("graph {\n    node SineSource s { output_channels 4; }\n    node SacnUniverse u { universe 0; connect s; }\n}\n")
     parse_config(
         "graph {\n    node SineSource s { output_channels 4; }\n"
-        '    node SacnUniverse u { universe 0; target "10.0.0.2"; connect s; }\n}\n'
+        "    node SacnUniverse u { universe 0; target \"10.0.0.2\"; connect s; }\n}\n"
     )
 
 
 def test_a_source_name_longer_than_63_bytes_is_refused() -> None:
     with pytest.raises(ConfigError, match="63 bytes"):
-        universe_node(f'universe 1; source_name "{"é" * 32}";')
+        universe_node(f"universe 1; source_name \"{'é' * 32}\";")
 
 
 def _warnings(config: str) -> list[str]:
@@ -278,7 +269,7 @@ def test_two_nodes_sending_one_universe_load_with_a_warning() -> None:
         "graph {\n    node SineSource s { output_channels 4; }\n"
         "    node SacnUniverse a { universe 5; connect s; }\n"
         "    node SacnUniverse b { universe 5; connect s; }\n"
-        '    node SacnUniverse c { universe 5; target "10.0.0.2"; connect s; }\n}\n'
+        "    node SacnUniverse c { universe 5; target \"10.0.0.2\"; connect s; }\n}\n"
     )
     assert len(details) == 1
     assert "rasl/sacn-duplicate" in details[0] and "'b' and 'a' both send universe 5" in details[0]
@@ -311,8 +302,8 @@ async def test_end_to_end_two_synchronized_universes_send_data_then_one_sync_per
     rx.setblocking(False)
     plan = parse_config(
         "graph {\n    node SineSource s { output_channels 6; }\n"
-        '    node SacnUniverse a { universe 1; target "127.0.0.1"; sync 9; fps 20hz; connect s; }\n'
-        '    node SacnUniverse b { universe 2; target "127.0.0.1"; sync 9; fps 20hz; connect s; }\n'
+        "    node SacnUniverse a { universe 1; target \"127.0.0.1\"; sync 9; fps 20hz; connect s; }\n"
+        "    node SacnUniverse b { universe 2; target \"127.0.0.1\"; sync 9; fps 20hz; connect s; }\n"
         "}\n"
     )
     runtime = Runtime(plan)
@@ -357,7 +348,7 @@ async def test_a_node_wired_both_ways_sends_at_its_own_rate_whatever_reads_its_o
     rx.setblocking(False)
     plan = parse_config(
         "graph {\n    node SineSource s { output_channels 3; }\n"
-        f'    node SacnUniverse u {{ universe 4; target "127.0.0.1"; fps 5hz; bind "127.0.0.1"; port {PORT}; connect s; }}\n'
+        f"    node SacnUniverse u {{ universe 4; target \"127.0.0.1\"; fps 5hz; bind \"127.0.0.1\"; port {PORT}; connect s; }}\n"
         "    node ConsoleSink c { fps 50; connect u; }\n"
         "}\n"
     )
@@ -384,15 +375,11 @@ class TestRawChannelsIntoColor:
     """Color regroups plain values into its model's elements; a count that cannot divide is refused at load."""
 
     def test_a_count_that_divides_loads(self) -> None:
-        parse_config(
-            "graph {\n    node SacnUniverse u { universe 1; channels 510; }\n    node Color c rgb { connect u; }\n}\n"
-        )
+        parse_config("graph {\n    node SacnUniverse u { universe 1; channels 510; }\n    node Color c rgb { connect u; }\n}\n")
 
     def test_the_default_512_into_rgb_is_a_located_error_that_says_what_fits(self) -> None:
         with pytest.raises(ConfigError) as caught:
-            parse_config(
-                "graph {\n    node SacnUniverse u { universe 1; }\n    node Color c rgb { connect u; }\n}\n"
-            )
+            parse_config("graph {\n    node SacnUniverse u { universe 1; }\n    node Color c rgb { connect u; }\n}\n")
         message = str(caught.value)
         assert "rasl/connect" in message and ":3:" in message
         assert "512 values by u.dmx (512 rows × 1)" in message
@@ -400,9 +387,7 @@ class TestRawChannelsIntoColor:
 
     def test_the_same_count_through_reshape_gets_the_same_hint(self) -> None:
         with pytest.raises(ConfigError, match=r"connect u\.dmx\[0~510\]"):
-            parse_config(
-                "graph {\n    node SacnUniverse u { universe 1; }\n    node Reshape r { components 3; connect u; }\n}\n"
-            )
+            parse_config("graph {\n    node SacnUniverse u { universe 1; }\n    node Reshape r { components 3; connect u; }\n}\n")
 
 
 async def test_a_start_that_fails_partway_gives_back_what_it_acquired(registry: ResourceRegistry) -> None:
@@ -411,7 +396,7 @@ async def test_a_start_that_fails_partway_gives_back_what_it_acquired(registry: 
     blocker.bind(("", 0))
     port = blocker.getsockname()[1]
     try:
-        node = universe_node(f'universe 1; bind "127.0.0.1"; port {port};')
+        node = universe_node(f"universe 1; bind \"127.0.0.1\"; port {port};")
         c = Context(registry, Wiring(inputs=frozenset({"dmx"}), outputs=frozenset({"dmx"})))
         with pytest.raises(OSError):
             await c.start(node)
@@ -452,7 +437,7 @@ class TestDirectionWarnings:
 
     def test_send_settings_on_a_node_that_only_receives(self) -> None:
         details = _warnings(
-            'graph {\n    node SacnUniverse u { universe 1; target "10.0.0.2"; priority 150; }\n'
+            "graph {\n    node SacnUniverse u { universe 1; target \"10.0.0.2\"; priority 150; }\n"
             "    node ConsoleSink c { fps 1; connect u; }\n}\n"
         )
         assert any("rasl/sacn-send-settings" in d and "priority, target" in d for d in details)
@@ -474,13 +459,10 @@ class TestDirectionWarnings:
         assert any("rasl/sacn-truncated" in d and "fed 30 values but sends 20" in d for d in details)
 
     def test_a_plain_receiver_and_a_plain_sender_warn_nothing(self) -> None:
-        assert (
-            _warnings(
-                "graph {\n    node SacnUniverse a { universe 1; channels 6; }\n"
-                "    node SacnUniverse b { universe 2; channels 6; connect a; }\n}\n"
-            )
-            == []
-        )
+        assert _warnings(
+            "graph {\n    node SacnUniverse a { universe 1; channels 6; }\n"
+            "    node SacnUniverse b { universe 2; channels 6; connect a; }\n}\n"
+        ) == []
 
 
 def test_the_multiple_hint_suggests_rows_that_really_fit() -> None:
@@ -540,23 +522,14 @@ async def _slots_sent(config: str, monkeypatch: pytest.MonkeyPatch) -> list[int]
     return _SentSlots.sent[-1]
 
 
-async def test_a_colour_of_any_model_is_sent_as_srgb_levels_and_a_plain_matrix_raw(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_colour_of_any_model_is_sent_as_srgb_levels_and_a_plain_matrix_raw(monkeypatch: pytest.MonkeyPatch) -> None:
     """Sinks convert colours to their device's model on input: Bands writes OKLab, sACN sends sRGB."""
     bands = (
         "graph {\n    node literal c color:srgb [[1, 0, 0], [0, 0, 1]];\n    node literal s matrix [[1], [1]];\n"
         "    node Bands b { count 2; blend 0; connect c colors; connect s shares; }\n"
         "    node SacnUniverse u { universe 1; channels 6; fps 10hz; connect b; }\n}\n"
     )
-    assert await _slots_sent(bands, monkeypatch) == [
-        254,
-        0,
-        0,
-        0,
-        0,
-        254,
-    ]  # not the OKLab numbers [160, 57, 32, ...]
+    assert await _slots_sent(bands, monkeypatch) == [254, 0, 0, 0, 0, 254]  # not the OKLab numbers [160, 57, 32, ...]
     mixed = (
         "graph {\n    node literal a color:oklab [[0.628, 0.2249, 0.1258]];\n    node literal p matrix [[0.2, 0.4, 0.6]];\n"
         "    node SacnUniverse u { universe 1; channels 6; fps 10hz; connect a dmx[0~1]; connect p dmx[1~2]; }\n}\n"

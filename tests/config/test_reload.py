@@ -232,11 +232,7 @@ class TestReload:
             ("fps 50;", "fps 50", ConfigError),  # a syntax slip, read as a bad value
             ("fps 30; }", "fps 30;", ConfigError),  # an unclosed block
             ("node Waveform other", "node Mystery other", ConfigError),
-            (
-                "connect wave input;",
-                "connect nowhere input;",
-                ConfigError,
-            ),  # an unknown node, placed on the node that connects to it
+            ("connect wave input;", "connect nowhere input;", ConfigError),  # an unknown node, placed on the node that connects to it
         ],
     )
     def test_a_failed_reload_changes_nothing(
@@ -727,19 +723,13 @@ class TestRestartOnWiringChange:
         assert "wave" not in update.restarted  # its wiring did not change
 
 
-def test_a_node_updated_in_place_whose_wiring_changes_is_restarted(
-    config: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_a_node_updated_in_place_whose_wiring_changes_is_restarted(config: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Review round: restart_on_wiring_change covers nodes with update_config too."""
     from rasl.nodes.effects.smooth import SmoothNode
 
     monkeypatch.setattr(SmoothNode, "restart_on_wiring_change", True)
     session = ConfigSession(config)
-    edit(
-        config,
-        "smooth_period 50ms; connect wave input; }",
-        "smooth_period 80ms; connect wave input; connect other reset; }",
-    )
+    edit(config, "smooth_period 50ms; connect wave input; }", "smooth_period 80ms; connect wave input; connect other reset; }")
     update = session.reload()
     assert "smooth" in update.restarted
     assert "smooth" not in update.updated
@@ -862,9 +852,7 @@ class TestRestartOnChange:
     """A setting a node cannot take in place (``restart_on_change``) restarts that node: never committed as
     applied while the old node runs on with the old setting."""
 
-    async def test_a_new_count_lights_or_seed_rebuilds_the_node_and_the_rest_updates_in_place(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_a_new_count_lights_or_seed_rebuilds_the_node_and_the_rest_updates_in_place(self, tmp_path: Path) -> None:
         path = tmp_path / "palette.conf"
         path.write_text(
             '@include "rasl:palette";\ngraph {\n'
@@ -882,19 +870,14 @@ class TestRestartOnChange:
 
         async def body() -> None:
             await until(lambda: rows(pick, "slots") == 4 and rows("tv/ease", "output") == 50)
-            for old, new, rebuilt in (
-                ("count 4;", "count 5;", pick),
-                ("lights 50;", "lights 60;", place),
-                ("seed 7;", "seed 8;", place),
-            ):
+            for old, new, rebuilt in (("count 4;", "count 5;", pick), ("lights 50;", "lights 60;", place),
+                                      ("seed 7;", "seed 8;", place)):
                 before = runtime.plan.nodes[rebuilt]
                 edit(path, old, new)
                 update = await apply(runtime, session)
                 assert rebuilt in update.restarted and rebuilt not in update.updated
                 assert runtime.plan.nodes[rebuilt] is not before
-            await until(
-                lambda: rows(pick, "slots") == 5 and rows("tv/ease", "output") == 60
-            )  # the new settings run
+            await until(lambda: rows(pick, "slots") == 5 and rows("tv/ease", "output") == 60)  # the new settings run
             assert runtime.plan.nodes[place]._seed == 8
             running = runtime.plan.nodes[pick]
             edit(path, "seed 8;", "seed 8; stickiness 2;")  # a setting it takes in place

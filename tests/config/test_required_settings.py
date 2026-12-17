@@ -67,16 +67,15 @@ class TestTheRule:
 
     def test_a_value_written_after_the_inner_nodes_id_counts_as_given(self) -> None:
         lines = _lines(
-            "graph Tint { param model c.model; node Color c oklch; output out c; }\ngraph { node Tint t; }\n"
+            "graph Tint { param model c.model; node Color c oklch; output out c; }\n"
+            "graph { node Tint t; }\n"
         )
         assert required_settings("Tint", lines.types) == frozenset()
 
     def test_through_a_type_inside_a_type_the_inner_types_required_param_counts(self) -> None:
         lines = _lines(DOOR)
         assert required_settings("Door", lines.types) == {"level"}
-        given = _lines(
-            DOOR.replace("node Gate inner { connect a; }", "node Gate inner { lvl 0.1; connect a; }")
-        )
+        given = _lines(DOOR.replace("node Gate inner { connect a; }", "node Gate inner { lvl 0.1; connect a; }"))
         assert required_settings("Door", given.types) == frozenset()
 
     def test_a_param_whose_second_target_feeds_a_required_setting_is_required(self) -> None:
@@ -118,22 +117,14 @@ class TestTheBuild:
     def test_through_a_type_inside_a_type(self) -> None:
         assert "d/inner/th" in parse_config(DOOR).nodes
         error = _error(DOOR.replace("node Door d { level 0.25; connect w; }", "node Door d { connect w; }"))
-        assert [d.message for d in error.diagnostics] == [
-            "Node 'd' of type Door is missing required setting 'level'"
-        ]
+        assert [d.message for d in error.diagnostics] == ["Node 'd' of type Door is missing required setting 'level'"]
 
     def test_a_type_inside_a_type_left_without_it_is_refused_in_the_types_graph(self) -> None:
-        text = DOOR.replace("    param level inner.lvl;\n", "").replace(
-            "{ level 0.25; connect w; }", "{ connect w; }"
-        )
+        text = DOOR.replace("    param level inner.lvl;\n", "").replace("{ level 0.25; connect w; }", "{ connect w; }")
         lines = _lines(text)
         door = expand_type(lines, lines.types["Door"])
-        assert [p.message for p in door.problems] == [
-            "Node 'inner' of type Gate is missing required setting 'lvl'"
-        ]
-        with pytest.raises(
-            ConfigError, match="Node 'd/inner' of type Gate is missing required setting 'lvl'"
-        ):
+        assert [p.message for p in door.problems] == ["Node 'inner' of type Gate is missing required setting 'lvl'"]
+        with pytest.raises(ConfigError, match="Node 'd/inner' of type Gate is missing required setting 'lvl'"):
             expand(lines)
 
     def test_a_fan_out_param_left_out_is_reported_once_and_its_types_view_has_no_problem(self) -> None:
@@ -151,17 +142,13 @@ class TestTheBuild:
             "graph {\n",
         ).replace("node Gate g { lvl 0.5; connect w; }", "node Pair p { connect w; }")
         error = _error(text)
-        assert [d.message for d in error.diagnostics] == [
-            "Node 'p' of type Pair is missing required setting 'lvl'"
-        ]
+        assert [d.message for d in error.diagnostics] == ["Node 'p' of type Pair is missing required setting 'lvl'"]
         lines = _lines(text)
         assert expand_type(lines, lines.types["Pair"]).problems == ()
 
 
 class TestTheView:
-    def test_the_types_view_and_its_inner_node_report_no_error_for_a_setting_a_param_gives(
-        self, tmp_path: Path
-    ) -> None:
+    def test_the_types_view_and_its_inner_node_report_no_error_for_a_setting_a_param_gives(self, tmp_path: Path) -> None:
         """(2) th has no level of its own: lvl gives it."""
         path = tmp_path / "rasl.conf"
         path.write_text(GATE)
@@ -176,11 +163,7 @@ class TestTheView:
         path = tmp_path / "rasl.conf"
         path.write_text(GATE)
         (gate,) = describe_config(path).graph_types
-        assert [(p.name, p.required) for p in gate.params] == [
-            ("lvl", True),
-            ("how", False),
-            ("after", False),
-        ]
+        assert [(p.name, p.required) for p in gate.params] == [("lvl", True), ("how", False), ("after", False)]
 
     def test_through_a_type_inside_a_type(self, tmp_path: Path) -> None:
         path = tmp_path / "rasl.conf"
@@ -198,9 +181,7 @@ class TestTheView:
         (gate,) = describe_config(path).graph_types
         assert gate.error is not None and "level: Field required" in gate.error
 
-    def test_a_node_missing_a_required_setting_keeps_the_rest_of_the_graph_in_view(
-        self, tmp_path: Path
-    ) -> None:
+    def test_a_node_missing_a_required_setting_keeps_the_rest_of_the_graph_in_view(self, tmp_path: Path) -> None:
         """The view shows every node and type, with the error on the node that omits it."""
         path = tmp_path / "rasl.conf"
         path.write_text(GATE.replace("node Gate g { lvl 0.5; connect w; }", "node Gate g { connect w; }"))
@@ -211,13 +192,9 @@ class TestTheView:
         ]
         assert [t.name for t in view.graph_types] == ["Gate"]
         assert view.error is not None
-        assert [d.message for d in view.error.diagnostics] == [
-            "Node 'g' of type Gate is missing required setting 'lvl'"
-        ]
+        assert [d.message for d in view.error.diagnostics] == ["Node 'g' of type Gate is missing required setting 'lvl'"]
 
-    def test_an_inner_nodes_other_error_is_named_without_the_setting_a_param_gives(
-        self, tmp_path: Path
-    ) -> None:
+    def test_an_inner_nodes_other_error_is_named_without_the_setting_a_param_gives(self, tmp_path: Path) -> None:
         path = tmp_path / "rasl.conf"
         path.write_text(GATE.replace("node Threshold th {", "node Threshold th { measure bogus;"))
         (gate,) = describe_config(path).graph_types
@@ -226,9 +203,7 @@ class TestTheView:
 
 
 class TestDeepNesting:
-    def test_each_types_required_settings_are_worked_out_once_per_call(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_each_types_required_settings_are_worked_out_once_per_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """No cap on nesting (owner, 2026-11-30): the rule's cost grows with the number of
         types, not with the number of paths through them."""
         from rasl.config import structure
@@ -238,9 +213,7 @@ class TestDeepNesting:
         text = f"graph L0 {{ input a; {params}node Threshold th {{ connect a; }} output out th; }}\n"
         for level in range(1, depth + 1):
             params = "".join(f"param p{i} n.p{i}; " for i in range(width))
-            text += (
-                f"graph L{level} {{ input a; {params}node L{level - 1} n {{ connect a; }} output out n; }}\n"
-            )
+            text += f"graph L{level} {{ input a; {params}node L{level - 1} n {{ connect a; }} output out n; }}\n"
         text += "graph { node Waveform w; }\n"
         lines = _lines(text)
         calls = 0

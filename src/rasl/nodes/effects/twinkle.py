@@ -101,12 +101,20 @@ class TwinkleEffectNode(BaseNode):
         seed: int = Field(42, description="Random seed for deterministic per-pixel values")
         mode: TwinkleMode = Field(
             "brightness",
-            description="Twinkle mode: 'brightness' (fade to black) or 'whiteness' (fade to white)",
+            description="Twinkle mode: 'brightness' (fade to black) or 'whiteness' (fade to white)"
         )
-        frequency_hz: float = Field(0.3, ge=0.01, le=10.0, description="Base twinkle frequency in Hz")
-        attack_ratio: float = Field(0.33, ge=0.1, le=0.9, description="Fraction of cycle for attack (rise)")
-        min_speed: float = Field(1.0, ge=0.1, le=10.0, description="Minimum speed multiplier")
-        max_speed: float = Field(3.0, ge=0.1, le=10.0, description="Maximum speed multiplier")
+        frequency_hz: float = Field(
+            0.3, ge=0.01, le=10.0, description="Base twinkle frequency in Hz"
+        )
+        attack_ratio: float = Field(
+            0.33, ge=0.1, le=0.9, description="Fraction of cycle for attack (rise)"
+        )
+        min_speed: float = Field(
+            1.0, ge=0.1, le=10.0, description="Minimum speed multiplier"
+        )
+        max_speed: float = Field(
+            3.0, ge=0.1, le=10.0, description="Maximum speed multiplier"
+        )
 
     # Class-level ports; __init__ narrows ``out`` to the model the mode computes in
     inputs = PortGroup.inputs(input=InputPortSpec(ColorPayload))
@@ -147,7 +155,8 @@ class TwinkleEffectNode(BaseNode):
         # Generate speed multipliers [min_speed, max_speed]
         rng_speed = np.random.Generator(np.random.PCG64(self._seed + 1))
         self._speed_multipliers = (
-            rng_speed.random(num_pixels, dtype=np.float32) * (self._max_speed - self._min_speed)
+            rng_speed.random(num_pixels, dtype=np.float32)
+            * (self._max_speed - self._min_speed)
             + self._min_speed
         ).astype(np.float32)
 
@@ -158,7 +167,7 @@ class TwinkleEffectNode(BaseNode):
             return
 
         payload = frame.payload
-
+        
         # Get color data and metadata
         if isinstance(payload, ColorPayload):
             original_model = payload.model

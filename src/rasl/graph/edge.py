@@ -1,4 +1,5 @@
-"""An edge of the graph: one output port feeding one input port."""
+"""An edge of the graph: one output port feeding one input port.
+"""
 
 from __future__ import annotations
 

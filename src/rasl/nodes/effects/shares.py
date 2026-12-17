@@ -79,22 +79,15 @@ class SharesNode(BaseNode):
         )
 
     inputs = PortGroup.inputs(
-        parts=InputPortSpec(
-            MatrixPayload, components=1, description="k x 1, each >= 0: the parts of the whole"
-        ),
+        parts=InputPortSpec(MatrixPayload, components=1, description="k x 1, each >= 0: the parts of the whole"),
         off=InputPortSpec(MatrixPayload, count=1, components=1, description="1 x 1, 0..1: the off part"),
     )
     outputs = PortGroup.outputs(
         shares=OutputPortSpec(
-            MatrixPayload,
-            components=1,
-            description="(k + 1) x 1, >= 0, summing to 1: each part's share, then off",
+            MatrixPayload, components=1, description="(k + 1) x 1, >= 0, summing to 1: each part's share, then off"
         ),
         uncounted=OutputPortSpec(
-            MatrixPayload,
-            count=1,
-            components=1,
-            description="1 x 1, 0..1: the part counted by no part and not off",
+            MatrixPayload, count=1, components=1, description="1 x 1, 0..1: the part counted by no part and not off"
         ),
     )
 

@@ -20,18 +20,18 @@ from rasl.signal.registry import payload
 @payload("array")  # Alias for backwards compatibility
 class MatrixPayload(FramePayload):
     """Base for all numeric signal types.
-
+    
     MatrixPayload represents a 2D numeric matrix with shape (count, channels).
     This is the universal currency for signal data in RASL - all numeric
     frame types derive from this.
-
+    
     Shape convention:
     - count: First dimension (number of elements, e.g., number of pixels)
     - channels: Second dimension (dimensions per element, e.g., 3 for RGB)
     - size = count * channels
-
+    
     For 1D arrays, the data is normalized to shape (count, 1).
-
+    
     Attributes:
         data: The underlying numpy array (float32, shape (count, channels))
     """
@@ -44,7 +44,9 @@ class MatrixPayload(FramePayload):
         if arr.ndim == 1:
             arr = arr.reshape(-1, 1)
         if arr.ndim != 2:
-            raise ValueError(f"MatrixPayload data must be 1D or 2D, got shape {arr.shape!r}")
+            raise ValueError(
+                f"MatrixPayload data must be 1D or 2D, got shape {arr.shape!r}"
+            )
         self._data = arr
 
     @classmethod
@@ -159,6 +161,7 @@ class MatrixPayload(FramePayload):
             },
         )
 
+
     @classmethod
     def ensure_buffer(
         cls,
@@ -187,7 +190,7 @@ class MatrixPayload(FramePayload):
             iv = int(v)
             if float(iv) == float(v):
                 return str(iv)
-            return f"{float(v):.3f}".rstrip("0").rstrip(".")
+            return (f"{float(v):.3f}".rstrip("0").rstrip("."))
 
         rows = [row.tolist() for row in data]
 
@@ -241,6 +244,8 @@ class BoolPayload(MatrixPayload):
         if arr.ndim == 1:
             arr = arr.reshape(-1, 1)
         if arr.ndim != 2:
-            raise ValueError(f"BoolPayload data must be 1D or 2D, got shape {arr.shape!r}")
+            raise ValueError(
+                f"BoolPayload data must be 1D or 2D, got shape {arr.shape!r}"
+            )
         normalized = (arr != 0).astype(np.float32)
         super().__init__(normalized)

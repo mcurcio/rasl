@@ -16,15 +16,8 @@ from rasl.runtime.resources import ResourceRegistry
 OTHER_CID = bytes(range(16))
 
 
-def packet(
-    universe: int,
-    sequence: int,
-    slots: bytes = b"\x10\x20\x30",
-    *,
-    cid: bytes = OTHER_CID,
-    priority: int = 100,
-    terminated: bool = False,
-) -> bytes:
+def packet(universe: int, sequence: int, slots: bytes = b"\x10\x20\x30", *, cid: bytes = OTHER_CID,
+           priority: int = 100, terminated: bool = False) -> bytes:
     """One E1.31 data packet."""
     return protocol.encode_data(cid, universe, sequence, priority, "test", slots, terminated=terminated)
 
@@ -287,9 +280,7 @@ async def test_a_reload_that_keeps_the_universe_sends_no_termination(registry: R
     assert [(f.terminated, f.sequence) for f in frames] == [(False, 0), (False, 1)]
 
 
-async def test_end_of_tick_sends_one_sync_per_sync_universe_and_destination(
-    registry: ResourceRegistry,
-) -> None:
+async def test_end_of_tick_sends_one_sync_per_sync_universe_and_destination(registry: ResourceRegistry) -> None:
     a, sock = await fake_output(registry, 1)
     b = await SacnOutput.acquire(registry, "127.0.0.1", 0, 2, None)
     c = await SacnOutput.acquire(registry, "127.0.0.1", 0, 3, "10.0.0.9")
@@ -337,7 +328,6 @@ async def test_real_packets_reach_a_receiver_over_loopback(registry: ResourceReg
 
 
 # ---- receiving with synchronization ----------------------------------------------------
-
 
 def synced(universe: int, sequence: int, slots: bytes, sync: int = 500) -> bytes:
     return protocol.encode_data(OTHER_CID, universe, sequence, 100, "src", slots, sync_address=sync)
@@ -392,9 +382,7 @@ async def test_another_sources_sync_does_not_release_data(registry: ResourceRegi
     assert got == []
 
 
-async def test_the_receiver_joins_a_sync_universes_group_when_data_names_it(
-    registry: ResourceRegistry,
-) -> None:
+async def test_the_receiver_joins_a_sync_universes_group_when_data_names_it(registry: ResourceRegistry) -> None:
     lease = await SacnReceiver.acquire(registry, "127.0.0.1", 0)
     receiver = lease.value
     calls: list[str] = []
@@ -408,9 +396,7 @@ async def test_the_receiver_joins_a_sync_universes_group_when_data_names_it(
     assert sorted(calls[2:]) == ["leave 239.255.0.1", "leave 239.255.1.244"]
 
 
-async def test_a_universe_resubscribed_within_a_tick_keeps_its_group_and_arbitration(
-    registry: ResourceRegistry,
-) -> None:
+async def test_a_universe_resubscribed_within_a_tick_keeps_its_group_and_arbitration(registry: ResourceRegistry) -> None:
     """Review fix: a live reload restarts the node between ticks; nothing is left and rejoined."""
     lease = await SacnReceiver.acquire(registry, "127.0.0.1", 0)
     receiver = lease.value
@@ -426,9 +412,7 @@ async def test_a_universe_resubscribed_within_a_tick_keeps_its_group_and_arbitra
     assert receiver._arbiters[1] is arbiter
 
 
-async def test_a_universe_nobody_resubscribes_is_left_at_the_end_of_the_tick(
-    registry: ResourceRegistry,
-) -> None:
+async def test_a_universe_nobody_resubscribes_is_left_at_the_end_of_the_tick(registry: ResourceRegistry) -> None:
     lease = await SacnReceiver.acquire(registry, "127.0.0.1", 0)
     receiver = lease.value
     calls: list[str] = []
@@ -453,7 +437,6 @@ async def test_a_target_that_cannot_be_resolved_names_itself(registry: ResourceR
 
 # ---- review round 2026-11-21 ----------------------------------------------------------
 
-
 async def test_when_sync_stops_the_other_universes_held_data_is_delivered_not_dropped(
     registry: ResourceRegistry,
 ) -> None:
@@ -470,9 +453,7 @@ async def test_when_sync_stops_the_other_universes_held_data_is_delivered_not_dr
     assert sorted((u.universe, u.slots) for u in got) == [(1, b"\x03"), (2, b"\x02")]
 
 
-async def test_a_failed_sync_join_does_not_stop_a_data_subscription_joining(
-    registry: ResourceRegistry,
-) -> None:
+async def test_a_failed_sync_join_does_not_stop_a_data_subscription_joining(registry: ResourceRegistry) -> None:
     lease = await SacnReceiver.acquire(registry, "127.0.0.1", 0)
     receiver = lease.value
     calls: list[str] = []

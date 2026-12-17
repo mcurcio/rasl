@@ -190,11 +190,7 @@ class TestExtractBlockDictAccumulation:
 
         assert "ports" in result
         assert list(result["ports"]) == ["hue", "saturation", "lightness"]
-        assert ComposeNode.Config(id="c", ports=result["ports"], fill={"hue": 0}).ports == [
-            "hue",
-            "saturation",
-            "lightness",
-        ]
+        assert ComposeNode.Config(id="c", ports=result["ports"], fill={"hue": 0}).ports == ["hue", "saturation", "lightness"]
 
 
 class TestComposeNodeIntegration:

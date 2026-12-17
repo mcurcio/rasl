@@ -87,7 +87,9 @@ def convert(
     elif arr.ndim == 2:
         channels = arr.shape[1]
         if channels != source_components:
-            raise ValueError(f"Expected data with {source_components} components per element, got {channels}")
+            raise ValueError(
+                f"Expected data with {source_components} components per element, got {channels}"
+            )
         pixels = arr
     else:
         raise ValueError(f"Color data must be 1D or 2D, got shape {arr.shape!r}")

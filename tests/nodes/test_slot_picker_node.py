@@ -94,21 +94,12 @@ class Decide:
     ) -> None:
         self.n = SelectColumnsNode(SelectColumnsNode.Config(id="n", columns=[0]))
         self.chroma = SelectColumnsNode(SelectColumnsNode.Config(id="chroma", columns=[5]))
-        self.per_scale = MathNode(
-            MathNode.Config(id="per_scale", operation="multiply", constant_b=5, clamp=False)
-        )
-        self.boost = MathNode(
-            MathNode.Config(id="boost", operation="multiply", constant_b=vividness, clamp=False)
-        )
+        self.per_scale = MathNode(MathNode.Config(id="per_scale", operation="multiply", constant_b=5, clamp=False))
+        self.boost = MathNode(MathNode.Config(id="boost", operation="multiply", constant_b=vividness, clamp=False))
         self.score = MathNode(MathNode.Config(id="score", operation="add", clamp=False))
         self.node = SlotPickerNode(
             SlotPickerNode.Config(
-                id="pick",
-                count=count,
-                extras=1,
-                width=slice_width,
-                min_coverage=min_coverage,
-                stickiness=stickiness,
+                id="pick", count=count, extras=1, width=slice_width, min_coverage=min_coverage, stickiness=stickiness
             )
         )
 
@@ -197,13 +188,7 @@ class Pair:
     read through Lift, as sRGB. ``node`` is the SlotPicker.
     """
 
-    def __init__(
-        self,
-        smoothing: float = 0.3,
-        min_saturation: float = 0.07,
-        uncounted: str = "spread",
-        **settings: object,
-    ) -> None:
+    def __init__(self, smoothing: float = 0.3, min_saturation: float = 0.07, uncounted: str = "spread", **settings: object) -> None:
         self.decide = Decide(**settings)  # type: ignore[arg-type]
         self.node = self.decide.node
         self.slice = Slice(uncounted)
@@ -225,11 +210,7 @@ class Pair:
 
     async def pull(self, data: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
         """One pull with a new picture ``data`` (sRGB rows), or none; returns (colors at full brightness, shares)."""
-        frame = (
-            None
-            if data is None
-            else Frame(topic="t", timestamp=self.t + (DT if self.pulls else 0.0), payload=self.table(data))
-        )
+        frame = None if data is None else Frame(topic="t", timestamp=self.t + (DT if self.pulls else 0.0), payload=self.table(data))
         return await self.pull_table(frame)
 
     async def pull_table(self, frame: Frame | None) -> tuple[np.ndarray, np.ndarray]:
@@ -312,17 +293,11 @@ async def test_a_hue_outside_every_slice_is_not_counted() -> None:
 async def test_two_hues_closer_than_a_slice_width_share_one_slice_and_both_count() -> None:
     for gap in (12.0, 15.0, 18.0, 21.0):
         picture = _cells(
-            (_lch(0.8, 0.15, 100.0), 50),
-            (_lch(0.8, 0.15, 100.0 + gap), 50),
-            (_lch(0.6, 0.15, 250.0), 20),
-            (BLACK, 24),
+            (_lch(0.8, 0.15, 100.0), 50), (_lch(0.8, 0.15, 100.0 + gap), 50), (_lch(0.6, 0.15, 250.0), 20), (BLACK, 24)
         )
         for uncounted in ("spread", "off"):
             colors, shares = await Pair(count=4, uncounted=uncounted).pull(picture)
-            assert shares[:, 0] == pytest.approx(np.array([100, 20, 0, 0, 24]) / 144, abs=1e-6), (
-                gap,
-                uncounted,
-            )
+            assert shares[:, 0] == pytest.approx(np.array([100, 20, 0, 0, 24]) / 144, abs=1e-6), (gap, uncounted)
             assert _hue_deg(colors[:1])[0] == pytest.approx(100.0 + gap / 2, abs=1.5)
 
 
@@ -330,9 +305,7 @@ async def test_a_slice_is_centred_on_its_hue_so_a_faint_neighbour_joins_it_later
     d = Pair(count=2, smoothing=0.0, uncounted="off")
     await d.pull(_cells((_lch(0.8, 0.15, 100.0), 100), (BLACK, 44)))
     for neighbour in (108.0, 92.0):
-        _, shares = await d.pull(
-            _cells((_lch(0.8, 0.15, 100.0), 100), (_lch(0.8, 0.15, neighbour), 3), (BLACK, 41))
-        )
+        _, shares = await d.pull(_cells((_lch(0.8, 0.15, 100.0), 100), (_lch(0.8, 0.15, neighbour), 3), (BLACK, 41)))
         assert shares[:, 0] == pytest.approx([103 / 144, 0.0, 41 / 144], abs=1e-6), neighbour
 
 
@@ -400,9 +373,7 @@ async def test_count_goes_up_to_64_and_unused_rows_get_share_0() -> None:
     picture = np.repeat(convert(lab.astype(np.float32), "oklab", "srgb"), 9, axis=0)
     colors, shares = await Pair(count=64, vividness=0.0).pull(picture)
     assert colors.shape == (65, 3) and shares.shape == (65, 1)
-    assert shares[:, 0] == pytest.approx(
-        [1 / 16] * 16 + [0.0] * 49
-    )  # 16 hues 22.5 degrees apart: one slot each
+    assert shares[:, 0] == pytest.approx([1 / 16] * 16 + [0.0] * 49)  # 16 hues 22.5 degrees apart: one slot each
     np.testing.assert_allclose(sorted(_hue_deg(colors[:16])), np.arange(16) * 22.5, atol=1.0)
     assert np.array_equal(colors[16:], np.zeros((49, 3)))
     for bad in (0, 65):
@@ -418,24 +389,8 @@ def _sixteen_hues() -> np.ndarray:
     return np.repeat(convert(lab.astype(np.float32), "oklab", "srgb"), 9, axis=0)
 
 
-_SIXTEEN_SLOTS = [
-    (0, 22),
-    (22, 22),
-    (45, 22),
-    (67, 22),
-    (90, 22),
-    (112, 22),
-    (135, 22),
-    (157, 22),
-    (180, 22),
-    (202, 22),
-    (225, 22),
-    (247, 22),
-    (270, 22),
-    (292, 22),
-    (315, 22),
-    (337, 22),
-]
+_SIXTEEN_SLOTS = [(0, 22), (22, 22), (45, 22), (67, 22), (90, 22), (112, 22), (135, 22), (157, 22),
+                  (180, 22), (202, 22), (225, 22), (247, 22), (270, 22), (292, 22), (315, 22), (337, 22)]
 
 SIXTEEN = {
     # (settings, the slots for _sixteen_hues: (centre degree, width degrees) per row, whether the row order counts)
@@ -532,9 +487,7 @@ async def test_a_hue_family_that_drifts_glides_in_its_row_with_no_snap() -> None
     last = None
     for n in range(240):
         a = round(40 - 30 * n / 240)
-        picture = _cells(
-            (_lch(0.8, 0.15, 100.0), a), (_lch(0.8, 0.15, 115.0), 50 - a), (_lch(0.6, 0.15, 250.0), 50)
-        )
+        picture = _cells((_lch(0.8, 0.15, 100.0), a), (_lch(0.8, 0.15, 115.0), 50 - a), (_lch(0.6, 0.15, 250.0), 50))
         colors, shares = await d.pull(np.vstack([picture, _cells((BLACK, 44))]))
         hues = _hue_deg(colors[:2])
         if last is None:
@@ -564,13 +517,8 @@ async def test_a_static_noisy_gradient_holds_its_slots_still() -> None:
     # Once settled, no share moves more than 0.005 and no slot's hue more than 1 degree a table.
     rng = np.random.default_rng(2)
     k = np.linspace(0.0, 1.0, 144)
-    lab = np.column_stack(
-        [
-            0.55 + 0.3 * k,
-            (0.17 - 0.03 * k) * np.cos(np.radians(20 + 70 * k)),
-            (0.17 - 0.03 * k) * np.sin(np.radians(20 + 70 * k)),
-        ]
-    )
+    lab = np.column_stack([0.55 + 0.3 * k, (0.17 - 0.03 * k) * np.cos(np.radians(20 + 70 * k)),
+                           (0.17 - 0.03 * k) * np.sin(np.radians(20 + 70 * k))])
     sunset = np.clip(convert(lab.astype(np.float32), "oklab", "srgb"), 0.0, 1.0)
     d = Pair(count=4)
     last = None
@@ -617,9 +565,7 @@ async def test_a_neutral_slot_once_shown_keeps_its_margin_like_a_hue_slot() -> N
 
 async def test_a_lit_picture_of_only_neutral_cells_under_the_limit_still_shows_the_neutral_slot() -> None:
     d = Pair(count=2, smoothing=0.0)
-    _, shares = await d.pull(
-        _cells((BLACK, 140), (GREY, 4))
-    )  # 2.8% grey: under min_coverage, the best one anyway
+    _, shares = await d.pull(_cells((BLACK, 140), (GREY, 4)))  # 2.8% grey: under min_coverage, the best one anyway
     assert d.kinds() == [NEUTRAL, EMPTY]
     assert shares[:, 0] == pytest.approx([4 / 144, 0.0, 140 / 144])
 
@@ -638,22 +584,15 @@ async def test_a_dark_picture_empties_every_slot() -> None:
 
 def _column(values: list[float] | np.ndarray, stamp: float) -> Frame:
     """An R x 1 column frame stamped ``stamp``."""
-    return Frame(
-        topic="t", timestamp=stamp, payload=MatrixPayload(np.asarray(values, np.float32).reshape(-1, 1))
-    )
+    return Frame(topic="t", timestamp=stamp, payload=MatrixPayload(np.asarray(values, np.float32).reshape(-1, 1)))
 
 
 def _tick(n: int) -> TickContext:
     return TickContext(tick=n, t=n * DT, dt=DT if n else 0.0, wall_time=n * DT)
 
 
-async def _picked(
-    node: SlotPickerNode,
-    cover: list[float] | np.ndarray,
-    score: list[float] | np.ndarray | None = None,
-    stamp: float = 0.0,
-    n: int = 0,
-) -> np.ndarray:
+async def _picked(node: SlotPickerNode, cover: list[float] | np.ndarray, score: list[float] | np.ndarray | None = None,
+                  stamp: float = 0.0, n: int = 0) -> np.ndarray:
     """The slots ``node`` writes after one pull with ``cover`` and ``score`` (``cover`` when None) stamped ``stamp``."""
     node.inputs.cover._write(_column(cover, stamp))
     node.inputs.score._write(_column(cover if score is None else score, stamp))
@@ -670,9 +609,7 @@ def _picker(**settings: object) -> SlotPickerNode:
 @pytest.mark.parametrize("extras", [0, 1])
 async def test_a_linear_table_of_8_bins_takes_only_windows_that_fit(extras: int) -> None:
     # A brightness table: 8 bins over 0..1 that stop at the ends, then maybe an extra row
-    node = _picker(
-        count=2, extras=extras, circular=False, width=0.3, min_coverage=0.0
-    )  # 2.4 bins: a span of 2
+    node = _picker(count=2, extras=extras, circular=False, width=0.3, min_coverage=0.0)  # 2.4 bins: a span of 2
     ends = [0.4, 0, 0, 0, 0, 0, 0, 0.4] + [0.0] * extras
     slots = await _picked(node, ends)
     assert slots[:, 0].tolist() == [HUE, HUE]
@@ -682,24 +619,16 @@ async def test_a_linear_table_of_8_bins_takes_only_windows_that_fit(extras: int)
     if extras:
         node = _picker(count=2, extras=1, circular=False, width=0.3)
         slots = await _picked(node, [0, 0, 0, 0.3, 0, 0, 0, 0, 0.5])
-        assert (
-            slots[0, :2].tolist() == [NEUTRAL, 0.0] and slots[1, 0] == HUE
-        )  # the extra row, then the window
+        assert slots[0, :2].tolist() == [NEUTRAL, 0.0] and slots[1, 0] == HUE  # the extra row, then the window
         assert int(np.floor(float(slots[1, 1]) * 8)) == 3  # the window centred on its score: bins 2..3
 
 
 async def test_a_new_extra_row_takes_the_row_another_extra_row_freed() -> None:
     node = _picker(count=3, extras=2, circular=True, width=0.25, min_coverage=0.05)  # 8 bins: a span of 2
-    await _picked(
-        node, [0.6, 0, 0, 0, 0.5, 0, 0, 0, 0.0, 0.3], stamp=0.0, n=0
-    )  # two windows, then extra row 1
+    await _picked(node, [0.6, 0, 0, 0, 0.5, 0, 0, 0, 0.0, 0.3], stamp=0.0, n=0)  # two windows, then extra row 1
     assert node.held == (0, 4, 9)
     slots = await _picked(node, [0, 0, 0, 0, 0.5, 0, 0, 0, 0.3, 0.0], stamp=1.0, n=1)  # 0 and extra row 1 go
-    assert node.held == (
-        None,
-        4,
-        8,
-    )  # extra row 0 takes extra row 1's row, not the lower row the window freed
+    assert node.held == (None, 4, 8)  # extra row 0 takes extra row 1's row, not the lower row the window freed
     assert slots[2, :2].tolist() == [NEUTRAL, 0.0] and slots[0, 0] == EMPTY
 
 
@@ -740,10 +669,7 @@ async def test_a_connected_part_is_held_to_part_eps_in_place_of_the_cover_sum() 
     node.inputs.part._write(_column([1e-6], 2.0))
     await node.pull(_tick(2))
     frame = node.outputs.slots._publish()
-    assert frame is not None and np.asarray(frame.payload)[:, 0].tolist() == [
-        EMPTY,
-        EMPTY,
-    ]  # part at PART_EPS
+    assert frame is not None and np.asarray(frame.payload)[:, 0].tolist() == [EMPTY, EMPTY]  # part at PART_EPS
 
 
 def test_a_part_of_more_than_one_row_does_not_load() -> None:
@@ -770,33 +696,24 @@ async def test_decisions_move_once_per_new_pair_of_timestamps_and_slots_are_writ
     calls: list[object] = []
     real = slot_picker.pick
     monkeypatch.setattr(slot_picker, "pick", lambda *a, **k: calls.append(a) or real(*a, **k))
-    node.update_config(
-        SlotPickerNode.Config(id="pick", count=2, extras=1, min_coverage=0.5)
-    )  # red now under it
+    node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, min_coverage=0.5))  # red now under it
     seen: list[np.ndarray] = []
     for n in range(10):  # the same pair, pulled again: nothing recomputed, the new limit not yet applied
         await node.pull(_tick(1 + n))
         frame = node.outputs.slots._publish()
         assert frame is not None and frame.timestamp == 1.5
         assert np.array_equal(np.asarray(frame.payload), first, equal_nan=True)
-        assert not any(
-            np.shares_memory(np.asarray(frame.payload), s) for s in seen
-        )  # each write over its own array
+        assert not any(np.shares_memory(np.asarray(frame.payload), s) for s in seen)  # each write over its own array
         seen.append(np.asarray(frame.payload))
     assert calls == []
-    moved = await _picked(
-        node, blue_red, stamp=2.0, n=20
-    )  # a new timestamp: decided again, with the new limit
+    moved = await _picked(node, blue_red, stamp=2.0, n=20)  # a new timestamp: decided again, with the new limit
     assert len(calls) == 1 and [int(k) for k in moved[:, 0]] != [int(k) for k in first[:, 0]]
 
 
 def test_a_reload_restarts_it_for_a_new_count_extras_or_circular_and_takes_the_rest_in_place() -> None:
     node = _picker(count=2, extras=1)
-    node.update_config(
-        SlotPickerNode.Config(
-            id="pick", count=2, extras=1, width=0.1, min_coverage=0.2, stickiness=2.0, metadata={"a": "1"}
-        )
-    )
+    node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, width=0.1, min_coverage=0.2,
+                                             stickiness=2.0, metadata={"a": "1"}))
     assert node._metadata == {"a": "1"}
     assert SlotPickerNode.restart_on_change == {"count", "extras", "circular"}  # tests/config/test_reload.py
 
@@ -841,15 +758,10 @@ def test_a_width_under_one_bin_of_cover_is_a_load_error_on_cover() -> None:
         with pytest.raises(InputCountError, match="under one of 8 bins") as raised:
             node.output_counts({"cover": InputSize(8, 1), "score": InputSize(8, 1)})
         assert raised.value.port == "cover"
-        assert (
-            _picker(count=1, circular=circular, width=1 / 8).output_counts(
-                {"cover": InputSize(8, 1), "score": InputSize(8, 1)}
-            )
-            == {}
-        )
-    assert (
-        _picker(count=1, extras=1).output_counts({"cover": InputSize(13, 1), "score": InputSize(13, 1)}) == {}
-    )
+        assert _picker(count=1, circular=circular, width=1 / 8).output_counts(
+            {"cover": InputSize(8, 1), "score": InputSize(8, 1)}
+        ) == {}
+    assert _picker(count=1, extras=1).output_counts({"cover": InputSize(13, 1), "score": InputSize(13, 1)}) == {}
     config = """graph {
     node literal c matrix [[0.1], [0.2], [0.1], [0.1], [0.2], [0.1], [0.1], [0.1]];
     node SlotPicker p { circular false; connect c cover; connect c score; }
@@ -858,12 +770,7 @@ def test_a_width_under_one_bin_of_cover_is_a_load_error_on_cover() -> None:
 """
     with pytest.raises(Exception, match="under one of 8 bins"):
         parse_config(config)
-    assert (
-        parse_config(config.replace("circular false;", "circular false; width 0.125;")).input_counts[
-            ("show", "dmx")
-        ]
-        == 4
-    )
+    assert parse_config(config.replace("circular false;", "circular false; width 0.125;")).input_counts[("show", "dmx")] == 4
 
 
 async def test_a_pair_whose_decision_fails_is_decided_again_and_never_written_as_the_old_slots() -> None:
@@ -884,18 +791,14 @@ async def test_a_pair_whose_decision_fails_is_decided_again_and_never_written_as
 
 async def test_a_reload_whose_width_is_under_one_bin_of_a_table_seen_is_refused_whole() -> None:
     node = _picker(count=2, width=0.25, min_coverage=0.0)
-    assert (
-        node.output_counts({"cover": InputSize(16, 1), "score": InputSize(16, 1)}) == {}
-    )  # built for 16 rows
+    assert node.output_counts({"cover": InputSize(16, 1), "score": InputSize(16, 1)}) == {}  # built for 16 rows
     with pytest.raises(ValueError, match="under one of 16 bins"):
         node.update_config(SlotPickerNode.Config(id="pick", count=2, width=0.03, stickiness=2.0))
     await _picked(node, [0.5, 0, 0, 0, 0.5, 0, 0, 0])  # and decided on 8
     with pytest.raises(ValueError, match="under one of 8 bins"):
         node.update_config(SlotPickerNode.Config(id="pick", count=2, width=0.05, stickiness=2.0))
     assert node._width == 0.25 and node._stickiness == 1.2  # nothing taken
-    node.update_config(
-        SlotPickerNode.Config(id="pick", count=2, width=0.125, stickiness=2.0)
-    )  # 2 of 16, 1 of 8
+    node.update_config(SlotPickerNode.Config(id="pick", count=2, width=0.125, stickiness=2.0))  # 2 of 16, 1 of 8
     assert node._width == 0.125 and node._stickiness == 2.0
 
 
@@ -977,30 +880,20 @@ async def test_a_reload_takes_new_settings_at_once_and_keeps_the_slots() -> None
     before, shares = await d.pull(picture)
     assert shares[:, 0] == pytest.approx([74 / 124, 50 / 124, 0.0])
     rows = d.node.held
-    d.node.update_config(
-        SlotPickerNode.Config(id="pick", count=2, extras=1, stickiness=2.0, metadata={"a": "1"})
-    )
+    d.node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, stickiness=2.0, metadata={"a": "1"}))
     assert d.node.held == rows and d.node._stickiness == 2.0  # same slots, the new stickiness
     after, shares = await d.pull(_cells((BLUE, 70), (RED, 54), (GREEN, 20)))
     assert np.allclose(after, before, atol=0.02)  # same slots, same rows
-    d.node.update_config(
-        SlotPickerNode.Config(id="pick", count=2, extras=1, width=1 / 3, metadata={"a": "1"})
-    )
+    d.node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, width=1 / 3, metadata={"a": "1"}))
     _, shares = await d.pull(picture)
-    assert (
-        float(shares[-1, 0]) == 0.0 and float(d.out("uncounted")[0, 0]) == 0.0
-    )  # a 120-degree slice takes green in
+    assert float(shares[-1, 0]) == 0.0 and float(d.out("uncounted")[0, 0]) == 0.0  # a 120-degree slice takes green in
     assert d.out("slots")[:, 2].tolist() == [float(np.float32(120 / 360))] * 2
-    d.node.update_config(
-        SlotPickerNode.Config(id="pick", count=2, extras=1, min_coverage=0.5, metadata={"a": "1"})
-    )
+    d.node.update_config(SlotPickerNode.Config(id="pick", count=2, extras=1, min_coverage=0.5, metadata={"a": "1"}))
     _, shares = await d.pull(_cells((BLUE, 100), (RED, 44)))
     assert shares[:, 0] == pytest.approx([1.0, 0.0, 0.0])  # red (31%) under the new coverage limit
 
 
-def test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogram_and_the_slots_and_slice_nodes() -> (
-    None
-):
+def test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogram_and_the_slots_and_slice_nodes() -> None:
     # HueSlots' nodes (2 SelectColumns, 3 Math, SlotPicker) and HueSlice's, as the shipped graph runs them
     rng = np.random.default_rng(1)
     pictures = [rng.random((144, 3), dtype=np.float32) for _ in range(50)]

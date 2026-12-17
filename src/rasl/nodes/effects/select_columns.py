@@ -44,16 +44,16 @@ class SelectColumnsNode(BaseNode):
         )
 
     inputs = PortGroup.inputs(input=InputPortSpec(MatrixPayload, description="R x C matrix of any type"))
-    outputs = PortGroup.outputs(out=OutputPortSpec(MatrixPayload, count_of="input", description=_OUT))
+    outputs = PortGroup.outputs(
+        out=OutputPortSpec(MatrixPayload, count_of="input", description=_OUT)
+    )
 
     def __init__(self, config: Config) -> None:
         """Take the columns; ``out`` declares their count as its width."""
         super().__init__(config)
         self._columns = np.asarray(config.columns, dtype=np.intp)
         self.outputs = PortGroup.outputs(
-            out=OutputPortSpec(
-                MatrixPayload, count_of="input", components=len(config.columns), description=_OUT
-            )
+            out=OutputPortSpec(MatrixPayload, count_of="input", components=len(config.columns), description=_OUT)
         )
 
     def output_counts(self, inputs: Mapping[str, InputSize]) -> dict[str, InputSize]:

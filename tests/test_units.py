@@ -56,15 +56,7 @@ class TestDuration:
 class TestFrequency:
     @pytest.mark.parametrize(
         ("value", "hz"),
-        [
-            (30, 30.0),
-            (2.5, 2.5),
-            ("30", 30.0),
-            ("20hz", 20.0),
-            ("30fps", 30.0),
-            ("0.5 Hz", 0.5),
-            ("1khz", 1000.0),
-        ],
+        [(30, 30.0), (2.5, 2.5), ("30", 30.0), ("20hz", 20.0), ("30fps", 30.0), ("0.5 Hz", 0.5), ("1khz", 1000.0)],
     )
     def test_a_number_of_hertz(self, value, hz: float) -> None:
         assert Frequency(value).hz == pytest.approx(hz)

@@ -52,7 +52,9 @@ def pull_rate_of(node_id: str, node: object, wiring: Optional[Wiring] = None) ->
     except (TypeError, ValueError):
         raise ValueError(f"Node '{node_id}' declares a pull rate of {hz!r}; it must be a number") from None
     if not math.isfinite(hz) or hz <= 0.0:
-        raise ValueError(f"Node '{node_id}' declares a pull rate of {hz} Hz; it must be positive and finite")
+        raise ValueError(
+            f"Node '{node_id}' declares a pull rate of {hz} Hz; it must be positive and finite"
+        )
     return hz
 
 
@@ -133,7 +135,8 @@ class DueTimes:
         self._rates = dict(rates)
         self._t0 = t0
         self._n: Dict[str, int] = {
-            driver: 0 if now is None else self._first_at_or_after(driver, now) for driver in self._rates
+            driver: 0 if now is None else self._first_at_or_after(driver, now)
+            for driver in self._rates
         }
 
     def _first_at_or_after(self, driver: str, now: float) -> int:
@@ -147,7 +150,9 @@ class DueTimes:
         """The next tick: its time, and the drivers due at it."""
         dues = {driver: self.due(driver) for driver in self._rates}
         earliest = min(dues.values())
-        return earliest, tuple(driver for driver, due in dues.items() if due - earliest < self.MERGE_SECONDS)
+        return earliest, tuple(
+            driver for driver, due in dues.items() if due - earliest < self.MERGE_SECONDS
+        )
 
     def advance(self, ran: Iterable[str], now: float) -> Dict[str, int]:
         """Move on after a tick.

@@ -42,7 +42,6 @@ class _RgbOrOklab(BaseNode):
         if frame is not None:
             self.outputs.out.write(frame.detach())
 
-
 @node("TestAnyColor")
 class _AnyColor(BaseNode):
     """A node whose output is the generic colour type: it passes on a colour of any model, as it came."""
@@ -101,11 +100,7 @@ async def test_a_plain_k_x_3_matrix_feeds_crossfade_as_srgb() -> None:
         assert frame is not None and type(frame.payload) is RgbColorPayload
         np.testing.assert_array_equal(np.asarray(frame.payload), [[1, 0, 0], [0, 0, 1]])
     out = runtime.executor.latest[("fade", "out")]
-    np.testing.assert_allclose(
-        np.asarray(ColorPayload.coerce(out.payload).to_model(RgbColorPayload)),
-        [[1, 0, 0], [0, 0, 1]],
-        atol=1e-5,
-    )
+    np.testing.assert_allclose(np.asarray(ColorPayload.coerce(out.payload).to_model(RgbColorPayload)), [[1, 0, 0], [0, 0, 1]], atol=1e-5)
 
 
 @pytest.mark.parametrize(
@@ -154,9 +149,7 @@ async def test_two_hsl_sources_merged_into_one_color_port_stay_hsl() -> None:
 
 def test_colors_of_two_models_merged_into_one_color_port_are_refused_when_the_config_loads() -> None:
     # Accent passes nothing on and takes no plain matrix: its input program could not build the frame
-    with pytest.raises(
-        ConfigError, match=r"b\.out brings RgbColorPayload to pick\.input.*one model only"
-    ) as caught:
+    with pytest.raises(ConfigError, match=r"b\.out brings RgbColorPayload to pick\.input.*one model only") as caught:
         parse_config(
             _graph(
                 _hsl("a", 0.1, 1, 0.5),
@@ -302,9 +295,7 @@ def test_colours_of_two_models_or_a_colour_and_plain_rows_into_a_port_a_pass_thr
 
 
 @pytest.mark.asyncio
-async def test_rows_of_two_models_merged_into_a_port_that_reads_plain_numbers_arrive_as_a_plain_matrix() -> (
-    None
-):
+async def test_rows_of_two_models_merged_into_a_port_that_reads_plain_numbers_arrive_as_a_plain_matrix() -> None:
     runtime = await _ticked(
         _graph(
             _hsl("a", 0.1, 1, 0.5),

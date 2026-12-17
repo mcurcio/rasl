@@ -207,7 +207,9 @@ class TestInputPortProgram:
         builder.connect("b", "out", "a", "in", None, Slice(0, 2))
         with pytest.warns(CycleWarning):
             plan = builder.build()
-        flags = {key: [op.is_back_edge for op in program.ops] for key, program in plan.input_programs.items()}
+        flags = {
+            key: [op.is_back_edge for op in program.ops] for key, program in plan.input_programs.items()
+        }
         assert sorted(flags.values()) == [[False], [True]]
 
     def test_a_built_frame_is_unchanged_by_the_next_pull_and_reused_at_the_one_after(self) -> None:

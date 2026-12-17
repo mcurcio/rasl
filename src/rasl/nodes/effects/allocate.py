@@ -111,18 +111,13 @@ class AllocateNode(BaseNode):
         """Settings of an Allocate node."""
 
         count: int = Field(..., ge=1, description="Number of lights in the output")
-        seed: int | None = Field(
-            None, description="Seed for the random picks; unset draws differently each start"
-        )
+        seed: int | None = Field(None, description="Seed for the random picks; unset draws differently each start")
 
     inputs = PortGroup.inputs(
         colors=InputPortSpec(
-            MatrixPayload,
-            description="k rows of any type and width (colours of any model, scalars, ...); kept as they are",
+            MatrixPayload, description="k rows of any type and width (colours of any model, scalars, ...); kept as they are"
         ),
-        shares=InputPortSpec(
-            MatrixPayload, description="k non-negative shares, k x 1; NaN and negative read as 0"
-        ),
+        shares=InputPortSpec(MatrixPayload, description="k non-negative shares, k x 1; NaN and negative read as 0"),
     )
     outputs = PortGroup.outputs(
         out=OutputPortSpec(

@@ -70,23 +70,13 @@ class HueStatsNode(BaseNode):
     )
     outputs = PortGroup.outputs(
         brightness=OutputPortSpec(
-            MatrixPayload,
-            components=1,
-            count=1,
-            description="1 x 1, 0..1: the lit cells' mean largest sRGB channel",
+            MatrixPayload, components=1, count=1, description="1 x 1, 0..1: the lit cells' mean largest sRGB channel"
         ),
         dark=OutputPortSpec(MatrixPayload, components=1, count=1, description="1 x 1, 0..1: the dark part"),
-        neutral=OutputPortSpec(
-            MatrixPayload, components=1, count=1, description="1 x 1, 0..1: the lit neutral part"
-        ),
-        coloured=OutputPortSpec(
-            MatrixPayload, components=1, count=1, description="1 x 1, 0..1: the coloured part"
-        ),
+        neutral=OutputPortSpec(MatrixPayload, components=1, count=1, description="1 x 1, 0..1: the lit neutral part"),
+        coloured=OutputPortSpec(MatrixPayload, components=1, count=1, description="1 x 1, 0..1: the coloured part"),
         dark_depth=OutputPortSpec(
-            MatrixPayload,
-            components=1,
-            count=1,
-            description="1 x 1, 0..0.11: the dark cells' mean largest sRGB channel",
+            MatrixPayload, components=1, count=1, description="1 x 1, 0..0.11: the dark cells' mean largest sRGB channel"
         ),
         saturation=OutputPortSpec(
             MatrixPayload,
@@ -118,12 +108,7 @@ class HueStatsNode(BaseNode):
             """Write ``values`` (clipped to 0..``top``) as a column to ``port``, stamped with the table's timestamp."""
             data = np.clip(values, 0.0, top).astype(np.float32).reshape(-1, 1)
             getattr(self.outputs, port).write(
-                Frame(
-                    topic=self._topic,
-                    timestamp=frame.timestamp,
-                    payload=MatrixPayload(data),
-                    metadata=self._metadata,
-                )
+                Frame(topic=self._topic, timestamp=frame.timestamp, payload=MatrixPayload(data), metadata=self._metadata)
             )
 
         for port, (reading, top) in _READINGS.items():

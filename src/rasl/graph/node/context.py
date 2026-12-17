@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 StartTaskCallable = Callable[[Callable[..., Awaitable[None]], Tuple[Any, ...]], None]
 """Type alias for background task spawning function signature."""
 
-
 @dataclass(slots=True)
 class NodeContext:
     """Node identity and runtime services.
