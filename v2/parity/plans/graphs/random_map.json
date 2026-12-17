@@ -1,0 +1,218 @@
+{
+ "back_edges": [],
+ "config": "random_map.conf",
+ "edges": [
+  [
+   "tints",
+   "out",
+   "stripes",
+   "colors",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "weights",
+   "out",
+   "stripes",
+   "shares",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "stripes",
+   "out",
+   "shuffle",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "stripes",
+   "out",
+   "spread",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "shuffle",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "spread",
+   "out",
+   "sink2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "shuffle": {
+   "input": 530
+  },
+  "sink": {
+   "dmx": 530
+  },
+  "sink2": {
+   "dmx": 530
+  },
+  "spread": {
+   "input": 530
+  },
+  "stripes": {
+   "colors": 2,
+   "shares": 2
+  }
+ },
+ "order": [
+  "tints",
+  "weights",
+  "stripes",
+  "shuffle",
+  "spread",
+  "sink",
+  "sink2"
+ ],
+ "output_counts": {
+  "shuffle": {
+   "out": 530
+  },
+  "spread": {
+   "out": 530
+  },
+  "stripes": {
+   "out": 530
+  },
+  "tints": {
+   "out": 2
+  },
+  "weights": {
+   "out": 2
+  }
+ },
+ "output_types": {
+  "shuffle": {
+   "out": "OklabColorPayload"
+  },
+  "spread": {
+   "out": "OklabColorPayload"
+  },
+  "stripes": {
+   "out": "OklabColorPayload"
+  },
+  "tints": {
+   "out": "RgbColorPayload"
+  },
+  "weights": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "shuffle": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "stripes",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 530,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "shuffle",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 530,
+    "takes_plain": true
+   }
+  },
+  "sink2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "spread",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 530,
+    "takes_plain": true
+   }
+  },
+  "spread": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "stripes",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 530,
+    "takes_plain": true
+   }
+  },
+  "stripes": {
+   "colors": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tints",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   },
+   "shares": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "weights",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  }
+ }
+}

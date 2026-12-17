@@ -1,0 +1,325 @@
+{
+ "back_edges": [],
+ "config": "crossfade.conf",
+ "edges": [
+  [
+   "wa",
+   "out",
+   "ra",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "wb",
+   "out",
+   "rb",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "ra",
+   "output",
+   "a",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "rb",
+   "output",
+   "b",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "a",
+   "color",
+   "fade",
+   "input0",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "b",
+   "color",
+   "fade",
+   "input1",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "sel",
+   "out",
+   "on",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "on",
+   "below",
+   "fade",
+   "selector",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "fade",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "a": {
+   "color": 4
+  },
+  "b": {
+   "color": 4
+  },
+  "fade": {
+   "input0": 4,
+   "input1": 4,
+   "selector": 1
+  },
+  "on": {
+   "input": 1
+  },
+  "ra": {
+   "input": 12
+  },
+  "rb": {
+   "input": 12
+  },
+  "sink": {
+   "dmx": 4
+  }
+ },
+ "order": [
+  "wa",
+  "wb",
+  "sel",
+  "ra",
+  "rb",
+  "on",
+  "a",
+  "b",
+  "fade",
+  "sink"
+ ],
+ "output_counts": {
+  "a": {
+   "color": 4
+  },
+  "b": {
+   "color": 4
+  },
+  "fade": {
+   "out": 4
+  },
+  "on": {
+   "below": 1
+  },
+  "ra": {
+   "output": 4
+  },
+  "rb": {
+   "output": 4
+  },
+  "sel": {
+   "out": 1
+  },
+  "wa": {
+   "out": 12
+  },
+  "wb": {
+   "out": 12
+  }
+ },
+ "output_types": {
+  "a": {
+   "color": "RgbColorPayload"
+  },
+  "b": {
+   "color": "RgbColorPayload"
+  },
+  "fade": {
+   "out": "RgbColorPayload"
+  },
+  "on": {
+   "below": "BoolPayload"
+  },
+  "ra": {
+   "output": "MatrixPayload"
+  },
+  "rb": {
+   "output": "MatrixPayload"
+  },
+  "sel": {
+   "out": "MatrixPayload"
+  },
+  "wa": {
+   "out": "MatrixPayload"
+  },
+  "wb": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "a": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "ra",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "b": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "rb",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "fade": {
+   "input0": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "a",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   },
+   "input1": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "b",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   },
+   "selector": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "on",
+     "below"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "on": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "sel",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "ra": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "wa",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 12,
+    "takes_plain": true
+   }
+  },
+  "rb": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "wb",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 12,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "fade",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  }
+ }
+}

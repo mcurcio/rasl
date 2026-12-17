@@ -1,0 +1,157 @@
+{
+ "back_edges": [],
+ "config": "energy.conf",
+ "edges": [
+  [
+   "capture",
+   "dmx",
+   "pixels",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "pixels",
+   "output",
+   "motion",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "motion",
+   "energy",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "motion",
+   "cut",
+   "cut",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "cut": {
+   "dmx": 1
+  },
+  "motion": {
+   "input": 2
+  },
+  "pixels": {
+   "input": 6
+  },
+  "sink": {
+   "dmx": 1
+  }
+ },
+ "order": [
+  "capture",
+  "pixels",
+  "motion",
+  "sink",
+  "cut"
+ ],
+ "output_counts": {
+  "capture": {
+   "dmx": 6,
+   "terminated": 1
+  },
+  "motion": {
+   "cut": 1,
+   "energy": 1
+  },
+  "pixels": {
+   "output": 2
+  }
+ },
+ "output_types": {
+  "capture": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "motion": {
+   "cut": "BoolPayload",
+   "energy": "MatrixPayload"
+  },
+  "pixels": {
+   "output": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "cut": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "motion",
+     "cut"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "motion": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "pixels",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  },
+  "pixels": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "capture",
+     "dmx"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "motion",
+     "energy"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  }
+ }
+}

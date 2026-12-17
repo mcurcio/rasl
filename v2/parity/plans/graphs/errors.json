@@ -1,0 +1,187 @@
+{
+ "back_edges": [],
+ "config": "errors.conf",
+ "edges": [
+  [
+   "w",
+   "out",
+   "mm",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "w",
+   "out",
+   "healthy",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "mm",
+   "out",
+   "after",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "after",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "healthy",
+   "out",
+   "sink2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "after": {
+   "a": 8
+  },
+  "healthy": {
+   "a": 8
+  },
+  "mm": {
+   "input": 8
+  },
+  "sink": {
+   "dmx": 8
+  },
+  "sink2": {
+   "dmx": 8
+  }
+ },
+ "order": [
+  "w",
+  "mm",
+  "healthy",
+  "after",
+  "sink2",
+  "sink"
+ ],
+ "output_counts": {
+  "after": {
+   "out": 8
+  },
+  "healthy": {
+   "out": 8
+  },
+  "mm": {
+   "out": 8
+  },
+  "w": {
+   "out": 8
+  }
+ },
+ "output_types": {
+  "after": {
+   "out": "MatrixPayload"
+  },
+  "healthy": {
+   "out": "MatrixPayload"
+  },
+  "mm": {
+   "out": "MatrixPayload"
+  },
+  "w": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "after": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "mm",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  },
+  "healthy": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "w",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  },
+  "mm": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "w",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "after",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  },
+  "sink2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "healthy",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  }
+ }
+}

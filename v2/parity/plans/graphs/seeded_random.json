@@ -1,0 +1,161 @@
+{
+ "back_edges": [],
+ "config": "seeded_random.conf",
+ "edges": [
+  [
+   "u",
+   "out",
+   "s1",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "p",
+   "out",
+   "s2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "s",
+   "out",
+   "s3",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "b",
+   "out",
+   "s4",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "s1": {
+   "dmx": 64
+  },
+  "s2": {
+   "dmx": 64
+  },
+  "s3": {
+   "dmx": 64
+  },
+  "s4": {
+   "dmx": 64
+  }
+ },
+ "order": [
+  "u",
+  "p",
+  "s",
+  "b",
+  "s1",
+  "s2",
+  "s3",
+  "s4"
+ ],
+ "output_counts": {
+  "b": {
+   "out": 64
+  },
+  "p": {
+   "out": 64
+  },
+  "s": {
+   "out": 64
+  },
+  "u": {
+   "out": 64
+  }
+ },
+ "output_types": {
+  "b": {
+   "out": "MatrixPayload"
+  },
+  "p": {
+   "out": "MatrixPayload"
+  },
+  "s": {
+   "out": "MatrixPayload"
+  },
+  "u": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "s1": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "u",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 64,
+    "takes_plain": true
+   }
+  },
+  "s2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "p",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 64,
+    "takes_plain": true
+   }
+  },
+  "s3": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "s",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 64,
+    "takes_plain": true
+   }
+  },
+  "s4": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "b",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 64,
+    "takes_plain": true
+   }
+  }
+ }
+}

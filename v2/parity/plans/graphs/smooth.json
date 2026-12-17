@@ -1,0 +1,152 @@
+{
+ "back_edges": [],
+ "config": "smooth.conf",
+ "edges": [
+  [
+   "source",
+   "out",
+   "soft",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "source",
+   "out",
+   "framed",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "soft",
+   "output",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "framed",
+   "output",
+   "sink2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "framed": {
+   "input": 8
+  },
+  "sink": {
+   "dmx": 8
+  },
+  "sink2": {
+   "dmx": 8
+  },
+  "soft": {
+   "input": 8
+  }
+ },
+ "order": [
+  "source",
+  "soft",
+  "framed",
+  "sink",
+  "sink2"
+ ],
+ "output_counts": {
+  "framed": {
+   "output": 8
+  },
+  "soft": {
+   "output": 8
+  },
+  "source": {
+   "out": 8
+  }
+ },
+ "output_types": {
+  "framed": {
+   "output": "MatrixPayload"
+  },
+  "soft": {
+   "output": "MatrixPayload"
+  },
+  "source": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "framed": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "source",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "soft",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  },
+  "sink2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "framed",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  },
+  "soft": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "source",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  }
+ }
+}

@@ -1,0 +1,119 @@
+{
+ "back_edges": [],
+ "config": "lift.conf",
+ "edges": [
+  [
+   "dim",
+   "out",
+   "lit",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "half",
+   "out",
+   "lit",
+   "level",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "lit",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "lit": {
+   "input": 3,
+   "level": 1
+  },
+  "sink": {
+   "dmx": 3
+  }
+ },
+ "order": [
+  "dim",
+  "half",
+  "lit",
+  "sink"
+ ],
+ "output_counts": {
+  "dim": {
+   "out": 3
+  },
+  "half": {
+   "out": 1
+  },
+  "lit": {
+   "out": 3
+  }
+ },
+ "output_types": {
+  "dim": {
+   "out": "RgbColorPayload"
+  },
+  "half": {
+   "out": "MatrixPayload"
+  },
+  "lit": {
+   "out": "RgbColorPayload"
+  }
+ },
+ "routes": {
+  "lit": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "dim",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 3,
+    "takes_plain": true
+   },
+   "level": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "half",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "lit",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 3,
+    "takes_plain": true
+   }
+  }
+ }
+}

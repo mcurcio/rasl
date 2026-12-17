@@ -1,0 +1,232 @@
+{
+ "back_edges": [],
+ "config": "threshold.conf",
+ "edges": [
+  [
+   "capture",
+   "dmx",
+   "pixels",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "pixels",
+   "output",
+   "avg",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "level",
+   "out",
+   "lv",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "lv",
+   "output",
+   "peak",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "peak",
+   "below",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "avg",
+   "below",
+   "sink2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "avg": {
+   "input": 2
+  },
+  "lv": {
+   "input": 6
+  },
+  "peak": {
+   "input": 2
+  },
+  "pixels": {
+   "input": 6
+  },
+  "sink": {
+   "dmx": 1
+  },
+  "sink2": {
+   "dmx": 1
+  }
+ },
+ "order": [
+  "capture",
+  "level",
+  "pixels",
+  "lv",
+  "avg",
+  "peak",
+  "sink2",
+  "sink"
+ ],
+ "output_counts": {
+  "avg": {
+   "below": 1
+  },
+  "capture": {
+   "dmx": 6,
+   "terminated": 1
+  },
+  "level": {
+   "out": 6
+  },
+  "lv": {
+   "output": 2
+  },
+  "peak": {
+   "below": 1
+  },
+  "pixels": {
+   "output": 2
+  }
+ },
+ "output_types": {
+  "avg": {
+   "below": "BoolPayload"
+  },
+  "capture": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "level": {
+   "out": "MatrixPayload"
+  },
+  "lv": {
+   "output": "MatrixPayload"
+  },
+  "peak": {
+   "below": "BoolPayload"
+  },
+  "pixels": {
+   "output": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "avg": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "pixels",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  },
+  "lv": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "level",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "peak": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "lv",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  },
+  "pixels": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "capture",
+     "dmx"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "peak",
+     "below"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "sink2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "avg",
+     "below"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  }
+ }
+}

@@ -1,0 +1,201 @@
+{
+ "back_edges": [],
+ "config": "twinkle.conf",
+ "edges": [
+  [
+   "white",
+   "out",
+   "white_60",
+   "color",
+   null,
+   null,
+   60,
+   null
+  ],
+  [
+   "white_60",
+   "color",
+   "bright",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "white_60",
+   "color",
+   "sparkle",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "bright",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "sparkle",
+   "out",
+   "sink2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "bright": {
+   "input": 60
+  },
+  "sink": {
+   "dmx": 60
+  },
+  "sink2": {
+   "dmx": 60
+  },
+  "sparkle": {
+   "input": 60
+  },
+  "white_60": {
+   "color": 60
+  }
+ },
+ "order": [
+  "white",
+  "white_60",
+  "bright",
+  "sparkle",
+  "sink",
+  "sink2"
+ ],
+ "output_counts": {
+  "bright": {
+   "out": 60
+  },
+  "sparkle": {
+   "out": 60
+  },
+  "white": {
+   "out": 1
+  },
+  "white_60": {
+   "color": 60
+  }
+ },
+ "output_types": {
+  "bright": {
+   "out": "RgbColorPayload"
+  },
+  "sparkle": {
+   "out": "OkhslColorPayload"
+  },
+  "white": {
+   "out": "RgbColorPayload"
+  },
+  "white_60": {
+   "color": "RgbColorPayload"
+  }
+ },
+ "routes": {
+  "bright": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "white_60",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 60,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "bright",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 60,
+    "takes_plain": true
+   }
+  },
+  "sink2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "sparkle",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 60,
+    "takes_plain": true
+   }
+  },
+  "sparkle": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "white_60",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 60,
+    "takes_plain": true
+   }
+  },
+  "white_60": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "repeat",
+      "repeat": 60,
+      "repeat_until": null,
+      "source": "white",
+      "source_port": "out",
+      "src": [
+       0,
+       null
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 60,
+    "takes_plain": true
+   }
+  }
+ }
+}

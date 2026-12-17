@@ -1,0 +1,154 @@
+{
+ "back_edges": [],
+ "config": "allocate.conf",
+ "edges": [
+  [
+   "tints",
+   "out",
+   "lights",
+   "colors",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "weights",
+   "out",
+   "w",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "w",
+   "output",
+   "lights",
+   "shares",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "lights",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "lights": {
+   "colors": 3,
+   "shares": 3
+  },
+  "sink": {
+   "dmx": 530
+  },
+  "w": {
+   "input": 3
+  }
+ },
+ "order": [
+  "tints",
+  "weights",
+  "w",
+  "lights",
+  "sink"
+ ],
+ "output_counts": {
+  "lights": {
+   "out": 530
+  },
+  "tints": {
+   "out": 3
+  },
+  "w": {
+   "output": 3
+  },
+  "weights": {
+   "out": 3
+  }
+ },
+ "output_types": {
+  "lights": {
+   "out": "RgbColorPayload"
+  },
+  "tints": {
+   "out": "RgbColorPayload"
+  },
+  "w": {
+   "output": "MatrixPayload"
+  },
+  "weights": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "lights": {
+   "colors": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tints",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 3,
+    "takes_plain": true
+   },
+   "shares": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "w",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 3,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "lights",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 530,
+    "takes_plain": true
+   }
+  },
+  "w": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "weights",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 3,
+    "takes_plain": true
+   }
+  }
+ }
+}

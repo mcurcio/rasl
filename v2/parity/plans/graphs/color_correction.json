@@ -1,0 +1,158 @@
+{
+ "back_edges": [],
+ "config": "color_correction.conf",
+ "edges": [
+  [
+   "level",
+   "out",
+   "px",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "px",
+   "output",
+   "picture",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "picture",
+   "color",
+   "warm",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "warm",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "picture": {
+   "color": 10
+  },
+  "px": {
+   "input": 30
+  },
+  "sink": {
+   "dmx": 10
+  },
+  "warm": {
+   "input": 10
+  }
+ },
+ "order": [
+  "level",
+  "px",
+  "picture",
+  "warm",
+  "sink"
+ ],
+ "output_counts": {
+  "level": {
+   "out": 30
+  },
+  "picture": {
+   "color": 10
+  },
+  "px": {
+   "output": 10
+  },
+  "warm": {
+   "out": 10
+  }
+ },
+ "output_types": {
+  "level": {
+   "out": "MatrixPayload"
+  },
+  "picture": {
+   "color": "RgbColorPayload"
+  },
+  "px": {
+   "output": "MatrixPayload"
+  },
+  "warm": {
+   "out": "LevelsPayload"
+  }
+ },
+ "routes": {
+  "picture": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "px",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 10,
+    "takes_plain": true
+   }
+  },
+  "px": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "level",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 30,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "warm",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 10,
+    "takes_plain": true
+   }
+  },
+  "warm": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "picture",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 10,
+    "takes_plain": true
+   }
+  }
+ }
+}
