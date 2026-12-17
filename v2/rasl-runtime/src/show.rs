@@ -38,7 +38,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rasl_graph::mailbox::{Bell, Mailbox};
-use rasl_graph::{commit_update, BaseUpdate, Node, TickContext};
+use rasl_graph::{commit_update, BaseUpdate, ClockId, Node, TickContext};
 
 use crate::clock::Clock;
 use crate::diagnostics::{push_sample, TimingStats};
@@ -154,6 +154,8 @@ pub(crate) struct Prepared {
     pub(crate) derived: Derived,
     /// The control side's unstarted nodes, lent for the check.
     pub(crate) unstarted: NodeMap,
+    /// Kept nodes that rebase their show time at the swap.
+    pub(crate) rebased: Vec<Rebase>,
 }
 
 /// An update the control side checked ([`crate::prepare`]): its node objects match its
@@ -164,6 +166,19 @@ pub(crate) struct Checked {
     pub(crate) commits: Vec<Commit>,
     /// The inputs of kept nodes whose upstream the update changes ([`crate::fade`]).
     pub(crate) fades: Vec<FadeTarget>,
+    /// Kept nodes moved to another show clock that rebase their show time at the swap.
+    pub(crate) rebased: Vec<Rebase>,
+}
+
+/// A kept node the update moves from one show clock to another, which follows the move by
+/// [`rasl_graph::Node::rebase_show_time`] at the swap.
+#[derive(Debug, Clone)]
+pub(crate) struct Rebase {
+    pub(crate) id: Arc<str>,
+    pub(crate) from: ClockId,
+    pub(crate) to: ClockId,
+    /// The `from` clock's time at the swap's last tick, filled in on the show thread.
+    pub(crate) from_s: Option<f64>,
 }
 
 /// What [`Show::prepare`] found.
@@ -202,6 +217,8 @@ pub(crate) struct Swap {
     pub(crate) fades: Fades,
     /// The new plan's show clocks, when the update changes them.
     pub(crate) clocks: Option<crate::clocks::ClockSwap>,
+    /// Kept nodes moved to another show clock that rebase their show time here.
+    pub(crate) rebased: Vec<Rebase>,
 }
 
 /// The nodes a swap took out, in the order to stop them (downstream first).
@@ -226,6 +243,8 @@ pub(crate) struct Spent {
     pub(crate) fades: SpentFades,
     /// The old plan's show clock tables.
     pub(crate) clocks: Option<crate::clocks::ClockSwap>,
+    /// The swap's list of rebased nodes.
+    pub(crate) rebased: Vec<Rebase>,
 }
 
 /// From the control side to the show thread.
@@ -494,6 +513,7 @@ impl Show {
             update,
             commits,
             mut fades,
+            rebased,
         } = checked;
         // Each running node checks its new settings against its state before any commits
         // (`Node::check_update`): one refusal refuses the whole update
@@ -504,6 +524,7 @@ impl Show {
                     update,
                     commits,
                     fades,
+                    rebased,
                 })),
                 why,
             };
@@ -525,6 +546,7 @@ impl Show {
                     fades,
                     derived,
                     unstarted,
+                    rebased,
                 }))
             }
             Err(e) => PrepareOutcome::Refused {
@@ -533,6 +555,7 @@ impl Show {
                     update,
                     commits,
                     fades,
+                    rebased,
                 })),
                 why: UpdateRefused(e.to_string()),
             },
@@ -573,12 +596,28 @@ impl Show {
             new_slots,
             fades,
             mut clocks,
+            mut rebased,
         } = swap;
         let old_plan = std::mem::replace(&mut self.plan, plan);
+        // A moved node that rebases reads its old clock's time at the last tick, then its
+        // new clock's at the same instant
+        for r in &mut rebased {
+            r.from_s = self.executor.clocks.time_at_last_tick(r.from);
+        }
         if let Some(clocks) = clocks.as_mut() {
             // The new plan's clocks, from this tick on; the old tables go back in `clocks`
             self.executor.clocks.swap(clocks);
             std::mem::swap(&mut self.executor.clock_inputs, &mut clocks.inputs);
+        }
+        for r in &rebased {
+            let (Some(from), Some(runtime)) = (r.from_s, self.nodes.get_mut(&r.id)) else {
+                continue;
+            };
+            let to = self.executor.clocks.time_after_swap(r.to);
+            let node = &mut runtime.node;
+            if let Err(message) = catch(|| node.rebase_show_time(from, to)) {
+                tracing::error!(node_id = %r.id, error = %panicked(&message), "rebase_show_time_panicked");
+            }
         }
         let mut retired = Vec::new();
         for id in old_plan.topological_order.iter().rev() {
@@ -650,6 +689,7 @@ impl Show {
                 failed,
                 fades,
                 clocks,
+                rebased,
             }),
             fades_live: Some(self.executor.fades.list.len()),
         }

@@ -800,6 +800,27 @@ impl ShowClocks {
         }
     }
 
+    /// `clock`'s show time at the last tick, from this tick's table (the plan running
+    /// before a swap): the root's is the wall time. `None` before the first tick.
+    pub(crate) fn time_at_last_tick(&self, clock: ClockId) -> Option<f64> {
+        if self.now.is_empty() {
+            return None;
+        }
+        if clock.is_root() {
+            return Some(self.t);
+        }
+        self.now.get(usize::from(clock.0)).map(|n| n.0)
+    }
+
+    /// `clock`'s show time at the last tick's wall time as the clocks taken at a swap give
+    /// it: a clock integrated here that carried its time, that time; else its schedule's.
+    pub(crate) fn time_after_swap(&self, clock: ClockId) -> f64 {
+        match self.live.get(usize::from(clock.0)) {
+            Some(Some(live)) if live.started => live.s,
+            _ => self.current.at(clock, self.t).0,
+        }
+    }
+
     /// The generation of the clocks this show runs.
     pub(crate) fn generation(&self) -> u64 {
         self.generation

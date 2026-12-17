@@ -304,3 +304,71 @@ mod removed_clock {
         }
     }
 }
+
+/// Matt's option C for decision 2: a moved node whose clock shows another time is restarted
+/// only if it is Stateful and does not rebase; one that rebases is told the two times at
+/// the swap; a Pure or External one keeps running as it is.
+mod moved_by_time_model {
+    use rasl_graph::TimeModel;
+    use rasl_runtime::{NodeTime, PlanUpdate};
+
+    use super::*;
+
+    /// Move `wall` from the root onto the half-speed clock before tick 5, with `time` as
+    /// its time in the new plan. Returns its log.
+    async fn move_wall(time: NodeTime) -> SharedLog {
+        let (plan, half) = two_sinks();
+        let mut moved = plan.clone().on_clock("wall", half);
+        moved.node_time.insert("wall".into(), time);
+        let (slow, wall) = (Probe::sink("slow", 10.0), Probe::sink("wall", 10.0));
+        let log = wall.log.clone();
+        let clock = SimClock::new();
+        let mut rt = sim_runtime(plan, vec![slow.boxed(), wall.boxed()], &clock, None);
+        rt.start_nodes().await.unwrap();
+        for n in 0..10 {
+            let t = n as f64 * 0.1;
+            clock.set(t);
+            if n == 5 {
+                rt.apply_update(PlanUpdate::new(moved.clone()))
+                    .await
+                    .unwrap();
+            }
+            rt.tick(&TickContext::new(n, t, 0.0, t), &["slow", "wall"])
+                .await;
+        }
+        rt.stop_nodes().await;
+        log
+    }
+
+    #[tokio::test]
+    async fn test_a_moved_node_that_rebases_is_told_both_clocks_times_at_the_swap() {
+        let log = move_wall(NodeTime {
+            model: TimeModel::Stateful,
+            rebases: true,
+        })
+        .await;
+        let log = log.lock().unwrap();
+        assert_eq!(log.ticks.len(), 10, "kept running");
+        assert_eq!(log.stops, 1);
+        // At the last tick before the swap (0.4 s) the root showed 0.4, the half clock 0.2
+        assert_eq!(log.rebases.len(), 1);
+        let (from, to) = log.rebases[0];
+        assert!(approx(from, 0.4) && approx(to, 0.2), "{from} {to}");
+        assert!(approx(log.ticks[5].show.t, 0.25));
+    }
+
+    #[tokio::test]
+    async fn test_a_moved_pure_or_external_node_keeps_running_on_the_new_clocks_time() {
+        for model in [TimeModel::Pure, TimeModel::External] {
+            let log = move_wall(NodeTime {
+                model,
+                rebases: false,
+            })
+            .await;
+            let log = log.lock().unwrap();
+            assert_eq!(log.ticks.len(), 10, "{model:?} kept running");
+            assert!(log.rebases.is_empty());
+            assert!(approx(log.ticks[5].show.t, 0.25));
+        }
+    }
+}

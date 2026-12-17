@@ -299,6 +299,16 @@ impl Node for TwinkleEffectNode {
         self.harmonic = c.harmonic as f64;
     }
 
+    /// Yes: its phase is anchored in show time ([`Phase::rebase`]).
+    fn rebases_show_time(&self) -> bool {
+        true
+    }
+
+    /// Shift the phase's anchors so it carries on without a jump on the new clock.
+    fn rebase_show_time(&mut self, from: f64, to: f64) {
+        self.phase.rebase(from, to);
+    }
+
     /// Pure: per-pixel draws from a fixed seed, enveloped by show time, while no reload has
     /// moved its phase (or whenever `cycle` is connected); Stateful once one has.
     fn time_model(&self, wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {

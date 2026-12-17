@@ -125,6 +125,16 @@ impl CycleNode {
 impl Node for CycleNode {
     node_accessors!();
 
+    /// Yes: its phase is anchored in show time ([`Phase::rebase`]).
+    fn rebases_show_time(&self) -> bool {
+        true
+    }
+
+    /// Shift the phase's anchors so it carries on without a jump on the new clock.
+    fn rebase_show_time(&mut self, from: f64, to: f64) {
+        self.phase.rebase(from, to);
+    }
+
     /// Pure in show time while `speed` is not connected and no reload has moved its phase;
     /// Stateful otherwise.
     fn time_model(&self, wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {

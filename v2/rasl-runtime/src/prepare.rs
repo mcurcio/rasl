@@ -5,14 +5,14 @@
 
 use std::sync::Arc;
 
-use rasl_graph::{prepare_update, PreparedUpdate};
+use rasl_graph::{prepare_update, PreparedUpdate, TimeModel};
 
 use crate::clocks::{ClockControl, SAME_RATE};
 use crate::executor::panicked;
 use crate::panic::catch;
 use crate::plan::{NodeObjectsError, NodeSettings, PlanUpdate, RunPlan, MAX_TRANSITION_S};
 use crate::runtime::UpdateRefused;
-use crate::show::{Checked, Commit};
+use crate::show::{Checked, Commit, Rebase};
 
 /// How close two clocks' show times (seconds) must be at the swap for a node moved from one
 /// to the other to keep running (decision 2). The cases decision 2 names (wrapping nodes in
@@ -59,7 +59,7 @@ pub(crate) fn check(
             input.node
         )));
     }
-    let kept_moved = restart_moved(current, &mut update, clocks, now)?;
+    let (kept_moved, rebased) = restart_moved(current, &mut update, clocks, now)?;
     let (commits, stepped) = prepare_settings(current, &mut update)?;
     carry_settings(current, &mut update);
     // After prepare_settings: a node rebuilt for its settings counts as restarted, and one
@@ -70,28 +70,40 @@ pub(crate) fn check(
             update,
             commits,
             fades,
+            rebased,
         },
         kept_moved,
     ))
 }
 
-/// Restart every node `update` keeps that it moves to another show clock (by clock name),
-/// unless the two clocks show the same time at the swap, at the same rate, and hold that
-/// rate (time model decision 2: wrapping running nodes in a new clock, or removing a clock
-/// at rate 1 that never eased, leaves them running). Judged from the schedules a little
-/// ahead of `now`: the runtime holds clock commands until the update is swapped in, so
-/// two clocks whose rates hold agree at the swap too. A node moved to or from a clock whose
-/// time is integrated on the show thread (a live rate input) always restarts. A node
-/// restarted here is built from its settings in the new plan, else its current ones (a
-/// node the update keeps without new settings keeps its current ones, as
-/// `carry_settings` does later), and its new settings, if any, are not applied in place.
-/// Returns whether any moved node was kept.
+/// Deal with every node `update` keeps that it moves to another show clock (by clock
+/// name), time model decision 2 as Matt narrowed it on 2026-12-17 (option C):
+///
+/// - The two clocks show the same time at the swap, at the same rate, and hold that rate
+///   (wrapping running nodes in a new clock, or removing a clock at rate 1 that never
+///   eased): the node keeps running. Judged from the schedules a little ahead of `now`; the
+///   runtime holds clock commands until the update is swapped in, so the clocks agree at
+///   the swap too. Never for a clock whose time is integrated on the show thread (a live
+///   rate input).
+/// - Otherwise, a node that rebases its show time ([`rasl_graph::Node::rebases_show_time`])
+///   keeps running and is rebased at the swap, from the two clocks' times there.
+/// - Otherwise a Pure or External node keeps running as it is: it reads the new clock's
+///   time from the swap on (a fresh Pure node would show the same; an External one follows
+///   the outside world).
+/// - Otherwise (Stateful, or not known) it is restarted, built from its settings in the
+///   new plan, else its current ones (a node the update keeps without new settings keeps
+///   its current ones, as `carry_settings` does later); its new settings, if any, are not
+///   applied in place.
+///
+/// The time model is the new plan's for the node (its new settings), else the running
+/// plan's. Returns whether any moved node was kept for its clocks agreeing (clock commands
+/// must then wait for the swap), and the nodes to rebase.
 fn restart_moved(
     current: &RunPlan,
     update: &mut PlanUpdate,
     clocks: &ClockControl,
     now: f64,
-) -> Result<bool, UpdateRefused> {
+) -> Result<(bool, Vec<Rebase>), UpdateRefused> {
     let gone = |update: &PlanUpdate, id: &str| {
         update.removed.iter().any(|r| &**r == id) || update.restarted.iter().any(|r| &**r == id)
     };
@@ -106,8 +118,9 @@ fn restart_moved(
         })
         .cloned()
         .collect();
+    let mut rebased = Vec::new();
     if moved.is_empty() {
-        return Ok(false);
+        return Ok((false, rebased));
     }
     let mut kept = false;
     let at = now + clocks.lead();
@@ -131,6 +144,25 @@ fn restart_moved(
         if same {
             kept = true;
             continue;
+        }
+        let time = update
+            .plan
+            .node_time
+            .get(&id)
+            .or_else(|| current.node_time.get(&id))
+            .copied();
+        match time {
+            Some(time) if time.rebases => {
+                rebased.push(Rebase {
+                    id,
+                    from: old,
+                    to: new,
+                    from_s: None,
+                });
+                continue;
+            }
+            Some(time) if time.model != TimeModel::Stateful => continue,
+            _ => {}
         }
         let settings = update
             .updated
@@ -156,7 +188,7 @@ fn restart_moved(
         update.restarted.push(Arc::clone(&id));
         update.nodes.push((id, node));
     }
-    Ok(kept)
+    Ok((kept, rebased))
 }
 
 /// An update brings exactly one object for each node it adds or restarts, and none for any

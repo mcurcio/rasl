@@ -305,6 +305,12 @@ impl BandsNode {
 
 #[async_trait::async_trait]
 impl Node for BandsNode {
+    /// Yes, and there is nothing to shift: its drift integrates `show.dt`, which the
+    /// runtime keeps continuous across a move to another clock.
+    fn rebases_show_time(&self) -> bool {
+        true
+    }
+
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {

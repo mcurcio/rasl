@@ -230,6 +230,24 @@ pub trait Node: Send + 'static {
         TimeModel::Stateful
     }
 
+    /// Whether this node follows a plan update that moves it to a show clock showing
+    /// another time by [`Node::rebase_show_time`], keeping its state, instead of being
+    /// rebuilt (time model decision 2, as Matt narrowed it on 2026-12-17). False by
+    /// default: a Stateful node is then restarted, and a Pure or External one keeps
+    /// running as it is. Read once, at build, like [`Node::time_model`].
+    fn rebases_show_time(&self) -> bool {
+        false
+    }
+
+    /// The plan moved this node to another show clock: the show time it would have read
+    /// as `from` reads `to` from now on (both at the same wall instant, the swap's last
+    /// tick). A node whose state is anchored in show time (an integrated phase) shifts its
+    /// anchors by `to - from`, so its output stays continuous. Called on the show thread at
+    /// the swap, only when [`Node::rebases_show_time`] said so; must not allocate.
+    fn rebase_show_time(&mut self, from: f64, to: f64) {
+        let _ = (from, to);
+    }
+
     /// A jitter buffer for this node's pushed outputs, or `None` (the default): their
     /// stamped batches are then published at the next tick start, latest wins. Read once,
     /// when the runtime makes the node's push slots; a change needs a restart.

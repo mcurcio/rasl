@@ -169,7 +169,7 @@ fn a_node_that_restarts_on_wiring_change_restarts_when_another_node_connects_to_
 }
 
 fn clocked(rate_one: &str, wave_clock: &str) -> String {
-    let wave = "node Waveform w;";
+    let wave = "node Waveform w; node Smooth s { connect w input; }";
     let (a, b, root) = match wave_clock {
         "one" => (wave, "", ""),
         "two" => ("", wave, ""),
@@ -177,7 +177,7 @@ fn clocked(rate_one: &str, wave_clock: &str) -> String {
     };
     format!(
         "runtime {{ transition 1s; }}\ngraph {{\n    clock one {{ rate {rate_one}; {a} }}\n    \
-         clock two {{ rate 0.5; {b} }}\n    {root}\n    node ConsoleSink out {{ fps 10; connect w; }}\n}}\n"
+         clock two {{ rate 0.5; {b} }}\n    {root}\n    node ConsoleSink out {{ fps 10; connect s; }}\n}}\n"
     )
 }
 
@@ -211,10 +211,12 @@ fn pulls(runtime: &rasl_runtime::Runtime, id: &str) -> u64 {
         .map_or(0, |s| s.success_count)
 }
 
-/// Decision 2: a node moved to a clock whose time differs at the swap restarts there; one
-/// moved where the time is the same (wrapped in a new clock at rate 1) keeps running.
+/// Decision 2 as Matt narrowed it (option C): a node moved where the time is the same
+/// (wrapped in a new clock at rate 1) keeps running. Where it differs, a Waveform keeps
+/// running rebased on its new clock (its phase carries on), and a Smooth, Stateful with no
+/// rebase, restarts there.
 #[tokio::test]
-async fn a_node_moved_to_another_clock_restarts_unless_its_show_time_is_the_same() {
+async fn a_node_moved_to_another_clock_restarts_unless_its_show_time_is_the_same_or_it_rebases() {
     for (from, to, keeps) in [
         ("one", "two", false),
         ("root", "one", true),
@@ -232,8 +234,13 @@ async fn a_node_moved_to_another_clock_restarts_unless_its_show_time_is_the_same
         assert!(update.restarted.is_empty(), "{from} to {to}");
         runtime.apply_update(update).await.unwrap();
         tick(&mut runtime, &clock, 5).await;
+        assert_eq!(
+            pulls(&runtime, "w"),
+            6,
+            "{from} to {to}: the Waveform keeps running"
+        );
         let expected = if keeps { 6 } else { 1 };
-        assert_eq!(pulls(&runtime, "w"), expected, "{from} to {to}");
+        assert_eq!(pulls(&runtime, "s"), expected, "{from} to {to}");
         runtime.stop_nodes().await;
     }
 }

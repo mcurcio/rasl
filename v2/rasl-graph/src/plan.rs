@@ -30,6 +30,9 @@ pub struct NodeShape {
     /// How its payloads depend on time ([`Node::time_model`](crate::Node::time_model)), as
     /// it said at build.
     pub time_model: TimeModel,
+    /// Whether it follows a move to another show clock in place
+    /// ([`Node::rebases_show_time`](crate::Node::rebases_show_time)), as it said at build.
+    pub rebases_show_time: bool,
 }
 
 /// The compiled graph: nodes, edges, the order to run them in, and how each input port's
@@ -107,6 +110,7 @@ impl ExecutionPlan {
                     inputs: node.inputs().clone(),
                     outputs: node.outputs().clone(),
                     time_model: node.time_model(wirings.get(id).unwrap_or(&unwired)),
+                    rebases_show_time: node.rebases_show_time(),
                 };
                 (Arc::clone(id), shape)
             })

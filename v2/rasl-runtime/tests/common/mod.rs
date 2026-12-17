@@ -26,6 +26,8 @@ pub struct Log {
     pub read: Vec<Option<Vec<f32>>>,
     pub starts: usize,
     pub stops: usize,
+    /// Each `(from, to)` the runtime rebased it by (`Node::rebase_show_time`).
+    pub rebases: Vec<(f64, f64)>,
 }
 
 pub type SharedLog = Arc<Mutex<Log>>;
@@ -214,6 +216,9 @@ impl Node for Probe {
     }
     fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
         &mut self.base
+    }
+    fn rebase_show_time(&mut self, from: f64, to: f64) {
+        self.log.lock().unwrap().rebases.push((from, to));
     }
     fn max_consecutive_errors(&self) -> Option<u32> {
         self.max_errors

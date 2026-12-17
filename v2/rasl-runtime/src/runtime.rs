@@ -1188,6 +1188,7 @@ impl Runtime {
             fades,
             derived,
             mut unstarted,
+            rebased,
         } = prepared;
         let fades = Fades::new(update.transition, fades, self.fades_live, &update.plan);
         // New show clocks are worked out now, from the clocks as commands have left them,
@@ -1299,6 +1300,7 @@ impl Runtime {
             new_slots: self.hub.take_new(),
             fades,
             clocks,
+            rebased,
         };
         (swap, summary)
     }
