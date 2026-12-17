@@ -89,6 +89,9 @@ fn resource_error(e: impl std::fmt::Display) -> ResourceError {
 pub async fn acquire_cid(resources: &Arc<dyn Resources>) -> Result<Cid, ResourceError> {
     let open: rasl_graph::node::context::OpenFn = Box::new(|| {
         Box::pin(async {
+            if let Some(offline) = crate::net::offline() {
+                return Ok(Arc::new(offline.sacn_cid) as Arc<dyn Any + Send + Sync>);
+            }
             let mut cid = [0u8; 16];
             getrandom::fill(&mut cid).map_err(resource_error)?;
             // A version 4, variant 1 UUID, as Python's uuid4().bytes
@@ -323,6 +326,16 @@ impl SacnReceiver {
     }
 
     async fn open(bind_address: &str, port: u16, cid: Cid) -> io::Result<Arc<SacnReceiver>> {
+        if let Some(offline) = crate::net::offline() {
+            // No socket: the offline network's owner feeds it packets
+            let receiver = Arc::new(SacnReceiver::detached(
+                bind_address,
+                cid,
+                Box::new(crate::net::OfflineMembership),
+            ));
+            offline.add_receiver(&receiver);
+            return Ok(receiver);
+        }
         let ip: Ipv4Addr = bind_address.parse().map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -470,6 +483,14 @@ impl SacnReceiver {
         for (_, held) in &mut state.held {
             held.retain(|u| u.universe != universe);
         }
+    }
+
+    /// The universes with a subscriber, in order.
+    pub fn subscribed_universes(&self) -> Vec<u16> {
+        let state = self.state.lock().expect("lock");
+        let mut universes: Vec<u16> = state.subscribers.keys().copied().collect();
+        universes.sort_unstable();
+        universes
     }
 
     /// Whether the receiver is a member of `universe`'s group for its data.
@@ -747,6 +768,10 @@ impl SacnSender {
             key.clone(),
             move || async move {
                 let cid = acquire_cid(&r_open).await?;
+                if let Some(offline) = crate::net::offline() {
+                    let socket = crate::net::OfflineSendSocket(offline);
+                    return Ok(Arc::new(SacnSender::with_socket(cid, Box::new(socket))));
+                }
                 match open_send_socket(&bind, send_port) {
                     Ok(socket) => Ok(Arc::new(SacnSender::with_socket(cid, Box::new(socket)))),
                     Err(e) => {

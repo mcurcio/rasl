@@ -1,8 +1,8 @@
 //! LIFX LAN client: target parsing and `LightSetColor` packets over UDP. A port of
 //! `rasl/devices/lifx/client.py`.
 
+use crate::net::UdpOut;
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
 
 /// The UDP port LIFX bulbs listen on.
 pub const LIFX_DEFAULT_PORT: u16 = 56700;
@@ -154,17 +154,19 @@ pub struct LifxLanClient {
     endpoint: LifxEndpoint,
     source_id: u32,
     sequence: u8,
-    socket: Option<UdpSocket>,
+    socket: Option<UdpOut>,
 }
 
 impl LifxLanClient {
     /// A client for `endpoint`, with a random source id unless one is given.
     pub fn new(endpoint: LifxEndpoint, source_id: Option<u32>) -> Self {
-        let source_id = source_id.unwrap_or_else(|| {
-            let mut bytes = [0u8; 4];
-            getrandom::fill(&mut bytes).expect("system randomness");
-            u32::from_le_bytes(bytes)
-        });
+        let source_id = source_id
+            .or_else(|| crate::net::offline().map(|o| o.lifx_source))
+            .unwrap_or_else(|| {
+                let mut bytes = [0u8; 4];
+                getrandom::fill(&mut bytes).expect("system randomness");
+                u32::from_le_bytes(bytes)
+            });
         Self {
             endpoint,
             source_id,
@@ -179,16 +181,7 @@ impl LifxLanClient {
     /// The host does not resolve, or the socket cannot be opened or connected.
     pub async fn start(&mut self) -> io::Result<()> {
         let addr = crate::common::resolve(&self.endpoint.ip, self.endpoint.port).await?;
-        let any: SocketAddr = if addr.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        }
-        .parse()
-        .expect("literal");
-        let socket = UdpSocket::bind(any)?;
-        socket.connect(addr)?;
-        socket.set_nonblocking(true)?;
+        let socket = UdpOut::connect(addr)?;
         self.socket = Some(socket);
         Ok(())
     }

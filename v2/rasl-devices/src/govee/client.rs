@@ -7,8 +7,8 @@
 //! (an ICMP "port unreachable" arrives after the datagram left), so an error taken with
 //! [`GoveeLightClient::take_error`] may belong to an earlier datagram.
 
+use crate::net::UdpOut;
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
 
 /// The UDP port a Govee device takes commands on.
 pub const DEFAULT_GOVEE_PORT: u16 = 4003;
@@ -36,7 +36,7 @@ pub fn encode_colorwc(r: i64, g: i64, b: i64) -> Result<Vec<u8>, String> {
 pub struct GoveeLightClient {
     host: String,
     port: u16,
-    socket: Option<UdpSocket>,
+    socket: Option<UdpOut>,
     error: Option<io::Error>,
 }
 
@@ -58,16 +58,7 @@ impl GoveeLightClient {
     /// The host does not resolve, or the socket cannot be opened or connected (no route).
     pub async fn start(&mut self) -> io::Result<()> {
         let addr = crate::common::resolve(&self.host, self.port).await?;
-        let any: SocketAddr = if addr.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        }
-        .parse()
-        .expect("literal");
-        let socket = UdpSocket::bind(any)?;
-        socket.connect(addr)?;
-        socket.set_nonblocking(true)?;
+        let socket = UdpOut::connect(addr)?;
         self.socket = Some(socket);
         Ok(())
     }

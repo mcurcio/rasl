@@ -14,6 +14,16 @@ use crate::monitor::NodeMonitor;
 use crate::plan::{InputProgram, PortKey, RunPlan};
 use crate::timing::{is_pushed, NodeSet};
 
+/// Sees what a tick does as it happens: each frame an output publishes and each failed
+/// pull. For tools such as the parity tracer; the runtime itself needs none.
+pub trait TickObserver: Send {
+    /// `node`'s output `port` published `frame` (a pulled output at the end of its node's
+    /// pull, a pushed output at the start of the tick).
+    fn published(&mut self, node: &str, port: &str, frame: &Frame);
+    /// `node`'s pull, or the filling of its inputs, failed with `error`.
+    fn failed(&mut self, node: &str, error: &NodeError);
+}
+
 /// A node's pull failed. Already recorded against that node; it only ends the pull of the
 /// sink being served.
 #[derive(Debug)]
@@ -116,6 +126,8 @@ pub struct Executor {
     programs: HashMap<Arc<str>, Programs>,
     pushed_nodes: Vec<Arc<str>>,
     current_trace: Option<TickTrace>,
+    /// Told of every publish and failed pull, if set.
+    pub observer: Option<Box<dyn TickObserver>>,
 }
 
 impl std::fmt::Debug for Executor {
@@ -154,6 +166,7 @@ impl Executor {
             programs: HashMap::new(),
             pushed_nodes: Vec::new(),
             current_trace: None,
+            observer: None,
         }
     }
 
@@ -216,6 +229,9 @@ impl Executor {
             };
             for slot in runtime.ports.outputs.iter().filter(|o| o.pushed) {
                 if let Some(frame) = slot.push.lock().expect("push lock").take() {
+                    if let Some(observer) = &mut self.observer {
+                        observer.published(&slot.key.0, &slot.key.1, &frame);
+                    }
                     self.latest.insert(slot.key.clone(), frame);
                 }
             }
@@ -339,6 +355,9 @@ impl Executor {
     }
 
     fn node_failed(&mut self, nodes: &NodeMap, id: &Arc<str>, error: &NodeError, elapsed_ms: f64) {
+        if let Some(observer) = &mut self.observer {
+            observer.failed(id, error);
+        }
         let message = error.to_string();
         let consecutive = self
             .monitor
@@ -430,7 +449,12 @@ impl Executor {
             let result = runtime.node.pull(&node_tick, &mut io);
             if let Err(error) = result {
                 // What the failed pull produced is never published (rasl-v1e)
-                Self::settle_outputs(&mut runtime.ports, &mut self.latest, false);
+                Self::settle_outputs(
+                    &mut runtime.ports,
+                    &mut self.latest,
+                    false,
+                    &mut self.observer,
+                );
                 let elapsed = started.elapsed().as_secs_f64() * 1000.0;
                 self.node_failed(nodes, id, &error, elapsed);
                 return Err(NodeFailed(Arc::clone(id)));
@@ -455,7 +479,12 @@ impl Executor {
         }
 
         let runtime = nodes.get_mut(id).expect("checked");
-        Self::settle_outputs(&mut runtime.ports, &mut self.latest, true);
+        Self::settle_outputs(
+            &mut runtime.ports,
+            &mut self.latest,
+            true,
+            &mut self.observer,
+        );
         self.ran_this_tick.push(Arc::clone(id));
         if let Some(sources) = self.back_sources.get(id) {
             self.late.extend(sources.iter().cloned());
@@ -465,12 +494,20 @@ impl Executor {
 
     /// After a pull: publish what it wrote (or drop it, if the pull failed), and give back
     /// any frame it took with `take_previous` and did not replace.
-    fn settle_outputs(ports: &mut NodePorts, latest: &mut HashMap<PortKey, Frame>, publish: bool) {
+    fn settle_outputs(
+        ports: &mut NodePorts,
+        latest: &mut HashMap<PortKey, Frame>,
+        publish: bool,
+        observer: &mut Option<Box<dyn TickObserver>>,
+    ) {
         for slot in &mut ports.outputs {
             let written = slot.pending.take();
             let taken = slot.taken.take();
             match (publish, written) {
                 (true, Some(frame)) => {
+                    if let Some(observer) = observer {
+                        observer.published(&slot.key.0, &slot.key.1, &frame);
+                    }
                     latest.insert(slot.key.clone(), frame);
                 }
                 _ => {

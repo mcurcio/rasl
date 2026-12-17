@@ -19,6 +19,7 @@ pub mod color;
 pub mod ddp;
 pub mod govee;
 pub mod lifx;
+pub mod net;
 pub mod sacn;
 
 mod common;

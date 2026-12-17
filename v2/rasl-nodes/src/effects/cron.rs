@@ -197,6 +197,27 @@ fn from_positional(
 /// The local time a cron node compares with.
 pub type Clock = Box<dyn Fn() -> NaiveDateTime + Send>;
 
+/// A clock every cron node built with [`CronNode::new`] reads instead of the system's local
+/// time, while one is set.
+pub type SharedClock = std::sync::Arc<dyn Fn() -> NaiveDateTime + Send + Sync>;
+
+static WALL_CLOCK: std::sync::RwLock<Option<SharedClock>> = std::sync::RwLock::new(None);
+
+/// Make every cron node built with [`CronNode::new`] read `clock` instead of the system's
+/// local time (`None` goes back to it). Process-wide: the parity tracer sets it to its
+/// synthetic clock, as Python's tracer replaces each cron node's `_clock`.
+pub fn set_wall_clock(clock: Option<SharedClock>) {
+    *WALL_CLOCK.write().expect("cron clock lock") = clock;
+}
+
+fn wall_clock() -> NaiveDateTime {
+    let shared = WALL_CLOCK.read().expect("cron clock lock").clone();
+    match shared {
+        Some(clock) => clock(),
+        None => chrono::Local::now().naive_local(),
+    }
+}
+
 /// Minute-granularity cron matcher source: writes a 1 x 1 boolean, true while the node's
 /// clock (the system's local time unless one is given) matches the schedule.
 pub struct CronNode {
@@ -213,12 +234,13 @@ pub struct CronNode {
 }
 
 impl CronNode {
-    /// A node with these settings, on the system's local time.
+    /// A node with these settings, on the system's local time (or the clock
+    /// [`set_wall_clock`] set).
     ///
     /// # Errors
     /// [`NodeConfigError`] on `schedule` for a field that is not valid.
     pub fn new(config: &CronConfig) -> Result<Self, NodeConfigError> {
-        Self::with_clock(config, Box::new(|| chrono::Local::now().naive_local()))
+        Self::with_clock(config, Box::new(wall_clock))
     }
 
     /// A node with these settings on its own clock (tests pass one).
