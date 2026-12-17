@@ -58,3 +58,11 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("qnx"))'
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# The runtime contains a panicking node (a node failure, not a crash) and the config layer
+# a panicking plan check with catch_unwind, which needs unwinding: never set panic = "abort".
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"
