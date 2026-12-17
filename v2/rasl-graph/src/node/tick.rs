@@ -16,6 +16,19 @@ impl ClockId {
     }
 }
 
+/// A show clock a plan declares (see `rasl_runtime::clocks`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClockSpec {
+    /// Its name, unique in the plan: the clock block's id, a path id inside a graph type.
+    pub name: std::sync::Arc<str>,
+    /// The clock it runs inside: [`ClockId::ROOT`] or a clock declared before it. A plan's
+    /// `n`-th clock (from 0) is `ClockId(n + 1)`.
+    pub parent: ClockId,
+    /// Its rate relative to its parent when the plan starts: show seconds per parent
+    /// second, 0 or more (0 starts it paused).
+    pub rate: f64,
+}
+
 /// A node's show clock at one pull: the time content (phase, motion, envelopes) follows. It
 /// can run slower or faster than the wall clock, pause and ramp; transitions (fades, eases)
 /// stay on the wall clock (`tick.t`).

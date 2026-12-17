@@ -148,8 +148,8 @@ impl RunPlan {
             output_types: std::mem::take(&mut plan.output_types),
             input_programs,
             settings,
-            clocks: Vec::new(),
-            node_clocks: BTreeMap::new(),
+            clocks: std::mem::take(&mut plan.clocks),
+            node_clocks: std::mem::take(&mut plan.node_clocks),
         };
         (run, nodes)
     }

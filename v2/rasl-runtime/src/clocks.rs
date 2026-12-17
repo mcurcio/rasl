@@ -33,17 +33,7 @@ use rasl_signal::timewarp::{RateCurve, Schedule, MAX_DEPTH};
 /// The most clocks one plan may declare (the root not counted).
 pub const MAX_CLOCKS: usize = 255;
 
-/// A clock a plan declares.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ClockSpec {
-    /// Its name, unique in the plan.
-    pub name: Arc<str>,
-    /// The clock it runs inside: [`ClockId::ROOT`] or a clock declared before it.
-    pub parent: ClockId,
-    /// Its rate relative to its parent when the plan starts: show seconds per parent
-    /// second, 0 or more (0 starts it paused).
-    pub rate: f64,
-}
+pub use rasl_graph::ClockSpec;
 
 /// Why a plan's clocks are refused.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -403,7 +393,14 @@ mod tests {
         // many commands, the history holds only what the mailbox's slots may still hand out
         for i in 0..20 {
             let at = 6.0 + f64::from(i);
-            control.command(a, ClockCommand::SetRate { rate: 1.0, seconds: 0.5 }, at);
+            control.command(
+                a,
+                ClockCommand::SetRate {
+                    rate: 1.0,
+                    seconds: 0.5,
+                },
+                at,
+            );
             show.begin_tick(at + 0.25);
         }
         control.prune();

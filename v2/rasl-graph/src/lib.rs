@@ -65,7 +65,7 @@ pub use node::{
         get_node_type, list_node_types, node_registry, restart_on_update, NodeKind, NodeType,
         PlanView, PlanWarningsFn, PositionalFn, UpdateFn,
     },
-    tick::{ClockId, ShowTime, TickContext},
+    tick::{ClockId, ClockSpec, ShowTime, TickContext},
     wiring::Wiring,
     InputCountError, InputSize, Node, OutputSize, PlanWarning, UpdatePlan,
 };

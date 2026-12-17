@@ -58,6 +58,14 @@ class TestReadGraphLines:
     def test_a_nested_graph_is_an_unknown_directive(self) -> None:
         assert _codes("graph { graph { node Waveform a; } }") == ["rasl/unknown-directive"]
 
+    def test_a_clock_block_is_refused_naming_the_rust_runtime(self) -> None:
+        text = "graph {\n    clock slow { rate 0.5; node Waveform a; }\n}\n"
+        assert _codes(text) == ["rasl/clock-unsupported"]
+        assert "Rust runtime" in _diagnostics(text)[0][2]
+        assert _codes("graph Look { clock c { node Waveform a; } }\ngraph { node Look l; }") == [
+            "rasl/clock-unsupported"
+        ]
+
     def test_no_unnamed_block_is_no_graph(self) -> None:
         assert _codes("ui { port 8080; }") == ["rasl/no-graph"]
         assert _codes("graph Video { node Waveform v; }") == ["rasl/no-graph"]

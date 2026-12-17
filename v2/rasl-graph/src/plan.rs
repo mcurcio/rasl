@@ -51,6 +51,11 @@ pub struct ExecutionPlan {
     pub output_types: BTreeMap<PortKey, &'static PayloadType>,
     /// The cycle warning (Python's `CycleWarning`), if the graph has cycles.
     pub cycle_warning: Option<String>,
+    /// The show clocks the plan declares, parents first; empty when every node runs on the
+    /// root clock. The `n`-th (from 0) is `ClockId(n + 1)`.
+    pub clocks: Vec<crate::ClockSpec>,
+    /// The clock of each node not on the root clock.
+    pub node_clocks: BTreeMap<Arc<str>, crate::ClockId>,
     node_info: BTreeMap<Arc<str>, (String, ConfigValue)>,
     shapes: BTreeMap<Arc<str>, NodeShape>,
     all_edges: Vec<Edge>,
@@ -93,6 +98,8 @@ impl ExecutionPlan {
             output_counts,
             output_types,
             cycle_warning,
+            clocks: Vec::new(),
+            node_clocks: BTreeMap::new(),
             node_info: BTreeMap::new(),
         }
     }
