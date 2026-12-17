@@ -28,8 +28,8 @@ pub use node::{
         NodeConfigError, BASE_SETTINGS,
     },
     context::{
-        BackgroundTask, ClockFn, EndOfTick, Lease, NodeContext, Pusher, ResourceError, ResourceKey,
-        Resources,
+        BackgroundTask, ClockFn, EndOfTick, Lease, NodeContext, PushBatchError, PushSink, Pusher,
+        ResourceError, ResourceKey, Resources,
     },
     error::NodeError,
     io::{Acquired, FrameHeader, PortIo},
