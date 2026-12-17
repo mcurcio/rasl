@@ -1,0 +1,2 @@
+# S8 Config: config tests ported under other names (see v2/parity/test-renames.txt for the format).
+tests/config/test_required_settings.py::TestTheBuild::test_through_a_type_inside_a_type  test_through_a_type_inside_a_type
