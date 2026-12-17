@@ -14,14 +14,16 @@ use rasl_color::{as_model, new_color, Model, COLOR, OKHSL, RGB};
 use rasl_graph::ports::spec::Keeps;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::rng::Generator;
 use rasl_signal::{Payload, PayloadType};
 use serde::Deserialize;
 
 use crate::effects::waveform;
-use crate::support::{check, mod_f32, mod_f64, node_accessors, parse, schema, NodeBase};
+use crate::support::{
+    check, mod_f32, mod_f64, node_accessors, parse, schema, Eased, NodeBase, PhaseFade,
+};
 
 /// How the envelope changes a colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
@@ -109,14 +111,20 @@ pub fn attack_decay_wave(phase: &[f32], attack_ratio: f64) -> Vec<f32> {
 /// model, or a plain k x 3 matrix (read as sRGB), is converted to sRGB. The light is scaled by
 /// `srgb_decode(envelope)`, so the largest sRGB channel follows the envelope. Whiteness mode
 /// writes OkHSL.
+///
+/// A reload takes `frequency_hz` and `attack_ratio` in place (a change of `seed`, `mode`,
+/// `min_speed` or `max_speed` restarts it). Over the reload's transition a new frequency
+/// keeps each pixel's phase and eases back onto the new frequency's ([`PhaseFade`]), and
+/// `attack_ratio` eases ([`Eased`]).
 pub struct TwinkleEffectNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     seed: u64,
     mode: TwinkleMode,
-    frequency_hz: f64,
-    attack_ratio: f64,
+    /// The frequency in Hz, and each pixel's phase offset while a change of it fades.
+    phase: PhaseFade,
+    attack_ratio: Eased,
     min_speed: f64,
     max_speed: f64,
     /// Per pixel: phase offsets in [0, 1) and speed multipliers, for `pixels` pixels.
@@ -142,8 +150,8 @@ impl TwinkleEffectNode {
             outputs: PortSpecs::new([("out", out)]),
             seed: config.seed,
             mode: config.mode,
-            frequency_hz: config.frequency_hz,
-            attack_ratio: config.attack_ratio,
+            phase: PhaseFade::new(config.frequency_hz, 0),
+            attack_ratio: Eased::new(config.attack_ratio),
             min_speed: config.min_speed,
             max_speed: config.max_speed,
             phase_offsets: Vec::new(),
@@ -162,6 +170,7 @@ impl TwinkleEffectNode {
             return;
         }
         self.pixels = Some(pixels);
+        self.phase.resize(pixels);
         self.phase_offsets = Generator::new(u128::from(self.seed)).random_f32_n(pixels);
         // float32 draws times Python floats: numpy casts the floats to float32
         let spread = (self.max_speed - self.min_speed) as f32;
@@ -180,23 +189,45 @@ impl TwinkleEffectNode {
 
     /// Each pixel's envelope at `t` seconds. The phase is float64 until after the modulo:
     /// `t` grows for as long as the process runs, and a float32 product loses the fraction.
-    fn envelope(&self, t: f64) -> Vec<f32> {
-        let base_phase = t * self.frequency_hz;
+    /// While a frequency change fades, each pixel's [`PhaseFade`] offset is added; otherwise
+    /// the phase is exactly Python's.
+    fn envelope(&mut self, t: f64) -> Vec<f32> {
+        let base_phase = t * self.phase.rate();
+        let attack_ratio = self.attack_ratio.at(t);
+        let speeds = &self.speed_multipliers;
+        let fade = self.phase.begin(t, |i| f64::from(speeds[i]));
         let phases: Vec<f32> = self
             .speed_multipliers
             .iter()
             .zip(&self.phase_offsets)
-            .map(|(&speed, &offset)| {
-                mod_f64(base_phase * f64::from(speed) + f64::from(offset), 1.0) as f32
+            .enumerate()
+            .map(|(i, (&speed, &offset))| {
+                let p = base_phase * f64::from(speed) + f64::from(offset);
+                match fade {
+                    None => mod_f64(p, 1.0) as f32,
+                    Some(w) => mod_f64(p + self.phase.offset(i, w), 1.0) as f32,
+                }
             })
             .collect();
-        attack_decay_wave(&phases, self.attack_ratio)
+        attack_decay_wave(&phases, attack_ratio)
     }
 }
 
 #[async_trait::async_trait]
 impl Node for TwinkleEffectNode {
     node_accessors!();
+
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        self.apply_update_eased(update, 0.0);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
+        let c = update
+            .downcast::<TwinkleConfig>()
+            .expect("the reload check gives a TwinkleConfig");
+        self.phase.retarget(c.frequency_hz, seconds);
+        self.attack_ratio.retarget(c.attack_ratio, seconds);
+    }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")?.cloned() else {
@@ -260,12 +291,28 @@ impl Node for TwinkleEffectNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): a change of `seed`, `mode`, `min_speed` or
+/// `max_speed` restarts the node (they fix the per-pixel draws and the output's type); a
+/// change of `frequency_hz` or `attack_ratio` is taken in place.
+fn update(old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    let (o, c) = (TwinkleConfig::parse(old)?, TwinkleConfig::parse(new)?);
+    if c.seed != o.seed
+        || c.mode != o.mode
+        || c.min_speed != o.min_speed
+        || c.max_speed != o.max_speed
+    {
+        return Ok(UpdatePlan::Restart);
+    }
+    Ok(UpdatePlan::InPlace(Box::new(c)))
+}
+
 register_node!(NodeType::new(
     "TwinkleEffectNode",
     NodeKind::Transform,
     TwinkleEffectNode::build,
     schema::<TwinkleConfig>
 )
+.with_update(update)
 .with_aliases(&["TwinkleEffect"]));
 
 #[cfg(test)]
