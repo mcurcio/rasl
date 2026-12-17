@@ -9,6 +9,18 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The tracer runs the whole engine; the comparer alone needs only the last four.
+rasl-app.workspace = true
+rasl-config.workspace = true
+rasl-devices.workspace = true
+rasl-graph.workspace = true
+rasl-nodes.workspace = true
+rasl-runtime.workspace = true
+rasl-signal.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+thiserror.workspace = true
+# test-util: the tracer pauses tokio's clock and moves it tick by tick
+tokio = { workspace = true, features = ["rt", "test-util"] }
 base64 = { workspace = true }
 flate2 = { workspace = true }
 serde = { workspace = true }

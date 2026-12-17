@@ -17,6 +17,7 @@
 pub mod compare;
 pub mod rules;
 pub mod trace;
+pub mod tracer;
 pub mod writer;
 
 pub use compare::{compare, json_eq, ulp_distance, Divergence, Report, Tolerance};

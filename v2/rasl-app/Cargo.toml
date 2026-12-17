@@ -17,8 +17,14 @@ rasl-runtime.workspace = true
 rasl-nodes.workspace = true
 rasl-devices.workspace = true
 rasl-graph.workspace = true
-tokio.workspace = true
+rasl-signal.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 tracing.workspace = true
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "ansi"] }
+
+[lib]
+path = "src/lib.rs"
 
 [[bin]]
 name = "rasl"

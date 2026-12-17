@@ -35,6 +35,7 @@ rasl-nodes = { path = "rasl-nodes" }
 rasl-devices = { path = "rasl-devices" }
 rasl-runtime = { path = "rasl-runtime" }
 rasl-config = { path = "rasl-config" }
+rasl-app = { path = "rasl-app" }
 
 ndarray = "0.16"
 thiserror = "2"
