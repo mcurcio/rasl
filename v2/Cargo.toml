@@ -51,7 +51,7 @@ approx = "0.5"
 regex = "1"
 # knobly's Rust binding: a commit of mcurcio/knobly PR 26, pinned by full SHA until that PR merges,
 # then a commit or tag on knobly main. Only rasl-config depends on it. Its build script runs python3.
-knobly = { git = "https://github.com/mcurcio/knobly", rev = "b4c2eb0a033c1122b7654d5ef2473958d23823bd" }
+knobly = { git = "https://github.com/mcurcio/knobly", rev = "4b798cf79ad6ed6abb90e3688ec0b58322c7db2d" }
 
 [workspace.lints.rust]
 # deny, not forbid: ndarray's s! macro allows unsafe_code locally, which forbid refuses.
