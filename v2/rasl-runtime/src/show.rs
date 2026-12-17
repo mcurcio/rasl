@@ -413,6 +413,15 @@ impl Show {
     /// Changes nothing. A refused update goes back whole, to be freed on the control side.
     pub(crate) fn prepare(&self, checked: Checked, unstarted: NodeMap) -> PrepareOutcome {
         let Checked { update, commits } = checked;
+        // Each running node checks its new settings against its state before any commits
+        // (`Node::check_update`): one refusal refuses the whole update
+        if let Err(why) = self.check_commits(&commits, &unstarted) {
+            return PrepareOutcome::Refused {
+                unstarted,
+                checked: Some(Box::new(Checked { update, commits })),
+                why,
+            };
+        }
         // The new rates and routing, before anything is stopped: if that fails, the old
         // plan goes on running and nothing was touched
         let lookup = Lookup {
@@ -433,6 +442,20 @@ impl Show {
                 why: UpdateRefused(e.to_string()),
             },
         }
+    }
+
+    /// Ask each node taking settings in place whether its state allows them
+    /// (`rasl_graph::check_update`; a restart needs no check).
+    fn check_commits(&self, commits: &[Commit], unstarted: &NodeMap) -> Result<(), UpdateRefused> {
+        for (id, _, own) in commits {
+            let Some(runtime) = self.nodes.get(id).or_else(|| unstarted.get(id)) else {
+                continue;
+            };
+            catch(|| runtime.node.check_update(own.as_ref()))
+                .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
+                .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
+        }
+        Ok(())
     }
 
     /// Step 3 of a plan update: swap in the new plan, its started nodes and the in-place

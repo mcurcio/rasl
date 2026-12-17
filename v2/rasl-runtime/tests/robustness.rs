@@ -349,6 +349,20 @@ mod test_reloads {
     }
 
     #[tokio::test]
+    async fn test_a_running_node_refusing_its_settings_refuses_the_whole_update() {
+        let (p, a, b) = two_sinks();
+        let applied = Arc::clone(&a.applied);
+        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let ticker = Ticker::start(&mut rt).await.unwrap();
+        let mut update = PlanUpdate::new(p);
+        update.updated = vec![settings("a", "brighter"), settings("b", "busy")];
+        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        ticker.finish().await;
+        assert_eq!(why, "node b: not now");
+        assert!(applied.lock().unwrap().is_empty(), "a committed nothing");
+    }
+
+    #[tokio::test]
     async fn test_a_panicking_prepare_refuses_the_update() {
         let (p, a, b) = two_sinks();
         let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);

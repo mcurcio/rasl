@@ -294,6 +294,16 @@ impl Node for Probe {
         Ok(())
     }
 
+    fn check_update(&self, update: &(dyn Any + Send)) -> Result<(), rasl_graph::NodeConfigError> {
+        let config = update
+            .downcast_ref::<rasl_graph::ConfigValue>()
+            .expect("our own");
+        if config.get("mode").and_then(|m| m.as_str()) == Some("busy") {
+            return Err(rasl_graph::NodeConfigError::field("mode", "not now"));
+        }
+        Ok(())
+    }
+
     fn apply_update(&mut self, update: Box<dyn Any + Send>) {
         let config = update
             .downcast::<rasl_graph::ConfigValue>()
@@ -308,7 +318,8 @@ impl Node for Probe {
 
 /// The probe type's reload check (`NodeType::with_update`): the new settings' `"mode"`
 /// says what to do. `"refuse"` refuses them, `"restart"` asks for a restart, `"panic"`
-/// panics; anything else is taken in place.
+/// panics; anything else is taken in place, where the running probe refuses `"busy"`
+/// (`Node::check_update`).
 pub fn probe_update(
     _old: &rasl_graph::ConfigValue,
     new: &rasl_graph::ConfigValue,
