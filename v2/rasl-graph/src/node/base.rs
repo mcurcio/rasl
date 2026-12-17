@@ -8,6 +8,7 @@ use rasl_signal::{MetaValue, Metadata};
 use std::any::Any;
 
 use super::config::{parse_node_config, BaseNodeConfig, ConfigValue, NodeConfigError};
+use super::registry::NodeType;
 use super::{Node, UpdatePlan};
 
 /// The settings every node has: its id, the metadata it puts on the frames it makes, and
@@ -68,8 +69,10 @@ impl NodeBase {
 
 /// A node's changed settings, checked and ready to apply ([`prepare_update`]).
 pub enum PreparedUpdate {
-    /// Rebuild and restart the node.
-    Restart,
+    /// Replace the node with this one, already built from the new settings: at commit the
+    /// runtime stops the old node and starts this one. Built while preparing, so settings
+    /// the node type refuses fail the reload before anything changes.
+    Restart(Box<dyn Node>),
     /// Apply in place with [`commit_update`].
     InPlace {
         /// The base settings.
@@ -82,7 +85,7 @@ pub enum PreparedUpdate {
 impl std::fmt::Debug for PreparedUpdate {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Restart => f.write_str("Restart"),
+            Self::Restart(node) => f.debug_tuple("Restart").field(&node.id()).finish(),
             Self::InPlace { base, .. } => f
                 .debug_struct("InPlace")
                 .field("base", base)
@@ -92,21 +95,26 @@ impl std::fmt::Debug for PreparedUpdate {
 }
 
 /// Check a running node's changed settings, changing nothing: the base settings, then the
-/// node's ([`Node::prepare_update`]). The runtime prepares every node of a reload before it
-/// commits any, and never calls the node's methods directly.
+/// node's ([`Node::prepare_update`]); a node that restarts is built anew from them by
+/// `node_type` (the type the new config names) here, so every refusal comes before any
+/// commit. The runtime prepares every node of a reload before it commits any, and never
+/// calls the node's methods directly.
 ///
 /// # Errors
-/// [`NodeConfigError`] if the base settings or the node refuse them.
+/// [`NodeConfigError`] if the base settings, the node or the node type refuse them.
 pub fn prepare_update(
     node: &dyn Node,
+    node_type: &NodeType,
     config: &ConfigValue,
 ) -> Result<PreparedUpdate, NodeConfigError> {
     let base: BaseNodeConfig = parse_node_config::<serde::de::IgnoredAny>(config)?.0;
-    if base.id != node.id() {
-        return Ok(PreparedUpdate::Restart);
-    }
-    Ok(match node.prepare_update(config)? {
-        UpdatePlan::Restart => PreparedUpdate::Restart,
+    let plan = if base.id == node.id() {
+        node.prepare_update(config)?
+    } else {
+        UpdatePlan::Restart
+    };
+    Ok(match plan {
+        UpdatePlan::Restart => PreparedUpdate::Restart((node_type.build)(config)?),
         UpdatePlan::InPlace(own) => PreparedUpdate::InPlace { base, own },
     })
 }
