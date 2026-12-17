@@ -384,14 +384,9 @@ impl Show {
         self.publish_stats(now, false);
     }
 
-    /// Refresh the statistics the control side reads, if [`Show::STATS_INTERVAL`] has
-    /// passed (or `now` is forced).
-    pub(crate) fn publish_stats(&mut self, now: f64, force: bool) {
-        if !force && now - self.stats_at < Self::STATS_INTERVAL {
-            return;
-        }
-        self.stats_at = now;
-        let counters = Counters {
+    /// The real-time escape hatches, counted so far.
+    pub(crate) fn counters(&self) -> Counters {
+        Counters {
             pushes_superseded: self.executor.pushes.superseded(),
             pushes_deferred: self.executor.pushes.deferred,
             buffer_fallbacks: self.executor.retired_fallbacks
@@ -403,7 +398,17 @@ impl Show {
                     .map(|slot| slot.buffers.fallbacks())
                     .sum::<u64>(),
             frames_freed_on_show: self.executor.trash.freed_here(),
-        };
+        }
+    }
+
+    /// Refresh the statistics the control side reads, if [`Show::STATS_INTERVAL`] has
+    /// passed (or `now` is forced).
+    pub(crate) fn publish_stats(&mut self, now: f64, force: bool) {
+        if !force && now - self.stats_at < Self::STATS_INTERVAL {
+            return;
+        }
+        self.stats_at = now;
+        let counters = self.counters();
         let (monitor, timing) = (&self.executor.monitor, &self.executor.timing);
         self.stats.put(|slot| {
             slot.monitor.copy_from(monitor);

@@ -1,7 +1,15 @@
 //! The show's steady state allocates and frees nothing: a chain of nodes that fill their
 //! outputs in place, a source pushed from another thread, and an open resource's end-of-tick
 //! hook, ticked as the show thread ticks them (statistics included: `tick_due` publishes
-//! them every 0.1 s).
+//! them every 0.1 s). The second check runs a plan the graph builder made, with a back
+//! edge, sinks at three rates (one reading the pushed source more slowly than it is pushed),
+//! sliced sources merged into one input, a node that fails every pull, late ticks and the
+//! report interval, logging into the show thread's rings.
+//!
+//! Not covered, because they allocate by design: a port that coerces to a type that
+//! normalises or reshapes values, or converts colours to a device model (rasl-r4a, waiting
+//! on rasl-c9r); nodes that build a new array or header every pull (rasl-r7t, rasl-c9r);
+//! a failing node's own error value and a panic's message; and plan updates (rasl-s7d).
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,8 +17,9 @@ use std::sync::{Arc, Mutex};
 
 use rasl_graph::testing::alloc::allocations;
 use rasl_graph::{
-    BaseNodeConfig, Edge, EndOfTick, FrameHeader, InputPortSpec, Node, NodeBase, NodeContext,
-    NodeError, OutputPortSpec, PortIo, PortSpecs, Pusher, ResourceKey, TickContext, Wiring,
+    BaseNodeConfig, CountSpec, Edge, EndOfTick, FrameHeader, GraphBuilder, InputPortSpec, Node,
+    NodeBase, NodeContext, NodeError, OutputPortSpec, PortIo, PortSpecs, Pusher, ResourceKey,
+    Slice, TickContext, Wiring,
 };
 use rasl_signal::{Frame, MatrixPayload, Tags, MATRIX};
 
@@ -21,9 +30,12 @@ use crate::show::ShowMode;
 
 const ROWS: usize = 64;
 
-/// Adds one to its input (or fills zeros), in place; a sink when it has a rate.
+/// Adds one to the sum of its inputs (or fills ones), in place; a sink when it has a rate.
+/// One that fails does so every pull, with an error that allocates nothing.
 struct Step {
     hz: Option<f64>,
+    names: Vec<&'static str>,
+    fails: bool,
     header: FrameHeader,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
@@ -39,6 +51,8 @@ impl Step {
         });
         Self {
             hz,
+            names: vec!["in"],
+            fails: false,
             header: FrameHeader {
                 topic: "x".into(),
                 timestamp: 0.0,
@@ -71,11 +85,16 @@ impl Node for Step {
         self.hz
     }
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
+        if self.fails {
+            return Err(NodeError::new(""));
+        }
         // Read through a borrow: an owned copy of the input would clone its Arcs only, but
         // a node need not even do that
         let mut sum = 0.0;
-        if let Some(m) = io.read("in")?.and_then(|f| f.payload().as_matrix()) {
-            sum = m.data().sum();
+        for name in &self.names {
+            if let Some(m) = io.read(name)?.and_then(|f| f.payload().as_matrix()) {
+                sum += m.data().sum();
+            }
         }
         let acquired = io.acquire("out", ROWS)?;
         let mut buf = acquired.buf;
@@ -154,6 +173,157 @@ impl Node for Pushed {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+impl Step {
+    /// A step with these inputs (name, rows, feedback) and `rows` output rows.
+    fn shaped(id: &str, hz: Option<f64>, inputs: &[(&'static str, usize, bool)]) -> Self {
+        let mut step = Self::new(id, hz);
+        step.names = inputs.iter().map(|(name, _, _)| *name).collect();
+        step.inputs = PortSpecs::new(inputs.iter().map(|&(name, rows, feedback)| {
+            let spec = InputPortSpec::new(&MATRIX).count(CountSpec::Fixed(rows));
+            (name, if feedback { spec.feedback() } else { spec })
+        }));
+        step.outputs = PortSpecs::new([(
+            "out",
+            OutputPortSpec::new(&MATRIX).count(CountSpec::Fixed(ROWS)),
+        )]);
+        step
+    }
+}
+
+fn pushed_node(id: &str, pusher: &Arc<Mutex<Option<Pusher>>>) -> Pushed {
+    Pushed {
+        pusher: Arc::clone(pusher),
+        lease: None,
+        inputs: PortSpecs::empty(),
+        outputs: PortSpecs::new([(
+            "out",
+            OutputPortSpec::new(&MATRIX).count(CountSpec::Fixed(ROWS)),
+        )]),
+        base: NodeBase::new(&BaseNodeConfig {
+            id: id.into(),
+            metadata: Default::default(),
+            max_consecutive_errors: None,
+        }),
+    }
+}
+
+/// Push a new frame (new data, new topic) every 200 µs until `stop`.
+fn push_until(stop: &Arc<AtomicBool>, pusher: Pusher) -> std::thread::JoinHandle<()> {
+    let stop = Arc::clone(stop);
+    std::thread::spawn(move || {
+        let mut n = 0.0;
+        while !stop.load(Ordering::Relaxed) {
+            let data = ndarray::Array2::from_elem((ROWS, 1), n);
+            pusher.push(Frame::new("p", n as f64, MatrixPayload::new(data)));
+            n += 1.0;
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+    })
+}
+
+#[test]
+fn test_a_builder_made_plan_with_back_edges_rates_failures_and_late_ticks_allocates_nothing() {
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let clock = SimClock::new();
+    let pusher: Arc<Mutex<Option<Pusher>>> = Arc::default();
+    let mut builder = GraphBuilder::new();
+    let nodes: Vec<Box<dyn Node>> = vec![
+        Box::new(pushed_node("pushed", &pusher)),
+        // a -> b -> c, and c back to a over a feedback port
+        Box::new(Step::shaped(
+            "a",
+            None,
+            &[("in", ROWS, false), ("fb", ROWS, true)],
+        )),
+        Box::new(Step::shaped("b", None, &[("in", ROWS, false)])),
+        Box::new(Step::shaped("c", Some(100.0), &[("in", ROWS, false)])),
+        // Reads the pushed source at a third of c's rate
+        Box::new(Step::shaped("slow", Some(30.0), &[("in", ROWS, false)])),
+        // a and b sliced into one input
+        Box::new(Step::shaped("mix", Some(20.0), &[("in", 2 * ROWS, false)])),
+        Box::new({
+            let mut bad = Step::shaped("bad", Some(50.0), &[("in", ROWS, false)]);
+            bad.fails = true;
+            bad
+        }),
+    ];
+    for node in nodes {
+        builder.add_node(node).unwrap();
+    }
+    let connect = |b: &mut GraphBuilder, s: &str, t: &str, tp: &str, slice: Option<Slice>| {
+        b.connect(s, "out", t, tp, None, slice, 1, None).unwrap();
+    };
+    connect(&mut builder, "pushed", "a", "in", None);
+    connect(&mut builder, "a", "b", "in", None);
+    connect(&mut builder, "b", "c", "in", None);
+    connect(&mut builder, "c", "a", "fb", None);
+    connect(&mut builder, "pushed", "slow", "in", None);
+    let half = |start| Slice {
+        start,
+        end: Some(start + ROWS),
+    };
+    connect(&mut builder, "a", "mix", "in", Some(half(0)));
+    connect(&mut builder, "b", "mix", "in", Some(half(ROWS)));
+    connect(&mut builder, "b", "bad", "in", None);
+    let (plan, nodes) = RunPlan::from_execution_plan(builder.build(true).unwrap());
+    assert!(!plan.back_edges.is_empty(), "c -> a is a back edge");
+
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(clock.clone()) as Arc<dyn Clock>),
+        show: ShowMode::Inline,
+        max_consecutive_errors: None,
+    };
+    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    tokio.block_on(rt.start_nodes()).unwrap();
+    let stop = Arc::new(AtomicBool::new(false));
+    let pushing = push_until(&stop, pusher.lock().unwrap().clone().unwrap());
+
+    // Logging as on the show thread: into the rings, drained between the checks
+    let (subscriber, mut events) =
+        crate::events::event_rings(tracing::level_filters::LevelFilter::TRACE);
+    let show = rt.show_mut();
+    // As on its own thread: the control side writes the report
+    show.reports = false;
+    show.executor.timing.report_interval = 1.0;
+    let mut due = show.due_times(false);
+    let mut sinks = crate::timing::DueSinks::default();
+    // Ticks on time, but every 100th is 50 ms late (late, and drops due times)
+    let mut n = 0;
+    let mut run = |show: &mut crate::show::Show, ticks: usize| {
+        for _ in 0..ticks {
+            let target = due.next_into(&mut sinks).expect("a driver");
+            n += 1;
+            let late = if n % 100 == 0 { 0.05 } else { 0.0 };
+            clock.advance(target + late - clock.now());
+            show.tick_due(target, sinks.as_slice(), &mut due);
+            std::thread::sleep(std::time::Duration::from_micros(300));
+        }
+    };
+    let calls = tracing::subscriber::with_default(subscriber, || {
+        run(show, 250);
+        allocations(|| run(show, 400))
+    });
+    stop.store(true, Ordering::Relaxed);
+    pushing.join().unwrap();
+    events.drain();
+    let counters = rt.show_mut().counters();
+    rt.empty_trash();
+    assert_eq!(calls, 0, "allocator calls in 400 ticks");
+    assert_eq!(counters.frames_freed_on_show, 0);
+    let timing = &rt.show_mut().executor.timing;
+    assert!(timing.late_ticks >= 6, "late ticks were measured");
+    assert!(
+        !timing.dropped_ticks.is_empty(),
+        "dropped due times were measured"
+    );
+    let bad = rt.show_mut().executor.monitor.get_stats("bad").unwrap();
+    assert!(bad.failure_count > 100, "bad failed every pull");
+    tokio.block_on(rt.stop_nodes());
 }
 
 #[test]
