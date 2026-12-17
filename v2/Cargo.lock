@@ -453,6 +453,7 @@ dependencies = [
  "ndarray",
  "rasl-color",
  "rasl-graph",
+ "rasl-runtime",
  "rasl-signal",
  "rasl-units",
  "schemars",
