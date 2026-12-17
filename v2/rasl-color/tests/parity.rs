@@ -44,6 +44,22 @@ fn the_maths_functions_are_the_c_library_s() {
 }
 
 #[test]
+fn the_fixtures_are_from_the_parity_reference() {
+    // Owner, 2026-12-17 (rasl-c3m): until cutover the reference is Python on x86_64 with glibc
+    // 2.39 and numpy's baseline kernels; gen.py refuses another host unless told to
+    let data = fixtures();
+    assert_eq!(data["machine"], "x86_64");
+    assert_eq!(data["libc"], "glibc 2.39");
+    assert!(
+        !data["numpy_disabled_cpu_features"]
+            .as_str()
+            .unwrap_or("")
+            .is_empty(),
+        "fixtures written with numpy's SIMD kernels"
+    );
+}
+
+#[test]
 fn every_conversion_matches_python_within_1e_12() {
     let data = fixtures();
     let mut failures = Vec::new();

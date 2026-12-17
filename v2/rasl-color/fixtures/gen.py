@@ -200,10 +200,28 @@ def hue_tables(rng: np.random.Generator) -> dict[str, object]:
     return out
 
 
+# The parity reference until cutover (owner, 2026-12-17; rasl-c3m): Python on this machine and C
+# library, with numpy's baseline kernels only. tests/parity.rs checks fixtures name it.
+REFERENCE_MACHINE = "x86_64"
+REFERENCE_LIBC = "glibc 2.39"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--matrices", action="store_true", help="print colour-science's matrices instead")
+    parser.add_argument(
+        "--any-host",
+        action="store_true",
+        help=f"write fixtures on a host other than the reference ({REFERENCE_MACHINE}, {REFERENCE_LIBC})",
+    )
     args = parser.parse_args()
+    host = (platform.machine(), " ".join(platform.libc_ver()))
+    if not args.matrices and not args.any_host and host != (REFERENCE_MACHINE, REFERENCE_LIBC):
+        sys.exit(
+            f"fixtures are written on {REFERENCE_MACHINE} with {REFERENCE_LIBC}, the parity reference "
+            f"(owner, 2026-12-17; rasl-c3m); this host is {host[0]} with {host[1] or 'no glibc'}. "
+            "Another C library or CPU moves Python's numbers. Pass --any-host to write them anyway."
+        )
     if args.matrices:
         matrices()
         return
