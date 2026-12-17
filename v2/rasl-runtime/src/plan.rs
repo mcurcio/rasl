@@ -407,7 +407,10 @@ pub struct PlanUpdate {
     pub ignored: Vec<String>,
     /// The reload's transition, in seconds (0 to [`MAX_TRANSITION_S`]; default 0): a running node
     /// that takes new settings in place and eases them moves to them over this time
-    /// ([`rasl_graph::Node::apply_update_eased`]). 0 applies every change at once.
+    /// ([`rasl_graph::Node::apply_update_eased`]). 0 applies every change at once. A fade
+    /// already running goes on with its own length unless the reload changes that
+    /// setting's value: a reload that changes only the transition, or sends the same
+    /// value at 0 s, does not cut it short (a node restart does).
     pub transition: f64,
 }
 

@@ -134,7 +134,7 @@ fn taking_eased_settings_allocates_nothing() {
                 rasl_graph::PreparedUpdate::Restart(_) => panic!("{name}: expected in place"),
             };
         let mut node = build(name, old.clone());
-        for (from, to, seconds) in [(&old, &new, 2.0), (&new, &old, 2.0), (&old, &old, 0.0)] {
+        for (from, to, seconds) in [(&old, &new, 2.0), (&new, &old, 2.0), (&old, &new, 0.0)] {
             let (own, same) = (prepared(from, to), prepared(from, to));
             let applying = allocations(|| node.apply_update_eased(own, seconds));
             assert_eq!(applying, allocations(|| drop(same)), "{name} {seconds} s");
