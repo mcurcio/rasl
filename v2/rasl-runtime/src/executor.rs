@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use ndarray::ArrayView2;
 use rasl_graph::{Acquired, Edge, FrameHeader, NodeError, PortIo, TickContext};
-use rasl_signal::{Frame, MatrixPayload, PayloadType};
+use rasl_signal::{Frame, PayloadType};
 
 use crate::diagnostics::{push_sample, TickTrace, TimingStats};
 use crate::lifecycle::{NodeMap, NodePorts, OutSlot};
@@ -54,50 +54,34 @@ impl PortIo for NodeIo<'_> {
     }
 
     fn write(&mut self, port: &str, frame: Frame) -> Result<(), NodeError> {
-        let slot = self.output(port)?;
-        slot.buffers.forget_previous();
-        slot.acquired = false;
-        slot.pending = Some(frame);
+        self.output(port)?.buffers.write(frame);
         Ok(())
     }
 
-    fn acquire(&mut self, port: &str, rows: usize) -> Result<Acquired<'_>, NodeError> {
+    fn acquire_with(
+        &mut self,
+        port: &str,
+        rows: usize,
+        components: Option<usize>,
+    ) -> Result<Acquired<'_>, NodeError> {
         let slot = self.output(port)?;
-        let width = slot.width().ok_or_else(|| {
+        let width = components.or_else(|| slot.width()).ok_or_else(|| {
             NodeError::new(format!(
                 "output {port:?} cannot acquire a buffer: its payload type is not known"
             ))
         })?;
-        slot.acquired = true;
         Ok(slot.buffers.acquire((rows, width)))
     }
 
-    fn commit(&mut self, port: &str, header: FrameHeader) -> Result<(), NodeError> {
+    fn commit(&mut self, port: &str, header: &FrameHeader) -> Result<(), NodeError> {
         let slot = self.output(port)?;
-        if !slot.acquired {
+        if !slot.accepts(header.payload_type) {
             return Err(NodeError::new(format!(
-                "commit on {port:?} without acquire"
+                "OutputPort '{port}' does not accept payload type {}",
+                header.payload_type.class_name
             )));
         }
-        let data = slot.buffers.commit()?;
-        slot.acquired = false;
-        match MatrixPayload::shared(header.payload_type, data, header.tags) {
-            Ok(payload) => {
-                slot.pending = Some(Frame::with_all(
-                    header.topic,
-                    header.timestamp,
-                    payload,
-                    header.metadata,
-                ));
-                Ok(())
-            }
-            Err(e) => {
-                // Nothing this pull put on the output is published
-                slot.pending = None;
-                slot.buffers.discard_unpublished();
-                Err(NodeError::from_error(e))
-            }
-        }
+        slot.buffers.commit(header)
     }
 
     fn previous(&self, port: &str) -> Option<ArrayView2<'_, f32>> {
@@ -258,11 +242,12 @@ impl Executor {
     }
 
     /// Take routing tables worked out beforehand ([`Routing::new`]).
-    pub(crate) fn install(&mut self, routing: Routing) {
+    /// Returns the tables it replaces, to free off the show thread.
+    pub(crate) fn install(&mut self, routing: Routing) -> Routing {
         if routing.back_edges > 0 {
             tracing::info!(count = routing.back_edges, "back_edges_found");
         }
-        self.routing = routing;
+        std::mem::replace(&mut self.routing, routing)
     }
 
     /// Start a tick: nothing computed in an earlier tick is this tick's, and what pushed
@@ -275,14 +260,16 @@ impl Executor {
                 continue;
             };
             for slot in runtime.ports.outputs.iter_mut().filter(|o| o.pushed) {
-                if let Some(frame) = slot.next_tick.take() {
+                if let Some(frame) = slot.buffers.publish() {
                     self.latest.insert(slot.key.clone(), frame);
                 }
             }
         }
+        // The frame a push replaces goes back to its slot, to be freed off this thread
         let latest = &mut self.latest;
-        self.pushes.take(|key, frame| {
-            latest.insert(key.clone(), frame);
+        self.pushes.take(|key, frame| match latest.get_mut(key) {
+            Some(held) => Some(std::mem::replace(held, frame)),
+            None => latest.insert(key.clone(), frame),
         });
         self.previous = self
             .routing
@@ -303,13 +290,11 @@ impl Executor {
     /// next tick starts.
     pub fn forget<S: AsRef<str>>(&mut self, node_ids: impl IntoIterator<Item = S> + Clone) {
         self.clear_tick();
-        let ids: HashSet<String> = node_ids
-            .into_iter()
-            .map(|s| s.as_ref().to_string())
-            .collect();
-        self.latest.retain(|(node, _), _| !ids.contains(&**node));
-        self.disabled.retain(|id| !ids.contains(id));
-        self.unstarted.retain(|id| !ids.contains(id));
+        // No set is built: this runs on the show thread at a swap
+        let gone = |id: &str| node_ids.clone().into_iter().any(|s| s.as_ref() == id);
+        self.latest.retain(|(node, _), _| !gone(node));
+        self.disabled.retain(|id| !gone(id));
+        self.unstarted.retain(|id| !gone(id));
     }
 
     fn resolve(&self, node: &str, port: &str, back: bool) -> Option<Frame> {
@@ -537,20 +522,14 @@ impl Executor {
     /// no output's previous one: the next pull's previous is the last published frame.
     fn settle_outputs(ports: &mut NodePorts, latest: &mut HashMap<PortKey, Frame>, publish: bool) {
         for slot in &mut ports.outputs {
-            let written = slot.pending.take();
-            let complete = !std::mem::take(&mut slot.acquired);
-            if !(publish && complete) {
-                slot.buffers.discard_unpublished();
-                continue;
-            }
-            if let Some(frame) = written {
-                if slot.pushed {
-                    slot.next_tick = Some(frame);
-                } else {
+            if !publish {
+                slot.buffers.clear();
+            } else if !slot.pushed {
+                if let Some(frame) = slot.buffers.publish() {
                     latest.insert(slot.key.clone(), frame);
                 }
             }
-            slot.buffers.mark_published();
+            // A pushed output's pending frame waits for the next tick start
         }
     }
 }

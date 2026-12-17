@@ -202,7 +202,7 @@ mod test_panics {
 mod test_reloads {
     use super::*;
     use rasl_graph::{NodeConfigError, NodeKind, NodeType};
-    use rasl_runtime::NewSettings;
+    use rasl_runtime::{NewSettings, NodeSettings};
     use serde_json::json;
 
     /// Builds a 25 Hz sink from settings, sharing its log through `BUILT`; `"mode": "typo"`
@@ -220,7 +220,8 @@ mod test_reloads {
         Ok(probe.boxed().1)
     }
 
-    static PROBE: NodeType = NodeType::new("Probe", NodeKind::Sink, build, || json!({}));
+    static PROBE: NodeType =
+        NodeType::new("Probe", NodeKind::Sink, build, || json!({})).with_update(probe_update);
 
     fn settings(id: &str, mode: &str) -> NewSettings {
         NewSettings {
@@ -230,12 +231,51 @@ mod test_reloads {
         }
     }
 
+    /// Two sinks, with the settings they were built from in the plan.
     fn two_sinks() -> (RunPlan, Probe, Probe) {
-        (
-            plan(&["a", "b"], &[]),
-            Probe::sink("a", 50.0),
-            Probe::sink("b", 50.0),
-        )
+        let mut p = plan(&["a", "b"], &[]);
+        for id in ["a", "b"] {
+            p.settings.insert(
+                id.into(),
+                NodeSettings {
+                    node_type: &PROBE,
+                    config: json!({"id": id, "mode": "start"}),
+                },
+            );
+        }
+        (p, Probe::sink("a", 50.0), Probe::sink("b", 50.0))
+    }
+
+    #[tokio::test]
+    async fn test_new_settings_for_a_node_whose_settings_are_not_known_are_refused() {
+        let (_, a, b) = two_sinks();
+        let p = plan(&["a", "b"], &[]);
+        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let ticker = Ticker::start(&mut rt).await.unwrap();
+        let mut update = PlanUpdate::new(p);
+        update.updated = vec![settings("a", "brighter")];
+        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        ticker.finish().await;
+        assert_eq!(
+            why,
+            "node a has new settings but its current settings are not known"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_settings_taken_in_place_are_the_old_ones_of_the_next_update() {
+        let (p, a, b) = two_sinks();
+        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let ticker = Ticker::start(&mut rt).await.unwrap();
+        let mut update = PlanUpdate::new(p.clone());
+        update.updated = vec![settings("a", "brighter")];
+        ticker.runtime.apply_update(update).await.unwrap();
+        assert_eq!(
+            ticker.runtime.plan().settings["a"].config["mode"],
+            "brighter"
+        );
+        assert_eq!(ticker.runtime.plan().settings["b"].config["mode"], "start");
+        ticker.finish().await;
     }
 
     #[tokio::test]

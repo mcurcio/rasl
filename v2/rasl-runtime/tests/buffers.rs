@@ -74,7 +74,7 @@ fn header(ty: &'static PayloadType) -> FrameHeader {
 /// Fill `rows` rows of `out` with `value` and commit them.
 fn commit(io: &mut dyn PortIo, value: f32, rows: usize) -> Result<(), NodeError> {
     io.acquire("out", rows)?.buf.fill(value);
-    io.commit("out", header(&MATRIX))
+    io.commit("out", &header(&MATRIX))
 }
 
 struct Fixture {
@@ -231,7 +231,7 @@ async fn test_previous_is_the_published_frame_read_only() {
         let mut acquired = io.acquire("out", 3)?;
         let previous = acquired.previous.expect("the last commit, same shape");
         acquired.buf.assign(&(&previous * 0.5));
-        io.commit("out", header(&MATRIX))
+        io.commit("out", &header(&MATRIX))
     })
     .await;
     let seen: Seen<(Option<Vec<f32>>, bool)> = Arc::default();
@@ -265,8 +265,23 @@ async fn test_a_written_frame_is_published_and_leaves_no_previous() {
         })
         .await;
     assert_eq!(published, Some(vec![0.0; 3]));
-    assert_eq!(*seen.lock().unwrap(), Some(true));
+    assert_eq!(
+        *seen.lock().unwrap(),
+        Some(false),
+        "within the pull, previous is still the published frame"
+    );
     assert_eq!(values(committed.as_ref()), Some(vec![1.0; 3]));
+    let s = Arc::clone(&seen);
+    f.pull(move |io| {
+        *s.lock().unwrap() = Some(io.previous("out").is_none());
+        Ok(())
+    })
+    .await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        Some(true),
+        "once the written frame is published there is no previous"
+    );
 }
 
 #[tokio::test]
@@ -278,7 +293,7 @@ async fn test_a_commit_without_an_acquire_fails() {
     let seen: Seen<bool> = Arc::default();
     let s = Arc::clone(&seen);
     f.pull(move |io| {
-        *s.lock().unwrap() = Some(io.commit("out", header(&MATRIX)).is_err());
+        *s.lock().unwrap() = Some(io.commit("out", &header(&MATRIX)).is_err());
         Ok(())
     })
     .await;
@@ -334,7 +349,7 @@ async fn test_commit_checks_the_payload_type_and_write_does_not() {
     let s = Arc::clone(&seen);
     f.pull(move |io| {
         io.acquire("out", 1)?;
-        let error = io.commit("out", header(&COUNTER)).unwrap_err();
+        let error = io.commit("out", &header(&COUNTER)).unwrap_err();
         *s.lock().unwrap() = Some(error.to_string());
         let counter = RollingCounter::new(0, 10).unwrap();
         io.write("out", Frame::new("t", 0.0, counter))

@@ -1,98 +1,178 @@
-//! [`OutputBuffers`]: an output's double buffer, shared by the runtime's ports and
-//! [`crate::testing::TestIo`], so both lend and publish buffers by the same rules.
+//! [`OutputBuffers`]: an output's double buffer (Python's `FrameBuffers`), shared by the
+//! runtime's ports and [`crate::testing::TestIo`], so both lend and publish by the same rules.
+//!
+//! Two sides use it. A node, through [`crate::PortIo`], fills the back buffer
+//! ([`OutputBuffers::acquire`]) and marks it complete ([`OutputBuffers::commit`]), or hands
+//! over a frame it built ([`OutputBuffers::write`]). The runtime makes the complete frame
+//! visible ([`OutputBuffers::publish`], after the pull for a pulled output, at the next
+//! tick's start for a pushed one) or drops it ([`OutputBuffers::clear`], after a failed
+//! pull). Publishing is the only point where the buffers swap, so within a pull
+//! [`OutputBuffers::previous`] is the published frame, however often the node commits.
 
 use std::sync::Arc;
 
 use ndarray::{Array2, ArrayView2};
+use rasl_signal::{Frame, MatrixPayload};
 
 use crate::node::error::NodeError;
-use crate::node::io::Acquired;
+use crate::node::io::{Acquired, FrameHeader};
 
-/// An output's buffers: the front (the data last committed, which readers may hold) and the
-/// back (lent to the node to fill). A commit makes the back the new front; the old front
-/// becomes the next back once no reader holds it, else the next acquire allocates. In the
-/// steady state nothing is allocated.
+/// An output's buffers: the front (published; readers may hold it), the back (lent to the
+/// node) and a spare (a third buffer, only ever made when a reader still held the back).
+///
+/// In the steady state nothing allocates, frees, locks or makes a system call: buffers are
+/// `Arc`s kept for good, lent through `Arc::get_mut`, and only grow (a smaller shape reuses
+/// the same memory, as Python's flat arrays do). A buffer is allocated when an output first
+/// commits, when it needs more values than it has held, and when every buffer but the front
+/// is still held by a reader (a frame kept past the next publish): that last case is
+/// counted ([`OutputBuffers::fallbacks`]). A payload type that normalises values
+/// (`validate`) copies them at commit, as Python's does, and is published without a swap.
+///
+/// In debug builds every acquired buffer is filled with NaN, so a node that leaves values
+/// unwritten shows it (Python's `DebugFrameBuffers`); in release builds the values are the
+/// frame before last, or zeros.
 #[derive(Debug, Default)]
 pub struct OutputBuffers {
     front: Option<Arc<Array2<f32>>>,
-    back: Option<Array2<f32>>,
+    back: Option<Arc<Array2<f32>>>,
     spare: Option<Arc<Array2<f32>>>,
-    previous_valid: bool,
+    pending: Option<Frame>,
+    ready: bool,
+    swap: bool,
     acquired: bool,
-    published: Option<Arc<Array2<f32>>>,
-    published_valid: bool,
+    shape: (usize, usize),
+    published_shape: (usize, usize),
+    previous_ok: bool,
+    fallbacks: u64,
+}
+
+fn unique(buffer: &mut Option<Arc<Array2<f32>>>) -> bool {
+    buffer.as_mut().is_some_and(|b| Arc::get_mut(b).is_some())
 }
 
 impl OutputBuffers {
-    /// Lend the back buffer of `shape` (rows, components), with the front beside it when it
-    /// is still the previous frame and has that shape.
+    /// Lend the back buffer as `shape` (rows, components), with the published frame beside
+    /// it when it has that shape (see [`OutputBuffers::previous`]). Drops a commit or write
+    /// not yet published: a buffer being refilled is not complete (Python's `acquire`).
     pub fn acquire(&mut self, shape: (usize, usize)) -> Acquired<'_> {
-        if self.back.as_ref().is_none_or(|b| b.dim() != shape) {
-            let reclaimed = self
-                .spare
-                .take()
-                .and_then(|spare| Arc::try_unwrap(spare).ok())
-                .filter(|b| b.dim() == shape);
-            self.back = Some(reclaimed.unwrap_or_else(|| Array2::zeros(shape)));
+        self.pending = None;
+        self.ready = false;
+        if !unique(&mut self.back) {
+            if unique(&mut self.spare) {
+                std::mem::swap(&mut self.back, &mut self.spare);
+            } else {
+                if self.back.is_some() {
+                    self.fallbacks += 1;
+                }
+                // Keep the held buffer as the spare: once its reader lets go, it is reused.
+                let held = self.back.replace(Arc::new(Array2::zeros(shape)));
+                if held.is_some() {
+                    self.spare = held;
+                }
+            }
         }
+        let back = Arc::get_mut(self.back.as_mut().expect("set above")).expect("unique");
+        if back.dim() != shape {
+            let (mut values, _) = std::mem::take(back).into_raw_vec_and_offset();
+            values.resize(shape.0 * shape.1, 0.0);
+            *back = Array2::from_shape_vec(shape, values).expect("sized above");
+        }
+        #[cfg(debug_assertions)]
+        back.fill(f32::NAN);
+        self.shape = shape;
         self.acquired = true;
         let previous = self
             .front
             .as_deref()
-            .filter(|front| self.previous_valid && front.dim() == shape)
+            .filter(|_| self.previous_ok && self.published_shape == shape)
             .map(Array2::view);
         Acquired {
-            buf: self.back.as_mut().expect("set above").view_mut(),
+            buf: back.view_mut(),
             previous,
         }
     }
 
-    /// Publish the lent buffer: it becomes the front, and the data to put in the frame.
+    /// Mark the lent buffer complete, as a frame with `header`, to publish (replacing any
+    /// commit or write not yet published). Clones the header's fields; allocates nothing
+    /// unless the header's type normalises values (then the copy is published without a
+    /// swap, as Python publishes a frame not over the buffer).
     ///
     /// # Errors
-    /// If nothing was acquired since the last commit.
-    pub fn commit(&mut self) -> Result<Arc<Array2<f32>>, NodeError> {
+    /// If nothing was acquired since the last commit, or the data does not fit the type.
+    pub fn commit(&mut self, header: &FrameHeader) -> Result<(), NodeError> {
         if !self.acquired {
-            return Err(NodeError::new("commit without acquire"));
+            return Err(NodeError::new("commit() needs an acquire() first"));
         }
+        let back = Arc::clone(self.back.as_ref().expect("acquired"));
+        let payload = MatrixPayload::shared(header.payload_type, back, header.tags.clone())
+            .map_err(|e| NodeError::new(e.to_string()))?;
+        let swap = self
+            .back
+            .as_ref()
+            .is_some_and(|b| Arc::ptr_eq(b, payload.shared_data()));
         self.acquired = false;
-        let data = Arc::new(self.back.take().expect("acquired"));
-        self.spare = self.front.replace(Arc::clone(&data));
-        self.previous_valid = true;
-        Ok(data)
+        self.pending = Some(Frame::with_all(
+            Arc::clone(&header.topic),
+            header.timestamp,
+            payload,
+            Arc::clone(&header.metadata),
+        ));
+        self.ready = true;
+        self.swap = swap;
+        Ok(())
     }
 
-    /// The data last committed, unless a write came after it.
+    /// Set a frame the node built to publish, without a swap: after its publish there is no
+    /// previous frame.
+    pub fn write(&mut self, frame: Frame) {
+        self.acquired = false;
+        self.pending = Some(frame);
+        self.ready = true;
+        self.swap = false;
+    }
+
+    /// Runtime: drop what was committed or written and not published (a failed pull).
+    pub fn clear(&mut self) {
+        self.pending = None;
+        self.ready = false;
+        self.acquired = false;
+    }
+
+    /// Runtime: make the pending frame the published one and return it; `None` (and no
+    /// swap) if nothing complete is pending. Swaps the buffers only for a committed frame
+    /// over the back buffer.
+    pub fn publish(&mut self) -> Option<Frame> {
+        if !std::mem::take(&mut self.ready) {
+            return None;
+        }
+        let frame = self.pending.take();
+        if self.swap {
+            std::mem::swap(&mut self.front, &mut self.back);
+            self.published_shape = self.shape;
+        }
+        self.previous_ok = self.swap;
+        frame
+    }
+
+    /// The published data, read-only, shaped as the latest acquire: `None` before the first
+    /// committed publish, after a publish of a written (or normalised) frame, and when the
+    /// latest acquire asked for another shape.
     pub fn previous(&self) -> Option<ArrayView2<'_, f32>> {
         self.front
             .as_deref()
-            .filter(|_| self.previous_valid)
+            .filter(|_| self.previous_ok && self.published_shape == self.shape)
             .map(Array2::view)
     }
 
-    /// A frame was written instead: there is no previous frame until the next commit.
-    pub fn forget_previous(&mut self) {
-        self.previous_valid = false;
+    /// Whether a commit or write waits to be published.
+    pub fn is_pending(&self) -> bool {
+        self.ready
     }
 
-    /// The runtime published this pull's frames: what the output holds now is what
-    /// [`OutputBuffers::discard_unpublished`] returns to.
-    pub fn mark_published(&mut self) {
-        self.published = self.front.clone();
-        self.published_valid = self.previous_valid;
-    }
-
-    /// The pull failed and its frames are not published: forget any acquire, commit or write
-    /// since [`OutputBuffers::mark_published`], so the next pull's previous is the last
-    /// published frame, as in Python.
-    pub fn discard_unpublished(&mut self) {
-        self.acquired = false;
-        let unpublished = std::mem::replace(&mut self.front, self.published.clone());
-        if let Some(data) = unpublished {
-            if !self.front.as_ref().is_some_and(|f| Arc::ptr_eq(f, &data)) {
-                self.spare = Some(data);
-            }
-        }
-        self.previous_valid = self.published_valid;
+    /// How many times an acquire allocated because a reader still held every buffer but
+    /// the front (a frame kept past the next publish): the real-time escape hatch, for
+    /// stats.
+    pub fn fallbacks(&self) -> u64 {
+        self.fallbacks
     }
 }

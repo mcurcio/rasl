@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rasl_graph::mailbox::{mailbox, MailboxReader};
+use rasl_graph::mailbox::{mailbox, Bell, BellRelay, MailboxReader};
 use rasl_graph::{commit_update, Node, NodeError, TickContext};
 use tokio::sync::{oneshot, Notify};
 
@@ -247,6 +247,12 @@ pub struct Runtime {
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
     hub: Arc<PushHub>,
+    /// The show's bell, which nodes' mailboxes and queues mark ([`rasl_graph::mailbox`]).
+    bell: Bell,
+    /// Its relay, while no relay thread runs it: inline, it is called after each tick.
+    relay: Option<Arc<BellRelay>>,
+    /// The thread running the relay while the show runs on its own thread.
+    relay_thread: Option<std::thread::JoinHandle<()>>,
     stats: Arc<Mutex<MailboxReader<Stats>>>,
     mode: ShowMode,
     stop_after: Option<f64>,
@@ -331,7 +337,10 @@ impl Runtime {
         pushes.add(hub.take_new());
         let executor = Executor::new(options.max_consecutive_errors, pushes);
         let resources = Arc::new(ResourceRegistry::with_clock(Arc::clone(&clock)));
-        let (stats_tx, stats_rx) = mailbox(Stats::default());
+        // Nobody waits on the statistics (they are read when asked for): an immediate bell
+        // with no waiter costs the show one atomic operation
+        let (stats_tx, stats_rx) = mailbox(Stats::default(), &Bell::immediate());
+        let (bell, relay) = Bell::relayed();
         let show = Show::new(
             Arc::clone(&plan),
             map,
@@ -340,6 +349,7 @@ impl Runtime {
             Arc::clone(&resources),
             Arc::clone(&clock),
             stats_tx,
+            bell.clone(),
         );
         Ok(Self {
             show: Some(Box::new(show)),
@@ -350,6 +360,9 @@ impl Runtime {
             clock,
             shared: Arc::default(),
             hub,
+            bell,
+            relay: Some(Arc::new(relay)),
+            relay_thread: None,
             stats: Arc::new(Mutex::new(stats_rx)),
             mode: options.show,
             stop_after: None,
@@ -463,18 +476,19 @@ impl Runtime {
     /// The first node that failed to start.
     pub async fn start_nodes(&mut self) -> Result<(), RuntimeError> {
         let now = self.clock.now();
-        let (plan, resources, clock, hub) = (
+        let (plan, resources, clock, hub, bell) = (
             Arc::clone(&self.plan),
             Arc::clone(&self.resources),
             Arc::clone(&self.clock),
             Arc::clone(&self.hub),
+            self.bell.clone(),
         );
         let show = self.show_mut();
         show.scheduler.start(now);
         bind_ports(&plan, &mut show.nodes);
         for id in &plan.topological_order {
             if let Err(source) =
-                start_node(&plan, &mut show.nodes, id, &resources, &clock, &hub).await
+                start_node(&plan, &mut show.nodes, id, &resources, &clock, &hub, &bell).await
             {
                 self.stop_nodes().await;
                 return Err(RuntimeError::Start {
@@ -487,10 +501,44 @@ impl Runtime {
     }
 
     /// Stop every node, downstream first, then close every resource.
+    ///
+    /// No tick rings the bell meanwhile, so a thread does, every millisecond: a node whose
+    /// stop writes to its I/O task and waits for it is woken.
     pub async fn stop_nodes(&mut self) {
         let plan = Arc::clone(&self.plan);
+        let ringer = BellRinger::start(self.bell.clone(), self.relay.clone());
         stop_all(&plan, &mut self.show_mut().nodes).await;
         self.resources.close_all().await;
+        ringer.stop();
+    }
+
+    /// After a run on the show thread: stop the relay thread, and make a fresh bell for the
+    /// next run (a closed bell stays closed).
+    async fn end_relay_thread(&mut self) {
+        let Some(thread) = self.relay_thread.take() else {
+            return;
+        };
+        self.bell.close();
+        if tokio::task::spawn_blocking(move || thread.join())
+            .await
+            .is_err()
+        {
+            tracing::error!("bell_relay_join_failed");
+        }
+        let (bell, relay) = Bell::relayed();
+        if let Some(show) = self.show.as_mut() {
+            show.bell = bell.clone();
+        }
+        self.bell = bell;
+        self.relay = Some(Arc::new(relay));
+    }
+
+    /// Wake the readers of the mailboxes and queues the last tick's pulls wrote. Inline,
+    /// [`Runtime::tick`] does it after each tick; on the show thread a relay thread does.
+    pub fn wake_marked(&self) {
+        if let Some(relay) = &self.relay {
+            relay.wake_marked();
+        }
     }
 
     /// Start every node and run ticks until stopped ([`RuntimeHandle::stop`] or
@@ -517,6 +565,7 @@ impl Runtime {
         } else {
             self.resources.close_all().await;
         }
+        self.end_relay_thread().await;
         // A run stops once; a later run starts afresh
         self.shared.stop.store(false, Ordering::SeqCst);
         ran
@@ -576,6 +625,7 @@ impl Runtime {
                 self.retry_starts().await;
             }
             self.show_mut().tick_due(target, &sinks, &mut due);
+            self.wake_marked();
         }
     }
 
@@ -622,6 +672,18 @@ impl Runtime {
     async fn run_thread(&mut self, options: ShowThreadOptions) -> Result<(), RuntimeError> {
         let show = self.show.take().expect("the show is here before run");
         show.warn_undriven();
+        // The relay wakes, at normal priority, the readers the show's pulls marked; the show
+        // only rings it once a tick
+        let relay = self.relay.take().and_then(|r| Arc::try_unwrap(r).ok());
+        if let Some(relay) = relay {
+            let started = std::thread::Builder::new()
+                .name("rasl-bell".into())
+                .spawn(move || relay.run());
+            match started {
+                Ok(thread) => self.relay_thread = Some(thread),
+                Err(e) => tracing::error!(error = %e, "bell_relay_not_started"),
+            }
+        }
         let (mut cmds, cmd_rx) = rtrb::RingBuffer::<Cmd>::new(8);
         let (ret_tx, mut rets) = rtrb::RingBuffer::<Ret>::new(8);
         let stop_at = self.stop_at;
@@ -654,13 +716,19 @@ impl Runtime {
             }
             if !flight.stop_sent && flight.update.is_none() {
                 if let Some((update, done)) = self.take_pending() {
-                    let unstarted = std::mem::take(&mut self.unstarted);
-                    queued.push_back(Cmd::Prepare(Box::new(update), unstarted));
-                    flight.update = Some(InFlight {
+                    let in_flight = InFlight {
                         done,
                         started: std::time::Instant::now(),
                         summary: None,
-                    });
+                    };
+                    match crate::prepare::check(&self.plan, update) {
+                        Ok(checked) => {
+                            let unstarted = std::mem::take(&mut self.unstarted);
+                            queued.push_back(Cmd::Prepare(Box::new(checked), unstarted));
+                            flight.update = Some(in_flight);
+                        }
+                        Err(why) => self.finish_update(in_flight, Err(why)),
+                    }
                 } else if self.clock.now() >= self.next_retry_at() {
                     let started = self.retry_due().await;
                     if !started.is_empty() {
@@ -719,6 +787,7 @@ impl Runtime {
                     self.retire(Retired {
                         nodes,
                         slots: Vec::new(),
+                        spent: None,
                     })
                     .await;
                 }
@@ -740,8 +809,13 @@ impl Runtime {
     async fn on_return(&mut self, ret: Ret, flight: &mut Flight, queued: &mut VecDeque<Cmd>) {
         match ret {
             Ret::Prepared(outcome) => match *outcome {
-                PrepareOutcome::Refused { unstarted, why } => {
+                PrepareOutcome::Refused {
+                    unstarted,
+                    checked,
+                    why,
+                } => {
                     self.unstarted = unstarted;
+                    drop(checked);
                     if let Some(update) = flight.update.take() {
                         self.finish_update(update, Err(why));
                     }
@@ -769,6 +843,7 @@ impl Runtime {
                 self.retire(Retired {
                     nodes,
                     slots: Vec::new(),
+                    spent: None,
                 })
                 .await;
             }
@@ -795,10 +870,17 @@ impl Runtime {
             started: std::time::Instant::now(),
             summary: None,
         };
+        let checked = match crate::prepare::check(&self.plan, update) {
+            Ok(checked) => checked,
+            Err(why) => {
+                self.finish_update(flight, Err(why));
+                return;
+            }
+        };
         let unstarted = std::mem::take(&mut self.unstarted);
-        let outcome = self.show().prepare(update, unstarted);
+        let outcome = self.show().prepare(checked, unstarted);
         let result = match outcome {
-            PrepareOutcome::Refused { unstarted, why } => {
+            PrepareOutcome::Refused { unstarted, why, .. } => {
                 self.unstarted = unstarted;
                 Err(why)
             }
@@ -928,6 +1010,7 @@ impl Runtime {
     /// After a swap: stop the nodes it took out, downstream first, and free them here.
     async fn retire(&mut self, retired: Retired) {
         drop(retired.slots);
+        drop(retired.spent);
         for (id, runtime) in retired.nodes {
             let mut one = NodeMap::new();
             runtime.free_push_slots(&self.hub);
@@ -947,7 +1030,17 @@ impl Runtime {
         id: &Arc<str>,
         first: bool,
     ) -> bool {
-        match start_node(plan, nodes, id, &self.resources, &self.clock, &self.hub).await {
+        let started = start_node(
+            plan,
+            nodes,
+            id,
+            &self.resources,
+            &self.clock,
+            &self.hub,
+            &self.bell,
+        )
+        .await;
+        match started {
             Ok(()) => true,
             Err(e) => {
                 // Release what the half-started node acquired before the next attempt
@@ -1004,6 +1097,7 @@ impl Runtime {
                 self.retire(Retired {
                     nodes: vec![detached],
                     slots: Vec::new(),
+                    spent: None,
                 })
                 .await;
             }
@@ -1017,6 +1111,7 @@ impl Runtime {
             self.retry_starts().await;
         }
         self.show_mut().tick(tick, sinks);
+        self.wake_marked();
     }
 
     /// Apply a plan update now, as the run loop does between ticks. For tests and tools
@@ -1046,6 +1141,44 @@ impl Runtime {
 /// The longest the control side waits without looking at the show thread: a backstop, since
 /// every reply wakes it.
 const CONTROL_POLL: Duration = Duration::from_millis(100);
+
+/// While nodes stop, the bell is rung this often.
+const RING_WHILE_STOPPING: Duration = Duration::from_millis(1);
+
+/// A thread that rings the bell (or wakes the relay's marked readers itself, inline) until
+/// stopped.
+struct BellRinger {
+    done: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BellRinger {
+    fn start(bell: Bell, relay: Option<Arc<BellRelay>>) -> Self {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let thread = std::thread::Builder::new()
+            .name("rasl-bell-stop".into())
+            .spawn(move || {
+                while !flag.load(Ordering::Acquire) {
+                    match &relay {
+                        Some(relay) => relay.wake_marked(),
+                        None => bell.ring(),
+                    }
+                    std::thread::sleep(RING_WHILE_STOPPING);
+                }
+            })
+            .map_err(|e| tracing::warn!(error = %e, "bell_ringer_not_started"))
+            .ok();
+        Self { done, thread }
+    }
+
+    fn stop(self) {
+        self.done.store(true, Ordering::Release);
+        if let Some(thread) = self.thread {
+            let _ = thread.join();
+        }
+    }
+}
 
 /// While commands wait for room in the show's queue, the control side looks again this
 /// often.

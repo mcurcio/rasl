@@ -24,10 +24,8 @@ use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
-use rasl_graph::mailbox::Mailbox;
-use rasl_graph::{
-    commit_update, prepare_update, BaseNodeConfig, Node, PreparedUpdate, TickContext,
-};
+use rasl_graph::mailbox::{Bell, Mailbox};
+use rasl_graph::{commit_update, BaseNodeConfig, Node, TickContext};
 
 use crate::clock::Clock;
 use crate::diagnostics::{push_sample, TimingStats};
@@ -35,7 +33,7 @@ use crate::executor::{panicked, Executor, Routing};
 use crate::lifecycle::{bind_ports, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
-use crate::plan::{NodeObjectsError, PlanUpdate, RunPlan};
+use crate::plan::{PlanUpdate, RunPlan};
 use crate::push::{NewSlot, SlotOutput};
 use crate::resources::{EndTicks, ResourceRegistry};
 use crate::runtime::UpdateRefused;
@@ -94,6 +92,20 @@ pub struct Stats {
     pub monitor: NodeMonitor,
     /// Tick latency, pull durations and dropped ticks.
     pub timing: TimingStats,
+    /// The real-time escape hatches, counted: each is work or data the show thread could
+    /// not do or keep without blocking, allocating or freeing.
+    pub counters: Counters,
+}
+
+/// How often the show thread fell back from its real-time path, since the runtime was made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counters {
+    /// Pushes that replaced a frame before the show took it (latest wins).
+    pub pushes_superseded: u64,
+    /// Tick starts that left pushes for the next one, because a batch was being written.
+    pub pushes_deferred: u64,
+    /// Output buffers allocated because a reader still held every spare one.
+    pub buffer_fallbacks: u64,
 }
 
 /// Settings a running node takes in place: its id, base settings and own settings.
@@ -116,11 +128,21 @@ pub(crate) struct Prepared {
     pub(crate) unstarted: NodeMap,
 }
 
+/// An update the control side checked ([`crate::prepare`]): its node objects match its
+/// plan, and its new settings were prepared.
+pub(crate) struct Checked {
+    pub(crate) update: PlanUpdate,
+    /// Settings the running nodes take in place, applied at the swap.
+    pub(crate) commits: Vec<Commit>,
+}
+
 /// What [`Show::prepare`] found.
 pub(crate) enum PrepareOutcome {
     Ready(Box<Prepared>),
     Refused {
         unstarted: NodeMap,
+        /// The refused update, to free on the control side (`None` if refused there).
+        checked: Option<Box<Checked>>,
         why: UpdateRefused,
     },
 }
@@ -151,11 +173,23 @@ pub(crate) struct Retired {
     pub(crate) nodes: Vec<(Arc<str>, NodeRuntime)>,
     /// The show's ends of the push slots it stopped reading, to free on the control side.
     pub(crate) slots: Vec<SlotOutput>,
+    /// What the swap replaced or used up, freed on the control side, not the show thread.
+    pub(crate) spent: Option<Spent>,
+}
+
+/// What a swap replaced or used up. Never read: it is carried back only to be freed.
+#[allow(dead_code)]
+pub(crate) struct Spent {
+    pub(crate) plan: Arc<RunPlan>,
+    pub(crate) derived: Derived,
+    pub(crate) stopping: Vec<Arc<str>>,
+    pub(crate) updated: Vec<Arc<str>>,
+    pub(crate) failed: Vec<Arc<str>>,
 }
 
 /// From the control side to the show thread.
 pub(crate) enum Cmd {
-    Prepare(Box<PlanUpdate>, NodeMap),
+    Prepare(Box<Checked>, NodeMap),
     Swap(Box<Swap>),
     /// Nodes whose start was retried and succeeded.
     Attach(Vec<(Arc<str>, NodeRuntime)>),
@@ -214,6 +248,9 @@ pub(crate) struct Show {
     pub(crate) clock: Arc<dyn Clock>,
     /// The open resources' end-of-tick hooks.
     end_ticks: Option<EndTicks>,
+    /// Rung once per tick, after the pulls: wakes, through the relay, the readers of the
+    /// mailboxes and queues the pulls wrote.
+    pub(crate) bell: Bell,
     stats: Mailbox<Stats>,
     stats_at: f64,
 }
@@ -231,6 +268,7 @@ impl Show {
         resources: Arc<ResourceRegistry>,
         clock: Arc<dyn Clock>,
         stats: Mailbox<Stats>,
+        bell: Bell,
     ) -> Self {
         let mut show = Self {
             plan,
@@ -240,19 +278,26 @@ impl Show {
             rate_drivers: Vec::new(),
             undriven: Vec::new(),
             end_ticks: resources.take_end_ticks(),
+            bell,
             clock,
             stats,
             stats_at: f64::NEG_INFINITY,
         };
-        show.install(derived);
+        drop(show.install(derived));
         show
     }
 
-    fn install(&mut self, derived: Derived) {
-        self.executor.install(derived.routing);
-        self.rate_drivers = derived.drivers;
-        self.undriven = derived.undriven;
+    /// Install `derived`, returning what it replaces, to free off the show thread.
+    fn install(&mut self, derived: Derived) -> Derived {
+        let routing = self.executor.install(derived.routing);
+        let drivers = std::mem::replace(&mut self.rate_drivers, derived.drivers);
+        let undriven = std::mem::replace(&mut self.undriven, derived.undriven);
         self.executor.timing.set_rates(&self.rate_drivers);
+        Derived {
+            drivers,
+            undriven,
+            routing,
+        }
     }
 
     /// One tick: pull each due sink and what feeds it, then let the shared resources
@@ -268,6 +313,7 @@ impl Show {
         if let Some(end_ticks) = self.end_ticks.as_mut() {
             end_ticks.run(tick);
         }
+        self.bell.ring();
     }
 
     /// The tick due at `target` for `sinks`: record how late it is, run it, and move the
@@ -320,10 +366,21 @@ impl Show {
             return;
         }
         self.stats_at = now;
+        let counters = Counters {
+            pushes_superseded: self.executor.pushes.superseded(),
+            pushes_deferred: self.executor.pushes.deferred,
+            buffer_fallbacks: self
+                .nodes
+                .values()
+                .flat_map(|runtime| runtime.ports.outputs.iter())
+                .map(|slot| slot.buffers.fallbacks())
+                .sum(),
+        };
         let (monitor, timing) = (&self.executor.monitor, &self.executor.timing);
         self.stats.put(|slot| {
             slot.monitor.clone_from(monitor);
             slot.timing.clone_from(timing);
+            slot.counters = counters;
         });
     }
 
@@ -351,25 +408,11 @@ impl Show {
         tracing::warn!(nodes = ?self.undriven, reason, "nodes_never_pulled");
     }
 
-    /// Step 1 of a plan update: check it against the running nodes and the unstarted ones
-    /// (`unstarted`, lent by the control side), and work out its rates and routing.
-    /// Changes nothing.
-    pub(crate) fn prepare(&self, mut update: PlanUpdate, unstarted: NodeMap) -> PrepareOutcome {
-        // The plan and the objects travel apart: refuse an update where they disagree
-        // before anything is touched
-        if let Err(e) = self.check_update_objects(&update, &unstarted) {
-            return PrepareOutcome::Refused {
-                unstarted,
-                why: UpdateRefused(e.to_string()),
-            };
-        }
-        // Every changed setting is checked before anything changes: one refusal refuses
-        // the whole update. A node that cannot take its settings in place is rebuilt and
-        // restarted, never left on its old settings
-        let commits = match self.prepare_settings(&mut update, &unstarted) {
-            Ok(commits) => commits,
-            Err(why) => return PrepareOutcome::Refused { unstarted, why },
-        };
+    /// Step 2 of a plan update, the one part that needs the running node objects: work
+    /// out its rates and routing ([`crate::prepare`] checked it on the control side).
+    /// Changes nothing. A refused update goes back whole, to be freed on the control side.
+    pub(crate) fn prepare(&self, checked: Checked, unstarted: NodeMap) -> PrepareOutcome {
+        let Checked { update, commits } = checked;
         // The new rates and routing, before anything is stopped: if that fails, the old
         // plan goes on running and nothing was touched
         let lookup = Lookup {
@@ -377,100 +420,19 @@ impl Show {
             nodes: &self.nodes,
             unstarted: &unstarted,
         };
-        let derived = match derive(&update.plan, &lookup) {
-            Ok(derived) => derived,
-            Err(e) => {
-                return PrepareOutcome::Refused {
-                    unstarted,
-                    why: UpdateRefused(e.to_string()),
-                }
-            }
-        };
-        PrepareOutcome::Ready(Box::new(Prepared {
-            update,
-            commits,
-            derived,
-            unstarted,
-        }))
-    }
-
-    /// Check every changed setting of `update` with its node, changing nothing on the
-    /// nodes. One the node takes in place becomes a [`Commit`]; for one it cannot, the node
-    /// built while preparing joins `update.nodes` and its id `update.restarted`.
-    fn prepare_settings(
-        &self,
-        update: &mut PlanUpdate,
-        unstarted: &NodeMap,
-    ) -> Result<Vec<Commit>, UpdateRefused> {
-        let mut commits = Vec::new();
-        let mut rebuilt = Vec::new();
-        for settings in &update.updated {
-            let id = &settings.id;
-            let replaced = update
-                .removed
-                .iter()
-                .chain(&update.restarted)
-                .any(|r| r == id);
-            let node = self.nodes.get(id).or_else(|| unstarted.get(id));
-            let Some(runtime) = node.filter(|_| !replaced) else {
-                return Err(UpdateRefused(format!(
-                    "node {id} has new settings but is not a running node the update keeps"
-                )));
-            };
-            let prepared = catch(|| {
-                prepare_update(runtime.node.as_ref(), settings.node_type, &settings.config)
-            })
-            .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
-            .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
-            match prepared {
-                PreparedUpdate::InPlace { base, own } => commits.push((Arc::clone(id), base, own)),
-                PreparedUpdate::Restart(node) => rebuilt.push((Arc::clone(id), node)),
-            }
+        match derive(&update.plan, &lookup) {
+            Ok(derived) => PrepareOutcome::Ready(Box::new(Prepared {
+                update,
+                commits,
+                derived,
+                unstarted,
+            })),
+            Err(e) => PrepareOutcome::Refused {
+                unstarted,
+                checked: Some(Box::new(Checked { update, commits })),
+                why: UpdateRefused(e.to_string()),
+            },
         }
-        for (id, node) in rebuilt {
-            update.updated.retain(|u| u.id != id);
-            update.restarted.push(Arc::clone(&id));
-            update.nodes.push((id, node));
-        }
-        Ok(commits)
-    }
-
-    /// An update brings exactly one object for each node it adds or restarts, and none for
-    /// any other; every other node of its plan must be one it keeps, started or not.
-    fn check_update_objects(
-        &self,
-        update: &PlanUpdate,
-        unstarted: &NodeMap,
-    ) -> Result<(), NodeObjectsError> {
-        let fresh: Vec<&str> = update
-            .added
-            .iter()
-            .chain(&update.restarted)
-            .map(|id| &**id)
-            .collect();
-        NodeObjectsError::check(
-            fresh.iter().copied(),
-            update.nodes.iter().map(|(id, _)| &**id),
-        )?;
-        let gone = |id: &str| {
-            update.removed.iter().any(|r| &**r == id) || update.restarted.iter().any(|r| &**r == id)
-        };
-        let held = |id: &str| self.nodes.contains_key(id) || unstarted.contains_key(id);
-        let mut missing: Vec<String> = update
-            .plan
-            .node_order()
-            .iter()
-            .filter(|id| !fresh.contains(&&***id) && (gone(id) || !held(id)))
-            .map(|id| id.to_string())
-            .collect();
-        if missing.is_empty() {
-            return Ok(());
-        }
-        missing.sort();
-        Err(NodeObjectsError {
-            missing,
-            ..NodeObjectsError::default()
-        })
     }
 
     /// Step 3 of a plan update: swap in the new plan, its started nodes and the in-place
@@ -498,10 +460,10 @@ impl Show {
         }
 
         // Nothing computed or measured for the old plan may leak into the new one
-        let ids: Vec<&str> = stopping.iter().map(|s| &**s).collect();
-        self.executor.forget(ids.iter().copied());
-        self.executor.timing.forget(ids.iter().copied());
-        self.executor.monitor.forget(ids.iter().copied());
+        let ids = stopping.iter().map(|s| &**s);
+        self.executor.forget(ids.clone());
+        self.executor.timing.forget(ids.clone());
+        self.executor.monitor.forget(ids);
         self.nodes.extend(started);
         self.executor
             .unstarted
@@ -531,11 +493,18 @@ impl Show {
         let slots = self.executor.pushes.remove(&gone);
         self.executor.pushes.add(new_slots);
 
-        self.install(derived);
+        let derived = self.install(derived);
         bind_ports(&self.plan, &mut self.nodes);
         Retired {
             nodes: retired,
             slots,
+            spent: Some(Spent {
+                plan: old_plan,
+                derived,
+                stopping,
+                updated,
+                failed,
+            }),
         }
     }
 
@@ -608,8 +577,8 @@ impl Show {
             replies.send(None);
             while let Ok(cmd) = cmds.pop() {
                 match cmd {
-                    Cmd::Prepare(update, unstarted) => {
-                        let outcome = self.prepare(*update, unstarted);
+                    Cmd::Prepare(checked, unstarted) => {
+                        let outcome = self.prepare(*checked, unstarted);
                         replies.send(Some(Ret::Prepared(Box::new(outcome))));
                     }
                     Cmd::Swap(swap) => {

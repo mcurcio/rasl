@@ -13,6 +13,7 @@ use crate::plan::{PortKey, RunPlan};
 use crate::push::PushHub;
 use crate::resources::ResourceRegistry;
 use crate::timing::NodeSet;
+use rasl_graph::mailbox::Bell;
 
 /// One output port's state.
 #[derive(Debug)]
@@ -23,18 +24,13 @@ pub(crate) struct OutSlot {
     pub(crate) pushed: bool,
     /// The push slot of a pushed output.
     pub(crate) push_slot: Option<usize>,
-    /// What the node wrote or committed in this pull (published at the end of the pull, or
-    /// at the start of the next tick for a pushed output).
-    pub(crate) pending: Option<Frame>,
-    /// A pushed output's frame written in a pull, published at the start of the next tick.
-    pub(crate) next_tick: Option<Frame>,
     /// The type the running plan gives this output.
     pub(crate) carries: Option<&'static PayloadType>,
-    /// The output's double buffer.
+    /// The type its spec produces, resolved once (`None`: not registered, takes any).
+    pub(crate) produces: Option<&'static PayloadType>,
+    /// The output's buffers, and what the node wrote or committed in this pull (published
+    /// at the end of the pull, or at the start of the next tick for a pushed output).
     pub(crate) buffers: OutputBuffers,
-    /// A buffer was acquired and not committed since: what was committed before it is no
-    /// longer complete, and is not published.
-    pub(crate) acquired: bool,
 }
 
 impl OutSlot {
@@ -45,6 +41,13 @@ impl OutSlot {
     /// gets that input's width).
     pub(crate) fn width(&self) -> Option<usize> {
         self.carries.map(|t| t.components.unwrap_or(1))
+    }
+
+    /// Whether a frame of `ty` may be committed here (`OutputPortSpec::accepts_payload_type`,
+    /// with the produced type resolved beforehand).
+    pub(crate) fn accepts(&self, ty: &'static PayloadType) -> bool {
+        self.produces
+            .is_none_or(|produced| produced.is_compatible_with(ty))
     }
 }
 
@@ -87,11 +90,9 @@ impl NodePorts {
                         push_slot: pushed.then(|| hub.allocate(key.clone())),
                         key,
                         pushed,
-                        pending: None,
-                        next_tick: None,
                         carries: spec.produces.resolve(),
+                        produces: spec.produces.resolve(),
                         buffers: OutputBuffers::default(),
-                        acquired: false,
                     }
                 })
                 .collect(),
@@ -240,6 +241,7 @@ pub(crate) async fn start_node(
     resources: &Arc<ResourceRegistry>,
     clock: &Arc<dyn Clock>,
     hub: &Arc<PushHub>,
+    bell: &Bell,
 ) -> Result<(), NodeError> {
     let runtime = nodes
         .get_mut(id)
@@ -270,7 +272,8 @@ pub(crate) async fn start_node(
         },
         move |port| pushers.get(port).cloned(),
     )
-    .with_clock(Arc::new(move || ctx_clock.now()));
+    .with_clock(Arc::new(move || ctx_clock.now()))
+    .with_bell(bell.clone());
     runtime.ctx = Some(ctx.clone());
     runtime.stopped = false;
     runtime.last_invoke_time = clock.now();

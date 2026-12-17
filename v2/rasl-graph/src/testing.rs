@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use ndarray::ArrayView2;
-use rasl_signal::{Frame, MatrixPayload, PayloadType};
+use rasl_signal::{Frame, PayloadType};
 
 use crate::buffers::OutputBuffers;
 use crate::node::context::{
@@ -20,13 +20,14 @@ use crate::node::Node;
 use crate::ports::group::PortSpecs;
 use crate::ports::spec::{InputPortSpec, OutputPortSpec};
 
-/// Ports for one test pull: set inputs with [`TestIo::set`], pull, read outputs from
-/// [`TestIo::written`].
+/// Ports for test pulls, published as the runtime publishes them: set inputs with
+/// [`TestIo::set`], run a pull with [`pull`] (which publishes its outputs, or drops them if
+/// the pull failed), and read what was published with [`TestIo::written`].
 #[derive(Debug, Default)]
 pub struct TestIo {
     inputs: BTreeMap<String, Option<Frame>>,
     outputs: BTreeMap<String, Vec<Frame>>,
-    output_names: Vec<String>,
+    specs: BTreeMap<String, OutputPortSpec>,
     widths: BTreeMap<String, usize>,
     buffers: BTreeMap<String, OutputBuffers>,
     carries: BTreeMap<String, &'static PayloadType>,
@@ -39,7 +40,7 @@ impl TestIo {
     }
 
     /// Ports shaped like these specs: every input empty and connected, every output known,
-    /// with the width its spec fixes.
+    /// with the width its spec or its type fixes, else 1 (as Python's `acquire`).
     pub fn for_ports(
         inputs: &PortSpecs<InputPortSpec>,
         outputs: &PortSpecs<OutputPortSpec>,
@@ -47,10 +48,19 @@ impl TestIo {
         Self {
             inputs: inputs.names().map(|n| (n.to_string(), None)).collect(),
             outputs: BTreeMap::new(),
-            output_names: outputs.names().map(str::to_string).collect(),
+            specs: outputs
+                .iter()
+                .map(|(name, spec)| (name.to_string(), spec.clone()))
+                .collect(),
             widths: outputs
                 .iter()
-                .filter_map(|(name, spec)| spec.components.map(|w| (name.to_string(), w)))
+                .map(|(name, spec)| {
+                    let width = spec
+                        .components
+                        .or_else(|| spec.produces.resolve().and_then(|ty| ty.components))
+                        .unwrap_or(1);
+                    (name.to_string(), width)
+                })
                 .collect(),
             buffers: BTreeMap::new(),
             carries: BTreeMap::new(),
@@ -82,23 +92,67 @@ impl TestIo {
         self
     }
 
-    /// Every frame written to an output, oldest first.
+    /// Publish every output's pending frame, as the runtime does after a pull ([`pull`]
+    /// calls it).
+    pub fn publish(&mut self) {
+        for (port, buffers) in &mut self.buffers {
+            if let Some(frame) = buffers.publish() {
+                self.outputs.entry(port.clone()).or_default().push(frame);
+            }
+        }
+    }
+
+    /// Drop every output's unpublished frame, as the runtime does after a failed pull.
+    pub fn discard(&mut self) {
+        self.buffers.values_mut().for_each(OutputBuffers::clear);
+    }
+
+    /// Every frame published on an output, oldest first.
     pub fn written(&self, port: &str) -> &[Frame] {
         self.outputs.get(port).map_or(&[], Vec::as_slice)
     }
 
-    /// The last frame written to an output.
+    /// The last frame published on an output.
     pub fn last(&self, port: &str) -> Option<&Frame> {
         self.written(port).last()
     }
+
+    /// An output's buffers (to check [`OutputBuffers::fallbacks`]).
+    pub fn buffers(&self, port: &str) -> Option<&OutputBuffers> {
+        self.buffers.get(port)
+    }
+
+    /// An output's buffers, to publish by hand (as a runtime does, keeping no history).
+    pub fn buffers_mut(&mut self, port: &str) -> Option<&mut OutputBuffers> {
+        self.buffers.get_mut(port)
+    }
+
+    fn output(&mut self, port: &str) -> Result<&mut OutputBuffers, NodeError> {
+        if !self.specs.contains_key(port) {
+            return Err(NodeError::new(format!("no output port {port:?}")));
+        }
+        if !self.buffers.contains_key(port) {
+            self.buffers
+                .insert(port.to_string(), OutputBuffers::default());
+        }
+        Ok(self.buffers.get_mut(port).expect("inserted above"))
+    }
 }
 
-impl TestIo {
-    fn known_output(&self, port: &str) -> Result<(), NodeError> {
-        if self.output_names.iter().any(|n| n == port) {
+/// Run one pull as the runtime does: pull, then publish the outputs, or drop what the pull
+/// committed if it failed.
+///
+/// # Errors
+/// The pull's error.
+pub fn pull(node: &mut dyn Node, tick: &TickContext, io: &mut TestIo) -> Result<(), NodeError> {
+    match node.pull(tick, io) {
+        Ok(()) => {
+            io.publish();
             Ok(())
-        } else {
-            Err(NodeError::new(format!("no output port {port:?}")))
+        }
+        Err(e) => {
+            io.discard();
+            Err(e)
         }
     }
 }
@@ -112,41 +166,35 @@ impl PortIo for TestIo {
     }
 
     fn write(&mut self, port: &str, frame: Frame) -> Result<(), NodeError> {
-        self.known_output(port)?;
-        if let Some(buffers) = self.buffers.get_mut(port) {
-            buffers.forget_previous();
-        }
-        self.outputs
-            .entry(port.to_string())
-            .or_default()
-            .push(frame);
+        self.output(port)?.write(frame);
         Ok(())
     }
 
-    fn acquire(&mut self, port: &str, rows: usize) -> Result<Acquired<'_>, NodeError> {
-        self.known_output(port)?;
-        let width = *self
-            .widths
+    fn acquire_with(
+        &mut self,
+        port: &str,
+        rows: usize,
+        components: Option<usize>,
+    ) -> Result<Acquired<'_>, NodeError> {
+        let width = components
+            .or_else(|| self.widths.get(port).copied())
+            .unwrap_or(1);
+        Ok(self.output(port)?.acquire((rows, width)))
+    }
+
+    fn commit(&mut self, port: &str, header: &FrameHeader) -> Result<(), NodeError> {
+        let accepts = self
+            .specs
             .get(port)
-            .ok_or_else(|| NodeError::new(format!("output {port:?} has no known width")))?;
-        let buffers = self.buffers.entry(port.to_string()).or_default();
-        Ok(buffers.acquire((rows, width)))
-    }
-
-    fn commit(&mut self, port: &str, header: FrameHeader) -> Result<(), NodeError> {
-        self.known_output(port)?;
-        let buffers = self
-            .buffers
-            .get_mut(port)
-            .ok_or_else(|| NodeError::new(format!("nothing acquired on {port:?}")))?;
-        let data = buffers.commit()?;
-        let payload = MatrixPayload::shared(header.payload_type, data, header.tags)?;
-        let frame = Frame::with_all(header.topic, header.timestamp, payload, header.metadata);
-        self.outputs
-            .entry(port.to_string())
-            .or_default()
-            .push(frame);
-        Ok(())
+            .is_some_and(|spec| spec.accepts_payload_type(header.payload_type));
+        let buffers = self.output(port)?;
+        if !accepts {
+            return Err(NodeError::new(format!(
+                "OutputPort '{port}' does not accept payload type {}",
+                header.payload_type.class_name
+            )));
+        }
+        buffers.commit(header)
     }
 
     fn previous(&self, port: &str) -> Option<ArrayView2<'_, f32>> {
@@ -244,4 +292,75 @@ pub fn test_context_with(
     resources: Arc<UnsharedResources>,
 ) -> NodeContext {
     NodeContext::new(node_id, resources, wiring, |_| {}, |_| None)
+}
+
+/// Counting the allocator calls a piece of code makes on its thread, to check that a pull
+/// (or anything else on the show thread) allocates and frees nothing in the steady state.
+///
+/// Install the allocator in the test binary, then count:
+///
+/// ```ignore
+/// use rasl_graph::testing::alloc::{allocations, CountingAllocator};
+///
+/// #[global_allocator]
+/// static ALLOCATOR: CountingAllocator = CountingAllocator;
+///
+/// #[test]
+/// fn a_steady_pull_allocates_nothing() {
+///     // ... warm up: the first pulls allocate the buffers
+///     assert_eq!(allocations(|| rasl_graph::testing::pull(&mut node, &tick, &mut io).unwrap()), 0);
+/// }
+/// ```
+pub mod alloc {
+    use std::alloc::{GlobalAlloc, Layout, System};
+    use std::cell::Cell;
+
+    thread_local! {
+        static CALLS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    /// The system allocator, counting this thread's allocations, reallocations and frees.
+    #[derive(Debug, Clone, Copy, Default)]
+    pub struct CountingAllocator;
+
+    fn count() {
+        // try_with: the thread's locals may already be gone while it exits
+        let _ = CALLS.try_with(|calls| calls.set(calls.get() + 1));
+    }
+
+    #[allow(unsafe_code)]
+    // SAFETY: every call is passed to the system allocator unchanged.
+    unsafe impl GlobalAlloc for CountingAllocator {
+        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+            count();
+            // SAFETY: the caller's contract, passed on
+            unsafe { System.alloc(layout) }
+        }
+
+        unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+            count();
+            // SAFETY: the caller's contract, passed on
+            unsafe { System.alloc_zeroed(layout) }
+        }
+
+        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+            count();
+            // SAFETY: the caller's contract, passed on
+            unsafe { System.dealloc(ptr, layout) }
+        }
+
+        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+            count();
+            // SAFETY: the caller's contract, passed on
+            unsafe { System.realloc(ptr, layout, new_size) }
+        }
+    }
+
+    /// How many allocator calls (allocations, reallocations and frees) `f` made on this
+    /// thread. Counts only when [`CountingAllocator`] is the global allocator; else 0.
+    pub fn allocations(f: impl FnOnce()) -> u64 {
+        let before = CALLS.with(Cell::get);
+        f();
+        CALLS.with(Cell::get) - before
+    }
 }

@@ -9,13 +9,32 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use rasl_graph::{ConfigValue, Edge, Node, NodeError, NodeType, Wiring};
+use rasl_graph::{ConfigValue, Edge, Node, NodeError, NodeType, PlanView, Wiring};
 use rasl_signal::{Frame, Payload, PayloadType};
 
 pub use rasl_graph::{EdgeKey, PortKey};
 
 /// A node object with its id.
 pub type NamedNode = (Arc<str>, Box<dyn Node>);
+
+/// A node's settings and the registered type they are for: what a reload compares new
+/// settings with (`rasl_graph::prepare_update`'s `old`).
+#[derive(Clone)]
+pub struct NodeSettings {
+    /// The node's type.
+    pub node_type: &'static NodeType,
+    /// Every setting, base ones included.
+    pub config: ConfigValue,
+}
+
+impl fmt::Debug for NodeSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeSettings")
+            .field("node_type", &self.node_type.name)
+            .field("config", &self.config)
+            .finish()
+    }
+}
 
 /// New settings for a running node, with the type they name.
 #[derive(Clone)]
@@ -94,6 +113,14 @@ impl RunPlan {
     /// order they were added.
     pub fn from_execution_plan(mut plan: rasl_graph::ExecutionPlan) -> (Self, Vec<NamedNode>) {
         let nodes = plan.take_nodes();
+        let settings = nodes
+            .iter()
+            .filter_map(|(id, _)| {
+                let node_type = rasl_graph::get_node_type(plan.node_type(id)?)?;
+                let config = plan.node_config(id)?.clone();
+                Some((Arc::clone(id), NodeSettings { node_type, config }))
+            })
+            .collect();
         let input_programs = std::mem::take(&mut plan.input_programs)
             .into_iter()
             .map(|(key, program)| {
@@ -110,6 +137,7 @@ impl RunPlan {
             back_edges: std::mem::take(&mut plan.back_edges),
             output_types: std::mem::take(&mut plan.output_types),
             input_programs,
+            settings,
         };
         (run, nodes)
     }
@@ -139,6 +167,9 @@ pub struct RunPlan {
     pub output_types: BTreeMap<PortKey, &'static PayloadType>,
     /// What builds each connected input's frame.
     pub input_programs: BTreeMap<PortKey, Box<dyn InputProgram>>,
+    /// Each node's settings, where known (the config layer records them). A node without
+    /// any cannot take new settings: an update giving it some is refused.
+    pub settings: BTreeMap<Arc<str>, NodeSettings>,
 }
 
 impl fmt::Debug for RunPlan {

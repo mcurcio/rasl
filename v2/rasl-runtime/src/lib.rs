@@ -21,6 +21,7 @@ pub mod lifecycle;
 pub mod monitor;
 mod panic;
 pub mod plan;
+mod prepare;
 mod push;
 mod realtime;
 pub mod resources;
@@ -37,7 +38,7 @@ pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{
     edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, NewSettings, NodeObjectsError,
-    PlanUpdate, PortKey, RunPlan, SimpleInput,
+    NodeSettings, PlanUpdate, PortKey, RunPlan, SimpleInput,
 };
 pub use resources::ResourceRegistry;
 pub use runtime::{
@@ -45,7 +46,7 @@ pub use runtime::{
     UpdateError, UpdatePending, UpdateRefused, START_RETRY_FIRST_SECONDS, START_RETRY_MAX_SECONDS,
 };
 pub use scheduler::Scheduler;
-pub use show::{ShowMode, ShowThreadOptions, Stats};
+pub use show::{Counters, ShowMode, ShowThreadOptions, Stats};
 pub use ticking::{TickOrderError, Ticker};
 pub use timing::{
     find_rate_drivers, find_undriven, pull_rate_of, DueTimes, NodeSet, RateError, Rates,

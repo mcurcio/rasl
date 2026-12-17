@@ -40,6 +40,8 @@ struct Step {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     base: NodeBase,
+    /// Built once; each pull sets the timestamp.
+    header: FrameHeader,
 }
 
 #[async_trait::async_trait]
@@ -73,16 +75,8 @@ impl Node for Step {
             Some(m) => acquired.buf.zip_mut_with(m.data(), |out, v| *out = v + 1.0),
             None => acquired.buf.fill(0.0),
         }
-        io.commit(
-            "out",
-            FrameHeader {
-                topic: "x".into(),
-                timestamp: tick.t,
-                payload_type: &MATRIX,
-                tags: Tags::default(),
-                metadata: Arc::clone(self.base.metadata_arc()),
-            },
-        )
+        self.header.timestamp = tick.t;
+        io.commit("out", &self.header)
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -194,19 +188,28 @@ async fn main() {
         if i > 0 {
             plan = plan.connect(Edge::new(ids[i - 1].as_str(), "out", id.as_str(), "in"));
         }
+        let base = NodeBase::new(&BaseNodeConfig {
+            id: id.clone(),
+            metadata: Default::default(),
+            max_consecutive_errors: None,
+        });
+        let header = FrameHeader {
+            topic: "x".into(),
+            timestamp: 0.0,
+            payload_type: &MATRIX,
+            tags: Tags::default(),
+            metadata: Arc::clone(base.metadata_arc()),
+        };
         nodes.push((
             id.clone(),
             Box::new(Step {
+                header,
                 hz: (i == 9).then_some(60.0),
                 clock: Arc::clone(&clock),
                 lateness: Arc::clone(&lateness),
                 inputs: PortSpecs::new([("in", InputPortSpec::new(&MATRIX))]),
                 outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX))]),
-                base: NodeBase::new(&BaseNodeConfig {
-                    id: id.clone(),
-                    metadata: Default::default(),
-                    max_consecutive_errors: None,
-                }),
+                base,
             }),
         ));
     }

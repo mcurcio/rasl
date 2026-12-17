@@ -70,8 +70,7 @@ pub struct Probe {
     pub pull_panics: Arc<AtomicBool>,
     pub rate_panics: Arc<AtomicBool>,
     pub start_panics: Arc<AtomicBool>,
-    /// Settings it took in place, in order. `"mode": "refuse"` refuses new settings,
-    /// `"restart"` asks for a restart, `"panic"` panics; anything else is taken in place.
+    /// Settings it took in place, in order (see [`probe_update`]).
     pub applied: Arc<Mutex<Vec<rasl_graph::ConfigValue>>>,
     has_pull: bool,
     inputs: PortSpecs<InputPortSpec>,
@@ -295,18 +294,6 @@ impl Node for Probe {
         Ok(())
     }
 
-    fn prepare_update(
-        &self,
-        config: &rasl_graph::ConfigValue,
-    ) -> Result<rasl_graph::UpdatePlan, rasl_graph::NodeConfigError> {
-        match config.get("mode").and_then(|m| m.as_str()) {
-            Some("refuse") => Err(rasl_graph::NodeConfigError::field("mode", "refused")),
-            Some("restart") => Ok(rasl_graph::UpdatePlan::Restart),
-            Some("panic") => panic!("prepare exploded"),
-            _ => Ok(rasl_graph::UpdatePlan::InPlace(Box::new(config.clone()))),
-        }
-    }
-
     fn apply_update(&mut self, update: Box<dyn Any + Send>) {
         let config = update
             .downcast::<rasl_graph::ConfigValue>()
@@ -316,6 +303,21 @@ impl Node for Probe {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+/// The probe type's reload check (`NodeType::with_update`): the new settings' `"mode"`
+/// says what to do. `"refuse"` refuses them, `"restart"` asks for a restart, `"panic"`
+/// panics; anything else is taken in place.
+pub fn probe_update(
+    _old: &rasl_graph::ConfigValue,
+    new: &rasl_graph::ConfigValue,
+) -> Result<rasl_graph::UpdatePlan, rasl_graph::NodeConfigError> {
+    match new.get("mode").and_then(|m| m.as_str()) {
+        Some("refuse") => Err(rasl_graph::NodeConfigError::field("mode", "refused")),
+        Some("restart") => Ok(rasl_graph::UpdatePlan::Restart),
+        Some("panic") => panic!("prepare exploded"),
+        _ => Ok(rasl_graph::UpdatePlan::InPlace(Box::new(new.clone()))),
     }
 }
 

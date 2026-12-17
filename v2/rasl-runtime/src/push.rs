@@ -5,7 +5,10 @@
 //! lock only they take) and whose output the show owns. A push overwrites the slot, so the
 //! latest frame wins and a superseded one is dropped on the pushing thread. At the start of
 //! a tick the show takes each slot's newest frame: its work is bounded by the number of
-//! slots, whatever the push rate, it waits for no pusher and frees nothing.
+//! slots, whatever the push rate, and it waits for no pusher. It frees nothing either: the
+//! frame a new one replaces in the executor goes back into the slot's buffer, and the
+//! pushing thread drops it when it next writes there. A push that replaces a frame the show
+//! never took is counted ([`PushHub::superseded`]).
 //!
 //! A batch ([`rasl_graph::Pusher::push_all`]) writes its slots inside a sequence lock:
 //! the sequence is odd while a batch is being written. The show reads the sequence before
@@ -39,6 +42,8 @@ pub(crate) struct PushHub {
     seq: AtomicU64,
     /// One batch is written at a time.
     batch: Mutex<()>,
+    /// Pushes that replaced a frame the show had not taken.
+    superseded: AtomicU64,
 }
 
 impl std::fmt::Debug for PushHub {
@@ -55,6 +60,7 @@ impl PushHub {
             new: Mutex::default(),
             seq: AtomicU64::new(0),
             batch: Mutex::default(),
+            superseded: AtomicU64::new(0),
         })
     }
 
@@ -107,6 +113,11 @@ impl PushHub {
         self.seq.load(Ordering::Acquire)
     }
 
+    /// Pushes that replaced a frame the show had not taken yet.
+    pub(crate) fn superseded(&self) -> u64 {
+        self.superseded.load(Ordering::Relaxed)
+    }
+
     fn write(&self, slot: usize, frame: Frame) {
         let input = self
             .inputs
@@ -116,8 +127,13 @@ impl PushHub {
             .cloned()
             .flatten();
         if let Some(input) = input {
-            // The frame this one supersedes is dropped here, on the pushing thread
-            input.lock().expect("push slot lock").write(Some(frame));
+            let mut input = input.lock().expect("push slot lock");
+            if !input.consumed() {
+                self.superseded.fetch_add(1, Ordering::Relaxed);
+            }
+            // Whatever this buffer held (a superseded frame, or one the show gave back) is
+            // dropped here, on the pushing thread
+            input.write(Some(frame));
         }
     }
 }
@@ -127,13 +143,15 @@ impl PushSink for PushHub {
         self.write(slot, frame);
     }
 
-    fn push_all(&self, frames: Vec<(usize, Frame)>) {
+    /// Never refuses: a batch is written into the slots at once, so it takes no room.
+    fn push_all(&self, frames: Vec<(usize, Frame)>) -> Result<(), Vec<(usize, Frame)>> {
         let _batch = self.batch.lock().expect("push batch lock");
         self.seq.fetch_add(1, Ordering::AcqRel);
         for (slot, frame) in frames {
             self.write(slot, frame);
         }
         self.seq.fetch_add(1, Ordering::Release);
+        Ok(())
     }
 }
 
@@ -170,6 +188,11 @@ impl PushIntake {
         }
     }
 
+    /// Pushes that replaced a frame before the show took it.
+    pub(crate) fn superseded(&self) -> u64 {
+        self.hub.superseded()
+    }
+
     /// Take the slots of new nodes (at a swap, or at the start).
     pub(crate) fn add(&mut self, new: Vec<NewSlot>) {
         for (slot, key, output) in new {
@@ -197,8 +220,9 @@ impl PushIntake {
 
     /// At a tick start: call `publish` with each slot's newest frame since the last tick,
     /// unless a batch was being written meanwhile (then next tick, with anything newer).
-    /// The show frees nothing here: a frame is moved out to `publish`.
-    pub(crate) fn take(&mut self, mut publish: impl FnMut(&PortKey, Frame)) {
+    /// `publish` returns the frame the new one replaced, which goes back into the slot's
+    /// buffer, for the pushing thread to drop.
+    pub(crate) fn take(&mut self, mut publish: impl FnMut(&PortKey, Frame) -> Option<Frame>) {
         let before = self.hub.seq();
         if before % 2 == 1 {
             self.deferred += 1;
@@ -219,8 +243,9 @@ impl PushIntake {
         for slot in self.held.drain(..) {
             if let Some((key, output)) = &mut self.slots[slot] {
                 // Moved out, so the buffer the pushers get back holds nothing to drop
-                if let Some(frame) = output.output_buffer_mut().take() {
-                    publish(key, frame);
+                let buffer = output.output_buffer_mut();
+                if let Some(frame) = buffer.take() {
+                    *buffer = publish(key, frame);
                 }
             }
         }
@@ -248,6 +273,7 @@ mod tests {
         let mut out = Vec::new();
         intake.take(|key, f| {
             out.push((key.0.to_string(), f.payload().as_counter().unwrap().value()));
+            None
         });
         out.sort();
         out
@@ -262,6 +288,7 @@ mod tests {
         hub.pusher(a).push(frame(1));
         Pusher::push_all(vec![(hub.pusher(a), frame(2)), (hub.pusher(b), frame(3))]).unwrap();
         hub.pusher(b).push(frame(4));
+        assert_eq!(hub.superseded(), 2);
         assert_eq!(taken(&mut intake), vec![("a".into(), 2), ("b".into(), 4)]);
         assert!(taken(&mut intake).is_empty(), "nothing new");
     }
