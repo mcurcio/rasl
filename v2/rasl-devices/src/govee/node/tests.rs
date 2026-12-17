@@ -86,7 +86,7 @@ fn test_a_frame_of_more_than_one_row_is_dropped_and_logged_once_per_count() {
     let one = rows(&[[1.0; 3]]);
     let results: Vec<Option<[u8; 3]>> = [&two, &two, &three, &one, &two]
         .iter()
-        .map(|p| node.rgb_row(p))
+        .map(|p| node.rgb_row(p, p.data().nrows()))
         .collect();
     assert_eq!(results, vec![None, None, None, Some([255, 255, 255]), None]);
     let logged: Vec<String> = node

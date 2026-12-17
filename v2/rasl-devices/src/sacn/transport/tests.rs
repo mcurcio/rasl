@@ -673,7 +673,7 @@ async fn a_running_sender_stages_and_publishes_without_allocating() {
             sender.end_tick(&TICK).unwrap();
         }
     };
-    run(4); // the first ticks size the staging and the mailbox's slots
+    run(1); // the first tick registers the outputs with the task
     let calls = rasl_graph::testing::alloc::allocations(|| run(50));
     assert_eq!(calls, 0);
     registry.close_all().await;

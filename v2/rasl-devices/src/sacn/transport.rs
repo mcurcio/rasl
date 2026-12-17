@@ -982,11 +982,37 @@ impl DataSend {
     }
 }
 
-/// The data packets one tick asked for, numbered by tick.
-#[derive(Clone, Default)]
+/// Outputs a sender's staging and each tick mailbox slot hold before growing: growing
+/// allocates on the show thread, at the end of the first ticks after outputs are added.
+const OUTPUTS_RESERVED: usize = 64;
+
+/// The data packets one tick asked for, numbered by tick. Clones keep the capacity, so
+/// every mailbox slot made from [`TickBatch::reserved`] is reserved too.
+#[derive(Default)]
 struct TickBatch {
     number: u64,
     sends: Vec<DataSend>,
+}
+
+impl Clone for TickBatch {
+    fn clone(&self) -> Self {
+        let mut sends = Vec::with_capacity(self.sends.capacity());
+        sends.extend_from_slice(&self.sends);
+        Self {
+            number: self.number,
+            sends,
+        }
+    }
+}
+
+impl TickBatch {
+    /// An empty batch with room for [`OUTPUTS_RESERVED`] outputs' packets.
+    fn reserved() -> Self {
+        Self {
+            number: 0,
+            sends: Vec::with_capacity(OUTPUTS_RESERVED),
+        }
+    }
 }
 
 /// The show thread's side of a sender: each output's newest packet the task has not read
@@ -1061,7 +1087,7 @@ impl SacnSender {
     /// # Panics
     /// Outside a tokio runtime.
     pub fn with_socket(cid: Cid, socket: Box<dyn SendSocket>, bell: &Bell) -> Self {
-        let (mailbox, batches) = mailbox(TickBatch::default(), bell);
+        let (mailbox, batches) = mailbox(TickBatch::reserved(), bell);
         let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
         let dropped = Arc::new(AtomicU64::new(0));
         let read = Arc::new(AtomicU64::new(0));
@@ -1081,7 +1107,7 @@ impl SacnSender {
     /// A sender with no task that sends each tick from its end-of-tick hook: for an
     /// offline network ([`crate::net`]), whose socket never blocks.
     pub fn inline(cid: Cid, socket: Box<dyn SendSocket>) -> Self {
-        let (mailbox, _) = mailbox(TickBatch::default(), &Bell::immediate());
+        let (mailbox, _) = mailbox(TickBatch::reserved(), &Bell::immediate());
         let dropped = Arc::new(AtomicU64::new(0));
         let read = Arc::new(AtomicU64::new(0));
         let core = SenderCore::new(cid, socket, Arc::clone(&dropped), Arc::clone(&read));
@@ -1108,7 +1134,7 @@ impl SacnSender {
         Self {
             cid,
             staging: Mutex::new(Staging {
-                pending: Vec::new(),
+                pending: Vec::with_capacity(OUTPUTS_RESERVED),
                 staged: false,
                 mailbox,
             }),

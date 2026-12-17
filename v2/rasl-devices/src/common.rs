@@ -285,14 +285,17 @@ fn send_now<O: Outlet>(outlet: &mut O, item: &O::Item) {
 }
 
 /// A matrix input copied as it came, for a sending task to convert and check off the show
-/// thread: its type, colour tags, shape and values. Filling one allocates only when the
-/// values outgrow its capacity, and frees only when they do or the colour tags change;
-/// clones keep the capacity, so every mailbox slot does.
+/// thread: its type, colour tags, shape and values, or only its first rows when the sink
+/// uses no others (with the row count it had). Filling one allocates only when the values
+/// outgrow its capacity, and frees only when they do or the colour tags change; clones keep
+/// the capacity, so size the mailbox's initial value for the largest frame the sink uses
+/// and every slot is already full size.
 #[derive(Debug, Default)]
 pub(crate) struct RawMatrix {
     ty: Option<&'static rasl_signal::PayloadType>,
     tags: rasl_signal::Tags,
     rows: usize,
+    rows_seen: usize,
     cols: usize,
     values: Vec<f32>,
 }
@@ -305,6 +308,7 @@ impl Clone for RawMatrix {
             ty: self.ty,
             tags: self.tags.clone(),
             rows: self.rows,
+            rows_seen: self.rows_seen,
             cols: self.cols,
             values,
         }
@@ -320,8 +324,15 @@ impl RawMatrix {
         }
     }
 
-    /// Copy `matrix` in.
+    /// Copy `matrix` in, every row.
+    #[cfg(test)]
     pub fn fill(&mut self, matrix: &rasl_signal::MatrixPayload) {
+        self.fill_rows(matrix, usize::MAX);
+    }
+
+    /// Copy `matrix` in, only its first `keep` rows (all of them if it has fewer), and
+    /// remember how many it had ([`RawMatrix::rows_seen`]).
+    pub fn fill_rows(&mut self, matrix: &rasl_signal::MatrixPayload, keep: usize) {
         self.ty = Some(matrix.payload_type());
         // Equal tags are kept, not cloned: colour payloads carry fresh tag `Arc`s each
         // frame, and replacing ours would free, on the show thread, the last reference to
@@ -333,13 +344,22 @@ impl RawMatrix {
         if self.tags.encoding.as_deref() != tags.encoding.as_deref() {
             self.tags.encoding.clone_from(&tags.encoding);
         }
-        (self.rows, self.cols) = matrix.data().dim();
+        let data = matrix.data();
+        (self.rows_seen, self.cols) = data.dim();
+        self.rows = self.rows_seen.min(keep);
         self.values.clear();
-        self.values.extend(matrix.data().iter().copied());
+        for row in data.rows().into_iter().take(self.rows) {
+            self.values.extend(row.iter().copied());
+        }
     }
 
-    /// The matrix again (allocates: call it off the show thread), or `None` if it was
-    /// never filled.
+    /// The rows the input had, copied or not.
+    pub fn rows_seen(&self) -> usize {
+        self.rows_seen
+    }
+
+    /// The matrix again, its copied rows (allocates: call it off the show thread), or
+    /// `None` if it was never filled.
     pub fn payload(&self) -> Option<rasl_signal::MatrixPayload> {
         let data =
             ndarray::Array2::from_shape_vec((self.rows, self.cols), self.values.clone()).ok()?;
