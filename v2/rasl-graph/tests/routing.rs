@@ -475,3 +475,49 @@ fn a_device_model_without_a_conversion_is_refused_when_the_plan_is_built() {
          PayloadType::to_model"
     );
 }
+
+/// A colour port built from sliced sources hands on the same type, tags and values at every
+/// pull: the first runs the model's `from_data`, later ones reuse its type and tags.
+#[test]
+fn a_sliced_colour_port_keeps_its_model_type_and_tags_at_every_pull() {
+    let graphs = common::fixtures::graphs();
+    let graph = &graphs
+        .iter()
+        .find(|(name, _)| name.as_str() == "sliced_colour_fan_in")
+        .expect("fixture")
+        .1;
+    let mut plan = common::fixtures::build(graph);
+    let colour = |rows: usize, value: f32| {
+        let data = Array2::from_shape_fn((rows, 3), |(r, c)| value + (r * 3 + c) as f32 / 100.0);
+        let tags = rasl_signal::Tags {
+            model: Some(Arc::from("srgb")),
+            encoding: None,
+        };
+        Frame::new("t", 0.0, MatrixPayload::of_type(&RGB, data, tags).unwrap())
+    };
+    let (a, b) = (colour(4, 0.1), colour(2, 0.5));
+    let resolve = |node: &str, _port: &str, _back: bool| match node {
+        "rgb" => Some(a.clone()),
+        _ => Some(b.clone()),
+    };
+    let program = plan
+        .input_programs
+        .iter_mut()
+        .find(|(key, _)| &*key.0 == "strip")
+        .expect("strip.in")
+        .1;
+    let pulls: Vec<_> = (0..3)
+        .map(|_| program.populate(&resolve).unwrap().expect("a frame"))
+        .collect();
+    for frame in &pulls {
+        let rasl_signal::Payload::Matrix(m) = frame.payload() else {
+            panic!("a matrix");
+        };
+        assert_eq!(m.payload_type().class_name, "RgbColorPayload");
+        assert_eq!(m.tags().model.as_deref(), Some("srgb"));
+        assert_eq!(m.tags().encoding, None);
+        assert_eq!(m.data().dim(), (5, 3));
+        assert_eq!(m.data().row(0)[0], 0.1);
+        assert_eq!(m.data().row(3)[0], 0.5);
+    }
+}

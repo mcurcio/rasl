@@ -13,7 +13,7 @@ use rasl_graph::PLAN_DUMP_FORMAT;
 fn test_plan_dumps_match_python_for_every_fixture_graph() {
     let dir = fixtures_dir();
     let graphs = graphs();
-    assert!(graphs.len() >= 7, "fixture graphs missing");
+    assert!(graphs.len() >= 8, "fixture graphs missing");
     let mut mismatched = Vec::new();
     for (name, graph) in &graphs {
         let expected = read_json(&dir.join(format!("{name}.json")));

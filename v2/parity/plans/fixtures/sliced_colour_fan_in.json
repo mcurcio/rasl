@@ -1,0 +1,211 @@
+{
+ "back_edges": [],
+ "config": "sliced_colour_fan_in",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "rgb",
+    "out",
+    "strip",
+    "in"
+   ],
+   [
+    "rgb2",
+    "out",
+    "strip",
+    "in"
+   ],
+   [
+    "rgb2",
+    "out",
+    "wide",
+    "in"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "rgb",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "rgb2",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "strip",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   },
+   {
+    "id": "wide",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   }
+  ],
+  "topological_order": [
+   "rgb",
+   "rgb2",
+   "strip",
+   "wide"
+  ]
+ },
+ "edges": [
+  [
+   "rgb",
+   "out",
+   "strip",
+   "in",
+   [
+    0,
+    3
+   ],
+   [
+    0,
+    3
+   ],
+   1,
+   null
+  ],
+  [
+   "rgb2",
+   "out",
+   "strip",
+   "in",
+   null,
+   [
+    3,
+    5
+   ],
+   1,
+   null
+  ],
+  [
+   "rgb2",
+   "out",
+   "wide",
+   "in",
+   null,
+   null,
+   3,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "strip": {
+   "in": 5
+  },
+  "wide": {
+   "in": 6
+  }
+ },
+ "order": [
+  "rgb",
+  "rgb2",
+  "strip",
+  "wide"
+ ],
+ "output_counts": {
+  "rgb": {
+   "out": 4
+  },
+  "rgb2": {
+   "out": 2
+  }
+ },
+ "output_types": {
+  "rgb": {
+   "out": "RgbColorPayload"
+  },
+  "rgb2": {
+   "out": "RgbColorPayload"
+  }
+ },
+ "routes": {
+  "strip": {
+   "in": {
+    "buffer_type": "ColorPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       3
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "rgb",
+      "source_port": "out",
+      "src": [
+       0,
+       3
+      ]
+     },
+     {
+      "dst": [
+       3,
+       5
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "rgb2",
+      "source_port": "out",
+      "src": [
+       0,
+       null
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 5,
+    "takes_plain": false
+   }
+  },
+  "wide": {
+   "in": {
+    "buffer_type": "ColorPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "repeat",
+      "repeat": 3,
+      "repeat_until": null,
+      "source": "rgb2",
+      "source_port": "out",
+      "src": [
+       0,
+       null
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": false
+   }
+  }
+ }
+}
