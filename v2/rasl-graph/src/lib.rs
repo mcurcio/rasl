@@ -22,7 +22,7 @@ pub mod testing;
 pub use buffers::OutputBuffers;
 pub use edge::{Edge, Slice};
 pub use node::{
-    base::{commit_update, prepare_update, NodeBase, PreparedUpdate},
+    base::{check_update, commit_update, prepare_update, NodeBase, PreparedUpdate},
     config::{
         node_config_schema, parse_config, parse_node_config, BaseNodeConfig, ConfigValue, Fps,
         NodeConfigError, BASE_SETTINGS,
