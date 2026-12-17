@@ -37,6 +37,7 @@ pub mod scheduler;
 pub mod show;
 pub mod ticking;
 pub mod timing;
+mod trash;
 
 pub use clock::{Clock, SimClock, SystemClock};
 pub use diagnostics::{TickTrace, TimingStats};

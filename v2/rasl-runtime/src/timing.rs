@@ -142,6 +142,8 @@ pub struct DueTimes {
     rates: Vec<(String, f64)>,
     n: Vec<u64>,
     t0: f64,
+    /// What the last move on dropped, by driver: `None` for a driver that did not jump.
+    dropped: Vec<Option<u64>>,
 }
 
 impl DueTimes {
@@ -156,7 +158,13 @@ impl DueTimes {
             .iter()
             .map(|(_, hz)| now.map_or(0, |now| first_at_or_after(t0, *hz, now)))
             .collect();
-        Self { rates, n, t0 }
+        let dropped = vec![None; rates.len()];
+        Self {
+            rates,
+            n,
+            t0,
+            dropped,
+        }
     }
 
     fn index(&self, driver: &str) -> usize {
@@ -212,20 +220,40 @@ impl DueTimes {
         ran: impl IntoIterator<Item = S>,
         now: f64,
     ) -> BTreeMap<String, u64> {
+        self.move_on(ran, now);
+        self.dropped()
+            .map(|(driver, count)| (driver.to_string(), count))
+            .collect()
+    }
+
+    /// [`DueTimes::advance`] without building its map: allocates nothing. Returns whether
+    /// any driver jumped; [`DueTimes::dropped`] says which, until the next call.
+    pub fn move_on<S: AsRef<str>>(&mut self, ran: impl IntoIterator<Item = S>, now: f64) -> bool {
         for driver in ran {
             let i = self.index(driver.as_ref());
             self.n[i] += 1;
         }
-        let mut dropped = BTreeMap::new();
+        let mut jumped = false;
         for i in 0..self.rates.len() {
             let hz = self.rates[i].1;
+            self.dropped[i] = None;
             if now - self.due_at(i) > 1.0 / hz {
                 let n = first_at_or_after(self.t0, hz, now);
-                dropped.insert(self.rates[i].0.clone(), n.saturating_sub(self.n[i]));
+                self.dropped[i] = Some(n.saturating_sub(self.n[i]));
                 self.n[i] = n;
+                jumped = true;
             }
         }
-        dropped
+        jumped
+    }
+
+    /// The drivers the last [`DueTimes::move_on`] made jump, and how many due times each
+    /// dropped, in rate order.
+    pub fn dropped(&self) -> impl Iterator<Item = (&str, u64)> + '_ {
+        self.rates
+            .iter()
+            .zip(&self.dropped)
+            .filter_map(|((driver, _), count)| count.map(|c| (driver.as_str(), c)))
     }
 }
 

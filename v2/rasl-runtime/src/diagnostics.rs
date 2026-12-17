@@ -101,7 +101,7 @@ pub struct TimingStats {
     pub lateness: crate::histogram::LatencyHistogram,
     /// Due times each rate driver skipped because it had fallen behind.
     pub dropped_ticks: BTreeMap<String, u64>,
-    /// Dropped since the last log line.
+    /// Dropped since the last log line, by sink (0 for a sink with none since then).
     pub dropped_since_report: BTreeMap<String, u64>,
     /// When dropped ticks were last logged.
     pub last_drop_log_time: f64,
@@ -269,15 +269,28 @@ impl TimingStats {
         );
     }
 
-    /// Count due times that were skipped, and say so at most once a second.
-    pub fn record_dropped(&mut self, dropped: &BTreeMap<String, u64>, now: f64) {
+    /// Count due times that were skipped (`(sink, count)` pairs), and say so at most once a
+    /// second. Allocates nothing once each sink has dropped a tick: counts since the last
+    /// log go back to zero rather than away.
+    pub fn record_dropped<K: AsRef<str>>(
+        &mut self,
+        dropped: impl IntoIterator<Item = (K, u64)>,
+        now: f64,
+    ) {
         for (sink, count) in dropped {
-            *self.dropped_ticks.entry(sink.clone()).or_default() += count;
-            *self.dropped_since_report.entry(sink.clone()).or_default() += count;
+            let sink = sink.as_ref();
+            for map in [&mut self.dropped_ticks, &mut self.dropped_since_report] {
+                match map.get_mut(sink) {
+                    Some(total) => *total += count,
+                    None => {
+                        map.insert(sink.to_string(), count);
+                    }
+                }
+            }
         }
         if now - self.last_drop_log_time >= 1.0 {
-            tracing::warn!(dropped = ?self.dropped_since_report, "ticks_dropped");
-            self.dropped_since_report.clear();
+            tracing::warn!(dropped = ?NonZero(&self.dropped_since_report), "ticks_dropped");
+            self.dropped_since_report.values_mut().for_each(|n| *n = 0);
             self.last_drop_log_time = now;
         }
     }
@@ -301,6 +314,17 @@ impl TimingStats {
             self.sink_last_pull.remove(id);
             self.sink_last_target_time.remove(id);
         }
+    }
+}
+
+/// A map's non-zero entries, for a log line.
+struct NonZero<'a>(&'a BTreeMap<String, u64>);
+
+impl std::fmt::Debug for NonZero<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map()
+            .entries(self.0.iter().filter(|(_, n)| **n > 0))
+            .finish()
     }
 }
 

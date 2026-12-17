@@ -108,13 +108,22 @@ impl NodeMonitor {
     }
 
     /// Record a pull that failed with `error`; returns the node's failures in a row.
-    pub fn record_failure(&mut self, node_id: &str, error: &str, execution_time_ms: f64) -> u32 {
+    pub fn record_failure(
+        &mut self,
+        node_id: &str,
+        error: &dyn std::fmt::Display,
+        execution_time_ms: f64,
+    ) -> u32 {
         let stats = self.entry(node_id);
         stats.handle_count += 1;
         stats.failure_count += 1;
         stats.consecutive_failures += 1;
         stats.total_execution_time_ms += execution_time_ms;
-        stats.last_error = Some(error.to_string());
+        // Written into the last message's string: a node failing tick after tick with
+        // messages no longer than its first allocates nothing here
+        let last = stats.last_error.get_or_insert_with(String::new);
+        last.clear();
+        let _ = std::fmt::Write::write_fmt(last, format_args!("{error}"));
         stats.last_error_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
@@ -122,7 +131,7 @@ impl NodeMonitor {
         let consecutive = stats.consecutive_failures;
         tracing::warn!(
             node_id,
-            error,
+            error = %error,
             consecutive_failures = consecutive,
             "node_handle_failed"
         );

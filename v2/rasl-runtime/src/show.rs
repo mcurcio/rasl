@@ -119,8 +119,12 @@ pub struct Counters {
     pub pushes_superseded: u64,
     /// Tick starts that left pushes for the next one, because a batch was being written.
     pub pushes_deferred: u64,
-    /// Output buffers allocated because a reader still held every spare one.
+    /// Output buffers allocated because a reader still held every spare one. Counts the
+    /// nodes a plan update took out too: the count never falls.
     pub buffer_fallbacks: u64,
+    /// Frames the show freed itself because the queue that takes them to the control side
+    /// was full ([`crate::trash`]).
+    pub frames_freed_on_show: u64,
 }
 
 /// Settings a running node takes in place: its id, base settings and own settings.
@@ -268,6 +272,9 @@ pub(crate) struct Show {
     pub(crate) bell: Bell,
     stats: Mailbox<Stats>,
     stats_at: f64,
+    /// Whether the show writes the timing report itself. On its own thread it does not: the
+    /// control side writes it from the statistics, since building it allocates.
+    pub(crate) reports: bool,
 }
 
 impl Show {
@@ -297,6 +304,7 @@ impl Show {
             clock,
             stats,
             stats_at: f64::NEG_INFINITY,
+            reports: true,
         };
         drop(show.install(derived));
         show
@@ -363,13 +371,14 @@ impl Show {
 
         let now = self.clock.now();
         self.scheduler.last_tick_at = Some(now);
-        let dropped = due.advance(sinks, now);
         let timing = &mut self.executor.timing;
-        if !dropped.is_empty() {
-            timing.record_dropped(&dropped, now);
+        if due.move_on(sinks, now) {
+            timing.record_dropped(due.dropped(), now);
         }
         if now - timing.last_report_time >= timing.report_interval {
-            timing.report();
+            if self.reports {
+                timing.report();
+            }
             timing.last_report_time = now;
         }
         self.publish_stats(now, false);
@@ -385,12 +394,14 @@ impl Show {
         let counters = Counters {
             pushes_superseded: self.executor.pushes.superseded(),
             pushes_deferred: self.executor.pushes.deferred,
-            buffer_fallbacks: self
-                .nodes
-                .values()
-                .flat_map(|runtime| runtime.ports.outputs.iter())
-                .map(|slot| slot.buffers.fallbacks())
-                .sum(),
+            buffer_fallbacks: self.executor.retired_fallbacks
+                + self
+                    .nodes
+                    .values()
+                    .flat_map(|runtime| runtime.ports.outputs.iter())
+                    .map(|slot| slot.buffers.fallbacks())
+                    .sum::<u64>(),
+            frames_freed_on_show: self.executor.trash.freed_here(),
         };
         let (monitor, timing) = (&self.executor.monitor, &self.executor.timing);
         self.stats.put(|slot| {
@@ -493,6 +504,12 @@ impl Show {
         for id in old_plan.topological_order.iter().rev() {
             if stopping.contains(id) {
                 if let Some(runtime) = self.nodes.remove(id) {
+                    self.executor.retired_fallbacks += runtime
+                        .ports
+                        .outputs
+                        .iter()
+                        .map(|slot| slot.buffers.fallbacks())
+                        .sum::<u64>();
                     retired.push((Arc::clone(id), runtime));
                 }
             }
