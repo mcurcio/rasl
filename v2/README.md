@@ -8,7 +8,9 @@ the streams and their contracts: [rasl Rust port plan](https://claude.ai/artifac
 
 The crate dependencies mirror the Python import layers
 (`app` -> `config` -> `runtime` | `nodes` | `devices` -> `graph` | `color` -> `signal` -> `units`),
-so an import against the order does not compile. Crates joined by `|` never depend on each other.
+and crates joined by `|` never depend on each other. Cargo refuses a cycle;
+`rasl-app/tests/layers.rs` refuses every other edge against the order, as Python's
+import-linter does.
 
 | Crate | Ports | May depend on |
 |---|---|---|
@@ -31,10 +33,20 @@ so an import against the order does not compile. Crates joined by `|` never depe
   Coercion follows Python's rules: a port of a type takes a strict ancestor by retyping it.
 - **Nodes** (`rasl-graph`): the `Node` trait mirrors `graph/node/protocol.py` and `base.py`:
   async `start` and `stop`, a synchronous `pull(tick, io)`, and hooks with Python's defaults
-  (`pull_rate`, `output_counts`, `validate_connections`, `update_config`, `end_tick`). A node
-  type registers with `register_node!` under its Python name; its config is a serde struct with
-  the Python field names that flattens `BaseNodeConfig`. `rasl_graph::testing` runs a node
-  without a runtime; `rasl-graph/tests/contract.rs` is a worked example.
+  (`pull_rate`, `output_counts`, `validate_connections`, `prepare_update`/`apply_update`).
+  Every node embeds a `NodeBase` (id, metadata, error limit) built from its `BaseNodeConfig`.
+  A node type registers with `register_node!` under its Python name; `parse_node_config`
+  reads the base settings and the node's own serde struct (Python's field names,
+  `deny_unknown_fields`) apart. Reloads are two-phase (`prepare_update`, then
+  `commit_update`), so a refused reload changes nothing. Shared resources are held by a
+  `Lease`. `rasl_graph::testing` runs a node without a runtime;
+  `rasl-graph/tests/contract.rs` is a worked example.
+- **Time**: every frame is stamped on one clock, `rasl_signal::monotonic` (the runtime's, which
+  `NodeContext::now` and `TickContext::wall_time` read).
+- **Errors**: a message-only error whose text is Python's is a `thiserror` newtype over
+  `String` (`UnitError`, `PayloadError`, `RngError`); an error a caller acts on carries
+  fields (`NodeConfigError { field, message }`, `PayloadCoercionError`). Panics are for
+  programming errors only (a duplicate port name, a bad spec shape), never for config or data.
 - **Random numbers** (`rasl-signal::rng`): numpy's `SeedSequence`, `PCG64` and the `Generator`
   methods rasl calls, bit for bit against `parity/fixtures/rng.json`.
 - **Parity**: Python's behavior, recorded as golden traces under `parity/`, is the reference.

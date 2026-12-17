@@ -3,15 +3,16 @@
 //! nothing.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rasl_signal::{Frame, PayloadType};
 
 use crate::node::context::{
-    CloseFn, NodeContext, OpenFn, ResourceError, ResourceKey, Resources, SharedResource,
+    CloseFn, EndOfTick, NodeContext, OpenFn, ResourceError, ResourceKey, Resources, SharedResource,
 };
 use crate::node::error::NodeError;
 use crate::node::io::PortIo;
+use crate::node::tick::TickContext;
 use crate::node::wiring::Wiring;
 use crate::node::Node;
 
@@ -101,31 +102,86 @@ impl PortIo for TestIo {
     }
 }
 
-/// Resources that open every resource each time and never share or close one.
-#[derive(Debug, Default)]
-pub struct UnsharedResources;
+/// Resources that open every resource each time and never share or close one. They count
+/// holds per key and keep end-of-tick hooks as the runtime does (the first per key), so a
+/// test can check a node releases what it acquires and can run its hooks.
+#[derive(Default)]
+pub struct UnsharedResources {
+    held: Mutex<BTreeMap<ResourceKey, usize>>,
+    hooks: Mutex<Vec<(ResourceKey, Arc<dyn EndOfTick>)>>,
+}
+
+impl UnsharedResources {
+    /// Holds not yet released on `key`.
+    pub fn held(&self, key: &ResourceKey) -> usize {
+        self.held.lock().unwrap().get(key).copied().unwrap_or(0)
+    }
+
+    /// Run every registered end-of-tick hook once, in registration order.
+    ///
+    /// # Errors
+    /// The first hook's error.
+    pub fn end_tick(&self, tick: &TickContext) -> Result<(), ResourceError> {
+        let hooks: Vec<_> = self
+            .hooks
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, h)| Arc::clone(h))
+            .collect();
+        hooks.iter().try_for_each(|hook| hook.end_tick(tick))
+    }
+}
+
+impl std::fmt::Debug for UnsharedResources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UnsharedResources")
+            .field("held", &self.held)
+            .finish()
+    }
+}
 
 #[async_trait::async_trait]
 impl Resources for UnsharedResources {
     async fn acquire(
         &self,
-        _key: ResourceKey,
+        key: ResourceKey,
         open: OpenFn,
         _close: CloseFn,
     ) -> Result<SharedResource, ResourceError> {
-        open().await
+        let resource = open().await?;
+        *self.held.lock().unwrap().entry(key).or_default() += 1;
+        Ok(resource)
     }
 
-    async fn release(&self, _key: &ResourceKey) {}
+    async fn release(&self, key: &ResourceKey) {
+        let mut held = self.held.lock().unwrap();
+        let count = held.get_mut(key).expect("released a key never acquired");
+        *count -= 1;
+        if *count == 0 {
+            held.remove(key);
+            self.hooks.lock().unwrap().retain(|(k, _)| k != key);
+        }
+    }
+
+    fn on_end_tick(&self, key: &ResourceKey, hook: Arc<dyn EndOfTick>) {
+        let mut hooks = self.hooks.lock().unwrap();
+        if !hooks.iter().any(|(k, _)| k == key) {
+            hooks.push((key.clone(), hook));
+        }
+    }
 }
 
 /// A context for `node_id` whose background tasks are dropped unrun and which has no pushers.
 pub fn test_context(node_id: &str, wiring: Wiring) -> NodeContext {
-    NodeContext::new(
-        node_id,
-        Arc::new(UnsharedResources),
-        wiring,
-        |_| {},
-        |_| None,
-    )
+    test_context_with(node_id, wiring, Arc::new(UnsharedResources::default()))
+}
+
+/// [`test_context`] over `resources`, which the test keeps to check holds and run hooks.
+pub fn test_context_with(
+    node_id: &str,
+    wiring: Wiring,
+    resources: Arc<UnsharedResources>,
+) -> NodeContext {
+    NodeContext::new(node_id, resources, wiring, |_| {}, |_| None)
 }

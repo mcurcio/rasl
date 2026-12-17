@@ -1,5 +1,6 @@
 //! The [`Node`] trait and what a node is given. A port of `graph/node/`.
 
+pub mod base;
 pub mod config;
 pub mod context;
 pub mod error;
@@ -10,6 +11,7 @@ pub mod wiring;
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::fmt;
 
 use rasl_signal::Metadata;
 
@@ -17,6 +19,7 @@ use crate::edge::Edge;
 use crate::ports::group::PortSpecs;
 use crate::ports::spec::{InputPortSpec, OutputPortSpec};
 
+pub use self::base::NodeBase;
 use self::config::{ConfigValue, NodeConfigError};
 use self::context::NodeContext;
 use self::error::NodeError;
@@ -57,15 +60,24 @@ pub struct PlanWarning {
     pub message: String,
 }
 
-/// What [`Node::update_config`] did with new settings.
-#[derive(Debug)]
-pub enum UpdateOutcome {
-    /// The node cannot take settings in place: the runtime rebuilds and restarts it.
-    Unsupported,
-    /// The node took them.
-    Applied,
-    /// The settings are invalid.
-    Invalid(NodeConfigError),
+/// What a node will do with changed settings, decided before anything changes
+/// ([`Node::prepare_update`]).
+pub enum UpdatePlan {
+    /// The node cannot take them in place: the runtime rebuilds and restarts it (also
+    /// Python's `restart_on_change`).
+    Restart,
+    /// The node takes them in place: [`Node::apply_update`] gets this value, which only the
+    /// node reads (its parsed settings, typically).
+    InPlace(Box<dyn Any + Send>),
+}
+
+impl fmt::Debug for UpdatePlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Restart => f.write_str("Restart"),
+            Self::InPlace(_) => f.write_str("InPlace(..)"),
+        }
+    }
 }
 
 /// A processing node: reads input ports, computes, writes output ports.
@@ -83,8 +95,17 @@ pub enum UpdateOutcome {
 /// with a default, so existing nodes keep compiling.
 #[async_trait::async_trait]
 pub trait Node: Send + 'static {
+    /// The settings every node has ([`NodeBase`], built from the config's
+    /// [`config::BaseNodeConfig`]).
+    fn base(&self) -> &NodeBase;
+
+    /// The same, for [`base::update_node`] to re-apply on a reload.
+    fn base_mut(&mut self) -> &mut NodeBase;
+
     /// The node's id, unique in its graph.
-    fn id(&self) -> &str;
+    fn id(&self) -> &str {
+        self.base().id()
+    }
 
     /// The node's input ports (empty for a source).
     fn inputs(&self) -> &PortSpecs<InputPortSpec>;
@@ -93,12 +114,14 @@ pub trait Node: Send + 'static {
     fn outputs(&self) -> &PortSpecs<OutputPortSpec>;
 
     /// Metadata the node attaches to the frames it makes (the config's `metadata`).
-    fn metadata(&self) -> &Metadata;
+    fn metadata(&self) -> &Metadata {
+        self.base().metadata()
+    }
 
     /// Failed pulls in a row after which the runtime disables the node, or `None` for the
     /// runtime's default (the config's `max_consecutive_errors`).
     fn max_consecutive_errors(&self) -> Option<u32> {
-        None
+        self.base().max_consecutive_errors()
     }
 
     /// The rate, in hertz, at which this node drives the scheduler, given which of its
@@ -132,11 +155,6 @@ pub trait Node: Send + 'static {
         Ok(())
     }
 
-    /// Called once at the end of every tick in which the node ran (Python's `EndOfTick`).
-    fn end_tick(&mut self, tick: &TickContext) {
-        let _ = tick;
-    }
-
     /// Output sizes computed from input sizes, for outputs whose count the spec cannot say
     /// (Python's `output_counts`). Ports left out fall back to the spec's rules.
     fn output_counts(
@@ -154,11 +172,29 @@ pub trait Node: Send + 'static {
         Ok(())
     }
 
-    /// Take changed settings in place, keeping state, on a config reload. The default
-    /// cannot, so the runtime rebuilds and restarts the node.
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
+    /// Decide what to do with changed settings on a config reload, changing nothing: parse
+    /// and check them, and say whether they can be taken in place. A reload prepares every
+    /// node first and applies only if all are ready, so a refused reload leaves every node
+    /// as it was (as Python's does). Return [`UpdatePlan::Restart`] when a setting the node
+    /// cannot take in place changed, compared after parsing (Python's `restart_on_change`:
+    /// `"1000ms"` and `"1s"` are equal). The default restarts.
+    ///
+    /// The runtime calls this through [`base::prepare_update`], which also checks the base
+    /// settings; `config` holds every setting, and the node reads its own with
+    /// [`config::parse_node_config`].
+    ///
+    /// # Errors
+    /// [`NodeConfigError`] if the settings are refused.
+    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
         let _ = config;
-        UpdateOutcome::Unsupported
+        Ok(UpdatePlan::Restart)
+    }
+
+    /// Take the settings [`Node::prepare_update`] accepted, keeping state. Cannot fail; the
+    /// runtime calls it through [`base::commit_update`], which then applies the base
+    /// settings.
+    fn apply_update(&mut self, update: Box<dyn Any + Send>) {
+        let _ = update;
     }
 
     /// Whether a change in which ports the plan connects needs a restart.
