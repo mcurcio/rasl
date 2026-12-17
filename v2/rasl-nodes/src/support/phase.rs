@@ -168,7 +168,9 @@ impl Phase {
     /// reads `to` from now on. Every anchor and the last pull's time shift by `to - from`,
     /// so the phase carries on from where it was instead of jumping to the new clock's
     /// `f · s` (a phase not started yet starts from the new clock, as a fresh one would).
-    /// The phase is no longer at its start afterwards unless the clocks agreed.
+    /// The phase is no longer at its start afterwards unless the clocks agreed, and it keeps
+    /// the offset it brought: an identical node built fresh on the new clock runs out of
+    /// step with it by that offset (continuity over alignment, Matt 2026-12-17).
     pub fn rebase(&mut self, from: f64, to: f64) {
         let shift = to - from;
         if !self.started || shift == 0.0 || !shift.is_finite() {

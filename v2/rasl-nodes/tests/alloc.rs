@@ -285,3 +285,24 @@ fn a_rebase_on_a_clock_move_allocates_nothing_and_keeps_the_waveform_continuous(
         );
     }
 }
+
+/// Matt, 2026-12-17 (2a): Smooth and CueStack keep running on a clock move, as they are
+/// (their state follows the wall clock), so a cue stack does not go back to its home cue.
+#[test]
+fn smooth_and_cue_stack_keep_running_on_a_clock_move() {
+    for (name, settings) in [
+        ("SmoothNode", json!({"id": "s"})),
+        (
+            "CueStackNode",
+            json!({"id": "q", "cues": [{"fade": 1.0}, {"fade": 0.5}]}),
+        ),
+    ] {
+        let mut node = build(name, settings);
+        assert!(node.rebases_show_time(), "{name}");
+        assert_eq!(
+            allocations(|| node.rebase_show_time(10.0, 3.0)),
+            0,
+            "{name}"
+        );
+    }
+}

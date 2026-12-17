@@ -230,11 +230,12 @@ pub trait Node: Send + 'static {
         TimeModel::Stateful
     }
 
-    /// Whether this node follows a plan update that moves it to a show clock showing
-    /// another time by [`Node::rebase_show_time`], keeping its state, instead of being
-    /// rebuilt (time model decision 2, as Matt narrowed it on 2026-12-17). False by
-    /// default: a Stateful node is then restarted, and a Pure or External one keeps
-    /// running as it is. Read once, at build, like [`Node::time_model`].
+    /// Whether this node survives a plan update that moves it to a show clock showing
+    /// another time, keeping its state: by [`Node::rebase_show_time`] when its state is
+    /// anchored in show time, or as it is when its state follows only the wall clock (time
+    /// model decision 2, as Matt narrowed it on 2026-12-17). False by default: a Stateful
+    /// node is then restarted, and a Pure or External one keeps running as it is. Read
+    /// once, at build, like [`Node::time_model`].
     fn rebases_show_time(&self) -> bool {
         false
     }

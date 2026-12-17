@@ -211,16 +211,17 @@ fn pulls(runtime: &rasl_runtime::Runtime, id: &str) -> u64 {
         .map_or(0, |s| s.success_count)
 }
 
-/// Decision 2 as Matt narrowed it (option C): a node moved where the time is the same
-/// (wrapped in a new clock at rate 1) keeps running. Where it differs, a Waveform keeps
-/// running rebased on its new clock (its phase carries on), and a Smooth, Stateful with no
-/// rebase, restarts there.
+/// Decision 2 as Matt narrowed it (option C, and 2a for wall-clock state): wherever a moved
+/// node's clock shows another time, a Waveform keeps running rebased on its new clock (its
+/// phase carries on), and a Smooth, whose state follows only the wall clock, keeps running
+/// as it is. The restart of other Stateful nodes is tested in rasl-runtime.
 #[tokio::test]
-async fn a_node_moved_to_another_clock_restarts_unless_its_show_time_is_the_same_or_it_rebases() {
-    for (from, to, keeps) in [
-        ("one", "two", false),
-        ("root", "one", true),
-        ("one", "root", true),
+async fn a_moved_waveform_and_smooth_keep_running_on_their_new_clock() {
+    for (from, to) in [
+        ("one", "two"),
+        ("root", "one"),
+        ("one", "root"),
+        ("two", "root"),
     ] {
         let old = load(&format!("move-{from}-{to}-old"), &clocked("1", from));
         let running = old.plan.clone();
@@ -239,8 +240,11 @@ async fn a_node_moved_to_another_clock_restarts_unless_its_show_time_is_the_same
             6,
             "{from} to {to}: the Waveform keeps running"
         );
-        let expected = if keeps { 6 } else { 1 };
-        assert_eq!(pulls(&runtime, "s"), expected, "{from} to {to}");
+        assert_eq!(
+            pulls(&runtime, "s"),
+            6,
+            "{from} to {to}: the Smooth keeps running"
+        );
         runtime.stop_nodes().await;
     }
 }

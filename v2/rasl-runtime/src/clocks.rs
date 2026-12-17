@@ -31,6 +31,14 @@
 //!   The control side keeps the clocks it replaced until the show has taken the new ones
 //!   ([`ClockControl::commit`]), and goes back to them if it never does
 //!   ([`ClockControl::rollback`]); the runtime holds clock commands meanwhile.
+//! - **Nodes moved to another clock:** a node whose new clock shows another time at the swap
+//!   keeps running if it rebases ([`rasl_graph::Node::rebases_show_time`]: Waveform,
+//!   Twinkle and Cycle shift their phase; Bands, Smooth and CueStack have nothing to shift)
+//!   or is Pure or External; any other node restarts there. A rebased oscillator keeps its
+//!   output continuous, so it runs on its new clock with the phase offset it brought: it is
+//!   not in step with an identical oscillator built fresh on that clock until it restarts
+//!   (Matt, 2026-12-17: continuity over alignment; a switch to snap to the clock's phase is
+//!   a follow-up).
 //! - **Live clocks across an update:** a kept clock whose time was integrated on the show
 //!   (it followed a live rate input) keeps that time: its integrated state carries over,
 //!   re-anchored on its parent's time at the swap. One whose input the update removes
