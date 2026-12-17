@@ -6,6 +6,8 @@
 //!   reads `t0` while the nodes start, so each node's first `dt` is its first tick's `t`.
 //!   tokio's own clock is paused and moved to each tick's time too, so a node task that
 //!   sleeps (a cron node's minute timer) wakes on the synthetic clock.
+//!   A received sACN universe stamps its frames with the synthetic time
+//!   ([`set_stamp_clock`]).
 //! - **Cron.** Cron nodes read `cron_epoch + t`, plus [`MINUTE_WAKE_MARGIN`]: Rust's cron
 //!   node reads its clock on a task that wakes that long after each minute begins, where
 //!   Python's reads it in the pull. With the margin added, the task wakes on the tick at
@@ -37,6 +39,7 @@ use std::time::Duration;
 use rasl_app::engine::Engine;
 use rasl_devices::net::{self, Offline, PacketTap};
 use rasl_devices::sacn::protocol::{self, DataOptions};
+use rasl_devices::sacn::set_stamp_clock;
 use rasl_devices::sacn::transport::Packet;
 use rasl_graph::{NodeError, TickContext};
 use rasl_nodes::effects::cron::{set_wall_clock, MINUTE_WAKE_MARGIN};
@@ -246,6 +249,7 @@ impl Drop for Restore {
     fn drop(&mut self) {
         net::set_offline(None);
         set_wall_clock(None);
+        set_stamp_clock(None);
     }
 }
 
@@ -297,6 +301,10 @@ async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
     let epoch = chrono::NaiveDateTime::parse_from_str(&rules.cron_epoch, "%Y-%m-%dT%H:%M:%S")
         .expect("the run rules' cron_epoch parses");
     let margin = chrono::Duration::from_std(MINUTE_WAKE_MARGIN).expect("a small margin");
+    // A received universe stamps its frames with the tick's synthetic time, as in Python's
+    // tracer, not the process's monotonic clock
+    let stamp_clock = Arc::clone(&clock);
+    set_stamp_clock(Some(Arc::new(move || stamp_clock.now())));
     let cron_clock = Arc::clone(&clock);
     set_wall_clock(Some(Arc::new(move || {
         let since = cron_clock.now() - t0;

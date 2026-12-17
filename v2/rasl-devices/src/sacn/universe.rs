@@ -214,9 +214,24 @@ impl SacnUniverseConfig {
     }
 }
 
+/// The clock a received universe stamps its frames on.
+pub type StampClock = Arc<dyn Fn() -> f64 + Send + Sync>;
+
+static STAMP_CLOCK: std::sync::RwLock<Option<StampClock>> = std::sync::RwLock::new(None);
+
+/// Make every universe that starts receiving from now on stamp its frames with `clock`
+/// instead of [`monotonic`] (`None` goes back to it). Process-wide: the parity tracer sets
+/// it to its synthetic clock, as Python's tracer patches `universe.time.monotonic`, since
+/// Smooth, Energy and Threshold tell a new frame from a held one by its stamp, and
+/// Allocate and SlotSum keep the newer of two inputs' stamps.
+pub fn set_stamp_clock(clock: Option<StampClock>) {
+    *STAMP_CLOCK.write().expect("stamp clock lock") = clock;
+}
+
 /// What the receive callback writes with, shared with it.
 struct Receiving {
     active: AtomicBool,
+    clock: Option<StampClock>,
     terminated: Mutex<Option<bool>>,
     topic: Arc<str>,
     channels: usize,
@@ -234,7 +249,7 @@ impl Receiving {
         if !self.active.load(Ordering::Acquire) {
             return;
         }
-        let now = monotonic();
+        let now = self.clock.as_ref().map_or_else(monotonic, |clock| clock());
         let mut metadata = Metadata::new();
         let cid: String = update
             .source
@@ -453,6 +468,7 @@ impl SacnUniverseNode {
             let receiver = open_receiver(ctx, &c.bind, c.port).await.map_err(error)?;
             let receiving = Arc::new(Receiving {
                 active: AtomicBool::new(true),
+                clock: STAMP_CLOCK.read().expect("stamp clock lock").clone(),
                 terminated: Mutex::new(None),
                 topic: format!("sacn.universe.{}", c.universe).into(),
                 channels: c.channels,

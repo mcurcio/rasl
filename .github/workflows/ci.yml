@@ -169,6 +169,8 @@ jobs:
                   enable-cache: true
             - name: Install
               run: uv sync --locked
+            - name: Runner CPU (to tell a CPU-dependent golden from a flaky one)
+              run: lscpu | grep -E '^(Model name|Flags):'
             - name: RNG fixture
               run: uv run python -m tools.parity.rng_fixture --check
             - name: sACN stimulus fixture
