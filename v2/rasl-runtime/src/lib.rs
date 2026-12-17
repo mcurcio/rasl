@@ -23,6 +23,7 @@ pub mod clock;
 pub mod diagnostics;
 mod events;
 pub mod executor;
+pub mod histogram;
 pub mod lifecycle;
 pub mod monitor;
 mod panic;
@@ -40,6 +41,7 @@ pub mod timing;
 pub use clock::{Clock, SimClock, SystemClock};
 pub use diagnostics::{TickTrace, TimingStats};
 pub use executor::Executor;
+pub use histogram::LatencyHistogram;
 pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{

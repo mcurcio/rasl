@@ -73,6 +73,25 @@ fn set_fifo(priority: u8) -> std::io::Result<()> {
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn lock_memory() -> std::io::Result<()> {
+    // MCL_FUTURE locks every later allocation too: under a finite RLIMIT_MEMLOCK the
+    // process's allocations start failing (and abort it) once the limit is reached, so
+    // lock only when the limit is unlimited
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit writes one rlimit through the pointer, which is valid
+    if unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut limit) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    if limit.rlim_cur != libc::RLIM_INFINITY {
+        return Err(std::io::Error::other(format!(
+            "RLIMIT_MEMLOCK is {} bytes, not unlimited: locking every future allocation \
+             would make allocations fail once it is reached (raise it with `ulimit -l unlimited` \
+             or the container's memlock limit)",
+            limit.rlim_cur
+        )));
+    }
     // SAFETY: mlockall takes flags only
     let result = unsafe { libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) };
     if result == 0 {

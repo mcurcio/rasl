@@ -215,15 +215,20 @@ async fn test_a_node_whose_start_failed_joins_the_show_when_a_retry_starts_it() 
     assert!(rt.unstarted().is_empty());
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_real_time_settings_the_process_may_not_use_are_skipped() {
-    // An unprivileged process may not take SCHED_FIFO 99; the show runs on regardless
+#[tokio::test]
+async fn test_real_time_settings_are_tried_and_logged_and_the_show_runs_either_way() {
+    // Priority 1 (the lowest) and the memory lock: harmless where the process may use them,
+    // logged and skipped where it may not (an unprivileged run, a finite memlock limit).
+    // The control side runs on this thread, so a scoped subscriber sees the show's log
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    let _logging = tracing::subscriber::set_default(Capture(Arc::clone(&seen)));
     let sink = Probe::sink("sink", 100.0);
     let log = sink.log.clone();
     let options = RuntimeOptions {
         show: ShowMode::Thread(ShowThreadOptions {
-            fifo_priority: Some(99),
+            fifo_priority: Some(1),
             cpu: Some(0),
+            lock_memory: true,
             ..ShowThreadOptions::default()
         }),
         ..RuntimeOptions::default()
@@ -232,6 +237,21 @@ async fn test_real_time_settings_the_process_may_not_use_are_skipped() {
     rt.stop_after(0.05);
     rt.run().await.unwrap();
     assert!(log.lock().unwrap().ticks.len() >= 4);
+    let seen = seen.lock().unwrap();
+    for setting in [
+        "show_thread_pinned",
+        "show_thread_realtime",
+        "show_memory_locked",
+    ] {
+        let refused = setting
+            .replace("show_thread_", "show_thread_not_")
+            .replace("show_memory_", "show_memory_not_");
+        assert!(
+            seen.iter()
+                .any(|e| e.starts_with(setting) || e.starts_with(&refused)),
+            "{setting}: {seen:?}"
+        );
+    }
 }
 
 #[test]

@@ -2,23 +2,36 @@
 //!
 //! [`Show`] owns everything a tick touches: the node objects, the [`Executor`] with its
 //! frames and statistics, the scheduler's state and the running plan. Nothing else holds
-//! them, so a tick takes no lock another thread can hold, awaits nothing and does no I/O
-//! (owner, 2026-12-17: "the core show thread should be hard real-time and sequestered
+//! them (owner, 2026-12-17: "the core show thread should be hard real-time and sequestered
 //! from every other interaction via the appropriate double-buffering-esque techniques").
+//!
+//! In the steady state a tick takes no lock, makes no system call but its sleep and the
+//! bell's once-a-tick wake of the relay, and allocates and frees nothing (checked by
+//! `alloc_check.rs` with a counting allocator). Pushed frames arrive through one triple
+//! buffer per slot ([`crate::push`]), end-of-tick hooks through a republished list
+//! ([`crate::resources`]), statistics leave through a triple buffer, log events through
+//! preallocated rings (`events.rs`). What still allocates on the show thread is listed in
+//! bead rasl-s7a: a reload's derive and swap, a failing pull's message, a node's first
+//! appearance in the statistics. It is firm real time, not hard: Linux without
+//! `PREEMPT_RT` gives no bound on a wake-up, and the thread sleeps with
+//! `std::thread::park_timeout` then spins ([`ShowThreadOptions::spin`]).
 //!
 //! It runs either on its own thread ([`ShowMode::Thread`], [`Show::run_thread`]), talking
 //! to the control side ([`crate::Runtime`], on tokio) only through two single-producer
 //! queues and lock-free buffers, or inline on the control task ([`ShowMode::Inline`]), for
 //! simulated time and hand-driven ticks. Both run the same steps in the same order.
 //!
-//! A plan update is made before it is broken, in three steps:
+//! A plan update is made before it is broken:
 //!
-//! 1. [`Show::prepare`]: at a tick boundary, every changed setting is checked with its node
-//!    and the new rates and routing are worked out; nothing changes yet.
-//! 2. The control side builds and starts the new nodes while the old plan runs on.
-//! 3. [`Show::swap`]: at a tick boundary, the new plan, the new nodes and the in-place
-//!    settings go in at once; the old nodes go back to the control side ([`Retired`]),
-//!    which stops and frees them.
+//! 1. The control side checks the update's node objects against its plan and prepares every
+//!    changed setting against the node's current ones (`crate::prepare`), off the show.
+//! 2. [`Show::prepare`]: at a tick boundary, each node taking settings in place checks them
+//!    against its state (`Node::check_update`), and the new rates and routing are worked
+//!    out (rasl-s7d: this last part still needs the live nodes); nothing changes yet.
+//! 3. The control side builds and starts the new nodes while the old plan runs on.
+//! 4. [`Show::swap`]: at a tick boundary, the new plan, the new nodes and the in-place
+//!    settings go in at once; the old nodes, plan and routing go back to the control side
+//!    ([`Retired`]), which stops and frees them.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -327,6 +340,7 @@ impl Show {
             let timing = &mut self.executor.timing;
             timing.total_ticks += 1;
             push_sample(&mut timing.latency_samples, latency_ms);
+            timing.lateness.record_ms(latency_ms);
             if latency_ms > timing.max_latency_ms {
                 timing.max_latency_ms = latency_ms;
             }
@@ -460,7 +474,7 @@ impl Show {
         Ok(())
     }
 
-    /// Step 3 of a plan update: swap in the new plan, its started nodes and the in-place
+    /// Step 4 of a plan update: swap in the new plan, its started nodes and the in-place
     /// settings, and take out the nodes it removes or replaces.
     pub(crate) fn swap(&mut self, swap: Swap) -> Retired {
         let Swap {

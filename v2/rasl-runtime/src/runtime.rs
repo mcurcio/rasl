@@ -913,7 +913,7 @@ impl Runtime {
         let _ = flight.done.send(result);
     }
 
-    /// Step 2 of a plan update, while the old plan runs on: build and start the new nodes,
+    /// Step 3 of a plan update, while the old plan runs on: build and start the new nodes,
     /// and give the unstarted nodes their new settings.
     async fn start_incoming(&mut self, prepared: Prepared) -> (Swap, Summary) {
         let Prepared {

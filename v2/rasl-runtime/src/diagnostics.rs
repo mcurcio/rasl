@@ -96,6 +96,9 @@ pub struct TimingStats {
     pub late_ticks: u64,
     /// The latest a tick has run, milliseconds.
     pub max_latency_ms: f64,
+    /// How late every tick ran (its wake-up after its due time), for the tail: p99.99 and
+    /// the maximum, which `latency_samples` (the last 100) cannot show.
+    pub lateness: crate::histogram::LatencyHistogram,
     /// Due times each rate driver skipped because it had fallen behind.
     pub dropped_ticks: BTreeMap<String, u64>,
     /// Dropped since the last log line.
@@ -122,6 +125,7 @@ impl Default for TimingStats {
             total_ticks: 0,
             late_ticks: 0,
             max_latency_ms: 0.0,
+            lateness: crate::histogram::LatencyHistogram::default(),
             dropped_ticks: BTreeMap::new(),
             dropped_since_report: BTreeMap::new(),
             last_drop_log_time: 0.0,
@@ -190,6 +194,7 @@ impl TimingStats {
         self.total_ticks = other.total_ticks;
         self.late_ticks = other.late_ticks;
         self.max_latency_ms = other.max_latency_ms;
+        self.lateness.clone_from(&other.lateness);
         copy_map(&mut self.dropped_ticks, &other.dropped_ticks, count);
         copy_map(
             &mut self.dropped_since_report,
