@@ -22,6 +22,7 @@ use crate::lifecycle::{bind_ports, start_node, stop_all, stop_node, NodeMap, Nod
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
 use crate::plan::{NodeObjectsError, PlanUpdate, RunPlan};
+use crate::push::PushHub;
 use crate::resources::ResourceRegistry;
 use crate::scheduler::{sleep_until, Scheduler};
 use crate::timing::{find_rate_drivers, find_undriven, DueTimes, NodeSet, RateError, Rates};
@@ -222,6 +223,7 @@ pub struct Runtime {
     resources: Arc<ResourceRegistry>,
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
+    hub: Arc<PushHub>,
     /// Nodes a plan update could not start, and when to try each again.
     pub start_retries: BTreeMap<String, StartRetry>,
     rate_drivers: Rates,
@@ -275,9 +277,10 @@ impl Runtime {
             plan.node_order().iter().map(|id| &**id),
             nodes.iter().map(|(id, _)| &**id),
         )?;
+        let (hub, pushes) = PushHub::new();
         let mut map = NodeMap::new();
         for (id, node) in nodes {
-            let runtime = NodeRuntime::new(&id, node);
+            let runtime = NodeRuntime::new(&id, node, &hub);
             map.insert(id, runtime);
         }
         let mut runtime = Self {
@@ -287,6 +290,7 @@ impl Runtime {
                 Arc::clone(&monitor),
                 Arc::clone(&timing),
                 options.max_consecutive_errors,
+                (Arc::clone(&hub), pushes),
             ),
             scheduler: Scheduler::default(),
             monitor,
@@ -294,6 +298,7 @@ impl Runtime {
             resources: Arc::new(ResourceRegistry::with_clock(Arc::clone(&clock))),
             clock,
             shared: Arc::default(),
+            hub,
             start_retries: BTreeMap::new(),
             rate_drivers: Vec::new(),
             undriven: Vec::new(),
@@ -408,8 +413,15 @@ impl Runtime {
         bind_ports(&self.plan, &mut self.nodes);
         let resources = Arc::clone(&self.resources);
         for id in self.plan.topological_order.clone() {
-            if let Err(source) =
-                start_node(&self.plan, &mut self.nodes, &id, &resources, &self.clock).await
+            if let Err(source) = start_node(
+                &self.plan,
+                &mut self.nodes,
+                &id,
+                &resources,
+                &self.clock,
+                &self.hub,
+            )
+            .await
             {
                 self.stop_nodes().await;
                 return Err(RuntimeError::Start {
@@ -637,7 +649,7 @@ impl Runtime {
         };
         let mut incoming = NodeMap::new();
         for (id, node) in std::mem::take(&mut update.nodes) {
-            let runtime = NodeRuntime::new(&id, node);
+            let runtime = NodeRuntime::new(&id, node, &self.hub);
             incoming.insert(id, runtime);
         }
         // Work out the new rates and routing before anything is stopped: if that fails,
@@ -754,7 +766,9 @@ impl Runtime {
         for id in old_plan.topological_order.iter().rev() {
             if stopping.contains(id) {
                 stop_node(&mut self.nodes, id).await;
-                self.nodes.remove(id);
+                if let Some(runtime) = self.nodes.remove(id) {
+                    runtime.free_push_slots(&self.hub);
+                }
             }
         }
         // A node that goes away, or is replaced, stops being retried
@@ -817,7 +831,16 @@ impl Runtime {
     /// Start a node of the running plan; on failure stop what it started and log it.
     async fn try_start(&mut self, id: &Arc<str>, first: bool) -> bool {
         let resources = Arc::clone(&self.resources);
-        match start_node(&self.plan, &mut self.nodes, id, &resources, &self.clock).await {
+        match start_node(
+            &self.plan,
+            &mut self.nodes,
+            id,
+            &resources,
+            &self.clock,
+            &self.hub,
+        )
+        .await
+        {
             Ok(()) => true,
             Err(e) => {
                 // Release what the half-started node acquired before the next attempt

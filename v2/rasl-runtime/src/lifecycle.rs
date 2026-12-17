@@ -4,12 +4,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use rasl_graph::{Node, NodeContext, NodeError, Pusher};
+use rasl_graph::{Node, NodeContext, NodeError, OutputBuffers, Pusher};
 use rasl_signal::{Frame, PayloadType};
 use tokio::task::AbortHandle;
 
 use crate::clock::Clock;
 use crate::plan::{PortKey, RunPlan};
+use crate::push::PushHub;
 use crate::resources::ResourceRegistry;
 use crate::timing::NodeSet;
 
@@ -20,14 +21,31 @@ pub(crate) struct OutSlot {
     pub(crate) key: PortKey,
     /// Published at the start of each tick, not at the end of its node's pull.
     pub(crate) pushed: bool,
-    /// What the node wrote in this pull (a pulled output).
+    /// The push slot of a pushed output.
+    pub(crate) push_slot: Option<usize>,
+    /// What the node wrote or committed in this pull (published at the end of the pull, or
+    /// at the start of the next tick for a pushed output).
     pub(crate) pending: Option<Frame>,
-    /// What was written outside a pull, or to a pushed output (published next tick).
-    pub(crate) push: Arc<Mutex<Option<Frame>>>,
+    /// A pushed output's frame written in a pull, published at the start of the next tick.
+    pub(crate) next_tick: Option<Frame>,
     /// The type the running plan gives this output.
     pub(crate) carries: Option<&'static PayloadType>,
-    /// A published frame the node took back with `take_previous` this pull.
-    pub(crate) taken: Option<Frame>,
+    /// The output's double buffer.
+    pub(crate) buffers: OutputBuffers,
+    /// A buffer was acquired and not committed since: what was committed before it is no
+    /// longer complete, and is not published.
+    pub(crate) acquired: bool,
+}
+
+impl OutSlot {
+    /// Columns per element of a buffer acquired on this output: its type's, else 1 (as
+    /// Python's `OutputPort.acquire`); `None` when its type is not known. The type is the
+    /// one the plan carries (Python reads the spec's and takes `components=` per call;
+    /// the Rust `acquire` has no such argument, so an output whose type follows an input
+    /// gets that input's width).
+    pub(crate) fn width(&self) -> Option<usize> {
+        self.carries.map(|t| t.components.unwrap_or(1))
+    }
 }
 
 /// One input port's state.
@@ -46,7 +64,7 @@ pub(crate) struct NodePorts {
 }
 
 impl NodePorts {
-    fn for_node(id: &Arc<str>, node: &dyn Node) -> Self {
+    fn for_node(id: &Arc<str>, node: &dyn Node, hub: &PushHub) -> Self {
         let pull_less = !node.has_pull();
         Self {
             inputs: node
@@ -61,14 +79,20 @@ impl NodePorts {
             outputs: node
                 .outputs()
                 .iter()
-                .map(|(name, spec)| OutSlot {
-                    name: name.into(),
-                    key: (Arc::clone(id), name.into()),
-                    pushed: pull_less || spec.pushed,
-                    pending: None,
-                    push: Arc::default(),
-                    carries: spec.produces.resolve(),
-                    taken: None,
+                .map(|(name, spec)| {
+                    let key: PortKey = (Arc::clone(id), name.into());
+                    let pushed = pull_less || spec.pushed;
+                    OutSlot {
+                        name: name.into(),
+                        push_slot: pushed.then(|| hub.allocate(key.clone())),
+                        key,
+                        pushed,
+                        pending: None,
+                        next_tick: None,
+                        carries: spec.produces.resolve(),
+                        buffers: OutputBuffers::default(),
+                        acquired: false,
+                    }
                 })
                 .collect(),
         }
@@ -109,8 +133,8 @@ impl std::fmt::Debug for NodeRuntime {
 }
 
 impl NodeRuntime {
-    pub(crate) fn new(id: &Arc<str>, node: Box<dyn Node>) -> Self {
-        let ports = NodePorts::for_node(id, node.as_ref());
+    pub(crate) fn new(id: &Arc<str>, node: Box<dyn Node>, hub: &PushHub) -> Self {
+        let ports = NodePorts::for_node(id, node.as_ref(), hub);
         Self {
             node,
             ports,
@@ -118,6 +142,13 @@ impl NodeRuntime {
             last_invoke_time: 0.0,
             background: Arc::default(),
             stopped: false,
+        }
+    }
+
+    /// Give back the node's push slots: it no longer runs.
+    pub(crate) fn free_push_slots(&self, hub: &PushHub) {
+        for slot in self.ports.outputs.iter().filter_map(|o| o.push_slot) {
+            hub.free(slot);
         }
     }
 
@@ -188,18 +219,18 @@ pub(crate) async fn start_node(
     id: &Arc<str>,
     resources: &Arc<ResourceRegistry>,
     clock: &Arc<dyn Clock>,
+    hub: &Arc<PushHub>,
 ) -> Result<(), NodeError> {
     let runtime = nodes
         .get_mut(id)
         .ok_or_else(|| NodeError::new(format!("no node {id:?}")))?;
     let background = Arc::clone(&runtime.background);
     let node_id = Arc::clone(id);
-    let pushers: HashMap<Arc<str>, Arc<Mutex<Option<Frame>>>> = runtime
+    let pushers: HashMap<Arc<str>, Pusher> = runtime
         .ports
         .outputs
         .iter()
-        .filter(|o| o.pushed)
-        .map(|o| (Arc::clone(&o.name), Arc::clone(&o.push)))
+        .filter_map(|o| Some((Arc::clone(&o.name), hub.pusher(o.push_slot?))))
         .collect();
     let ctx_clock = Arc::clone(clock);
     let ctx = NodeContext::new(
@@ -217,12 +248,7 @@ pub(crate) async fn start_node(
             let handle = tokio::spawn(task).abort_handle();
             background.lock().expect("background lock").push(handle);
         },
-        move |port| {
-            pushers.get(port).map(|slot| {
-                let slot = Arc::clone(slot);
-                Pusher::new(move |frame| *slot.lock().expect("push lock") = Some(frame))
-            })
-        },
+        move |port| pushers.get(port).cloned(),
     )
     .with_clock(Arc::new(move || ctx_clock.now()));
     runtime.ctx = Some(ctx.clone());

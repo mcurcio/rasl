@@ -5,14 +5,16 @@ use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use rasl_graph::{Edge, NodeError, PortIo, TickContext};
-use rasl_signal::{Frame, PayloadType};
+use ndarray::ArrayView2;
+use rasl_graph::{Acquired, Edge, FrameHeader, NodeError, PortIo, TickContext};
+use rasl_signal::{Frame, MatrixPayload, PayloadType};
 
 use crate::diagnostics::{push_sample, TickTrace, TimingStats};
-use crate::lifecycle::{NodeMap, NodePorts};
+use crate::lifecycle::{NodeMap, NodePorts, OutSlot};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
 use crate::plan::{InputProgram, PortKey, RunPlan};
+use crate::push::{PushHub, PushReceiver};
 use crate::timing::{is_pushed, NodeSet};
 
 /// The error a node's panic counts as.
@@ -31,7 +33,14 @@ type Programs = Vec<(Arc<str>, Box<dyn InputProgram>)>;
 /// A node's ports during one pull.
 struct NodeIo<'a> {
     ports: &'a mut NodePorts,
-    latest: &'a mut HashMap<PortKey, Frame>,
+}
+
+impl NodeIo<'_> {
+    fn output(&mut self, port: &str) -> Result<&mut OutSlot, NodeError> {
+        self.ports
+            .output_mut(port)
+            .ok_or_else(|| NodeError::new(format!("no output port {port:?}")))
+    }
 }
 
 impl PortIo for NodeIo<'_> {
@@ -45,31 +54,57 @@ impl PortIo for NodeIo<'_> {
     }
 
     fn write(&mut self, port: &str, frame: Frame) -> Result<(), NodeError> {
-        let slot = self
-            .ports
-            .output_mut(port)
-            .ok_or_else(|| NodeError::new(format!("no output port {port:?}")))?;
-        if slot.pushed {
-            *slot.push.lock().expect("push lock") = Some(frame);
-        } else {
-            slot.pending = Some(frame);
-        }
+        let slot = self.output(port)?;
+        slot.buffers.forget_previous();
+        slot.acquired = false;
+        slot.pending = Some(frame);
         Ok(())
     }
 
-    fn take_previous(&mut self, port: &str) -> Option<Frame> {
-        let slot = self.ports.output_mut(port)?;
-        if slot.pushed {
-            return self.latest.get(&slot.key).cloned();
+    fn acquire(&mut self, port: &str, rows: usize) -> Result<Acquired<'_>, NodeError> {
+        let slot = self.output(port)?;
+        let width = slot.width().ok_or_else(|| {
+            NodeError::new(format!(
+                "output {port:?} cannot acquire a buffer: its payload type is not known"
+            ))
+        })?;
+        slot.acquired = true;
+        Ok(slot.buffers.acquire((rows, width)))
+    }
+
+    fn commit(&mut self, port: &str, header: FrameHeader) -> Result<(), NodeError> {
+        let slot = self.output(port)?;
+        if !slot.acquired {
+            return Err(NodeError::new(format!(
+                "commit on {port:?} without acquire"
+            )));
         }
-        if let Some(frame) = slot.taken.take() {
-            return Some(frame);
+        let data = slot.buffers.commit()?;
+        slot.acquired = false;
+        match MatrixPayload::shared(header.payload_type, data, header.tags) {
+            Ok(payload) => {
+                slot.pending = Some(Frame::with_all(
+                    header.topic,
+                    header.timestamp,
+                    payload,
+                    header.metadata,
+                ));
+                Ok(())
+            }
+            Err(e) => {
+                // The data was not published, so it is no output's previous frame
+                slot.buffers.forget_previous();
+                Err(NodeError::from_error(e))
+            }
         }
-        // Readers later in this tick see what the pull writes; if it writes nothing, the
-        // frame goes back (see `Executor::settle_outputs`)
-        let frame = self.latest.remove(&slot.key)?;
-        slot.taken = Some(frame.clone());
-        Some(frame)
+    }
+
+    fn previous(&self, port: &str) -> Option<ArrayView2<'_, f32>> {
+        self.ports
+            .outputs
+            .iter()
+            .find(|s| &*s.name == port)
+            .and_then(|s| s.buffers.previous())
     }
 
     fn connected(&self, port: &str) -> bool {
@@ -121,6 +156,10 @@ pub struct Executor {
     back_ports: Vec<PortKey>,
     programs: HashMap<Arc<str>, Programs>,
     pushed_nodes: Vec<Arc<str>>,
+    hub: Arc<PushHub>,
+    pushes: PushReceiver,
+    /// Which output each push slot publishes to, as of the last plan.
+    push_table: Vec<Option<PortKey>>,
     current_trace: Option<TickTrace>,
 }
 
@@ -138,10 +177,11 @@ impl Executor {
     /// An executor recording into `monitor` and `timing`. A node whose pull fails
     /// `max_consecutive_errors` times in a row is disabled, unless it sets its own limit;
     /// `None` or 0 never disables.
-    pub fn new(
+    pub(crate) fn new(
         monitor: Arc<Mutex<NodeMonitor>>,
         timing: Arc<Mutex<TimingStats>>,
         max_consecutive_errors: Option<u32>,
+        (hub, pushes): (Arc<PushHub>, PushReceiver),
     ) -> Self {
         Self {
             monitor,
@@ -159,6 +199,9 @@ impl Executor {
             back_ports: Vec::new(),
             programs: HashMap::new(),
             pushed_nodes: Vec::new(),
+            hub,
+            pushes,
+            push_table: Vec::new(),
             current_trace: None,
         }
     }
@@ -210,19 +253,29 @@ impl Executor {
             })
             .cloned()
             .collect();
+        self.push_table = self.hub.table();
     }
 
     /// Start a tick: nothing computed in an earlier tick is this tick's, and what pushed
     /// outputs produced since the last tick is published.
     pub fn begin_tick(&mut self, nodes: &mut NodeMap) {
         self.clear_tick();
+        // Frames pushed outputs were given in a pull, then those pushed since: later wins
         for id in &self.pushed_nodes {
             let Some(runtime) = nodes.get_mut(id) else {
                 continue;
             };
-            for slot in runtime.ports.outputs.iter().filter(|o| o.pushed) {
-                if let Some(frame) = slot.push.lock().expect("push lock").take() {
+            for slot in runtime.ports.outputs.iter_mut().filter(|o| o.pushed) {
+                if let Some(frame) = slot.next_tick.take() {
                     self.latest.insert(slot.key.clone(), frame);
+                }
+            }
+        }
+        while let Some(entry) = self.pushes.next_entry() {
+            for (slot, frame) in entry {
+                // A slot freed since the push, or allocated after the last plan: dropped
+                if let Some(Some(key)) = self.push_table.get(slot) {
+                    self.latest.insert(key.clone(), frame);
                 }
             }
         }
@@ -439,7 +492,6 @@ impl Executor {
             let node_tick = TickContext { dt, ..*tick };
             let mut io = NodeIo {
                 ports: &mut runtime.ports,
-                latest: &mut self.latest,
             };
             // A panic is the node failing, as an exception is in Python
             let result = catch(|| runtime.node.pull(&node_tick, &mut io))
@@ -479,21 +531,26 @@ impl Executor {
         Ok(())
     }
 
-    /// After a pull: publish what it wrote (or drop it, if the pull failed), and give back
-    /// any frame it took with `take_previous` and did not replace.
+    /// After a pull: publish what it wrote or committed (a pushed output's at the start of
+    /// the next tick), or drop it if the pull failed. What was committed before a buffer was
+    /// acquired again and not committed is incomplete, and dropped too.
     fn settle_outputs(ports: &mut NodePorts, latest: &mut HashMap<PortKey, Frame>, publish: bool) {
         for slot in &mut ports.outputs {
             let written = slot.pending.take();
-            let taken = slot.taken.take();
-            match (publish, written) {
-                (true, Some(frame)) => {
-                    latest.insert(slot.key.clone(), frame);
-                }
-                _ => {
-                    if let Some(frame) = taken {
+            let complete = !std::mem::take(&mut slot.acquired);
+            match written {
+                Some(frame) if publish && complete => {
+                    if slot.pushed {
+                        slot.next_tick = Some(frame);
+                    } else {
                         latest.insert(slot.key.clone(), frame);
                     }
                 }
+                Some(_) => {
+                    // Never published, so no reader's previous frame
+                    slot.buffers.forget_previous();
+                }
+                None => {}
             }
         }
     }
