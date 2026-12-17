@@ -1,4 +1,4 @@
-# S5a effect nodes (PR 35): plan-level tests (they build a plan from a config or run a runtime), to port in rasl-app once it loads configs (bead rasl-x8m). Each line says what, if anything, Rust checks today.
+# S5a effect nodes (PR 35): plan-level tests (they build a plan from a config or run a runtime), ported in rasl-config (PR 42; beads rasl-x8m, rasl-k7d).
 tests/nodes/test_allocate_node.py::test_the_docstring_example_config_builds  deferred rasl-config: a plan-level test, ported in rasl-config/tests/plan_level_nodes.rs (rasl-k7d)
 tests/nodes/test_crossfade_node.py::test_in_a_graph_the_built_output_type_is_the_type_it_writes  deferred rasl-config: a plan-level test, ported in rasl-config/tests/plan_level_nodes.rs (rasl-k7d)
 tests/nodes/test_crossfade_node.py::test_family_room_feeds_the_srgb_crossfade_to_its_sinks_with_no_color_node  deferred rasl-config: a plan-level test, ported in rasl-config/tests/plan_level_nodes.rs (rasl-k7d)

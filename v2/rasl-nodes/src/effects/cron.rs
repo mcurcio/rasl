@@ -350,7 +350,8 @@ impl Node for CronNode {
         // The writer is the clock task, not the show thread: it rings at once
         let (mut matched, reader) = mailbox(fields.matches(clock()), &Bell::immediate());
         self.matched = Some(reader);
-        self.alive.store(true, Ordering::Release);
+        // A fresh flag per start: an older task's guard can only clear its own
+        self.alive = Arc::new(AtomicBool::new(true));
         // Made outside the task, so a task dropped before it ever runs shows as stopped too
         let alive = Alive(Arc::clone(&self.alive));
         ctx.start_background(async move {
@@ -634,6 +635,28 @@ mod tests {
         minute.store(45, Ordering::SeqCst);
         tokio::time::sleep(std::time::Duration::from_millis(1010)).await;
         assert_eq!(out(&mut node), 0.0);
+    }
+
+    #[tokio::test]
+    async fn an_old_task_ending_after_a_restart_does_not_fail_the_new_one() {
+        type Task = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+        let config: CronConfig = parse(&with_id("c", json!({"schedule": "* * * * *"}))).unwrap();
+        let mut node = CronNode::with_clock(&config, Arc::new(|| at(2026, 1, 1, 6, 30))).unwrap();
+        let kept: Arc<std::sync::Mutex<Vec<Task>>> = Arc::default();
+        let keep = Arc::clone(&kept);
+        node.start(&NodeContext::new(
+            "c",
+            Arc::new(rasl_graph::testing::UnsharedResources::default()),
+            Default::default(),
+            move |task| keep.lock().unwrap().push(task),
+            |_| None,
+        ))
+        .await
+        .unwrap();
+        node.start(&running_context()).await.unwrap();
+        kept.lock().unwrap().clear(); // the first start's task ends only now
+        let mut io = TestIo::for_node(&node);
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
     }
 
     #[tokio::test]
