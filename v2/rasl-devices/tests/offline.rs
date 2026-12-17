@@ -67,6 +67,21 @@ async fn offline_devices_record_their_packets_in_pull_order_on_the_pulling_threa
     assert_eq!(sent[0].0, "10.0.0.9:4048");
     assert_eq!(&sent[0].1[10..], &[255, 0, 127]);
 
+    // a host name is looked up inline offline, so the first pull already sends
+    let mut named = (ddp_type.build)(&json!({"id": "n", "target": "localhost"})).unwrap();
+    let ctx = test_context_with("n", wiring("input"), Arc::clone(&resources));
+    named.start(&ctx).await.unwrap();
+    let mut io = TestIo::for_node(named.as_ref());
+    io.set("input", levels(&[1.0]));
+    rasl_graph::testing::pull(named.as_mut(), &TICK, &mut io).unwrap();
+    let sent = kept.take();
+    assert_eq!(
+        sent.len(),
+        1,
+        "a host name is resolved before the offline send"
+    );
+    assert!(sent[0].0.ends_with(":4048"));
+
     // sACN: the pull stages; the end of the tick sends the data, then the sync
     let sacn_type = get_node_type("SacnUniverse").unwrap();
     let mut u = (sacn_type.build)(

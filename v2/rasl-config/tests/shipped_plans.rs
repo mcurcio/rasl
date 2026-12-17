@@ -1,4 +1,5 @@
-//! The three configs at the repository root build the same plan as Python: the plan dump
+//! The three configs at the repository root, and every per-node parity graph, build the same
+//! plan as Python: the plan dump
 //! (`ExecutionPlan::plan_dump`) of each equals the one `tools/parity/plans.py` wrote from
 //! Python (`v2/parity/plans/<name>.json`).
 //!
@@ -56,7 +57,7 @@ fn check(name: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = root.join(format!("{name}.conf"));
     let plan = rasl_config::load_config(&config).unwrap_or_else(|e| panic!("{name}: {e}"));
-    // describe.time is Rust only (time models and seekability)
+    // describe.time and the cycle inputs are Rust only
     let dump = plan.plan_dump(&format!("{name}.conf"));
     check_time(name, &dump);
     let got = without_rust_only_inputs(rasl_graph::python_comparable(&dump));
@@ -85,4 +86,38 @@ fn test_hyperhdr_builds_the_same_plan_as_python() {
 #[test]
 fn test_virtual_builds_the_same_plan_as_python() {
     check("virtual");
+}
+
+/// Every per-node parity graph (`v2/parity/graphs/*.conf`) builds the plan Python dumped for it
+/// (`v2/parity/plans/graphs/<name>.json`).
+#[test]
+fn test_every_parity_graph_builds_the_same_plan_as_python() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut names: Vec<String> = std::fs::read_dir(root.join("v2/parity/graphs"))
+        .expect("the parity graphs")
+        .filter_map(|e| {
+            let path = e.expect("an entry").path();
+            (path.extension()? == "conf").then(|| path.file_stem()?.to_str().map(str::to_string))?
+        })
+        .collect();
+    names.sort();
+    assert!(!names.is_empty(), "no parity graphs found");
+    for name in &names {
+        let config = root.join(format!("v2/parity/graphs/{name}.conf"));
+        let plan = rasl_config::load_config(&config).unwrap_or_else(|e| panic!("{name}: {e}"));
+        // describe.time and the cycle inputs are Rust only
+        let got = without_rust_only_inputs(rasl_graph::python_comparable(
+            &plan.plan_dump(&format!("{name}.conf")),
+        ));
+        let expected_path = root.join(format!("v2/parity/plans/graphs/{name}.json"));
+        let text = std::fs::read_to_string(&expected_path)
+            .unwrap_or_else(|e| panic!("{}: {e}", expected_path.display()));
+        let expected: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+        assert_eq!(
+            got,
+            expected,
+            "{name}: the plan differs from Python's\n--- got:\n{}",
+            serde_json::to_string_pretty(&got).unwrap_or_default()
+        );
+    }
 }

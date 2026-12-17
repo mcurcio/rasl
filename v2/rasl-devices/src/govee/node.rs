@@ -468,15 +468,22 @@ impl Outlet for GoveeOutlet {
         };
         let lookup = self.resolver.lookup().await;
         if let Some(e) = &lookup.error {
+            // once per outage; the retries after it are quiet until it resolves again
             tracing::warn!(parent: &self.span, event = "govee_resolve_failed", host = %self.host,
                 port = self.port, error = %e, have_address = lookup.addr.is_some());
             self.events.note("govee_resolve_failed", e.to_string());
+        }
+        if let Some(failures) = lookup.recovered_after {
+            tracing::info!(parent: &self.span, event = "govee_resolve_recovered", host = %self.host,
+                port = self.port, failed_lookups = failures);
         }
         let Some(addr) = lookup.addr else {
             return;
         };
         if lookup.changed || !self.client.is_started() {
             if let Err(e) = self.client.start_at(addr) {
+                // drop the old socket too, so the next send reopens to the new address
+                self.client.close();
                 tracing::error!(parent: &self.span, event = "govee_socket_error", host = %self.host,
                     port = self.port, error = %e);
                 return;

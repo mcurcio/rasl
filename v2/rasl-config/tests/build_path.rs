@@ -114,11 +114,18 @@ fn test_sample_config_loads() {
     }
 }
 
+/// How many examples Python's `test_docstring_examples_load` finds in `src/rasl` (Python's
+/// source is frozen while the port runs, so a change here is a change to that source).
+const DOCSTRING_EXAMPLES: usize = 28;
+
 /// Every `graph { ... }` example in the Python source's docstrings (`src/rasl`), as Python's
 /// test reads them, builds in Rust too.
+///
+/// Python's pattern is `^([ \t]*)graph \{\n.*?^\1\}` (multi-line, dot matches newline): from a
+/// `graph {` line to the first later line that starts with the same indent and then `}`. The
+/// `regex` crate has no backreference, so this scans lines the same way.
 #[test]
 fn test_docstring_examples_load() {
-    let example = regex::Regex::new(r"(?ms)^([ \t]*)graph \{\n.*?^([ \t]*)\}").expect("a pattern");
     let mut files = Vec::new();
     let mut dirs = vec![repo().join("src/rasl")];
     while let Some(dir) = dirs.pop() {
@@ -135,30 +142,42 @@ fn test_docstring_examples_load() {
     let mut seen = 0;
     for path in files {
         let text = std::fs::read_to_string(&path).expect("a source file");
-        let mut at = 0;
-        while let Some(found) = example.captures_at(&text, at) {
-            let whole = found.get(0).expect("a match");
-            at = whole.end();
-            // Python's pattern closes on a `}` at the opening line's indent (a backreference)
-            let indent = found.get(1).map_or("", |m| m.as_str());
-            let close = found.get(2).map_or("", |m| m.as_str());
-            if indent != close {
-                at = whole.start() + 1;
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut i = 0;
+        while i < lines.len() {
+            let line = lines[i];
+            let indent = &line[..line.len() - line.trim_start_matches([' ', '\t']).len()];
+            if &line[indent.len()..] != "graph {" || i + 1 == lines.len() {
+                i += 1;
                 continue;
             }
-            let dedented: String = whole
-                .as_str()
-                .lines()
-                .map(|line| line.strip_prefix(indent).unwrap_or(line))
-                .collect::<Vec<_>>()
-                .join("\n");
-            let plan = parse_config(&dedented)
-                .unwrap_or_else(|e| panic!("{}: {e}\n{dedented}", path.display()));
+            let Some(close) = (i + 1..lines.len()).find(|&j| {
+                lines[j]
+                    .strip_prefix(indent)
+                    .is_some_and(|rest| rest.starts_with('}'))
+            }) else {
+                i += 1;
+                continue;
+            };
+            let example: Vec<&str> = lines[i..=close]
+                .iter()
+                .map(|l| l.strip_prefix(indent).unwrap_or(l))
+                .collect();
+            // the match ends at the `}`, so drop whatever follows it on the closing line
+            let mut example = example.join("\n");
+            let tail = lines[close].len() - indent.len() - 1;
+            example.truncate(example.len() - tail);
+            let plan = parse_config(&example)
+                .unwrap_or_else(|e| panic!("{}: {e}\n{example}", path.display()));
             assert!(plan.nodes().ids().next().is_some(), "{}", path.display());
             seen += 1;
+            i = close + 1;
         }
     }
-    assert!(seen > 0, "no docstring examples found");
+    assert_eq!(
+        seen, DOCSTRING_EXAMPLES,
+        "Python's test finds {DOCSTRING_EXAMPLES} examples"
+    );
 }
 
 // --- test_types.py -----------------------------------------------------------------------------

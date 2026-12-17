@@ -4,6 +4,8 @@ Run from the repository root after adding or changing a case:
 
     uv run python v2/rasl-config/tests/parity/generate.py
 
+``--check`` (CI's parity job) writes nothing and exits 1 if ``expected.json`` is stale.
+
 The stages stop short of building nodes (``parse_document``, ``read_graph_lines``, ``expand``,
 ``ui_settings``, ``runtime_settings``), so no case depends on which node types are ported.
 ``tests/parity.rs`` runs the same stages in Rust and compares: the plan ids, or the error
@@ -63,10 +65,18 @@ def outcome(text: str) -> dict[str, object]:
 
 
 def main() -> int:
-    """Write ``expected.json``."""
+    """Write ``expected.json``, or with ``--check`` exit 1 if it is not what Python makes now."""
     # A case named ``<name>.xfail.conf`` is a known difference: Rust must not match it yet
     cases = {case.stem: outcome(case.read_text(encoding="utf-8")) for case in sorted(HERE.glob("*.conf"))}
-    (HERE / "expected.json").write_text(json.dumps(cases, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    text = json.dumps(cases, indent=2, ensure_ascii=False) + "\n"
+    path = HERE / "expected.json"
+    if "--check" in sys.argv[1:]:
+        if path.read_text(encoding="utf-8") != text:
+            print(f"{path} is stale: run generate.py and commit it", file=sys.stderr)
+            return 1
+        print(f"{len(cases)} cases, current", file=sys.stderr)
+        return 0
+    path.write_text(text, encoding="utf-8")
     print(f"{len(cases)} cases", file=sys.stderr)
     return 0
 
