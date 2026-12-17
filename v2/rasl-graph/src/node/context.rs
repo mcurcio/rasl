@@ -77,16 +77,22 @@ pub type CloseFn =
 /// A resource that does work once at the end of every tick (Python's `EndOfTick`): an sACN
 /// sender sends its sync packet, a receiver drops idle universes.
 pub trait EndOfTick: Send + Sync {
-    /// Called once per tick after every pull, also when a pull failed, never during a plan update.
-    fn end_tick(&self, tick: &TickContext);
+    /// Called once per tick after every pull, also when a pull failed, never during a plan
+    /// update. An error is logged by the runtime, rate-limited, as Python logs it; the hook
+    /// stays registered.
+    ///
+    /// # Errors
+    /// What went wrong, for the log.
+    fn end_tick(&self, tick: &TickContext) -> Result<(), ResourceError>;
 }
 
 /// Shared resources (a socket several nodes use), opened by the first node to ask and
-/// closed when the last holder releases it. The runtime implements it.
+/// closed when the last holder releases it. The runtime implements it; nodes use
+/// [`NodeContext::acquire`] and the [`Lease`] it returns, never these methods.
 #[async_trait::async_trait]
 pub trait Resources: Send + Sync {
-    /// The resource for `key`, opened with `open` if nobody holds it yet. Release it with
-    /// [`Resources::release`] when done (at the latest in `stop`).
+    /// The resource for `key`, opened with `open` if nobody holds it yet, and one more hold
+    /// on it.
     async fn acquire(
         &self,
         key: ResourceKey,
@@ -94,14 +100,69 @@ pub trait Resources: Send + Sync {
         close: CloseFn,
     ) -> Result<SharedResource, ResourceError>;
 
-    /// Give back one hold on `key`; the last release closes it.
+    /// Give back one hold on `key`; the last release closes it. Only [`Lease::release`]
+    /// calls it, once per acquire.
     async fn release(&self, key: &ResourceKey);
 
-    /// Have `hook` called at the end of every tick while `key` is open (registered by the
-    /// resource's opener or first holder; the runtime calls hooks in open order and forgets
-    /// them when the key closes). The default ignores it.
-    fn on_end_tick(&self, key: &ResourceKey, hook: Arc<dyn EndOfTick>) {
-        let _ = (key, hook);
+    /// Have `hook` called at the end of every tick while `key` is open. One hook per key:
+    /// the first registered is kept and later ones for the same key are ignored, so every
+    /// holder may register. Hooks run once per tick, after every pull, in the order their
+    /// keys were opened, and are dropped when the key closes.
+    fn on_end_tick(&self, key: &ResourceKey, hook: Arc<dyn EndOfTick>);
+}
+
+/// One hold on a shared resource (Python's `Lease`). Release it with [`Lease::release`],
+/// at the latest in `stop`; releasing consumes the lease, so a hold cannot be given back
+/// twice. A lease dropped unreleased logs a warning and keeps its hold until shutdown.
+pub struct Lease {
+    key: ResourceKey,
+    resource: SharedResource,
+    resources: Option<Arc<dyn Resources>>,
+}
+
+impl Lease {
+    /// The resource.
+    pub fn resource(&self) -> &SharedResource {
+        &self.resource
+    }
+
+    /// The resource as `T`, or `None` if it is another type.
+    pub fn get<T: Any + Send + Sync>(&self) -> Option<Arc<T>> {
+        Arc::clone(&self.resource).downcast::<T>().ok()
+    }
+
+    /// The key it was acquired by.
+    pub fn key(&self) -> &ResourceKey {
+        &self.key
+    }
+
+    /// Have `hook` called at the end of every tick while the resource is open (see
+    /// [`Resources::on_end_tick`]: one hook per key, the first kept).
+    pub fn on_end_tick(&self, hook: Arc<dyn EndOfTick>) {
+        if let Some(resources) = &self.resources {
+            resources.on_end_tick(&self.key, hook);
+        }
+    }
+
+    /// Give the hold back; the last holder's release closes the resource.
+    pub async fn release(mut self) {
+        if let Some(resources) = self.resources.take() {
+            resources.release(&self.key).await;
+        }
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        if self.resources.is_some() {
+            tracing::warn!(key = %self.key, "a resource lease was dropped without release");
+        }
+    }
+}
+
+impl fmt::Debug for Lease {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Lease").field("key", &self.key).finish()
     }
 }
 
@@ -117,8 +178,7 @@ pub struct NodeContext {
     pub node_id: Arc<str>,
     /// A span carrying the node's id; log inside it.
     pub span: tracing::Span,
-    /// Shared resources.
-    pub resources: Arc<dyn Resources>,
+    resources: Arc<dyn Resources>,
     /// Which of the node's ports the plan connects.
     pub wiring: Wiring,
     spawn: SpawnFn,
@@ -144,6 +204,25 @@ impl NodeContext {
             spawn: Arc::new(spawn),
             pushers: Arc::new(pushers),
         }
+    }
+
+    /// One hold on the shared resource for `key`, opened with `open` if nobody holds it yet
+    /// and closed with `close` when the last hold is released.
+    ///
+    /// # Errors
+    /// [`ResourceError`] if `open` failed.
+    pub async fn acquire(
+        &self,
+        key: ResourceKey,
+        open: OpenFn,
+        close: CloseFn,
+    ) -> Result<Lease, ResourceError> {
+        let resource = self.resources.acquire(key.clone(), open, close).await?;
+        Ok(Lease {
+            key,
+            resource,
+            resources: Some(Arc::clone(&self.resources)),
+        })
     }
 
     /// Run a task in the background until the node stops; the runtime cancels it then.

@@ -1,5 +1,6 @@
 //! The [`Node`] trait and what a node is given. A port of `graph/node/`.
 
+pub mod base;
 pub mod config;
 pub mod context;
 pub mod error;
@@ -17,6 +18,7 @@ use crate::edge::Edge;
 use crate::ports::group::PortSpecs;
 use crate::ports::spec::{InputPortSpec, OutputPortSpec};
 
+pub use self::base::NodeBase;
 use self::config::{ConfigValue, NodeConfigError};
 use self::context::NodeContext;
 use self::error::NodeError;
@@ -83,8 +85,17 @@ pub enum UpdateOutcome {
 /// with a default, so existing nodes keep compiling.
 #[async_trait::async_trait]
 pub trait Node: Send + 'static {
+    /// The settings every node has ([`NodeBase`], built from the config's
+    /// [`config::BaseNodeConfig`]).
+    fn base(&self) -> &NodeBase;
+
+    /// The same, for [`base::update_node`] to re-apply on a reload.
+    fn base_mut(&mut self) -> &mut NodeBase;
+
     /// The node's id, unique in its graph.
-    fn id(&self) -> &str;
+    fn id(&self) -> &str {
+        self.base().id()
+    }
 
     /// The node's input ports (empty for a source).
     fn inputs(&self) -> &PortSpecs<InputPortSpec>;
@@ -93,12 +104,14 @@ pub trait Node: Send + 'static {
     fn outputs(&self) -> &PortSpecs<OutputPortSpec>;
 
     /// Metadata the node attaches to the frames it makes (the config's `metadata`).
-    fn metadata(&self) -> &Metadata;
+    fn metadata(&self) -> &Metadata {
+        self.base().metadata()
+    }
 
     /// Failed pulls in a row after which the runtime disables the node, or `None` for the
     /// runtime's default (the config's `max_consecutive_errors`).
     fn max_consecutive_errors(&self) -> Option<u32> {
-        None
+        self.base().max_consecutive_errors()
     }
 
     /// The rate, in hertz, at which this node drives the scheduler, given which of its
@@ -132,11 +145,6 @@ pub trait Node: Send + 'static {
         Ok(())
     }
 
-    /// Called once at the end of every tick in which the node ran (Python's `EndOfTick`).
-    fn end_tick(&mut self, tick: &TickContext) {
-        let _ = tick;
-    }
-
     /// Output sizes computed from input sizes, for outputs whose count the spec cannot say
     /// (Python's `output_counts`). Ports left out fall back to the spec's rules.
     fn output_counts(
@@ -156,6 +164,11 @@ pub trait Node: Send + 'static {
 
     /// Take changed settings in place, keeping state, on a config reload. The default
     /// cannot, so the runtime rebuilds and restarts the node.
+    ///
+    /// The runtime calls this through [`base::update_node`], which applies the base settings
+    /// after `Applied`; the node handles only its own. Python's `restart_on_change` is this
+    /// method returning [`UpdateOutcome::Unsupported`] when a setting it cannot take in place
+    /// changed, compared after parsing (so `"1000ms"` and `"1s"` are equal).
     fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
         let _ = config;
         UpdateOutcome::Unsupported

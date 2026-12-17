@@ -19,12 +19,14 @@ pub mod testing;
 
 pub use edge::{Edge, Slice};
 pub use node::{
+    base::{update_node, NodeBase},
     config::{
         parse_config, BaseNodeConfig, ConfigValue, NodeConfigError, SinkNodeConfig,
         SourceNodeConfig, TransformNodeConfig,
     },
     context::{
-        BackgroundTask, EndOfTick, NodeContext, Pusher, ResourceError, ResourceKey, Resources,
+        BackgroundTask, EndOfTick, Lease, NodeContext, Pusher, ResourceError, ResourceKey,
+        Resources,
     },
     error::NodeError,
     io::PortIo,
