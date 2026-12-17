@@ -38,7 +38,6 @@ use rasl_graph::{
 };
 use rasl_signal::{Frame, RollingCounter};
 use rasl_units::py_repr_str;
-use tokio::sync::Notify;
 
 use super::protocol::{self, Cid, DataFrame, SourceInfo, SyncFrame, Verdict};
 use rasl_signal::monotonic;
@@ -394,8 +393,10 @@ pub struct SacnReceiver {
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// A universe went idle since the last end of tick.
     idle_pending: AtomicBool,
-    /// Wakes the task to drop idle universes after a tick.
-    tick_ended: Arc<Notify>,
+    /// Wakes the task to drop idle universes after a tick: a mailbox on the runtime's bell,
+    /// so the show thread only marks it. Only the show thread locks it; `None` when
+    /// detached (no task).
+    tick_ended: Mutex<Option<Mailbox<()>>>,
     /// Batches of pushed frames the runtime had no room for.
     refused_batches: AtomicU64,
 }
@@ -424,7 +425,7 @@ impl SacnReceiver {
             }),
             task: Mutex::new(None),
             idle_pending: AtomicBool::new(false),
-            tick_ended: Arc::new(Notify::new()),
+            tick_ended: Mutex::new(None),
             refused_batches: AtomicU64::new(0),
         }
     }
@@ -441,10 +442,15 @@ impl SacnReceiver {
         cid: Cid,
     ) -> Result<(Lease, Arc<SacnReceiver>), ResourceError> {
         let bind = bind_address.to_string();
+        let bell = ctx.bell().clone();
         let (lease, receiver) = acquire_typed(
             ctx,
             receiver_key(bind_address, port),
-            move || async move { Self::open(&bind, port, cid).await.map_err(resource_error) },
+            move || async move {
+                Self::open(&bind, port, cid, &bell)
+                    .await
+                    .map_err(resource_error)
+            },
             |receiver: Arc<SacnReceiver>| async move { receiver.close() },
         )
         .await?;
@@ -452,7 +458,12 @@ impl SacnReceiver {
         Ok((lease, receiver))
     }
 
-    async fn open(bind_address: &str, port: u16, cid: Cid) -> io::Result<Arc<SacnReceiver>> {
+    async fn open(
+        bind_address: &str,
+        port: u16,
+        cid: Cid,
+        bell: &Bell,
+    ) -> io::Result<Arc<SacnReceiver>> {
         if let Some(offline) = crate::net::offline() {
             // No socket: the offline network's owner feeds it packets
             let receiver = Arc::new(SacnReceiver::detached(
@@ -485,6 +496,7 @@ impl SacnReceiver {
         sock.bind(&SocketAddr::from((socket_ip(ip), port)).into())?;
         let socket = Arc::new(tokio::net::UdpSocket::from_std(sock.into())?);
         let local_addr = socket.local_addr().ok();
+        let (tick_ended, ticks) = mailbox((), bell);
         let receiver = Arc::new(SacnReceiver {
             bind_address: bind_address.into(),
             local_addr,
@@ -499,11 +511,11 @@ impl SacnReceiver {
             }),
             task: Mutex::new(None),
             idle_pending: AtomicBool::new(false),
-            tick_ended: Arc::new(Notify::new()),
+            tick_ended: Mutex::new(Some(tick_ended)),
             refused_batches: AtomicU64::new(0),
         });
         let weak = Arc::downgrade(&receiver);
-        let task = tokio::spawn(receive_loop(socket, weak, Arc::clone(&receiver.tick_ended)));
+        let task = tokio::spawn(receive_loop(socket, weak, ticks));
         *receiver.task.lock().expect("lock") = Some(task);
         tracing::info!(event = "sacn_receiver_started", bind_address, port);
         Ok(receiver)
@@ -833,12 +845,15 @@ impl SacnReceiver {
 }
 
 impl EndOfTick for SacnReceiver {
-    /// If a universe went idle in the tick, wake the receive task to drop the universes
-    /// nobody subscribed to again ([`SacnReceiver::drop_idle`]). Never blocks: an atomic
-    /// flag and a wake.
+    /// If a universe went idle in the tick, mark the receive task to drop the universes
+    /// nobody subscribed to again ([`SacnReceiver::drop_idle`]); the runtime's bell wakes
+    /// it after the tick. Never blocks, allocates or wakes a task: an atomic flag, and a
+    /// mailbox put under a lock only the show thread takes.
     fn end_tick(&self, _tick: &TickContext) -> Result<(), ResourceError> {
         if self.idle_pending.swap(false, Ordering::AcqRel) {
-            self.tick_ended.notify_one();
+            if let Some(ticks) = self.tick_ended.lock().expect("lock").as_mut() {
+                ticks.put(|_| ());
+            }
         }
         Ok(())
     }
@@ -853,12 +868,12 @@ impl EndOfTick for SacnReceiver {
 async fn receive_loop(
     socket: Arc<tokio::net::UdpSocket>,
     receiver: Weak<SacnReceiver>,
-    tick_ended: Arc<Notify>,
+    mut ticks: MailboxReader<()>,
 ) {
     let mut buf = vec![0u8; 2048];
     loop {
         tokio::select! {
-            () = tick_ended.notified() => {
+            _ = ticks.next() => {
                 let Some(receiver) = receiver.upgrade() else {
                     return;
                 };
