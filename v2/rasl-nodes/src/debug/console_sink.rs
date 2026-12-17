@@ -82,6 +82,7 @@ pub struct ConsoleSinkNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     input_port: String,
+    max_channels: i64,
     fps: f64,
     include_metadata: bool,
     label: String,
@@ -124,6 +125,7 @@ impl ConsoleSinkNode {
             inputs: PortSpecs::new([(config.input_port.clone(), InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::empty(),
             input_port: config.input_port.clone(),
+            max_channels: config.max_channels,
             fps: config.fps.hz(),
             include_metadata: config.include_metadata,
             label: config
@@ -172,6 +174,7 @@ impl Node for ConsoleSinkNode {
             event = "console_sink_started",
             label = %self.label,
             input_port = %self.input_port,
+            max_channels = self.max_channels,
             fps = self.fps,
         );
         let (log, mut reader) = queue::<Logged>(LOG_QUEUE, ctx.bell());
@@ -200,7 +203,8 @@ impl Node for ConsoleSinkNode {
     }
 
     /// Hand the input's frame to the logging task: a clone of its shared data, no copy and
-    /// no formatting. A full queue drops the frame and counts it (`dropped_frames` at stop).
+    /// no formatting. Until the task logs it, the queued frame keeps the upstream node's
+    /// buffer, so that node's next acquire may allocate a fresh one (a debug sink's cost). A full queue drops the frame and counts it (`dropped_frames` at stop).
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(log) = &mut self.log else {
             return Ok(());
