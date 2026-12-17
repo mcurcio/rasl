@@ -12,12 +12,10 @@ use rasl_signal::{Frame, MatrixPayload, BOOL, MATRIX};
 use rasl_units::Duration;
 use serde::Deserialize;
 
-use crate::support::{
-    check, matrix_of, mean_f32, node_accessors, parse, placeholder_schema, NodeBase,
-};
+use crate::support::{check, matrix_of, mean_f32, node_accessors, parse, schema, NodeBase};
 
 /// How the matrix becomes one number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default, schemars::JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Measure {
     /// The largest value anywhere in it.
@@ -32,7 +30,7 @@ fn zero() -> Duration {
 }
 
 /// Settings of a Threshold node.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct ThresholdConfig {
     /// The base settings.
     #[serde(flatten)]
@@ -225,7 +223,7 @@ register_node!(NodeType::new(
     "ThresholdNode",
     NodeKind::Transform,
     ThresholdNode::build,
-    placeholder_schema
+    schema::<ThresholdConfig>
 )
 .with_aliases(&["Threshold"]));
 

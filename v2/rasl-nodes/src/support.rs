@@ -57,7 +57,7 @@ impl NodeBase {
 }
 
 /// Settings every source has beyond the base (Python's `SourceNodeConfig`).
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct SourceConfig {
     /// The base settings.
     #[serde(flatten)]
@@ -76,16 +76,9 @@ pub fn parse<T: serde::de::DeserializeOwned>(value: &ConfigValue) -> Result<T, N
     rasl_graph::node::config::parse_config::<T>(value)
 }
 
-/// The placeholder schema until `BaseNodeConfig`, `Duration` and `Frequency` implement
-/// `schemars::JsonSchema` and node configs derive it.
-pub fn placeholder_schema() -> serde_json::Value {
-    serde_json::json!({"type": "object"})
-}
-
-/// A node config's JSON Schema, as `NodeType.schema` returns it (Python's
-/// `Config.model_json_schema()`).
+/// The JSON schema of a node type's settings (Python's `Config.model_json_schema()`).
 pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(T)).expect("a schema serializes")
+    serde_json::to_value(schemars::schema_for!(T)).expect("a schema is JSON")
 }
 
 /// Check a source's `fps` (0.1 to 1000 Hz), with Python's message.
@@ -325,6 +318,24 @@ pub fn mod_f64(a: f64, b: f64) -> f64 {
     }
 }
 
+/// `np.maximum`: the larger, NaN if either is NaN.
+pub fn np_maximum(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else {
+        a.max(b)
+    }
+}
+
+/// `np.minimum`: the smaller, NaN if either is NaN.
+pub fn np_minimum(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else {
+        a.min(b)
+    }
+}
+
 /// `np.resize(values, n)`: the values repeated in order until `n` (zeros when there are none).
 pub fn np_resize(values: &[f32], n: usize) -> Vec<f32> {
     if values.is_empty() {
@@ -389,6 +400,15 @@ pub mod testing {
     use ndarray::Array2;
     use rasl_graph::TickContext;
     use rasl_signal::{Frame, MatrixPayload, Payload};
+
+    /// Settings `{"id": id, ..settings}`.
+    pub fn with_id(id: &str, settings: serde_json::Value) -> serde_json::Value {
+        let mut config = serde_json::json!({ "id": id });
+        if let Some(extra) = settings.as_object() {
+            config.as_object_mut().unwrap().extend(extra.clone());
+        }
+        config
+    }
 
     /// A tick.
     pub fn tick(n: u64, t: f64, dt: f64) -> TickContext {

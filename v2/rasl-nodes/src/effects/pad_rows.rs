@@ -12,11 +12,11 @@ use rasl_signal::MATRIX;
 use serde::Deserialize;
 
 use crate::support::{
-    check, clone_payload_like, matrix_of, node_accessors, parse, placeholder_schema, NodeBase,
+    check, clone_payload_like, matrix_of, node_accessors, parse, schema, NodeBase,
 };
 
 /// Settings of a PadRows node.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct PadRowsConfig {
     /// The base settings.
     #[serde(flatten)]
@@ -121,7 +121,7 @@ register_node!(NodeType::new(
     "PadRowsNode",
     NodeKind::Transform,
     PadRowsNode::build,
-    placeholder_schema
+    schema::<PadRowsConfig>
 )
 .with_aliases(&["PadRows"]));
 
