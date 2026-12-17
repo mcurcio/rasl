@@ -4,8 +4,8 @@
 use std::time::Duration;
 
 use ndarray::Array2;
-use rasl_graph::testing::{test_context, TestIo};
-use rasl_graph::{get_node_type, Node, Wiring};
+use rasl_graph::testing::TestIo;
+use rasl_graph::{get_node_type, Node};
 use rasl_signal::{Frame, MatrixPayload};
 use serde_json::json;
 
@@ -61,11 +61,11 @@ async fn pull(node: &mut LifxSinkNode, payload: MatrixPayload) {
     node.pull(&TICK, &mut io).unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_row_goes_to_every_target_and_rows_match_targets_one_to_one() {
     let (a, b) = (Device::new(), Device::new());
     let mut node = sink(&[&a, &b]);
-    let ctx = test_context("l", Wiring::default());
+    let ctx = crate::testutil::io_context("l");
     node.start(&ctx).await.unwrap();
     pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
     let expect = |sequence: u8, raw: &[u8]| {
@@ -127,11 +127,11 @@ fn an_rgb_matrix_is_converted_to_the_lifx_units_python_sends() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_nan_component_fails_the_pull_as_python_does() {
     let device = Device::new();
     let mut node = sink(&[&device]);
-    let ctx = test_context("l", Wiring::default());
+    let ctx = crate::testutil::io_context("l");
     node.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(&node);
     io.set(
@@ -148,22 +148,22 @@ async fn a_nan_component_fails_the_pull_as_python_does() {
     node.stop(&ctx).await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_target_port_out_of_range_fails_only_that_target_at_start() {
     let device = Device::new();
     let target = format!("127.0.0.1:70000,127.0.0.1:{}", device.addr().port());
     let mut node =
         LifxSinkNode::new(LifxSinkConfig::parse(&json!({"id": "l", "target": target})).unwrap())
             .unwrap();
-    let ctx = test_context("l", Wiring::default());
+    let ctx = crate::testutil::io_context("l");
     node.start(&ctx).await.unwrap();
-    assert_eq!(node.clients.len(), 1);
+    assert_eq!(node.targets, 1);
     pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
     assert_eq!(device.drain(Duration::from_millis(20)).len(), 1);
     node.stop(&ctx).await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn send_errors_are_logged_at_most_once_per_interval_and_the_frame_counts_as_sent() {
     let mut node = LifxSinkNode::new(
         LifxSinkConfig::parse(
@@ -172,7 +172,7 @@ async fn send_errors_are_logged_at_most_once_per_interval_and_the_frame_counts_a
         .unwrap(),
     )
     .unwrap();
-    let ctx = test_context("l", Wiring::default());
+    let ctx = crate::testutil::io_context("l");
     node.start(&ctx).await.unwrap();
     for _ in 0..5 {
         pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;

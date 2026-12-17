@@ -27,8 +27,8 @@ use serde::Deserialize;
 
 use super::protocol::E131_PORT;
 use super::transport::{
-    open_output, open_receiver, Held, SacnOutput, SacnReceiver, Subscription, UniverseUpdate,
-    UpdateCallback,
+    open_output, open_receiver, Held, PushBatch, SacnOutput, SacnReceiver, Subscription,
+    UniverseUpdate, UpdateCallback,
 };
 use crate::common::{check_range, level_byte, value_error};
 
@@ -227,8 +227,10 @@ struct Receiving {
 }
 
 impl Receiving {
-    /// Write what the receiver accepted to the outputs (pushed: published next tick).
-    fn on_update(&self, update: &UniverseUpdate) {
+    /// Add what the receiver accepted to `batch`, for the outputs (pushed with the rest
+    /// of the packet's release: published together at the next tick start). Runs on the
+    /// receiver's task.
+    fn on_update(&self, update: &UniverseUpdate, batch: &mut PushBatch) {
         if !self.active.load(Ordering::Acquire) {
             return;
         }
@@ -260,13 +262,11 @@ impl Receiving {
         );
         let metadata = Arc::new(metadata);
         let topic: Arc<str> = format!("sacn.universe.{}", self.universe).into();
-        let emit = |pusher: &Option<Pusher>, payload: rasl_signal::Payload| {
+        let mut emit = |pusher: &Option<Pusher>, payload: rasl_signal::Payload| {
             if let Some(p) = pusher {
-                p.push(Frame::with_all(
-                    Arc::clone(&topic),
-                    now,
-                    payload,
-                    Arc::clone(&metadata),
+                batch.push((
+                    p.clone(),
+                    Frame::with_all(Arc::clone(&topic), now, payload, Arc::clone(&metadata)),
                 ));
             }
         };
@@ -319,6 +319,7 @@ pub struct SacnUniverseNode {
     receiver: Option<(Held<SacnReceiver>, Subscription, Arc<Receiving>)>,
     output: Option<Held<SacnOutput>>,
     slots: Vec<u8>,
+    source_name: Arc<str>,
 }
 
 impl SacnUniverseNode {
@@ -349,6 +350,7 @@ impl SacnUniverseNode {
             inputs: PortSpecs::new([("dmx", dmx_in)]),
             outputs,
             slots: vec![0; config.channels],
+            source_name: config.source_name.as_str().into(),
             config,
             receiver: None,
             output: None,
@@ -460,7 +462,8 @@ impl SacnUniverseNode {
                 terminated_out: ctx.pusher("terminated"),
             });
             let callback_state = Arc::clone(&receiving);
-            let callback: UpdateCallback = Arc::new(move |u| callback_state.on_update(u));
+            let callback: UpdateCallback =
+                Arc::new(move |u, batch| callback_state.on_update(u, batch));
             let subscription = receiver.get().subscribe(c.universe, callback);
             self.receiver = Some((receiver, subscription, receiving));
         }
@@ -518,8 +521,9 @@ impl Node for SacnUniverseNode {
         Ok(())
     }
 
-    /// Send the `dmx` input's latest frame as one data packet, when sending. A full
-    /// buffer only drops the packet; any other send failure fails the pull.
+    /// Stage the `dmx` input's latest frame as one data packet, when sending; the shared
+    /// sender's task sends it after the tick. A full buffer only drops the packet; any
+    /// other send failure fails the next pull (Python's failed the pull that sent).
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(output) = self.output.as_ref().map(Held::get) else {
             return Ok(());
@@ -536,7 +540,7 @@ impl Node for SacnUniverseNode {
         }
         let c = &self.config;
         output
-            .send(&self.slots, c.priority, &c.source_name, c.ttl, c.sync)
+            .send(&self.slots, c.priority, &self.source_name, c.ttl, c.sync)
             .map_err(|e| NodeError::new(e.to_string()))
     }
 

@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use super::*;
-use crate::testutil::{Registry, TICK};
+use crate::testutil::{Pushes, Registry, TICK};
 
 const OTHER_CID: Cid = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
@@ -61,7 +61,7 @@ fn collector() -> (Got, UpdateCallback) {
     let sink = Arc::clone(&got);
     (
         got,
-        Arc::new(move |u: &UniverseUpdate| sink.lock().unwrap().push(u.clone())),
+        Arc::new(move |u: &UniverseUpdate, _: &mut PushBatch| sink.lock().unwrap().push(u.clone())),
     )
 }
 
@@ -145,8 +145,21 @@ async fn test_receivers_on_one_address_and_port_are_one_socket() {
     registry.close_all().await;
 }
 
-/// Python: updates reach subscribers on the event loop's thread. Here: on the runtime's task,
-/// at the end of the tick, never on the receive task. A multi-thread runtime, so the receive
+/// A callback that pushes each update's universe to `pushes` on port `u<universe>`.
+fn pushing(pushes: &Arc<Pushes>) -> UpdateCallback {
+    let pushes = Arc::clone(pushes);
+    Arc::new(move |u: &UniverseUpdate, batch: &mut PushBatch| {
+        let port = format!("u{}", u.universe);
+        batch.push((
+            pushes.pusher(&port),
+            Frame::new("t", 0.0, rasl_signal::Payload::from(u.counter)),
+        ));
+    })
+}
+
+/// Python: updates reach subscribers on the event loop's thread, between ticks. Here: on
+/// the receive task, never the show thread (owner, 2026-12-17), each packet's frames
+/// pushed as one batch for the next tick start. A multi-thread runtime, so the receive
 /// task runs on another worker.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_packets_sent_over_udp_reach_subscribers_on_the_loop_thread() {
@@ -154,50 +167,60 @@ async fn test_packets_sent_over_udp_reach_subscribers_on_the_loop_thread() {
     let receiver = receiver(&registry).await;
     let threads: Arc<Mutex<Vec<std::thread::ThreadId>>> = Arc::default();
     let (got, callback) = collector();
+    let pushes = Pushes::new();
+    let push = pushing(&pushes);
     let seen = Arc::clone(&threads);
     receiver.subscribe(
         7,
-        Arc::new(move |u: &UniverseUpdate| {
+        Arc::new(move |u: &UniverseUpdate, batch: &mut PushBatch| {
             seen.lock().unwrap().push(std::thread::current().id());
-            callback(u);
+            callback(u, batch);
+            push(u, batch);
         }),
     );
     let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
     let addr = loopback(&receiver);
     tx.send_to(&data(7, 1), addr).unwrap();
     tx.send_to(&data(8, 1), addr).unwrap();
-    until(|| receiver.pending() > 0).await;
+    until(|| !pushes.batches().is_empty()).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
-    assert!(
-        got.lock().unwrap().is_empty(),
-        "nothing is delivered before the end of the tick"
+    assert_ne!(
+        *threads.lock().unwrap(),
+        vec![std::thread::current().id()],
+        "the receive task calls the subscriber"
     );
-    registry.end_tick(&TICK);
-    assert_eq!(*threads.lock().unwrap(), vec![std::thread::current().id()]);
     let update = got.lock().unwrap()[0].clone();
     assert_eq!(update.universe, 7);
     assert_eq!(update.slots, Some(vec![0x10, 0x20, 0x30]));
     assert_eq!(update.counter.value(), 1);
     assert_eq!(update.source.cid, OTHER_CID);
-    registry.end_tick(&TICK);
-    assert_eq!(got.lock().unwrap().len(), 1);
+    let batches = pushes.batches();
+    assert_eq!(batches.len(), 1, "universe 8 has no subscriber");
+    assert_eq!(batches[0][0].0, "u7");
     registry.close_all().await;
 }
 
-#[tokio::test]
-async fn a_sync_release_is_delivered_whole_in_one_end_of_tick() {
+#[test]
+fn a_sync_release_is_pushed_whole_in_one_batch() {
     let (receiver, _) = detached();
-    let (got, callback) = collector();
-    receiver.subscribe(1, Arc::clone(&callback));
-    receiver.subscribe(2, callback);
+    let pushes = Pushes::new();
+    receiver.subscribe(1, pushing(&pushes));
+    receiver.subscribe(2, pushing(&pushes));
     receiver.on_packet(sync(OTHER_CID, 0), 0.0);
+    receiver.deliver();
     receiver.on_packet(synced(1, 0, &[1], 500), 0.01);
+    receiver.deliver();
     receiver.on_packet(synced(2, 0, &[2], 500), 0.01);
+    receiver.deliver();
+    assert!(pushes.batches().is_empty(), "held for the sync");
     receiver.on_packet(sync(OTHER_CID, 1), 0.02);
-    assert!(got.lock().unwrap().is_empty());
-    receiver.end_tick(&TICK).unwrap();
-    let universes: Vec<u16> = got.lock().unwrap().iter().map(|u| u.universe).collect();
-    assert_eq!(universes, vec![1, 2]);
+    receiver.deliver();
+    let batches: Vec<Vec<String>> = pushes
+        .batches()
+        .into_iter()
+        .map(|b| b.into_iter().map(|(port, _)| port).collect())
+        .collect();
+    assert_eq!(batches, vec![vec!["u1", "u2"]]);
 }
 
 #[tokio::test]
@@ -296,7 +319,7 @@ async fn test_the_first_subscriber_joins_the_group_and_the_last_leaves() {
     let registry = Registry::new();
     let receiver = receiver(&registry).await;
     let calls = with_calls(&receiver);
-    let noop: UpdateCallback = Arc::new(|_| {});
+    let noop: UpdateCallback = Arc::new(|_, _| {});
     let a = receiver.subscribe(258, Arc::clone(&noop));
     let b = receiver.subscribe(258, Arc::clone(&noop));
     let zero = receiver.subscribe(0, noop);
@@ -306,7 +329,9 @@ async fn test_the_first_subscriber_joins_the_group_and_the_last_leaves() {
     receiver.unsubscribe(b);
     receiver.unsubscribe(zero);
     assert_eq!(calls.log(), vec!["join 239.255.1.2"]);
-    receiver.end_tick(&TICK).unwrap();
+    registry.end_tick(&TICK);
+    // The end of the tick wakes the receive task, which leaves the group
+    until(|| calls.log().len() == 2).await;
     assert_eq!(calls.log(), vec!["join 239.255.1.2", "leave 239.255.1.2"]);
     registry.close_all().await;
 }
@@ -444,6 +469,16 @@ async fn fake_output(registry: &Arc<Registry>, universe: u16) -> (Arc<SacnOutput
     (output, sock)
 }
 
+fn name(source_name: &str) -> Arc<str> {
+    source_name.into()
+}
+
+/// End the tick, and wait until the sender's task has sent what it published.
+async fn tick(registry: &Arc<Registry>, output: &SacnOutput) {
+    registry.end_tick(&TICK);
+    output.sender().flush().await;
+}
+
 #[tokio::test]
 async fn test_outputs_on_one_address_share_one_sender_and_one_cid() {
     let registry = Registry::new();
@@ -459,9 +494,10 @@ async fn test_outputs_on_one_address_share_one_sender_and_one_cid() {
 async fn test_send_goes_to_the_universes_group_or_the_destination() {
     let registry = Registry::new();
     let (multicast, sock) = fake_output(&registry, 258).await;
-    multicast.send(&[1, 2], 100, "rasl", 8, 0).unwrap();
+    multicast.send(&[1, 2], 100, &name("rasl"), 8, 0).unwrap();
     let unicast = output(&registry, 0, Some("10.0.60.30")).await;
-    unicast.send(&[3], 100, "rasl", 8, 0).unwrap();
+    unicast.send(&[3], 100, &name("rasl"), 8, 0).unwrap();
+    tick(&registry, &unicast).await;
     assert_eq!(
         sock.addresses(),
         vec!["239.255.1.2:5568", "10.0.60.30:5568"]
@@ -475,12 +511,25 @@ async fn test_send_goes_to_the_universes_group_or_the_destination() {
 }
 
 #[tokio::test]
+async fn nothing_is_sent_before_the_end_of_the_tick() {
+    let registry = Registry::new();
+    let (output, sock) = fake_output(&registry, 1).await;
+    output.send(&[1], 100, &name("x"), 8, 0).unwrap();
+    output.sender().flush().await;
+    assert!(sock.sent().is_empty(), "the pull only stages the packet");
+    tick(&registry, &output).await;
+    assert_eq!(sock.sent().len(), 1);
+    registry.close_all().await;
+}
+
+#[tokio::test]
 async fn test_sequence_numbers_count_per_output_and_wrap() {
     let registry = Registry::new();
     let (output, sock) = fake_output(&registry, 1).await;
     output.set_sequence(254);
     for _ in 0..3 {
-        output.send(&[0], 100, "x", 8, 0).unwrap();
+        output.send(&[0], 100, &name("x"), 8, 0).unwrap();
+        tick(&registry, &output).await;
     }
     let sequences: Vec<u8> = sock
         .sent()
@@ -491,16 +540,56 @@ async fn test_sequence_numbers_count_per_output_and_wrap() {
     registry.close_all().await;
 }
 
+/// The sender's task sends after the tick, so another error reaches the node at its next
+/// pull, once; Python's send raised in the pull itself.
 #[tokio::test]
 async fn test_a_full_buffer_drops_the_packet_and_other_errors_raise() {
     let registry = Registry::new();
     let (output, sock) = fake_output(&registry, 1).await;
     *sock.fail.lock().unwrap() = Some(io::ErrorKind::WouldBlock);
-    output.send(&[0], 100, "x", 8, 0).unwrap();
+    output.send(&[0], 100, &name("x"), 8, 0).unwrap();
+    tick(&registry, &output).await;
     assert_eq!(output.sender().dropped(), 1);
     *sock.fail.lock().unwrap() = Some(io::ErrorKind::NetworkUnreachable);
-    assert!(output.send(&[0], 100, "x", 8, 0).is_err());
+    output.send(&[0], 100, &name("x"), 8, 0).unwrap();
+    tick(&registry, &output).await;
+    assert!(output.send(&[0], 100, &name("x"), 8, 0).is_err());
+    assert!(
+        output.send(&[0], 100, &name("x"), 8, 0).is_ok(),
+        "reported once"
+    );
     *sock.fail.lock().unwrap() = None;
+    registry.close_all().await;
+}
+
+#[tokio::test]
+async fn a_sender_that_falls_behind_drops_whole_ticks_and_counts_them() {
+    let registry = Registry::new();
+    let (output, sock) = fake_output(&registry, 1).await;
+    // Three ticks published while the current-thread runtime runs no task
+    for v in 1..=3 {
+        output.send(&[v], 100, &name("x"), 8, 0).unwrap();
+        registry.end_tick(&TICK);
+    }
+    output.send(&[4], 100, &name("x"), 8, 0).unwrap();
+    tick(&registry, &output).await;
+    let slots: Vec<Vec<u8>> = sock
+        .sent()
+        .iter()
+        .map(|(p, _)| protocol::decode(p).unwrap().slots)
+        .collect();
+    assert_eq!(slots, vec![vec![4]], "only the newest tick is sent");
+    assert_eq!(
+        output.sender().dropped(),
+        0,
+        "the first tick the task sees sets the count"
+    );
+    for v in 5..=7 {
+        output.send(&[v], 100, &name("x"), 8, 0).unwrap();
+        registry.end_tick(&TICK);
+    }
+    output.sender().flush().await;
+    assert_eq!(output.sender().dropped(), 2);
     registry.close_all().await;
 }
 
@@ -508,7 +597,8 @@ async fn test_a_full_buffer_drops_the_packet_and_other_errors_raise() {
 async fn test_closing_an_output_sends_three_terminated_packets_once() {
     let registry = Registry::new();
     let (output, sock) = fake_held_output(&registry, 1).await;
-    output.get().send(&[5], 120, "x", 8, 0).unwrap();
+    output.get().send(&[5], 120, &name("x"), 8, 0).unwrap();
+    tick(&registry, output.get()).await;
     output.release().await;
     let frames: Vec<DataFrame> = sock
         .sent()
@@ -532,6 +622,27 @@ async fn test_closing_an_output_sends_three_terminated_packets_once() {
 }
 
 #[tokio::test]
+async fn data_published_after_the_termination_is_not_sent() {
+    let registry = Registry::new();
+    let (output, sock) = fake_held_output(&registry, 1).await;
+    let keep_sender = Arc::clone(output.get().sender());
+    output.get().send(&[5], 120, &name("x"), 8, 0).unwrap();
+    tick(&registry, output.get()).await;
+    let late = Arc::clone(output.get());
+    late.terminate();
+    late.send(&[6], 120, &name("x"), 8, 0).unwrap();
+    registry.end_tick(&TICK);
+    keep_sender.flush().await;
+    let terminated: Vec<bool> = sock
+        .sent()
+        .iter()
+        .map(|(p, _)| protocol::decode(p).unwrap().terminated)
+        .collect();
+    assert_eq!(terminated, vec![false, true, true, true]);
+    output.release().await;
+}
+
+#[tokio::test]
 async fn test_an_output_that_never_sent_terminates_nothing() {
     let registry = Registry::new();
     let (output, sock) = fake_held_output(&registry, 1).await;
@@ -543,12 +654,14 @@ async fn test_an_output_that_never_sent_terminates_nothing() {
 async fn test_a_reload_that_keeps_the_universe_sends_no_termination() {
     let registry = Registry::new();
     let (first, sock) = fake_held_output(&registry, 1).await;
-    first.get().send(&[5], 100, "x", 8, 0).unwrap();
+    first.get().send(&[5], 100, &name("x"), 8, 0).unwrap();
+    tick(&registry, first.get()).await;
     registry.begin_deferring();
     first.release().await;
     let second = output(&registry, 1, None).await;
     registry.end_deferring().await;
-    second.send(&[6], 100, "x", 8, 0).unwrap();
+    second.send(&[6], 100, &name("x"), 8, 0).unwrap();
+    tick(&registry, &second).await;
     let frames: Vec<(bool, u8)> = sock
         .sent()
         .iter()
@@ -559,6 +672,14 @@ async fn test_a_reload_that_keeps_the_universe_sends_no_termination() {
     registry.close_all().await;
 }
 
+/// The synchronization packets `sock` saw, and where they went.
+fn syncs_sent(sock: &FakeSocket) -> Vec<(SyncFrame, SocketAddr)> {
+    sock.sent()
+        .iter()
+        .filter_map(|(p, addr)| protocol::decode_sync(p).map(|f| (f, *addr)))
+        .collect()
+}
+
 #[tokio::test]
 async fn test_end_of_tick_sends_one_sync_per_sync_universe_and_destination() {
     let registry = Registry::new();
@@ -566,15 +687,20 @@ async fn test_end_of_tick_sends_one_sync_per_sync_universe_and_destination() {
     let b = output(&registry, 2, None).await;
     let c = output(&registry, 3, Some("10.0.0.9")).await;
     for o in [&a, &b, &c] {
-        o.send(&[1], 100, "x", 8, 500).unwrap();
+        o.send(&[1], 100, &name("x"), 8, 500).unwrap();
     }
-    sock.clear();
-    registry.end_tick(&TICK);
-    let syncs: Vec<(SyncFrame, SocketAddr)> = sock
+    tick(&registry, &a).await;
+    let decoded: Vec<bool> = sock
         .sent()
         .iter()
-        .map(|(p, addr)| (protocol::decode_sync(p).unwrap(), *addr))
+        .map(|(p, _)| protocol::decode_sync(p).is_some())
         .collect();
+    assert_eq!(
+        decoded,
+        vec![false, false, false, true, true],
+        "the tick's data, then its syncs"
+    );
+    let syncs = syncs_sent(&sock);
     assert_eq!(
         syncs.iter().map(|(_, a)| a.to_string()).collect::<Vec<_>>(),
         vec!["239.255.1.244:5568", "10.0.0.9:5568"]
@@ -583,16 +709,11 @@ async fn test_end_of_tick_sends_one_sync_per_sync_universe_and_destination() {
         .iter()
         .all(|(f, _)| f.sync_universe == 500 && f.sequence == 0));
     sock.clear();
-    registry.end_tick(&TICK);
+    tick(&registry, &a).await;
     assert!(sock.sent().is_empty());
-    a.send(&[1], 100, "x", 8, 500).unwrap();
-    registry.end_tick(&TICK);
-    assert_eq!(
-        protocol::decode_sync(&sock.sent().last().unwrap().0)
-            .unwrap()
-            .sequence,
-        1
-    );
+    a.send(&[1], 100, &name("x"), 8, 500).unwrap();
+    tick(&registry, &a).await;
+    assert_eq!(syncs_sent(&sock).last().unwrap().0.sequence, 1);
     registry.close_all().await;
 }
 
@@ -600,10 +721,10 @@ async fn test_end_of_tick_sends_one_sync_per_sync_universe_and_destination() {
 async fn test_data_without_a_sync_universe_asks_for_no_sync() {
     let registry = Registry::new();
     let (a, sock) = fake_output(&registry, 1).await;
-    a.send(&[1], 100, "x", 8, 0).unwrap();
-    sock.clear();
-    registry.end_tick(&TICK);
-    assert!(sock.sent().is_empty());
+    a.send(&[1], 100, &name("x"), 8, 0).unwrap();
+    tick(&registry, &a).await;
+    assert_eq!(sock.sent().len(), 1);
+    assert!(syncs_sent(&sock).is_empty());
     registry.close_all().await;
 }
 
@@ -616,7 +737,8 @@ async fn test_real_packets_reach_a_receiver_over_loopback() {
     rx.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     let registry = Registry::new();
     let output = output(&registry, 9, Some("127.0.0.1")).await;
-    output.send(&[7, 8], 100, "x", 8, 0).unwrap();
+    output.send(&[7, 8], 100, &name("x"), 8, 0).unwrap();
+    tick(&registry, &output).await;
     let mut buf = [0u8; 2048];
     let n = rx.recv(&mut buf).unwrap();
     let frame = protocol::decode(&buf[..n]).unwrap();
@@ -717,7 +839,7 @@ fn test_another_sources_sync_does_not_release_data() {
 #[test]
 fn test_the_receiver_joins_a_sync_universes_group_when_data_names_it() {
     let (receiver, calls) = detached();
-    receiver.subscribe(1, Arc::new(|_| {}));
+    receiver.subscribe(1, Arc::new(|_, _| {}));
     receiver.on_packet(synced(1, 0, &[1], 500), 0.0);
     receiver.deliver();
     receiver.on_packet(synced(1, 1, &[1], 500), 0.0);
@@ -739,6 +861,7 @@ fn test_a_universe_resubscribed_within_a_tick_keeps_its_group_and_arbitration() 
     receiver.unsubscribe(first);
     receiver.subscribe(1, callback);
     receiver.end_tick(&TICK).unwrap();
+    receiver.drop_idle();
     assert_eq!(calls.log(), vec!["join 239.255.0.1"]);
     // The arbiter kept its sequence record: 10 again is out of order
     receiver.on_packet(Packet::decode(&data(1, 10)).unwrap(), 0.1);
@@ -749,10 +872,12 @@ fn test_a_universe_resubscribed_within_a_tick_keeps_its_group_and_arbitration() 
 #[test]
 fn test_a_universe_nobody_resubscribes_is_left_at_the_end_of_the_tick() {
     let (receiver, calls) = detached();
-    let s = receiver.subscribe(1, Arc::new(|_| {}));
+    let s = receiver.subscribe(1, Arc::new(|_, _| {}));
     receiver.unsubscribe(s);
     assert_eq!(calls.log(), vec!["join 239.255.0.1"]);
     receiver.end_tick(&TICK).unwrap();
+    // A detached receiver has no task for the end of the tick to wake
+    receiver.drop_idle();
     assert_eq!(calls.log(), vec!["join 239.255.0.1", "leave 239.255.0.1"]);
     assert!(!receiver.arbitrating(1));
 }
@@ -808,13 +933,13 @@ fn test_when_sync_stops_the_other_universes_held_data_is_delivered_not_dropped()
 fn test_a_failed_sync_join_does_not_stop_a_data_subscription_joining() {
     let (receiver, calls) = detached();
     calls.fail.lock().unwrap().push("239.255.0.5".into());
-    receiver.subscribe(1, Arc::new(|_| {}));
+    receiver.subscribe(1, Arc::new(|_, _| {}));
     receiver.on_packet(synced(1, 0, &[1], 5), 0.0);
     receiver.deliver();
     receiver.on_packet(synced(1, 1, &[1], 5), 0.0);
     receiver.deliver();
     calls.fail.lock().unwrap().clear();
-    receiver.subscribe(5, Arc::new(|_| {}));
+    receiver.subscribe(5, Arc::new(|_, _| {}));
     assert_eq!(
         calls.log(),
         vec!["join 239.255.0.1", "join 239.255.0.5", "join 239.255.0.5"]

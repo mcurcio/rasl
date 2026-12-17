@@ -91,27 +91,65 @@ pub(crate) async fn resolve(host: &str, port: u16) -> std::io::Result<std::net::
 #[derive(Debug, Default)]
 pub(crate) struct Events {
     #[cfg(test)]
-    pub seen: Vec<String>,
+    seen: std::sync::Mutex<Vec<String>>,
 }
 
 impl Events {
-    /// Note that `event` was logged, with `detail` (tests only).
-    pub fn note(&mut self, event: &str, detail: impl std::fmt::Display) {
+    /// Note that `event` was logged, with `detail` (tests only; nothing otherwise).
+    pub fn note(&self, event: &str, detail: impl std::fmt::Display) {
         #[cfg(test)]
         self.seen
+            .lock()
+            .unwrap()
             .push(format!("{event} {detail}").trim_end().to_string());
         #[cfg(not(test))]
-        let _ = (event, detail.to_string());
+        let _ = (event, &detail);
     }
 
     /// How many times `event` was noted.
     #[cfg(test)]
     pub fn count(&self, event: &str) -> usize {
-        self.seen
+        self.seen()
             .iter()
             .filter(|e| e.split(' ').next() == Some(event))
             .count()
     }
+
+    /// Every event noted, with its detail.
+    #[cfg(test)]
+    pub fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+/// A sink's I/O: what its task does with each value the node's pull hands over. Runs on a
+/// tokio task, never on the show thread, so it may block on the network, allocate and log
+/// (owner, 2026-12-17: "all the I/O that sources and sinks do should happen in other
+/// threads").
+#[async_trait::async_trait]
+pub(crate) trait Outlet: Send + 'static {
+    /// What the pull hands over: sized at start, so filling it never allocates.
+    type Item: Clone + Send + 'static;
+    /// Send one value. The newest value waits while this runs; older ones are skipped.
+    async fn send(&mut self, item: &Self::Item);
+}
+
+/// Start `outlet` on the node's background task (the runtime cancels it when the node
+/// stops, dropping the outlet and its sockets) and return the latest-wins mailbox the
+/// pull fills. `initial` is every slot's starting value, never sent.
+pub(crate) fn spawn_outlet<O: Outlet>(
+    ctx: &rasl_graph::NodeContext,
+    initial: O::Item,
+    mut outlet: O,
+) -> rasl_graph::mailbox::Mailbox<O::Item> {
+    let (mailbox, mut reader) = rasl_graph::mailbox::mailbox(initial);
+    ctx.start_background(async move {
+        loop {
+            let item = reader.next().await;
+            outlet.send(item).await;
+        }
+    });
+    mailbox
 }
 
 #[cfg(test)]

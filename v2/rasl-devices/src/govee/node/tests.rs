@@ -8,8 +8,8 @@
 use std::time::{Duration, Instant};
 
 use ndarray::Array2;
-use rasl_graph::testing::{test_context, TestIo};
-use rasl_graph::{CountSpec, Node, TickContext, Wiring};
+use rasl_graph::testing::TestIo;
+use rasl_graph::{CountSpec, Node, TickContext};
 use rasl_signal::{Frame, MatrixPayload};
 use serde_json::json;
 
@@ -34,11 +34,11 @@ async fn pull_once(node: &mut GoveeLightNode, payload: MatrixPayload) {
     node.pull(&TICK, &mut io).unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_an_srgb_colour_is_sent_as_its_bytes() {
     let device = Device::new();
     let mut node = lamp("127.0.0.1", device.addr().port());
-    let ctx = test_context("lamp", Wiring::default());
+    let ctx = crate::testutil::io_context("lamp");
     node.start(&ctx).await.unwrap();
     // A plain matrix is read as sRGB; an srgb colour needs rasl-color's type to build
     pull_once(&mut node, rows(&[[0.0, 0.5, 1.0]])).await;
@@ -49,11 +49,11 @@ async fn test_an_srgb_colour_is_sent_as_its_bytes() {
     node.stop(&ctx).await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_an_oklab_colour_is_converted_to_rgb() {
     let device = Device::new();
     let mut node = lamp("127.0.0.1", device.addr().port());
-    let ctx = test_context("lamp", Wiring::default());
+    let ctx = crate::testutil::io_context("lamp");
     node.start(&ctx).await.unwrap();
     let lab = Array2::from_shape_vec((1, 3), vec![0.628, 0.2249, 0.1258]).unwrap();
     let oklab = rasl_color::new_color(&rasl_color::OKLAB, lab, None).unwrap();
@@ -89,10 +89,10 @@ fn test_a_frame_of_more_than_one_row_is_dropped_and_logged_once_per_count() {
         .map(|p| node.rgb_row(p))
         .collect();
     assert_eq!(results, vec![None, None, None, Some([255, 255, 255]), None]);
-    let logged: Vec<&String> = node
+    let logged: Vec<String> = node
         .events
-        .seen
-        .iter()
+        .seen()
+        .into_iter()
         .filter(|e| e.starts_with("govee_row_count"))
         .collect();
     assert_eq!(
@@ -105,11 +105,11 @@ fn test_a_frame_of_more_than_one_row_is_dropped_and_logged_once_per_count() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_an_unreachable_device_logs_once_never_raises_and_recovers() {
     let port = closed_port();
     let mut node = lamp("127.0.0.1", port);
-    let ctx = test_context("lamp", Wiring::default());
+    let ctx = crate::testutil::io_context("lamp");
     node.start(&ctx).await.unwrap();
     for _ in 0..10 {
         pull_once(&mut node, rows(&[[1.0, 0.0, 0.0]])).await;
@@ -131,13 +131,13 @@ async fn test_an_unreachable_device_logs_once_never_raises_and_recovers() {
         node.events.count("govee_send_failed"),
         1,
         "{:?}",
-        node.events.seen
+        node.events.seen()
     );
     assert_eq!(
         node.events.count("govee_send_recovered"),
         1,
         "{:?}",
-        node.events.seen
+        node.events.seen()
     );
     assert_eq!(
         datagrams.last().unwrap(),
@@ -147,14 +147,14 @@ async fn test_an_unreachable_device_logs_once_never_raises_and_recovers() {
     assert!(dropped >= 1 && sent >= 1);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_start_and_pulls_do_not_block_the_loop() {
     let device = Device::new();
     // 192.0.2.1 is TEST-NET-1: nothing answers there, not even with a refusal
     for host in ["127.0.0.1", "192.0.2.1"] {
         let began = Instant::now();
         let mut node = lamp(host, device.addr().port());
-        let ctx = test_context("lamp", Wiring::default());
+        let ctx = crate::testutil::io_context("lamp");
         // A container with no route may refuse the connect at once; either way, no wait
         if node.start(&ctx).await.is_ok() {
             for n in 0..20u64 {

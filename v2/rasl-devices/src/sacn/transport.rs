@@ -1,38 +1,42 @@
 //! The sACN transports `SacnUniverse` nodes share through [`Resources`]. A port of
 //! `rasl/devices/sacn/transport.py`.
 //!
+//! All socket work runs on tokio tasks, never on the show thread (owner, 2026-12-17: "all
+//! the I/O that sources and sinks do should happen in other threads").
+//!
 //! - [`CID_KIND`]: the runtime's CID, one per runtime, kept across live reloads. Senders
 //!   put it in their packets; receivers drop packets that carry it, so a node never hears
 //!   its own output (owner, 2026-11-20, D9).
 //! - [`SacnReceiver`]: one UDP socket per (bind address, port), shared by every universe
-//!   received on it. A background task decodes each datagram and arbitrates it under the
-//!   receiver's lock, queueing the updates it yields. Subscribers are called with the
-//!   queued updates at the end of the tick ([`EndOfTick`]), on the runtime's task, so
-//!   everything received in a tick, a synchronization release whole, is pushed together
-//!   and published at the start of the next tick. Data naming a synchronization universe
-//!   is held until that source's synchronization packet.
+//!   received on it. Its task decodes each datagram, arbitrates it under the receiver's
+//!   lock, and calls the subscribers with the updates it yields; their frames are pushed
+//!   in one batch ([`rasl_graph::Pusher::push_all`]), so a synchronization release becomes
+//!   visible whole at the next tick start. Data naming a synchronization universe is held
+//!   until that source's synchronization packet.
 //! - [`SacnSender`]: one non-blocking UDP socket per (bind address, send port). A node
-//!   sends its universe's packet in its own pull; at the end of the tick
-//!   ([`EndOfTick`]) the sender sends one synchronization packet per synchronization
-//!   universe that sent data in it (owner, 2026-11-21).
-//! - [`SacnOutput`]: one universe and destination on a sender: its sequence numbers, and
-//!   the three stream-terminated packets sent when the last node sending it is gone.
+//!   stages its universe's packet in its pull; the end of the tick ([`EndOfTick`])
+//!   publishes the tick's packets to the sender's task, which sends them and then one
+//!   synchronization packet per synchronization universe that sent data in the tick
+//!   (owner, 2026-11-21).
+//! - [`SacnOutput`]: one universe and destination on a sender: its sequence numbers
+//!   (kept by the sender's task), and the three stream-terminated packets sent when the
+//!   last node sending it is gone.
 //!
 //! Python runs the receive loop on the `sacn` library's thread and hands each packet's
-//! updates to the event loop with `call_soon_threadsafe`, so subscribers run on the loop,
-//! between ticks. Here a mutex guards the receive state, and the end-of-tick delivery
-//! keeps subscribers on the runtime's task.
+//! updates to the event loop with `call_soon_threadsafe`, and sends from the pull.
 
 use std::any::Any;
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use rasl_graph::{EndOfTick, Lease, NodeContext, ResourceError, ResourceKey, TickContext};
-use rasl_signal::RollingCounter;
+use rasl_graph::mailbox::{mailbox, Mailbox, MailboxReader};
+use rasl_graph::{EndOfTick, Lease, NodeContext, Pusher, ResourceError, ResourceKey, TickContext};
+use rasl_signal::{Frame, RollingCounter};
 use rasl_units::py_repr_str;
+use tokio::sync::Notify;
 
 use super::protocol::{self, Cid, DataFrame, SourceInfo, SyncFrame, Verdict};
 use rasl_signal::monotonic;
@@ -264,8 +268,13 @@ pub struct UniverseUpdate {
     pub sequence: u8,
 }
 
-/// Called with each update of a subscribed universe.
-pub type UpdateCallback = Arc<dyn Fn(&UniverseUpdate) + Send + Sync>;
+/// Frames to push together: everything one received packet released.
+pub type PushBatch = Vec<(Pusher, Frame)>;
+
+/// Called with each update of a subscribed universe, on the receiver's task. It adds the
+/// frames it pushes to the batch; the receiver pushes the batch at once
+/// ([`Pusher::push_all`]), so a synchronization release becomes visible whole at one tick.
+pub type UpdateCallback = Arc<dyn Fn(&UniverseUpdate, &mut PushBatch) + Send + Sync>;
 
 /// Joins and leaves multicast groups on a receiver's socket (a seam for tests).
 pub trait Membership: Send + Sync {
@@ -320,7 +329,7 @@ struct ReceiverState {
     held: Vec<((Cid, u16), Vec<UniverseUpdate>)>,
     /// Updates received since the last delivery, in arrival order.
     pending: Vec<UniverseUpdate>,
-    /// Universes whose last subscriber left; dropped at the end of the tick.
+    /// Universes whose last subscriber left; dropped after the end of the tick.
     idle: BTreeSet<u16>,
 }
 
@@ -378,6 +387,10 @@ pub struct SacnReceiver {
     membership: Mutex<Box<dyn Membership>>,
     state: Mutex<ReceiverState>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// A universe went idle since the last end of tick.
+    idle_pending: AtomicBool,
+    /// Wakes the task to drop idle universes after a tick.
+    tick_ended: Arc<Notify>,
 }
 
 impl std::fmt::Debug for SacnReceiver {
@@ -403,6 +416,8 @@ impl SacnReceiver {
                 ..ReceiverState::default()
             }),
             task: Mutex::new(None),
+            idle_pending: AtomicBool::new(false),
+            tick_ended: Arc::new(Notify::new()),
         }
     }
 
@@ -459,9 +474,11 @@ impl SacnReceiver {
                 ..ReceiverState::default()
             }),
             task: Mutex::new(None),
+            idle_pending: AtomicBool::new(false),
+            tick_ended: Arc::new(Notify::new()),
         });
         let weak = Arc::downgrade(&receiver);
-        let task = tokio::spawn(receive_loop(socket, weak));
+        let task = tokio::spawn(receive_loop(socket, weak, Arc::clone(&receiver.tick_ended)));
         *receiver.task.lock().expect("lock") = Some(task);
         tracing::info!(event = "sacn_receiver_started", bind_address, port);
         Ok(receiver)
@@ -564,6 +581,20 @@ impl SacnReceiver {
         }
         state.subscribers.remove(&subscription.universe);
         state.idle.insert(subscription.universe);
+        self.idle_pending.store(true, Ordering::Release);
+    }
+
+    /// Leave the groups of universes nobody subscribed to again since they went idle, and
+    /// forget their arbitration. The receiver's task runs it after the end of a tick
+    /// that had idle universes; tests call it directly.
+    pub fn drop_idle(&self) {
+        let mut state = self.state.lock().expect("lock");
+        let idle: Vec<u16> = std::mem::take(&mut state.idle).into_iter().collect();
+        for universe in idle {
+            if !state.subscribers.contains_key(&universe) {
+                self.drop_universe(&mut state, universe);
+            }
+        }
     }
 
     fn drop_universe(&self, state: &mut ReceiverState, universe: u16) {
@@ -595,7 +626,8 @@ impl SacnReceiver {
     }
 
     /// Handle one decoded packet received at `now` (monotonic seconds): arbitrate it and
-    /// queue the updates it yields for the next [`SacnReceiver::deliver`].
+    /// queue the updates it yields for [`SacnReceiver::deliver`], which the receive task
+    /// calls next.
     pub fn on_packet(&self, packet: Packet, now: f64) {
         let mut state = self.state.lock().expect("lock");
         if !state.open || packet.cid() == &self.cid {
@@ -610,9 +642,10 @@ impl SacnReceiver {
     }
 
     /// Call the subscribers with every queued update, in arrival order, after the
-    /// receiver's lock is released. An update goes to the universe's subscribers at the
-    /// time of delivery, so a node that unsubscribed gets nothing more. The end-of-tick
-    /// hook calls it; tests call it directly.
+    /// receiver's lock is released, then push the frames they made in one batch, so they
+    /// are published at the same tick start. An update goes to the universe's subscribers
+    /// at the time of delivery, so a node that unsubscribed gets nothing more. The receive
+    /// task calls it after each packet; tests call it directly.
     pub fn deliver(&self) {
         let deliveries: Vec<(UpdateCallback, UniverseUpdate)> = {
             let mut state = self.state.lock().expect("lock");
@@ -629,9 +662,14 @@ impl SacnReceiver {
                 })
                 .collect()
         };
-        for (callback, update) in deliveries {
-            callback(&update);
+        if deliveries.is_empty() {
+            return;
         }
+        let mut batch = PushBatch::new();
+        for (callback, update) in deliveries {
+            callback(&update, &mut batch);
+        }
+        push_batch(batch);
     }
 
     /// The number of updates queued for the next delivery.
@@ -747,38 +785,63 @@ impl SacnReceiver {
 }
 
 impl EndOfTick for SacnReceiver {
-    /// Deliver the updates received in the tick, then leave the groups of universes
-    /// nobody subscribed to again since the last tick, and forget their arbitration.
+    /// If a universe went idle in the tick, wake the receive task to drop the universes
+    /// nobody subscribed to again ([`SacnReceiver::drop_idle`]). Never blocks: an atomic
+    /// flag and a wake.
     fn end_tick(&self, _tick: &TickContext) -> Result<(), ResourceError> {
-        self.deliver();
-        let mut state = self.state.lock().expect("lock");
-        let idle: Vec<u16> = std::mem::take(&mut state.idle).into_iter().collect();
-        for universe in idle {
-            self.drop_universe(&mut state, universe);
+        if self.idle_pending.swap(false, Ordering::AcqRel) {
+            self.tick_ended.notify_one();
         }
         Ok(())
     }
 }
 
-/// Receive datagrams until the receiver is gone or the task is aborted. A datagram that
-/// is not sACN is dropped; a receive error is logged and the loop goes on.
-async fn receive_loop(socket: Arc<tokio::net::UdpSocket>, receiver: Weak<SacnReceiver>) {
+/// Push a receive batch at once. Every pusher of one receiver comes from one runtime (the
+/// registry that shares it is the runtime's); if not, each frame is pushed on its own.
+fn push_batch(batch: PushBatch) {
+    let fallback: Vec<(Pusher, Frame)> = batch.to_vec();
+    if let Err(e) = Pusher::push_all(batch) {
+        tracing::warn!(event = "sacn_push_batch_refused", error = %e);
+        for (pusher, frame) in fallback {
+            pusher.push(frame);
+        }
+    }
+}
+
+/// Receive datagrams until the receiver is gone or the task is aborted, delivering each
+/// packet's updates as it is handled, and drop idle universes when a tick that had some
+/// ends. A datagram that is not sACN is dropped; a receive error is logged and the loop
+/// goes on.
+async fn receive_loop(
+    socket: Arc<tokio::net::UdpSocket>,
+    receiver: Weak<SacnReceiver>,
+    tick_ended: Arc<Notify>,
+) {
     let mut buf = vec![0u8; 2048];
     loop {
-        match socket.recv_from(&mut buf).await {
-            Ok((n, _)) => {
-                let Some(packet) = Packet::decode(&buf[..n]) else {
-                    continue;
-                };
+        tokio::select! {
+            () = tick_ended.notified() => {
                 let Some(receiver) = receiver.upgrade() else {
                     return;
                 };
-                receiver.on_packet(packet, monotonic());
+                receiver.drop_idle();
             }
-            Err(e) => {
-                tracing::debug!(event = "sacn_receive_error", error = %e);
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
+            received = socket.recv_from(&mut buf) => match received {
+                Ok((n, _)) => {
+                    let Some(packet) = Packet::decode(&buf[..n]) else {
+                        continue;
+                    };
+                    let Some(receiver) = receiver.upgrade() else {
+                        return;
+                    };
+                    receiver.on_packet(packet, monotonic());
+                    receiver.deliver();
+                }
+                Err(e) => {
+                    tracing::debug!(event = "sacn_receive_error", error = %e);
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            },
         }
     }
 }
@@ -819,21 +882,99 @@ pub enum SendError {
     Protocol(#[from] protocol::ProtocolError),
 }
 
+/// The first send failure of an output since its node last looked, written by the
+/// sender's task and taken by the node's next pull.
 #[derive(Default)]
-struct SenderState {
-    ttl: Option<u32>,
-    /// Synchronization packets asked for this tick: (sync universe, destination) and the
-    /// highest TTL asked, in first-asked order.
-    pending_sync: Vec<((u16, Option<IpAddr>), u32)>,
-    sync_sequence: HashMap<u16, u8>,
+struct Failure(Mutex<Option<String>>);
+
+impl Failure {
+    /// Record `error` unless one is already waiting.
+    fn set(&self, error: &SendError) {
+        let mut slot = self.0.lock().expect("lock");
+        if slot.is_none() {
+            *slot = Some(error.to_string());
+        }
+    }
+
+    /// The waiting failure. Never waits for the lock: if the sender's task holds it, the
+    /// failure is taken by a later pull.
+    fn take(&self) -> Option<String> {
+        self.0.try_lock().ok().and_then(|mut slot| slot.take())
+    }
+}
+
+/// One data packet a node asked for in its pull, sent by its sender's task after the
+/// tick. The slots are held inline, so staging one never allocates.
+#[derive(Clone)]
+struct DataSend {
+    output: u64,
+    universe: u16,
+    address: Option<IpAddr>,
+    slots: [u8; protocol::MAX_SLOTS],
+    len: usize,
+    priority: u8,
+    source_name: Arc<str>,
+    ttl: u32,
+    sync: u16,
+    failure: Arc<Failure>,
+}
+
+impl DataSend {
+    fn slots(&self) -> &[u8] {
+        &self.slots[..self.len]
+    }
+}
+
+/// The data packets one tick asked for, numbered by tick.
+#[derive(Clone, Default)]
+struct TickBatch {
+    number: u64,
+    sends: Vec<DataSend>,
+}
+
+/// The show thread's side of a sender: the packets of the tick in progress, and the
+/// mailbox the end of the tick publishes them through. Only the show thread locks it.
+struct Staging {
+    tick: Vec<DataSend>,
+    mailbox: Mailbox<TickBatch>,
+}
+
+/// What the control side asks of a sender's task, in order, and how many ticks had been
+/// published when it asked: the task sends those first, and later ones after.
+struct Request {
+    after: u64,
+    command: Command,
+}
+
+/// What the control side asks of a sender's task.
+enum Command {
+    /// Send an output's stream-terminated packets and forget it.
+    Terminate(u64),
+    /// Replace the socket (tests).
+    SetSocket(Box<dyn SendSocket>),
+    /// Set an output's next sequence number (tests).
+    SetSequence(u64, u8),
+    /// Answer once everything published before it is sent (tests).
+    Flush(tokio::sync::oneshot::Sender<()>),
 }
 
 /// One non-blocking UDP socket that sends sACN under the runtime's CID.
+///
+/// Nodes stage their data packets in their pulls ([`SacnOutput::send`]); the end of the
+/// tick ([`EndOfTick`]) publishes the tick's packets through a latest-wins mailbox, and
+/// the sender's own task sends them, then one synchronization packet per synchronization
+/// universe and destination that sent data in the tick (owner, 2026-11-21). Nothing on the
+/// show thread touches the socket (owner, 2026-12-17). If the task falls behind, the
+/// ticks it never saw are dropped whole and counted in [`SacnSender::dropped`].
 pub struct SacnSender {
     cid: Cid,
-    socket: Mutex<Option<Box<dyn SendSocket>>>,
-    state: Mutex<SenderState>,
-    dropped: AtomicU64,
+    staging: Mutex<Staging>,
+    /// Ticks published so far.
+    published: AtomicU64,
+    commands: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Request>>>,
+    task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    dropped: Arc<AtomicU64>,
+    next_output: AtomicU64,
 }
 
 impl std::fmt::Debug for SacnSender {
@@ -845,13 +986,38 @@ impl std::fmt::Debug for SacnSender {
 }
 
 impl SacnSender {
-    /// A sender over `socket` (tests give a fake).
+    /// A sender over `socket` (tests give a fake), its task started on the current tokio
+    /// runtime.
+    ///
+    /// # Panics
+    /// Outside a tokio runtime.
     pub fn with_socket(cid: Cid, socket: Box<dyn SendSocket>) -> Self {
+        let (mailbox, batches) = mailbox(TickBatch::default());
+        let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let dropped = Arc::new(AtomicU64::new(0));
+        let core = SenderCore {
+            cid,
+            socket: Some(socket),
+            ttl: None,
+            sync_sequence: HashMap::new(),
+            outputs: HashMap::new(),
+            closed: BTreeSet::new(),
+            last_tick: 0,
+            dropped: Arc::clone(&dropped),
+            log: ErrorLog::default(),
+        };
+        let task = tokio::spawn(send_loop(core, batches, receiver));
         Self {
             cid,
-            socket: Mutex::new(Some(socket)),
-            state: Mutex::default(),
-            dropped: AtomicU64::new(0),
+            staging: Mutex::new(Staging {
+                tick: Vec::new(),
+                mailbox,
+            }),
+            published: AtomicU64::new(0),
+            commands: Mutex::new(Some(commands)),
+            task: Mutex::new(Some(task)),
+            dropped,
+            next_output: AtomicU64::new(0),
         }
     }
 
@@ -875,7 +1041,7 @@ impl SacnSender {
                 let socket = open_send_socket(&bind, send_port).map_err(resource_error)?;
                 Ok(Arc::new(SacnSender::with_socket(cid, Box::new(socket))))
             },
-            |sender: Arc<SacnSender>| async move { sender.close() },
+            |sender: Arc<SacnSender>| async move { sender.close().await },
         )
         .await?;
         lease.on_end_tick(Arc::clone(&sender) as Arc<dyn EndOfTick>);
@@ -887,35 +1053,132 @@ impl SacnSender {
         self.cid
     }
 
-    /// Packets dropped because the socket's buffer was full.
+    /// Packets dropped because the socket's buffer was full, and packets of ticks the
+    /// task fell too far behind to see.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
 
+    fn command(&self, command: Command) {
+        if let Some(commands) = self.commands.lock().expect("lock").as_ref() {
+            let after = self.published.load(Ordering::Acquire);
+            let _ = commands.send(Request { after, command });
+        }
+    }
+
     /// Replace the socket (tests).
     pub fn set_socket(&self, socket: Box<dyn SendSocket>) {
-        *self.socket.lock().expect("lock") = Some(socket);
+        self.command(Command::SetSocket(socket));
     }
 
-    /// Close the socket. Closing twice does nothing.
-    pub fn close(&self) {
-        self.socket.lock().expect("lock").take();
+    /// Wait until everything published so far is sent (tests).
+    pub async fn flush(&self) {
+        let (ack, done) = tokio::sync::oneshot::channel();
+        self.command(Command::Flush(ack));
+        let _ = done.await;
     }
 
-    /// Send one packet now, to `destination` or else `universe`'s multicast group. A full
-    /// buffer drops it (counted in [`SacnSender::dropped`]).
-    ///
-    /// # Errors
-    /// Any other send failure; a closed sender; universe 0 with no destination.
-    pub fn send_to(
-        &self,
+    /// Send what was published and the stream-terminated packets asked for, then stop the
+    /// task and close the socket. Closing twice does nothing.
+    pub async fn close(&self) {
+        self.commands.lock().expect("lock").take();
+        let task = self.task.lock().expect("lock").take();
+        if let Some(task) = task {
+            let _ = task.await;
+        }
+    }
+
+    fn stage(&self, send: DataSend) {
+        self.staging.lock().expect("lock").tick.push(send);
+    }
+
+    fn new_output(&self) -> u64 {
+        self.next_output.fetch_add(1, Ordering::Relaxed)
+    }
+}
+
+impl EndOfTick for SacnSender {
+    /// Publish the data packets staged in the tick, if any, to the sender's task. Never
+    /// blocks; allocates only while a tick has more packets than any before it.
+    fn end_tick(&self, _tick: &TickContext) -> Result<(), ResourceError> {
+        let mut staging = self.staging.lock().expect("lock");
+        if staging.tick.is_empty() {
+            return Ok(());
+        }
+        let number = self.published.load(Ordering::Relaxed) + 1;
+        let Staging { tick, mailbox } = &mut *staging;
+        mailbox.put(|slot| {
+            slot.number = number;
+            slot.sends.clear();
+            slot.sends.append(tick);
+        });
+        self.published.store(number, Ordering::Release);
+        Ok(())
+    }
+}
+
+/// Logs a sender's send failures at most once a second, with how many there were.
+#[derive(Default)]
+struct ErrorLog {
+    last: Option<f64>,
+    since: u64,
+}
+
+impl ErrorLog {
+    fn failed(&mut self, universe: u16, error: &SendError) {
+        self.since += 1;
+        let now = monotonic();
+        if self.last.is_some_and(|last| now - last < 1.0) {
+            return;
+        }
+        tracing::warn!(event = "sacn_send_failed", universe, error = %error, failures = self.since);
+        self.last = Some(now);
+        self.since = 0;
+    }
+}
+
+/// An output's sending state, kept by the sender's task.
+#[derive(Default)]
+struct OutputIo {
+    sequence: u8,
+    /// The last data packet it sent, for its stream-terminated packets.
+    last: Option<DataSend>,
+}
+
+impl OutputIo {
+    fn next_sequence(&mut self) -> u8 {
+        let sequence = self.sequence;
+        self.sequence = sequence.wrapping_add(1);
+        sequence
+    }
+}
+
+/// The sending state a sender's task owns: the socket, sequence numbers, what each output
+/// last sent.
+struct SenderCore {
+    cid: Cid,
+    socket: Option<Box<dyn SendSocket>>,
+    ttl: Option<u32>,
+    sync_sequence: HashMap<u16, u8>,
+    outputs: HashMap<u64, OutputIo>,
+    /// Outputs terminated: data they staged after closing is not sent.
+    closed: BTreeSet<u64>,
+    last_tick: u64,
+    dropped: Arc<AtomicU64>,
+    log: ErrorLog,
+}
+
+impl SenderCore {
+    /// Send one packet to `destination` or else `universe`'s multicast group. A full
+    /// buffer drops it (counted).
+    fn send_to(
+        &mut self,
         packet: &[u8],
         universe: u16,
         destination: Option<IpAddr>,
         ttl: u32,
     ) -> Result<(), SendError> {
-        let socket = self.socket.lock().expect("lock");
-        let Some(socket) = socket.as_ref() else {
+        let Some(socket) = self.socket.as_ref() else {
             return Err(
                 io::Error::new(io::ErrorKind::NotConnected, "sACN sender is closed").into(),
             );
@@ -924,10 +1187,9 @@ impl SacnSender {
             Some(ip) => ip,
             None => {
                 let group = protocol::multicast_group(universe)?;
-                let mut state = self.state.lock().expect("lock");
-                if state.ttl != Some(ttl) {
+                if self.ttl != Some(ttl) {
                     socket.set_multicast_ttl(ttl)?;
-                    state.ttl = Some(ttl);
+                    self.ttl = Some(ttl);
                 }
                 IpAddr::V4(group)
             }
@@ -942,55 +1204,183 @@ impl SacnSender {
         }
     }
 
-    /// Ask for a synchronization packet for `sync_universe` at the end of this tick.
-    pub fn note_sync(&self, sync_universe: u16, destination: Option<IpAddr>, ttl: u32) {
-        let mut state = self.state.lock().expect("lock");
-        let key = (sync_universe, destination);
-        match state.pending_sync.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, t)) => *t = (*t).max(ttl),
-            None => state.pending_sync.push((key, ttl)),
+    /// Send one tick's data packets, then its synchronization packets: one per
+    /// synchronization universe and destination, the sequence advancing once per tick per
+    /// synchronization universe.
+    fn send_batch(&mut self, batch: &TickBatch) {
+        if batch.number <= self.last_tick {
+            return;
+        }
+        let skipped = batch.number - self.last_tick - 1;
+        if skipped > 0 && self.last_tick > 0 {
+            self.dropped.fetch_add(skipped, Ordering::Relaxed);
+        }
+        self.last_tick = batch.number;
+        // (sync universe, destination) and the highest TTL asked, in first-asked order
+        let mut syncs: Vec<((u16, Option<IpAddr>), u32)> = Vec::new();
+        for send in &batch.sends {
+            if self.closed.contains(&send.output) {
+                continue;
+            }
+            let sequence = self.outputs.entry(send.output).or_default().next_sequence();
+            let options = protocol::DataOptions {
+                sync_address: send.sync,
+                ..Default::default()
+            };
+            let result = protocol::encode_data(
+                &self.cid,
+                send.universe,
+                sequence,
+                send.priority,
+                &send.source_name,
+                send.slots(),
+                options,
+            )
+            .map_err(SendError::from)
+            .and_then(|packet| self.send_to(&packet, send.universe, send.address, send.ttl));
+            if let Err(e) = result {
+                send.failure.set(&e);
+                self.log.failed(send.universe, &e);
+            }
+            self.outputs.entry(send.output).or_default().last = Some(send.clone());
+            if send.sync != 0 {
+                let key = (send.sync, send.address);
+                match syncs.iter_mut().find(|(k, _)| *k == key) {
+                    Some((_, t)) => *t = (*t).max(send.ttl),
+                    None => syncs.push((key, send.ttl)),
+                }
+            }
+        }
+        let mut packets: HashMap<u16, Vec<u8>> = HashMap::new();
+        for ((sync_universe, destination), ttl) in syncs {
+            if let std::collections::hash_map::Entry::Vacant(e) = packets.entry(sync_universe) {
+                let sequence = self.sync_sequence.entry(sync_universe).or_insert(0);
+                let this = *sequence;
+                *sequence = this.wrapping_add(1);
+                match protocol::encode_sync(&self.cid, sync_universe, this) {
+                    Ok(packet) => {
+                        e.insert(packet);
+                    }
+                    Err(err) => {
+                        self.log.failed(sync_universe, &err.into());
+                        continue;
+                    }
+                }
+            }
+            let packet = packets[&sync_universe].clone();
+            if let Err(e) = self.send_to(&packet, sync_universe, destination, ttl) {
+                self.log.failed(sync_universe, &e);
+            }
         }
     }
 
-    /// Send the synchronization packets this tick's data asked for. Each synchronization
-    /// universe's sequence advances once per tick, whatever the number of destinations.
-    ///
-    /// # Errors
-    /// The first send error; the remaining packets are still sent first.
-    pub fn send_syncs(&self) -> Result<(), SendError> {
-        let pending = std::mem::take(&mut self.state.lock().expect("lock").pending_sync);
-        if pending.is_empty() || self.socket.lock().expect("lock").is_none() {
-            return Ok(());
-        }
-        let mut packets: HashMap<u16, Vec<u8>> = HashMap::new();
-        let mut error = None;
-        for ((sync_universe, destination), ttl) in pending {
-            if let std::collections::hash_map::Entry::Vacant(e) = packets.entry(sync_universe) {
-                let mut state = self.state.lock().expect("lock");
-                let sequence = state
-                    .sync_sequence
-                    .get(&sync_universe)
-                    .copied()
-                    .unwrap_or(0);
-                state
-                    .sync_sequence
-                    .insert(sync_universe, sequence.wrapping_add(1));
-                e.insert(protocol::encode_sync(&self.cid, sync_universe, sequence)?);
+    /// Send an output's three stream-terminated packets if it ever sent data, and forget it.
+    fn terminate(&mut self, output: u64) {
+        self.closed.insert(output);
+        let Some(mut io) = self.outputs.remove(&output) else {
+            return;
+        };
+        let Some(last) = io.last.take() else {
+            return;
+        };
+        for _ in 0..SacnOutput::TERMINATION_PACKETS {
+            let options = protocol::DataOptions {
+                terminated: true,
+                sync_address: last.sync,
+                start_code: 0,
+            };
+            let result = protocol::encode_data(
+                &self.cid,
+                last.universe,
+                io.next_sequence(),
+                last.priority,
+                &last.source_name,
+                last.slots(),
+                options,
+            )
+            .map_err(SendError::from)
+            .and_then(|packet| self.send_to(&packet, last.universe, last.address, last.ttl));
+            if let Err(e) = result {
+                tracing::warn!(event = "sacn_termination_failed", universe = last.universe, error = %e);
+                return;
             }
-            if let Err(e) = self.send_to(&packets[&sync_universe], sync_universe, destination, ttl)
-            {
-                error.get_or_insert(e);
+        }
+    }
+
+    /// Carry out one command of the control side.
+    fn carry_out(&mut self, command: Command) {
+        match command {
+            Command::Terminate(output) => self.terminate(output),
+            Command::SetSocket(socket) => {
+                self.socket = Some(socket);
+                self.ttl = None;
+            }
+            Command::SetSequence(output, sequence) => {
+                self.outputs.entry(output).or_default().sequence = sequence;
+            }
+            Command::Flush(ack) => {
+                let _ = ack.send(());
             }
         }
-        error.map_or(Ok(()), Err)
+    }
+
+    /// Send the newest published tick if the task has not seen it and it was published
+    /// by tick `after`; otherwise return it, to send after the command that asked.
+    fn send_published(
+        &mut self,
+        batches: &mut MailboxReader<TickBatch>,
+        after: u64,
+    ) -> Option<TickBatch> {
+        let (batch, new) = batches.latest();
+        if !new {
+            return None;
+        }
+        if batch.number <= after {
+            self.send_batch(batch);
+            return None;
+        }
+        Some(batch.clone())
     }
 }
 
-impl EndOfTick for SacnSender {
-    /// [`SacnSender::send_syncs`]; the runtime logs an error, rate-limited, as Python's
-    /// logs what a resource's `end_tick` raises.
-    fn end_tick(&self, _tick: &TickContext) -> Result<(), ResourceError> {
-        self.send_syncs().map_err(|e| ResourceError(e.to_string()))
+/// A sender's task: send each tick the show thread publishes, and carry out the control
+/// side's commands in order, each after the ticks published before it. Ends when the
+/// sender closes, after sending what was already published.
+async fn send_loop(
+    mut core: SenderCore,
+    mut batches: MailboxReader<TickBatch>,
+    mut commands: tokio::sync::mpsc::UnboundedReceiver<Request>,
+) {
+    loop {
+        tokio::select! {
+            biased;
+            request = commands.recv() => {
+                let Some(mut request) = request else {
+                    core.send_published(&mut batches, u64::MAX);
+                    return;
+                };
+                // A tick published after a request waits for it, and for the requests
+                // queued before it was published
+                let mut later: Option<TickBatch> = None;
+                loop {
+                    if let Some(batch) = later.take_if(|b| b.number <= request.after) {
+                        core.send_batch(&batch);
+                    }
+                    if later.is_none() {
+                        later = core.send_published(&mut batches, request.after);
+                    }
+                    core.carry_out(request.command);
+                    match commands.try_recv() {
+                        Ok(next) => request = next,
+                        Err(_) => break,
+                    }
+                }
+                if let Some(batch) = later {
+                    core.send_batch(&batch);
+                }
+            }
+            batch = batches.next() => core.send_batch(batch),
+        }
     }
 }
 
@@ -1040,23 +1430,17 @@ pub async fn resolve_target(host: &str) -> io::Result<IpAddr> {
         .ok_or_else(|| fail("no IPv4 address".into()))
 }
 
-#[derive(Default)]
-struct OutputState {
-    sequence: u8,
-    /// What was last sent: slots, priority, source name, ttl, sync universe.
-    last: Option<(Vec<u8>, u8, String, u32, u16)>,
-}
-
 /// One universe sent to one destination through a shared sender: its sequence numbers,
 /// and the stream-terminated packets sent when it closes, if it ever sent data.
 pub struct SacnOutput {
     sender: Arc<SacnSender>,
+    id: u64,
     /// The universe.
     pub universe: u16,
     /// The destination as configured (`None`: the multicast group).
     pub destination: Option<String>,
     address: Option<IpAddr>,
-    state: Mutex<OutputState>,
+    failure: Arc<Failure>,
 }
 
 impl std::fmt::Debug for SacnOutput {
@@ -1074,7 +1458,7 @@ impl SacnOutput {
 
     /// A hold on `universe` sent to `destination` through `sender` (the one on
     /// (`bind_address`, `send_port`), which the caller holds), opened if needed. Release it
-    /// before the sender: closing sends the stream-terminated packets through it.
+    /// before the sender: closing asks the sender to send the stream-terminated packets.
     ///
     /// # Errors
     /// If the destination does not resolve.
@@ -1098,11 +1482,12 @@ impl SacnOutput {
                     None => None,
                 };
                 Ok(Arc::new(SacnOutput {
+                    id: sender.new_output(),
                     sender,
                     universe,
                     destination: dest,
                     address,
-                    state: Mutex::default(),
+                    failure: Arc::default(),
                 }))
             },
             |output: Arc<SacnOutput>| async move { output.terminate() },
@@ -1122,93 +1507,60 @@ impl SacnOutput {
 
     /// Set the next sequence number (tests).
     pub fn set_sequence(&self, sequence: u8) {
-        self.state.lock().expect("lock").sequence = sequence;
+        self.sender.command(Command::SetSequence(self.id, sequence));
     }
 
-    fn next_sequence(state: &mut OutputState) -> u8 {
-        let sequence = state.sequence;
-        state.sequence = sequence.wrapping_add(1);
-        sequence
-    }
-
-    /// Send one data packet now; with `sync_universe`, ask the sender for that universe's
-    /// synchronization packet at the end of the tick.
+    /// Stage one data packet for the sender to send after the tick; with
+    /// `sync_universe`, the sender follows the tick's data with that universe's
+    /// synchronization packet. Runs on the show thread: it never blocks, and allocates
+    /// nothing in the steady state.
     ///
     /// # Errors
-    /// The send failing (other than a full buffer), or an argument out of range.
+    /// More than 512 slots, a multicast universe with no group (0), or the failure of a
+    /// packet this output staged earlier (other than a full buffer), reported once.
     pub fn send(
         &self,
         slots: &[u8],
         priority: u8,
-        source_name: &str,
+        source_name: &Arc<str>,
         ttl: u32,
         sync_universe: u16,
     ) -> Result<(), SendError> {
-        let packet = {
-            let mut state = self.state.lock().expect("lock");
-            let options = protocol::DataOptions {
-                sync_address: sync_universe,
-                ..Default::default()
-            };
-            let packet = protocol::encode_data(
-                &self.sender.cid(),
-                self.universe,
-                Self::next_sequence(&mut state),
-                priority,
-                source_name,
-                slots,
-                options,
-            )?;
-            state.last = Some((
-                slots.to_vec(),
-                priority,
-                source_name.to_string(),
-                ttl,
-                sync_universe,
-            ));
-            packet
-        };
-        self.sender
-            .send_to(&packet, self.universe, self.address, ttl)?;
-        if sync_universe != 0 {
-            self.sender.note_sync(sync_universe, self.address, ttl);
+        if let Some(error) = self.failure.take() {
+            return Err(io::Error::other(error).into());
         }
+        if slots.len() > protocol::MAX_SLOTS {
+            return Err(protocol::ProtocolError(format!(
+                "at most {} slots, got {}",
+                protocol::MAX_SLOTS,
+                slots.len()
+            ))
+            .into());
+        }
+        if self.address.is_none() {
+            protocol::multicast_group(self.universe)?;
+        }
+        let mut send = DataSend {
+            output: self.id,
+            universe: self.universe,
+            address: self.address,
+            slots: [0; protocol::MAX_SLOTS],
+            len: slots.len(),
+            priority,
+            source_name: Arc::clone(source_name),
+            ttl,
+            sync: sync_universe,
+            failure: Arc::clone(&self.failure),
+        };
+        send.slots[..slots.len()].copy_from_slice(slots);
+        self.sender.stage(send);
         Ok(())
     }
 
-    /// Send the stream-terminated packets, if this output ever sent data; errors are
-    /// logged, not returned.
+    /// Ask the sender to send the stream-terminated packets, after the data already
+    /// published, if this output ever sent data.
     pub fn terminate(&self) {
-        let mut state = self.state.lock().expect("lock");
-        let Some((slots, priority, source_name, ttl, sync_universe)) = state.last.take() else {
-            return;
-        };
-        for _ in 0..Self::TERMINATION_PACKETS {
-            let options = protocol::DataOptions {
-                terminated: true,
-                sync_address: sync_universe,
-                start_code: 0,
-            };
-            let sequence = Self::next_sequence(&mut state);
-            let result = protocol::encode_data(
-                &self.sender.cid(),
-                self.universe,
-                sequence,
-                priority,
-                &source_name,
-                &slots,
-                options,
-            )
-            .map_err(SendError::from)
-            .and_then(|packet| {
-                self.sender
-                    .send_to(&packet, self.universe, self.address, ttl)
-            });
-            if let Err(e) = result {
-                tracing::warn!(event = "sacn_termination_failed", universe = self.universe, error = %e);
-                return;
-            }
-        }
+        self.sender.command(Command::Terminate(self.id));
     }
 }
 

@@ -2,6 +2,10 @@
 //! `rasl/devices/govee/node.py` (PR 32).
 
 use std::any::Any;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use rasl_graph::mailbox::Mailbox;
 
 use rasl_graph::node::config::{node_config_schema, parse_node_config};
 use rasl_graph::{
@@ -14,7 +18,7 @@ use rasl_units::Frequency;
 use serde::Deserialize;
 
 use super::client::{GoveeLightClient, DEFAULT_GOVEE_PORT};
-use crate::common::{check_range, rounded_byte, Events};
+use crate::common::{check_range, rounded_byte, spawn_outlet, Events, Outlet};
 
 /// `GoveeLight`'s own settings (Python's `GoveeLightNode.Config` less the base settings).
 /// The schema's descriptions are Python's.
@@ -79,13 +83,13 @@ pub struct GoveeLightNode {
     config: GoveeLightConfig,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    client: Option<GoveeLightClient>,
+    outbox: Option<Mailbox<[u8; 3]>>,
     span: tracing::Span,
-    frames_sent: u64,
+    handed_over: u64,
     frames_dropped: u64,
-    failing: bool,
+    sent: Arc<AtomicU64>,
     bad_row_count: Option<usize>,
-    pub(crate) events: Events,
+    pub(crate) events: Arc<Events>,
 }
 
 impl GoveeLightNode {
@@ -99,13 +103,13 @@ impl GoveeLightNode {
             inputs: PortSpecs::new([(config.input_port.clone(), port)]),
             outputs: PortSpecs::default(),
             config,
-            client: None,
+            outbox: None,
             span: tracing::Span::none(),
-            frames_sent: 0,
+            handed_over: 0,
             frames_dropped: 0,
-            failing: false,
+            sent: Arc::default(),
             bad_row_count: None,
-            events: Events::default(),
+            events: Arc::default(),
         }
     }
 
@@ -119,7 +123,11 @@ impl GoveeLightNode {
 
     /// Frames sent and frames dropped since the node was made.
     pub fn stats(&self) -> (u64, u64) {
-        (self.frames_sent, self.frames_dropped)
+        let sent = self.sent.load(Ordering::Relaxed);
+        (
+            sent,
+            self.frames_dropped + self.handed_over.saturating_sub(sent),
+        )
     }
 
     /// The payload's one row as rgb bytes, or `None` (logged) when it cannot be sent.
@@ -183,16 +191,29 @@ impl Node for GoveeLightNode {
         self.span = ctx.span.clone();
         let mut client = GoveeLightClient::new(&self.config.host, self.config.port as u16);
         client.start().await?;
-        self.client = Some(client);
-        self.failing = false;
+        self.outbox = Some(spawn_outlet(
+            ctx,
+            [0; 3],
+            GoveeOutlet {
+                client,
+                host: self.config.host.clone(),
+                port: self.config.port,
+                failing: false,
+                sent: Arc::clone(&self.sent),
+                span: self.span.clone(),
+                events: Arc::clone(&self.events),
+            },
+        ));
         self.bad_row_count = None;
         tracing::info!(parent: &self.span, event = "govee_node_started", host = %self.config.host,
             port = self.config.port, fps = self.config.fps.hz());
         Ok(())
     }
 
+    /// Convert the input's colour to one sRGB byte triple and hand it to the sending
+    /// task. A frame that is not one colour is dropped and logged.
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        if self.client.is_none() {
+        if self.outbox.is_none() {
             return Ok(());
         }
         let Some(frame) = io.read(&self.config.input_port)?.cloned() else {
@@ -203,48 +224,77 @@ impl Node for GoveeLightNode {
             self.frames_dropped += 1;
             return Ok(());
         };
-        let Some([r, g, b]) = self.rgb_row(matrix) else {
+        let Some(rgb) = self.rgb_row(matrix) else {
             self.frames_dropped += 1;
             return Ok(());
         };
-        let client = self.client.as_mut().expect("checked above");
-        let sent = client
-            .send_color(i64::from(r), i64::from(g), i64::from(b))
-            .map_err(NodeError::new)?;
-        let error = client.take_error();
-        if error.is_some() || !sent {
-            self.frames_dropped += 1;
-            if !self.failing {
-                let error = error.map_or_else(|| "send buffer full".to_string(), |e| e.to_string());
-                tracing::warn!(parent: &self.span, event = "govee_send_failed", host = %self.config.host,
-                    port = self.config.port, error = %error);
-                self.events.note("govee_send_failed", &error);
-            }
-            self.failing = true;
-            return Ok(());
-        }
-        if self.failing {
-            tracing::info!(parent: &self.span, event = "govee_send_recovered", host = %self.config.host,
-                port = self.config.port);
-            self.events.note("govee_send_recovered", "");
-        }
-        self.failing = false;
-        self.frames_sent += 1;
+        let outbox = self.outbox.as_mut().expect("checked above");
+        outbox.put(|slot| *slot = rgb);
+        self.handed_over += 1;
         Ok(())
     }
 
-    /// Close the socket and log the sent and dropped frame counts.
+    /// Drop the mailbox; the runtime cancels the sending task, which closes the socket.
     async fn stop(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
-        if let Some(mut client) = self.client.take() {
-            client.close();
-        }
+        self.outbox = None;
+        let (frames_sent, frames_dropped) = self.stats();
         tracing::info!(parent: &ctx.span, event = "govee_node_stopped", host = %self.config.host,
-            frames_sent = self.frames_sent, frames_dropped = self.frames_dropped);
+            frames_sent, frames_dropped);
         Ok(())
     }
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+/// The sending task's side of a [`GoveeLightNode`].
+struct GoveeOutlet {
+    client: GoveeLightClient,
+    host: String,
+    port: i64,
+    failing: bool,
+    sent: Arc<AtomicU64>,
+    span: tracing::Span,
+    events: Arc<Events>,
+}
+
+#[async_trait::async_trait]
+impl Outlet for GoveeOutlet {
+    type Item = [u8; 3];
+
+    /// Send one `colorwc` datagram without waiting: a full buffer drops it. The first
+    /// failure of a streak is logged, and the recovery after it.
+    async fn send(&mut self, &[r, g, b]: &[u8; 3]) {
+        let sent = match self
+            .client
+            .send_color(i64::from(r), i64::from(g), i64::from(b))
+        {
+            Ok(sent) => sent,
+            Err(e) => {
+                tracing::error!(parent: &self.span, event = "govee_send_failed", host = %self.host,
+                    port = self.port, error = %e);
+                return;
+            }
+        };
+        let error = self.client.take_error();
+        if error.is_some() || !sent {
+            if !self.failing {
+                let error = error.map_or_else(|| "send buffer full".to_string(), |e| e.to_string());
+                tracing::warn!(parent: &self.span, event = "govee_send_failed", host = %self.host,
+                    port = self.port, error = %error);
+                self.events.note("govee_send_failed", &error);
+            }
+            self.failing = true;
+            return;
+        }
+        if self.failing {
+            tracing::info!(parent: &self.span, event = "govee_send_recovered", host = %self.host,
+                port = self.port);
+            self.events.note("govee_send_recovered", "");
+        }
+        self.failing = false;
+        self.sent.fetch_add(1, Ordering::Relaxed);
     }
 }
 
