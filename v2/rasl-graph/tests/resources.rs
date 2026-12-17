@@ -66,3 +66,47 @@ async fn two_holders_share_one_hook_and_release_each_hold_once() {
     resources.end_tick(&tick).unwrap();
     assert_eq!(first.0.load(Ordering::SeqCst), 2);
 }
+
+mod pushers {
+    use std::sync::{Arc, Mutex};
+
+    use ndarray::Array2;
+    use rasl_graph::{PushBatchError, PushSink, Pusher};
+    use rasl_signal::{Frame, MatrixPayload};
+
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<Vec<usize>>>);
+
+    impl PushSink for Recorder {
+        fn push(&self, slot: usize, _frame: Frame) {
+            self.0.lock().unwrap().push(vec![slot]);
+        }
+        fn push_all(&self, frames: Vec<(usize, Frame)>) {
+            self.0
+                .lock()
+                .unwrap()
+                .push(frames.into_iter().map(|(s, _)| s).collect());
+        }
+    }
+
+    fn frame() -> Frame {
+        Frame::new("t", 0.0, MatrixPayload::new(Array2::zeros((1, 1))))
+    }
+
+    #[test]
+    fn a_batch_goes_to_its_runtime_in_one_call_and_mixed_runtimes_are_refused() {
+        let one = Arc::new(Recorder::default());
+        let other = Arc::new(Recorder::default());
+        let (a, b) = (Pusher::new(one.clone(), 0), Pusher::new(one.clone(), 1));
+        a.push(frame());
+        Pusher::push_all(vec![(a.clone(), frame()), (b, frame())]).unwrap();
+        assert_eq!(*one.0.lock().unwrap(), vec![vec![0], vec![0, 1]]);
+        let stranger = Pusher::new(other.clone(), 0);
+        assert_eq!(
+            Pusher::push_all(vec![(a, frame()), (stranger, frame())]),
+            Err(PushBatchError::MixedRuntimes)
+        );
+        assert!(other.0.lock().unwrap().is_empty());
+        assert_eq!(Pusher::push_all(Vec::new()), Ok(()));
+    }
+}

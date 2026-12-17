@@ -144,6 +144,12 @@ pub trait Node: Send + 'static {
     }
 
     /// Compute: read inputs from `io` and write outputs to it.
+    ///
+    /// Runs on the show thread, which is real-time: in the steady state a pull does not
+    /// block, make a system call (no I/O, no sleeping, no lock that can wait) or allocate.
+    /// Fill outputs through [`PortIo::acquire`] and [`PortIo::commit`], keep working memory
+    /// in the node, and hand anything for the network to an I/O task through
+    /// [`crate::mailbox`]. A pull may allocate when a shape changes.
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let _ = (tick, io);
         Ok(())
