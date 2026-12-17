@@ -1,6 +1,77 @@
 {
  "back_edges": [],
  "config": "accent.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "capture",
+    "dmx",
+    "cells",
+    "input"
+   ],
+   [
+    "cells",
+    "output",
+    "sparkle",
+    "input"
+   ],
+   [
+    "sparkle",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "capture",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "cells",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "sparkle",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "AccentNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "capture",
+   "cells",
+   "sparkle",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "capture",

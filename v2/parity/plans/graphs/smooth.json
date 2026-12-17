@@ -1,6 +1,95 @@
 {
  "back_edges": [],
  "config": "smooth.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "source",
+    "out",
+    "soft",
+    "input"
+   ],
+   [
+    "source",
+    "out",
+    "framed",
+    "input"
+   ],
+   [
+    "soft",
+    "output",
+    "sink",
+    "dmx"
+   ],
+   [
+    "framed",
+    "output",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "source",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "soft",
+    "inputs": [
+     "input",
+     "reset",
+     "rate"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "SmoothNode"
+   },
+   {
+    "id": "framed",
+    "inputs": [
+     "input",
+     "reset",
+     "rate"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "SmoothNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "source",
+   "soft",
+   "framed",
+   "sink",
+   "sink2"
+  ]
+ },
  "edges": [
   [
    "source",

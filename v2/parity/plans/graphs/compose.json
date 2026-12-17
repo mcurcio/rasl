@@ -1,6 +1,61 @@
 {
  "back_edges": [],
  "config": "compose.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "sine",
+    "out",
+    "sine_to_hsl",
+    "hue"
+   ],
+   [
+    "sine_to_hsl",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "sine",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "sine_to_hsl",
+    "inputs": [
+     "hue",
+     "saturation",
+     "lightness"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "ComposeNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "sine",
+   "sine_to_hsl",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "sine",

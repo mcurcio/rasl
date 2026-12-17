@@ -1,6 +1,207 @@
 {
  "back_edges": [],
  "config": "waveform.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "w_sine",
+    "out",
+    "s1",
+    "dmx"
+   ],
+   [
+    "w_tri",
+    "out",
+    "s2",
+    "dmx"
+   ],
+   [
+    "w_saw",
+    "out",
+    "s3",
+    "dmx"
+   ],
+   [
+    "w_ad",
+    "out",
+    "s4",
+    "dmx"
+   ],
+   [
+    "w_sq",
+    "out",
+    "s5",
+    "dmx"
+   ],
+   [
+    "phases",
+    "out",
+    "twinkle",
+    "phase"
+   ],
+   [
+    "speeds",
+    "out",
+    "twinkle",
+    "speed"
+   ],
+   [
+    "twinkle",
+    "out",
+    "s6",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "w_sine",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "w_tri",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "w_saw",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "w_ad",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "w_sq",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "phases",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "SeededRandomNode"
+   },
+   {
+    "id": "speeds",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "SeededRandomNode"
+   },
+   {
+    "id": "s1",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s3",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s4",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s5",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "twinkle",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "s6",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "w_sine",
+   "w_tri",
+   "w_saw",
+   "w_ad",
+   "w_sq",
+   "phases",
+   "speeds",
+   "s1",
+   "s2",
+   "s3",
+   "s4",
+   "s5",
+   "twinkle",
+   "s6"
+  ]
+ },
  "edges": [
   [
    "w_sine",

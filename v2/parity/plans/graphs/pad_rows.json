@@ -1,6 +1,74 @@
 {
  "back_edges": [],
  "config": "pad_rows.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "colours",
+    "out",
+    "padded",
+    "input"
+   ],
+   [
+    "padded",
+    "out",
+    "lift",
+    "input"
+   ],
+   [
+    "lift",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "colours",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "padded",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "PadRowsNode"
+   },
+   {
+    "id": "lift",
+    "inputs": [
+     "input",
+     "level"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiftNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "colours",
+   "padded",
+   "lift",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "colours",

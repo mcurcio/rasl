@@ -1,6 +1,108 @@
 {
  "back_edges": [],
  "config": "range_map.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "level",
+    "out",
+    "px",
+    "input"
+   ],
+   [
+    "px",
+    "output",
+    "clamped",
+    "input"
+   ],
+   [
+    "px",
+    "output",
+    "loose",
+    "input"
+   ],
+   [
+    "clamped",
+    "out",
+    "sink",
+    "dmx"
+   ],
+   [
+    "loose",
+    "out",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "level",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "px",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "clamped",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "RangeMapNode"
+   },
+   {
+    "id": "loose",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "RangeMapNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "level",
+   "px",
+   "clamped",
+   "loose",
+   "sink",
+   "sink2"
+  ]
+ },
  "edges": [
   [
    "level",

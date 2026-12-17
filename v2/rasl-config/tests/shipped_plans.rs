@@ -2,8 +2,8 @@
 //! (`ExecutionPlan::plan_dump`) of each equals the one `tools/parity/plans.py` wrote from
 //! Python (`v2/parity/plans/<name>.json`).
 //!
-//! Ignored until every node type the configs name is registered in Rust (the effect and
-//! colour node crates, and the device crate's sinks); run with `cargo test -- --ignored`.
+//! The node crates (`rasl-nodes`, `rasl-devices`) are dev-dependencies, so every node type the
+//! configs name is registered.
 
 use std::path::Path;
 
@@ -29,19 +29,16 @@ fn check(name: &str) {
 }
 
 #[test]
-#[ignore = "needs every node type the config names registered in Rust (S5a, S5b, S6)"]
 fn test_family_room_builds_the_same_plan_as_python() {
     check("family_room");
 }
 
 #[test]
-#[ignore = "needs every node type the config names registered in Rust (S5a, S5b, S6)"]
 fn test_hyperhdr_builds_the_same_plan_as_python() {
     check("hyperhdr");
 }
 
 #[test]
-#[ignore = "needs every node type the config names registered in Rust (S5a, S5b, S6)"]
 fn test_virtual_builds_the_same_plan_as_python() {
     check("virtual");
 }

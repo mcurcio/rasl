@@ -1,6 +1,110 @@
 {
  "back_edges": [],
  "config": "errors.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "w",
+    "out",
+    "mm",
+    "input"
+   ],
+   [
+    "w",
+    "out",
+    "healthy",
+    "a"
+   ],
+   [
+    "mm",
+    "out",
+    "after",
+    "a"
+   ],
+   [
+    "after",
+    "out",
+    "sink",
+    "dmx"
+   ],
+   [
+    "healthy",
+    "out",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "w",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "mm",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MatrixMultiplyNode"
+   },
+   {
+    "id": "healthy",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "after",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "w",
+   "mm",
+   "healthy",
+   "after",
+   "sink2",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "w",

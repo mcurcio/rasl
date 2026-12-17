@@ -1,6 +1,250 @@
 {
  "back_edges": [],
  "config": "hue_color.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "capture",
+    "dmx",
+    "cells",
+    "input"
+   ],
+   [
+    "cells",
+    "output",
+    "table",
+    "input"
+   ],
+   [
+    "table",
+    "out",
+    "n",
+    "input"
+   ],
+   [
+    "table",
+    "out",
+    "chroma",
+    "input"
+   ],
+   [
+    "table",
+    "out",
+    "sums",
+    "table"
+   ],
+   [
+    "n",
+    "out",
+    "score",
+    "a"
+   ],
+   [
+    "n",
+    "out",
+    "lit",
+    "b"
+   ],
+   [
+    "n",
+    "out",
+    "pick",
+    "cover"
+   ],
+   [
+    "chroma",
+    "out",
+    "score",
+    "b"
+   ],
+   [
+    "score",
+    "out",
+    "pick",
+    "score"
+   ],
+   [
+    "lit",
+    "out",
+    "pick",
+    "part"
+   ],
+   [
+    "pick",
+    "slots",
+    "sums",
+    "slots"
+   ],
+   [
+    "pick",
+    "slots",
+    "colors",
+    "slots"
+   ],
+   [
+    "sums",
+    "sums",
+    "colors",
+    "sums"
+   ],
+   [
+    "colors",
+    "out",
+    "lift",
+    "input"
+   ],
+   [
+    "lift",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "capture",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "cells",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "table",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "HueHistogramNode"
+   },
+   {
+    "id": "n",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "SelectColumnsNode"
+   },
+   {
+    "id": "chroma",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "SelectColumnsNode"
+   },
+   {
+    "id": "lit",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "score",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "pick",
+    "inputs": [
+     "cover",
+     "score",
+     "part"
+    ],
+    "outputs": [
+     "slots"
+    ],
+    "type": "SlotPickerNode"
+   },
+   {
+    "id": "sums",
+    "inputs": [
+     "table",
+     "slots"
+    ],
+    "outputs": [
+     "sums"
+    ],
+    "type": "SlotSumNode"
+   },
+   {
+    "id": "colors",
+    "inputs": [
+     "sums",
+     "slots"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "HueColorNode"
+   },
+   {
+    "id": "lift",
+    "inputs": [
+     "input",
+     "level"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiftNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "capture",
+   "cells",
+   "table",
+   "n",
+   "chroma",
+   "lit",
+   "score",
+   "pick",
+   "sums",
+   "colors",
+   "lift",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "capture",

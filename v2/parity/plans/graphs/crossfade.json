@@ -1,6 +1,182 @@
 {
  "back_edges": [],
  "config": "crossfade.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "wa",
+    "out",
+    "ra",
+    "input"
+   ],
+   [
+    "wb",
+    "out",
+    "rb",
+    "input"
+   ],
+   [
+    "ra",
+    "output",
+    "a",
+    "color"
+   ],
+   [
+    "rb",
+    "output",
+    "b",
+    "color"
+   ],
+   [
+    "a",
+    "color",
+    "fade",
+    "input0"
+   ],
+   [
+    "b",
+    "color",
+    "fade",
+    "input1"
+   ],
+   [
+    "sel",
+    "out",
+    "on",
+    "input"
+   ],
+   [
+    "on",
+    "below",
+    "fade",
+    "selector"
+   ],
+   [
+    "fade",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "wa",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "wb",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "sel",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "ra",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "rb",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "on",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "below"
+    ],
+    "type": "ThresholdNode"
+   },
+   {
+    "id": "a",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "b",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "fade",
+    "inputs": [
+     "input0",
+     "input1",
+     "selector"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "CrossfadeNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "wa",
+   "wb",
+   "sel",
+   "ra",
+   "rb",
+   "on",
+   "a",
+   "b",
+   "fade",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "wa",

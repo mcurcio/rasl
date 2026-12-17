@@ -1,6 +1,76 @@
 {
  "back_edges": [],
  "config": "matrix_multiply.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "level",
+    "out",
+    "px",
+    "input"
+   ],
+   [
+    "px",
+    "output",
+    "m",
+    "input"
+   ],
+   [
+    "m",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "level",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "px",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "m",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MatrixMultiplyNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "level",
+   "px",
+   "m",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "level",

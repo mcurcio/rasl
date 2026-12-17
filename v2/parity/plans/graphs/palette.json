@@ -8,6 +8,708 @@
   ]
  ],
  "config": "palette.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "capture",
+    "dmx",
+    "cells",
+    "input"
+   ],
+   [
+    "cells",
+    "output",
+    "tv/cells",
+    "in"
+   ],
+   [
+    "tv/cells",
+    "out",
+    "tv/palette/cells",
+    "in"
+   ],
+   [
+    "tv/palette/cells",
+    "out",
+    "tv/palette/hist",
+    "input"
+   ],
+   [
+    "tv/palette/cells",
+    "out",
+    "tv/palette/accent",
+    "input"
+   ],
+   [
+    "tv/palette/hist",
+    "out",
+    "tv/palette/smooth/tables",
+    "in"
+   ],
+   [
+    "tv/palette/smooth/tables",
+    "out",
+    "tv/palette/smooth/table",
+    "input"
+   ],
+   [
+    "tv/palette/smooth/tables",
+    "out",
+    "tv/palette/smooth/distance",
+    "a"
+   ],
+   [
+    "tv/palette/smooth/table",
+    "output",
+    "tv/palette/smooth/distance",
+    "b"
+   ],
+   [
+    "tv/palette/smooth/table",
+    "output",
+    "tv/palette/level",
+    "input"
+   ],
+   [
+    "tv/palette/smooth/table",
+    "output",
+    "tv/palette/slots/table",
+    "in"
+   ],
+   [
+    "tv/palette/smooth/table",
+    "output",
+    "tv/palette/slice/table",
+    "in"
+   ],
+   [
+    "tv/palette/smooth/distance",
+    "out",
+    "tv/palette/smooth/drift",
+    "input"
+   ],
+   [
+    "tv/palette/smooth/drift",
+    "output",
+    "tv/palette/smooth/gain",
+    "a"
+   ],
+   [
+    "tv/palette/smooth/gain",
+    "out",
+    "tv/palette/smooth/table",
+    "rate"
+   ],
+   [
+    "tv/palette/level",
+    "brightness",
+    "tv/level",
+    "level"
+   ],
+   [
+    "tv/palette/slots/table",
+    "out",
+    "tv/palette/slots/n",
+    "input"
+   ],
+   [
+    "tv/palette/slots/table",
+    "out",
+    "tv/palette/slots/chroma",
+    "input"
+   ],
+   [
+    "tv/palette/slots/n",
+    "out",
+    "tv/palette/slots/score",
+    "a"
+   ],
+   [
+    "tv/palette/slots/n",
+    "out",
+    "tv/palette/slots/lit",
+    "b"
+   ],
+   [
+    "tv/palette/slots/n",
+    "out",
+    "tv/palette/slots/pick",
+    "cover"
+   ],
+   [
+    "tv/palette/slots/chroma",
+    "out",
+    "tv/palette/slots/per_scale",
+    "a"
+   ],
+   [
+    "tv/palette/slots/per_scale",
+    "out",
+    "tv/palette/slots/boost",
+    "a"
+   ],
+   [
+    "tv/palette/slots/boost",
+    "out",
+    "tv/palette/slots/score",
+    "b"
+   ],
+   [
+    "tv/palette/slots/score",
+    "out",
+    "tv/palette/slots/pick",
+    "score"
+   ],
+   [
+    "tv/palette/slots/lit",
+    "out",
+    "tv/palette/slots/pick",
+    "part"
+   ],
+   [
+    "tv/palette/slots/pick",
+    "slots",
+    "tv/palette/slice/slots",
+    "in"
+   ],
+   [
+    "tv/palette/slice/table",
+    "out",
+    "tv/palette/slice/sums",
+    "table"
+   ],
+   [
+    "tv/palette/slice/table",
+    "out",
+    "tv/palette/slice/n",
+    "input"
+   ],
+   [
+    "tv/palette/slice/slots",
+    "out",
+    "tv/palette/slice/sums",
+    "slots"
+   ],
+   [
+    "tv/palette/slice/slots",
+    "out",
+    "tv/palette/slice/color",
+    "slots"
+   ],
+   [
+    "tv/palette/slice/sums",
+    "sums",
+    "tv/palette/slice/color",
+    "sums"
+   ],
+   [
+    "tv/palette/slice/sums",
+    "sums",
+    "tv/palette/slice/parts",
+    "input"
+   ],
+   [
+    "tv/palette/slice/color",
+    "out",
+    "tv/palette/slice/colors",
+    "input"
+   ],
+   [
+    "tv/palette/slice/colors",
+    "out",
+    "tv/palette/lift",
+    "input"
+   ],
+   [
+    "tv/palette/slice/parts",
+    "out",
+    "tv/palette/slice/shares",
+    "parts"
+   ],
+   [
+    "tv/palette/slice/n",
+    "out",
+    "tv/palette/slice/shares",
+    "off"
+   ],
+   [
+    "tv/palette/slice/shares",
+    "shares",
+    "tv/place",
+    "shares"
+   ],
+   [
+    "tv/palette/lift",
+    "out",
+    "tv/level",
+    "input"
+   ],
+   [
+    "tv/palette/accent",
+    "out",
+    "tv/palette/accentlift",
+    "input"
+   ],
+   [
+    "tv/level",
+    "out",
+    "tv/place",
+    "colors"
+   ],
+   [
+    "tv/place",
+    "out",
+    "tv/ease",
+    "input"
+   ],
+   [
+    "tv/ease",
+    "output",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "capture",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "tv/response",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "GraphInputNode"
+   },
+   {
+    "id": "tv/palette/response",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "GraphInputNode"
+   },
+   {
+    "id": "tv/palette/smooth/response",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "GraphInputNode"
+   },
+   {
+    "id": "cells",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "tv/cells",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "GraphInputNode"
+   },
+   {
+    "id": "tv/palette/cells",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "GraphInputNode"
+   },
+   {
+    "id": "tv/palette/hist",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "HueHistogramNode"
+   },
+   {
+    "id": "tv/palette/accent",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "AccentNode"
+   },
+   {
+    "id": "tv/palette/smooth/tables",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "GraphInputNode"
+   },
+   {
+    "id": "tv/palette/accentlift",
+    "inputs": [
+     "input",
+     "level"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiftNode"
+   },
+   {
+    "id": "tv/palette/smooth/table",
+    "inputs": [
+     "input",
+     "reset",
+     "rate"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "SmoothNode"
+   },
+   {
+    "id": "tv/palette/smooth/distance",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "HueDistanceNode"
+   },
+   {
+    "id": "tv/palette/level",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "brightness",
+     "dark",
+     "neutral",
+     "coloured",
+     "dark_depth",
+     "saturation",
+     "hues"
+    ],
+    "type": "HueStatsNode"
+   },
+   {
+    "id": "tv/palette/slots/table",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "GraphInputNode"
+   },
+   {
+    "id": "tv/palette/slice/table",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "GraphInputNode"
+   },
+   {
+    "id": "tv/palette/smooth/drift",
+    "inputs": [
+     "input",
+     "reset",
+     "rate"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "SmoothNode"
+   },
+   {
+    "id": "tv/palette/slots/n",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "SelectColumnsNode"
+   },
+   {
+    "id": "tv/palette/slots/chroma",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "SelectColumnsNode"
+   },
+   {
+    "id": "tv/palette/slice/n",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "SelectColumnsNode"
+   },
+   {
+    "id": "tv/palette/smooth/gain",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "tv/palette/slots/lit",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "tv/palette/slots/per_scale",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "tv/palette/slots/boost",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "tv/palette/slots/score",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "tv/palette/slots/pick",
+    "inputs": [
+     "cover",
+     "score",
+     "part"
+    ],
+    "outputs": [
+     "slots"
+    ],
+    "type": "SlotPickerNode"
+   },
+   {
+    "id": "tv/palette/slice/slots",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "GraphInputNode"
+   },
+   {
+    "id": "tv/palette/slice/sums",
+    "inputs": [
+     "table",
+     "slots"
+    ],
+    "outputs": [
+     "sums"
+    ],
+    "type": "SlotSumNode"
+   },
+   {
+    "id": "tv/palette/slice/color",
+    "inputs": [
+     "sums",
+     "slots"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "HueColorNode"
+   },
+   {
+    "id": "tv/palette/slice/parts",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "SelectColumnsNode"
+   },
+   {
+    "id": "tv/palette/slice/colors",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "PadRowsNode"
+   },
+   {
+    "id": "tv/palette/slice/shares",
+    "inputs": [
+     "parts",
+     "off"
+    ],
+    "outputs": [
+     "shares",
+     "uncounted"
+    ],
+    "type": "SharesNode"
+   },
+   {
+    "id": "tv/palette/lift",
+    "inputs": [
+     "input",
+     "level"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiftNode"
+   },
+   {
+    "id": "tv/level",
+    "inputs": [
+     "input",
+     "level"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiftNode"
+   },
+   {
+    "id": "tv/place",
+    "inputs": [
+     "colors",
+     "shares"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "AllocateNode"
+   },
+   {
+    "id": "tv/ease",
+    "inputs": [
+     "input",
+     "reset",
+     "rate"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "SmoothNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "capture",
+   "tv/response",
+   "tv/palette/response",
+   "tv/palette/smooth/response",
+   "cells",
+   "tv/cells",
+   "tv/palette/cells",
+   "tv/palette/hist",
+   "tv/palette/accent",
+   "tv/palette/smooth/tables",
+   "tv/palette/accentlift",
+   "tv/palette/smooth/table",
+   "tv/palette/smooth/distance",
+   "tv/palette/level",
+   "tv/palette/slots/table",
+   "tv/palette/slice/table",
+   "tv/palette/smooth/drift",
+   "tv/palette/slots/n",
+   "tv/palette/slots/chroma",
+   "tv/palette/slice/n",
+   "tv/palette/smooth/gain",
+   "tv/palette/slots/lit",
+   "tv/palette/slots/per_scale",
+   "tv/palette/slots/boost",
+   "tv/palette/slots/score",
+   "tv/palette/slots/pick",
+   "tv/palette/slice/slots",
+   "tv/palette/slice/sums",
+   "tv/palette/slice/color",
+   "tv/palette/slice/parts",
+   "tv/palette/slice/colors",
+   "tv/palette/slice/shares",
+   "tv/palette/lift",
+   "tv/level",
+   "tv/place",
+   "tv/ease",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "capture",

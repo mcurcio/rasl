@@ -1,6 +1,75 @@
 {
  "back_edges": [],
  "config": "lift.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "dim",
+    "out",
+    "lit",
+    "input"
+   ],
+   [
+    "half",
+    "out",
+    "lit",
+    "level"
+   ],
+   [
+    "lit",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "dim",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "half",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "lit",
+    "inputs": [
+     "input",
+     "level"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiftNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "dim",
+   "half",
+   "lit",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "dim",

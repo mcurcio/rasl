@@ -1,6 +1,62 @@
 {
  "back_edges": [],
  "config": "lifx.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "hue",
+    "out",
+    "hsbk",
+    "hue"
+   ],
+   [
+    "hsbk",
+    "out",
+    "bulb",
+    "color"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "hue",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "hsbk",
+    "inputs": [
+     "hue",
+     "saturation",
+     "brightness",
+     "kelvin"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "ComposeNode"
+   },
+   {
+    "id": "bulb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [],
+    "type": "LifxSinkNode"
+   }
+  ],
+  "topological_order": [
+   "hue",
+   "hsbk",
+   "bulb"
+  ]
+ },
  "edges": [
   [
    "hue",

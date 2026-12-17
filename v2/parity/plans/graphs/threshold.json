@@ -1,6 +1,138 @@
 {
  "back_edges": [],
  "config": "threshold.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "capture",
+    "dmx",
+    "pixels",
+    "input"
+   ],
+   [
+    "pixels",
+    "output",
+    "avg",
+    "input"
+   ],
+   [
+    "level",
+    "out",
+    "lv",
+    "input"
+   ],
+   [
+    "lv",
+    "output",
+    "peak",
+    "input"
+   ],
+   [
+    "peak",
+    "below",
+    "sink",
+    "dmx"
+   ],
+   [
+    "avg",
+    "below",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "capture",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "level",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "pixels",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "lv",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "avg",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "below"
+    ],
+    "type": "ThresholdNode"
+   },
+   {
+    "id": "peak",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "below"
+    ],
+    "type": "ThresholdNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "capture",
+   "level",
+   "pixels",
+   "lv",
+   "avg",
+   "peak",
+   "sink2",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "capture",

@@ -1,6 +1,79 @@
 {
  "back_edges": [],
  "config": "reshape.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "u1",
+    "dmx",
+    "joined",
+    "input"
+   ],
+   [
+    "u2",
+    "dmx",
+    "joined",
+    "input"
+   ],
+   [
+    "joined",
+    "output",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "u1",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "u2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "joined",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "u1",
+   "u2",
+   "joined",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "u1",

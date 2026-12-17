@@ -1,6 +1,306 @@
 {
  "back_edges": [],
  "config": "math.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "a",
+    "out",
+    "mul",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "add",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "sub",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "lo",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "hi",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "scr",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "mix",
+    "a"
+   ],
+   [
+    "b",
+    "out",
+    "mul",
+    "b"
+   ],
+   [
+    "b",
+    "out",
+    "sub",
+    "b"
+   ],
+   [
+    "b",
+    "out",
+    "lo",
+    "b"
+   ],
+   [
+    "b",
+    "out",
+    "hi",
+    "b"
+   ],
+   [
+    "b",
+    "out",
+    "scr",
+    "b"
+   ],
+   [
+    "b",
+    "out",
+    "mix",
+    "b"
+   ],
+   [
+    "mul",
+    "out",
+    "s1",
+    "dmx"
+   ],
+   [
+    "add",
+    "out",
+    "s2",
+    "dmx"
+   ],
+   [
+    "sub",
+    "out",
+    "s3",
+    "dmx"
+   ],
+   [
+    "lo",
+    "out",
+    "s4",
+    "dmx"
+   ],
+   [
+    "hi",
+    "out",
+    "s5",
+    "dmx"
+   ],
+   [
+    "scr",
+    "out",
+    "s6",
+    "dmx"
+   ],
+   [
+    "mix",
+    "out",
+    "s7",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "a",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "b",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "add",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "mul",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "sub",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "lo",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "hi",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "scr",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "mix",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "s2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s1",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s3",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s4",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s5",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s6",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s7",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "a",
+   "b",
+   "add",
+   "mul",
+   "sub",
+   "lo",
+   "hi",
+   "scr",
+   "mix",
+   "s2",
+   "s1",
+   "s3",
+   "s4",
+   "s5",
+   "s6",
+   "s7"
+  ]
+ },
  "edges": [
   [
    "a",

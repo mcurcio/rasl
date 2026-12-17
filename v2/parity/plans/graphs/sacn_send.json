@@ -1,6 +1,84 @@
 {
  "back_edges": [],
  "config": "sacn_send.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "level",
+    "out",
+    "out1",
+    "dmx"
+   ],
+   [
+    "level",
+    "out",
+    "out2",
+    "dmx"
+   ],
+   [
+    "level",
+    "out",
+    "out3",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "level",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "out1",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "out2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "out3",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   }
+  ],
+  "topological_order": [
+   "level",
+   "out1",
+   "out2",
+   "out3"
+  ]
+ },
  "edges": [
   [
    "level",

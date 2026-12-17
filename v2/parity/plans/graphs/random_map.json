@@ -1,6 +1,121 @@
 {
  "back_edges": [],
  "config": "random_map.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "tints",
+    "out",
+    "stripes",
+    "colors"
+   ],
+   [
+    "weights",
+    "out",
+    "stripes",
+    "shares"
+   ],
+   [
+    "stripes",
+    "out",
+    "shuffle",
+    "input"
+   ],
+   [
+    "stripes",
+    "out",
+    "spread",
+    "input"
+   ],
+   [
+    "shuffle",
+    "out",
+    "sink",
+    "dmx"
+   ],
+   [
+    "spread",
+    "out",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "tints",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "weights",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "stripes",
+    "inputs": [
+     "colors",
+     "shares"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "BandsNode"
+   },
+   {
+    "id": "shuffle",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "RandomMapNode"
+   },
+   {
+    "id": "spread",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "RandomMapNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "tints",
+   "weights",
+   "stripes",
+   "shuffle",
+   "spread",
+   "sink",
+   "sink2"
+  ]
+ },
  "edges": [
   [
    "tints",

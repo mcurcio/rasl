@@ -1,6 +1,76 @@
 {
  "back_edges": [],
  "config": "ddp.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "hue",
+    "out",
+    "hsl",
+    "hue"
+   ],
+   [
+    "hsl",
+    "out",
+    "leds",
+    "pixels"
+   ],
+   [
+    "hsl",
+    "out",
+    "small",
+    "input"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "hue",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "hsl",
+    "inputs": [
+     "hue",
+     "saturation",
+     "lightness"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "ComposeNode"
+   },
+   {
+    "id": "leds",
+    "inputs": [
+     "pixels"
+    ],
+    "outputs": [],
+    "type": "DdpSinkNode"
+   },
+   {
+    "id": "small",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [],
+    "type": "DdpSinkNode"
+   }
+  ],
+  "topological_order": [
+   "hue",
+   "hsl",
+   "leds",
+   "small"
+  ]
+ },
  "edges": [
   [
    "hue",

@@ -1,6 +1,158 @@
 {
  "back_edges": [],
  "config": "hue_histogram.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "capture",
+    "dmx",
+    "cells",
+    "input"
+   ],
+   [
+    "cells",
+    "output",
+    "table",
+    "input"
+   ],
+   [
+    "table",
+    "out",
+    "shown",
+    "input"
+   ],
+   [
+    "table",
+    "out",
+    "change",
+    "a"
+   ],
+   [
+    "table",
+    "out",
+    "stats",
+    "input"
+   ],
+   [
+    "shown",
+    "output",
+    "change",
+    "b"
+   ],
+   [
+    "change",
+    "out",
+    "sink",
+    "dmx"
+   ],
+   [
+    "stats",
+    "brightness",
+    "level",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "capture",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "cells",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "table",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "HueHistogramNode"
+   },
+   {
+    "id": "shown",
+    "inputs": [
+     "input",
+     "reset",
+     "rate"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "SmoothNode"
+   },
+   {
+    "id": "stats",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "brightness",
+     "dark",
+     "neutral",
+     "coloured",
+     "dark_depth",
+     "saturation",
+     "hues"
+    ],
+    "type": "HueStatsNode"
+   },
+   {
+    "id": "change",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "HueDistanceNode"
+   },
+   {
+    "id": "level",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "capture",
+   "cells",
+   "table",
+   "shown",
+   "stats",
+   "change",
+   "level",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "capture",

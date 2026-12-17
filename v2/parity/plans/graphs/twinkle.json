@@ -1,6 +1,105 @@
 {
  "back_edges": [],
  "config": "twinkle.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "white",
+    "out",
+    "white_60",
+    "color"
+   ],
+   [
+    "white_60",
+    "color",
+    "bright",
+    "input"
+   ],
+   [
+    "white_60",
+    "color",
+    "sparkle",
+    "input"
+   ],
+   [
+    "bright",
+    "out",
+    "sink",
+    "dmx"
+   ],
+   [
+    "sparkle",
+    "out",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "white",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "white_60",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "bright",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "TwinkleEffectNode"
+   },
+   {
+    "id": "sparkle",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "TwinkleEffectNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "white",
+   "white_60",
+   "bright",
+   "sparkle",
+   "sink",
+   "sink2"
+  ]
+ },
  "edges": [
   [
    "white",

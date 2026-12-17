@@ -1,6 +1,92 @@
 {
  "back_edges": [],
  "config": "allocate.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "tints",
+    "out",
+    "lights",
+    "colors"
+   ],
+   [
+    "weights",
+    "out",
+    "w",
+    "input"
+   ],
+   [
+    "w",
+    "output",
+    "lights",
+    "shares"
+   ],
+   [
+    "lights",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "tints",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "weights",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "w",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "lights",
+    "inputs": [
+     "colors",
+     "shares"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "AllocateNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "tints",
+   "weights",
+   "w",
+   "lights",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "tints",

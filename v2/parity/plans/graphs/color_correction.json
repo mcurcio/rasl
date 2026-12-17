@@ -1,6 +1,93 @@
 {
  "back_edges": [],
  "config": "color_correction.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "level",
+    "out",
+    "px",
+    "input"
+   ],
+   [
+    "px",
+    "output",
+    "picture",
+    "color"
+   ],
+   [
+    "picture",
+    "color",
+    "warm",
+    "input"
+   ],
+   [
+    "warm",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "level",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "px",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "picture",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "warm",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "ColorCorrectionNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "level",
+   "px",
+   "picture",
+   "warm",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "level",

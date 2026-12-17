@@ -1,6 +1,93 @@
 {
  "back_edges": [],
  "config": "energy.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "capture",
+    "dmx",
+    "pixels",
+    "input"
+   ],
+   [
+    "pixels",
+    "output",
+    "motion",
+    "input"
+   ],
+   [
+    "motion",
+    "energy",
+    "sink",
+    "dmx"
+   ],
+   [
+    "motion",
+    "cut",
+    "cut",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "capture",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "pixels",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "motion",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "energy",
+     "cut"
+    ],
+    "type": "EnergyNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "cut",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "capture",
+   "pixels",
+   "motion",
+   "sink",
+   "cut"
+  ]
+ },
  "edges": [
   [
    "capture",

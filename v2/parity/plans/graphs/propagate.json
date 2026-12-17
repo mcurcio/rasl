@@ -1,6 +1,125 @@
 {
  "back_edges": [],
  "config": "propagate.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "source",
+    "out",
+    "pixels",
+    "input"
+   ],
+   [
+    "pixels",
+    "output",
+    "picture",
+    "color"
+   ],
+   [
+    "picture",
+    "color",
+    "wave",
+    "input"
+   ],
+   [
+    "picture",
+    "color",
+    "back",
+    "input"
+   ],
+   [
+    "wave",
+    "out",
+    "sink",
+    "dmx"
+   ],
+   [
+    "back",
+    "out",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "source",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "pixels",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "picture",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "wave",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "PropagateNode"
+   },
+   {
+    "id": "back",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "PropagateNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "source",
+   "pixels",
+   "picture",
+   "wave",
+   "back",
+   "sink",
+   "sink2"
+  ]
+ },
  "edges": [
   [
    "source",

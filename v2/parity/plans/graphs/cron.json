@@ -1,6 +1,63 @@
 {
  "back_edges": [],
  "config": "cron.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "even",
+    "out",
+    "sink",
+    "dmx"
+   ],
+   [
+    "odd",
+    "out",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "even",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "CronNode"
+   },
+   {
+    "id": "odd",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "CronNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "even",
+   "odd",
+   "sink",
+   "sink2"
+  ]
+ },
  "edges": [
   [
    "even",
