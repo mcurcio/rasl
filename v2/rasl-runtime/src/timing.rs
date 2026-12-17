@@ -181,19 +181,27 @@ impl DueTimes {
 
     /// The next tick: its time, and the drivers due at it (in rate order). `None` with no driver.
     pub fn next(&self) -> Option<(f64, Vec<String>)> {
-        let dues: Vec<f64> = (0..self.rates.len()).map(|i| self.due_at(i)).collect();
-        let earliest = dues.iter().copied().fold(f64::INFINITY, f64::min);
+        let mut due = DueSinks::default();
+        let at = self.next_into(&mut due)?;
+        Some((at, due.as_slice().to_vec()))
+    }
+
+    /// [`DueTimes::next`] into `due`, reusing its names: allocates nothing once `due` has
+    /// held as many drivers, with names as long.
+    pub fn next_into(&self, due: &mut DueSinks) -> Option<f64> {
+        let earliest = (0..self.rates.len())
+            .map(|i| self.due_at(i))
+            .fold(f64::INFINITY, f64::min);
         if !earliest.is_finite() {
             return None;
         }
-        let due = self
-            .rates
-            .iter()
-            .zip(&dues)
-            .filter(|(_, d)| **d - earliest < Self::MERGE_SECONDS)
-            .map(|((name, _), _)| name.clone())
-            .collect();
-        Some((earliest, due))
+        due.len = 0;
+        for (i, (name, _)) in self.rates.iter().enumerate() {
+            if self.due_at(i) - earliest < Self::MERGE_SECONDS {
+                due.push(name);
+            }
+        }
+        Some(earliest)
     }
 
     /// Move on after a tick: each driver in `ran` moves to its next due time; then any
@@ -218,6 +226,30 @@ impl DueTimes {
             }
         }
         dropped
+    }
+}
+
+/// The drivers due at a tick, kept between ticks so that filling it again allocates nothing.
+#[derive(Debug, Clone, Default)]
+pub struct DueSinks {
+    names: Vec<String>,
+    len: usize,
+}
+
+impl DueSinks {
+    fn push(&mut self, name: &str) {
+        if let Some(slot) = self.names.get_mut(self.len) {
+            slot.clear();
+            slot.push_str(name);
+        } else {
+            self.names.push(name.to_string());
+        }
+        self.len += 1;
+    }
+
+    /// The drivers' names.
+    pub fn as_slice(&self) -> &[String] {
+        &self.names[..self.len]
     }
 }
 

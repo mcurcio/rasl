@@ -11,9 +11,9 @@
 //!   Python's reads it in the pull. With the margin added, the task wakes on the tick at
 //!   the minute, the tick at which Python's pull sees the new minute.
 //! - **Network.** [`rasl_devices::net`] is set offline: every packet is recorded, nothing is
-//!   sent. sACN's CID and LIFX's source id are the run rules' ([`fix_cid`], [`fix_source`]).
-//!   Devices send on their own tasks after the tick; the tracer waits for them
-//!   ([`Offline::settle`]) before the next tick, so each packet is recorded in its tick.
+//!   sent, sACN's CID and LIFX's source id are the run rules'. Offline, devices send in
+//!   their pull or end of tick instead of on their tasks, so each packet is recorded in its
+//!   tick and in pull order.
 //! - **Stimulus.** Before each tick, every universe an sACN receiver has a subscriber for
 //!   gets the run rules' packets ([`SacnStimulus`]), handed to the receiver as real ones
 //!   are, and delivered before the tick starts.
@@ -35,10 +35,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rasl_app::engine::Engine;
-use rasl_devices::lifx::fix_source;
 use rasl_devices::net::{self, Offline, PacketTap};
 use rasl_devices::sacn::protocol::{self, DataOptions};
-use rasl_devices::sacn::transport::{fix_cid, Packet};
+use rasl_devices::sacn::transport::Packet;
 use rasl_graph::{NodeError, TickContext};
 use rasl_nodes::effects::cron::{set_wall_clock, MINUTE_WAKE_MARGIN};
 use rasl_runtime::{Clock, DueTimes, ShowMode, SimClock, TickObserver};
@@ -247,8 +246,18 @@ impl Drop for Restore {
     fn drop(&mut self) {
         net::set_offline(None);
         set_wall_clock(None);
-        fix_cid(None);
-        fix_source(None);
+    }
+}
+
+/// Let the node tasks run what the tick (or the clock's move) made ready: wake the readers
+/// the tick's pulls marked ([`rasl_runtime::Runtime::wake_marked`]), then yield until they
+/// have run. On a current-thread runtime a yield lets every ready task run once; a task
+/// that is woken, reads a mailbox and parks again needs a few.
+async fn settle(runtime: &rasl_runtime::Runtime) {
+    const ROUNDS: usize = 8;
+    runtime.wake_marked();
+    for _ in 0..ROUNDS {
+        tokio::task::yield_now().await;
     }
 }
 
@@ -274,10 +283,12 @@ pub fn trace<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
 async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
     let rules = RunRules::load();
     let recorder = Recorder::default();
-    let offline = Arc::new(Offline::new(Arc::new(recorder.clone())));
+    let offline = Arc::new(Offline::new(
+        Arc::new(recorder.clone()),
+        rules.sacn_cid,
+        rules.lifx_source,
+    ));
     net::set_offline(Some(Arc::clone(&offline)));
-    fix_cid(Some(rules.sacn_cid));
-    fix_source(Some(rules.lifx_source));
     let _restore = Restore;
 
     let t0 = rules.t0;
@@ -312,7 +323,7 @@ async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
 
     // Starting the graph: tick -1
     runtime.start_nodes().await?;
-    offline.settle().await;
+    settle(&runtime).await;
     write_events(&mut writer, recorder.take())?;
 
     let mut due = (!drivers.is_empty()).then(|| DueTimes::new(&drivers, t0, None));
@@ -331,7 +342,7 @@ async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
         if at > now {
             tokio::time::advance(at - now).await;
         }
-        offline.settle().await;
+        settle(&runtime).await;
         let keep = {
             let names: Vec<&str> = sinks.iter().map(String::as_str).collect();
             writer.begin_tick(n, target - t0, &names)?
@@ -372,7 +383,7 @@ async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
             wall_time: target,
         };
         runtime.tick(&tick, &sinks).await;
-        offline.settle().await;
+        settle(&runtime).await;
         for receiver in offline.receivers() {
             receiver.drop_idle();
         }
@@ -386,7 +397,7 @@ async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
     // Stopping the graph: tick == ticks
     writer.begin_shutdown();
     runtime.stop_nodes().await;
-    offline.settle().await;
+    settle(&runtime).await;
     write_events(&mut writer, recorder.take())?;
     Ok(writer.finish()?)
 }

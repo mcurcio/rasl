@@ -374,7 +374,7 @@ impl Runtime {
         self.show.as_deref().expect("the show is here outside run")
     }
 
-    fn show_mut(&mut self) -> &mut Show {
+    pub(crate) fn show_mut(&mut self) -> &mut Show {
         self.show
             .as_deref_mut()
             .expect("the show is here outside run")

@@ -173,6 +173,16 @@ impl Routing {
     }
 }
 
+/// Set `name`'s value, allocating its key only the first time.
+fn set_by_name<V>(map: &mut std::collections::BTreeMap<String, V>, name: &str, value: V) {
+    match map.get_mut(name) {
+        Some(slot) => *slot = value,
+        None => {
+            map.insert(name.to_string(), value);
+        }
+    }
+}
+
 /// Told what each tick does, as it happens, for tools that record a run (the parity
 /// tracer, as Python's `tools/parity/trace.py` patches the same places). The calls run on
 /// whatever thread ticks, inside the tick: an observer must be quick, and is meant for
@@ -220,7 +230,8 @@ pub struct Executor {
     routing: Routing,
     /// The show's ends of the push slots.
     pub(crate) pushes: PushIntake,
-    current_trace: Option<TickTrace>,
+    /// The sink pull being traced, reused from pull to pull.
+    trace: TickTrace,
     /// Told of every frame published or read and every failed pull ([`TickObserver`]).
     /// `None` (the default) costs nothing.
     pub observer: Option<Box<dyn TickObserver>>,
@@ -254,7 +265,7 @@ impl Executor {
             ran_this_tick: Vec::new(),
             routing: Routing::default(),
             pushes,
-            current_trace: None,
+            trace: TickTrace::new(0, "", 0.0),
             observer: None,
         }
     }
@@ -337,8 +348,18 @@ impl Executor {
         self.unstarted.retain(|id| !gone(id));
     }
 
-    fn resolve(&self, node: &str, port: &str, back: bool) -> Option<Frame> {
-        let key = (Arc::<str>::from(node), Arc::<str>::from(port));
+    /// The frame `target`'s input reads from `node`'s `port`. The key is built from the
+    /// edge's own ids (reference counts only); a port no edge names is looked up the slow way.
+    fn resolve(&self, target: &str, node: &str, port: &str, back: bool) -> Option<Frame> {
+        let edge = self.routing.incoming.get(target).and_then(|edges| {
+            edges
+                .iter()
+                .find(|(e, _, _)| &*e.source == node && &*e.source_port == port)
+        });
+        let key = match edge {
+            Some((e, _, _)) => (Arc::clone(&e.source), Arc::clone(&e.source_port)),
+            None => (Arc::<str>::from(node), Arc::<str>::from(port)),
+        };
         if back {
             self.previous.get(&key).cloned()
         } else {
@@ -350,30 +371,30 @@ impl Executor {
     pub fn pull_sink(&mut self, nodes: &mut NodeMap, sink_id: &str, tick: &TickContext, now: f64) {
         self.note_interval(sink_id, tick, now);
         let started = Instant::now();
-        self.current_trace = Some(TickTrace::new(tick.tick, sink_id, 0.0));
-        let sink: Arc<str> = sink_id.into();
+        let sink: Arc<str> = nodes
+            .get_key_value(sink_id)
+            .map_or_else(|| sink_id.into(), |(id, _)| Arc::clone(id));
+        self.trace.restart(tick.tick, &sink, 0.0);
         let result = self.pull_node(nodes, &sink, tick);
         // Back-edge sources of the nodes that ran, even if the sink's pull failed
         self.pull_late(nodes, tick);
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let trace = self.current_trace.take();
         match result {
             Ok(()) => {
                 let timing = &mut self.timing;
                 if let Some(samples) = timing.pull_duration_samples.get_mut(sink_id) {
                     push_sample(samples, elapsed_ms);
                 }
-                if let Some(mut trace) = trace {
-                    trace.finalize(elapsed_ms / 1000.0);
-                    if trace.total_ms > timing.slow_tick_threshold_ms {
-                        tracing::warn!(
-                            tick = trace.tick,
-                            sink = %trace.sink_id,
-                            total_ms = trace.total_ms,
-                            nodes = ?trace.node_timings,
-                            "slow_tick_trace"
-                        );
-                    }
+                let trace = &mut self.trace;
+                trace.finalize(elapsed_ms / 1000.0);
+                if trace.total_ms > timing.slow_tick_threshold_ms {
+                    tracing::warn!(
+                        tick = trace.tick,
+                        sink = %trace.sink_id,
+                        total_ms = trace.total_ms,
+                        nodes = ?trace.node_timings,
+                        "slow_tick_trace"
+                    );
                 }
             }
             Err(NodeFailed(failed)) => {
@@ -408,10 +429,8 @@ impl Executor {
                 }
             }
         }
-        timing.sink_last_pull.insert(sink_id.to_string(), now);
-        timing
-            .sink_last_target_time
-            .insert(sink_id.to_string(), target_time);
+        set_by_name(&mut timing.sink_last_pull, sink_id, now);
+        set_by_name(&mut timing.sink_last_target_time, sink_id, target_time);
     }
 
     /// Pull the back-edge sources of every node run so far this tick that are not yet
@@ -471,16 +490,13 @@ impl Executor {
         }
 
         // Upstream first (not over back edges, nor pushed outputs: read as last written)
-        let upstream: Vec<Arc<str>> = self
-            .routing
-            .incoming
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|(_, back, pushed)| !back && !pushed)
-            .map(|(edge, _, _)| Arc::clone(&edge.source))
-            .collect();
-        for source in upstream {
+        let upstream = self.routing.incoming.get(id).map_or(0, Vec::len);
+        for i in 0..upstream {
+            let (edge, back, pushed) = &self.routing.incoming[id][i];
+            if *back || *pushed {
+                continue;
+            }
+            let source = Arc::clone(&edge.source);
             self.pull_node(nodes, &source, tick)?;
         }
 
@@ -491,8 +507,9 @@ impl Executor {
             {
                 let runtime = nodes.get_mut(id).expect("checked");
                 for (port, program) in programs.iter_mut() {
-                    let populated = catch(|| program.populate(&|n, p, b| self.resolve(n, p, b)))
-                        .unwrap_or_else(|m| Err(panicked(&m)));
+                    let populated =
+                        catch(|| program.populate(&|n, p, b| self.resolve(id, n, p, b)))
+                            .unwrap_or_else(|m| Err(panicked(&m)));
                     match populated {
                         Ok(frame) => {
                             if let (Some(observer), Some(f)) =
@@ -543,16 +560,13 @@ impl Executor {
 
         let pull_ms = started.elapsed().as_secs_f64() * 1000.0;
         self.monitor.record_success(id, pull_ms);
-        if let Some(trace) = &mut self.current_trace {
-            trace.add_node(id, pull_ms);
-        }
+        self.trace.add_node(id, pull_ms);
         {
-            let samples = self
-                .timing
-                .node_duration_samples
-                .entry(id.to_string())
-                .or_default();
-            push_sample(samples, pull_ms);
+            let samples = &mut self.timing.node_duration_samples;
+            if !samples.contains_key(&**id) {
+                samples.insert(id.to_string(), VecDeque::new());
+            }
+            push_sample(samples.get_mut(&**id).expect("inserted above"), pull_ms);
         }
 
         let runtime = nodes.get_mut(id).expect("checked");
