@@ -359,8 +359,8 @@ impl GraphBuilder {
             Endpoint::source_of(edge),
             Endpoint::target_of(edge),
         );
-        error.supplied = Some(supplied);
-        error.takes = Some(window);
+        error.supplied = Some(supplied as i64);
+        error.takes = Some(window as i64);
         Err(error)
     }
 
@@ -766,8 +766,8 @@ impl GraphBuilder {
                          but its inputs make it {width} wide",
                         carried.class_name
                     ),
-                    Some(width),
-                    Some(fixed),
+                    Some(width as i64),
+                    Some(fixed as i64),
                 ));
             }
         }
@@ -880,8 +880,8 @@ impl GraphBuilder {
                     first,
                     ConnectProblem::Multiple,
                     self.values_message(node_id, port_name, &port_edges, total, multiple),
-                    Some(total),
-                    Some(multiple),
+                    Some(total as i64),
+                    Some(multiple as i64),
                 ));
             }
         }
@@ -1153,8 +1153,8 @@ fn port_type_error(
     edge: &Edge,
     problem: ConnectProblem,
     message: String,
-    supplied: Option<usize>,
-    takes: Option<usize>,
+    supplied: Option<i64>,
+    takes: Option<i64>,
 ) -> ConnectError {
     ConnectError::on_edge(edge, problem, message).with_numbers(supplied, takes)
 }
@@ -1218,7 +1218,7 @@ fn check_type(
                     src_end.clone(),
                     tgt_end.clone(),
                 )
-                .with_numbers(Some(supplied), Some(takes)));
+                .with_numbers(Some(supplied as i64), Some(takes as i64)));
             }
         }
     }
@@ -1235,7 +1235,7 @@ fn check_type(
                 src_end.clone(),
                 tgt_end.clone(),
             )
-            .with_numbers(Some(supplied), Some(width)));
+            .with_numbers(Some(supplied as i64), Some(width as i64)));
         }
     }
     Ok(())

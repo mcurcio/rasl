@@ -114,32 +114,33 @@ impl<'a> CountResolver<'a> {
 
     /// Elements the edge carries from its source, repeats included; `None` if unknown, and
     /// with `repeat_until`, which sizes the edge by what it fills instead.
-    pub fn supplied(&self, edge: &Edge) -> Option<usize> {
+    /// Negative when a source slice starts past the source's count, as in Python.
+    pub fn supplied(&self, edge: &Edge) -> Option<i64> {
         if edge.repeat_until.is_some() {
             return None;
         }
         let rows = match edge.source_slice {
-            Some(s) if s.end.is_some() => Some(s.end.unwrap_or(0).saturating_sub(s.start)),
+            Some(s) if s.end.is_some() => Some(s.end.unwrap_or(0) as i64 - s.start as i64),
             slice => {
                 let start = slice.map_or(0, |s| s.start);
                 self.source_count(edge)
                     .map(|count| count as i64 - start as i64)
-                    .map(|r| r.max(0) as usize)
             }
         };
-        rows.map(|r| r * edge.repeat.max(1))
+        rows.map(|r| r * edge.repeat.max(1) as i64)
     }
 
     /// The elements of its target port the edge writes, `[start, end)`; end `None` if unknown.
-    pub fn written(&self, edge: &Edge) -> (usize, Option<usize>) {
+    /// The end is below `start` when the edge supplies a negative count ([`Self::supplied`]).
+    pub fn written(&self, edge: &Edge) -> (usize, Option<i64>) {
         let start = edge.target_slice.map_or(0, |s| s.start);
         if let Some(end) = edge.target_slice.and_then(|s| s.end) {
-            return (start, Some(end));
+            return (start, Some(end as i64));
         }
         if let Some(until) = edge.repeat_until {
-            return (start, Some(start + until));
+            return (start, Some((start + until) as i64));
         }
-        (start, self.supplied(edge).map(|s| start + s))
+        (start, self.supplied(edge).map(|s| start as i64 + s))
     }
 
     /// Resolve every port's count, then check every connection against them.
@@ -296,8 +297,11 @@ impl<'a> CountResolver<'a> {
         if edges.is_empty() {
             return None;
         }
-        let ends: Option<Vec<usize>> = edges.iter().map(|e| self.written(e).1).collect();
+        let ends: Option<Vec<i64>> = edges.iter().map(|e| self.written(e).1).collect();
+        // A negative end (a source slice past its source's count) sizes nothing; that
+        // edge's check reports it
         ends.and_then(|e| e.into_iter().max())
+            .map(|end| usize::try_from(end).unwrap_or(0))
     }
 
     fn check_edge(&self, edge: &Edge) -> Result<(), ConnectError> {
@@ -340,7 +344,7 @@ impl<'a> CountResolver<'a> {
         };
 
         if let Some(end) = end {
-            if end > port_count {
+            if end > port_count as i64 {
                 return Err(count_error(
                     edge,
                     format!(
@@ -348,13 +352,13 @@ impl<'a> CountResolver<'a> {
                         label(&edge.target, &edge.target_port)
                     ),
                 )
-                .with_numbers(Some(end - start), Some(port_count.saturating_sub(start))));
+                .with_numbers(Some(end - start as i64), Some(port_count as i64 - start as i64)));
             }
         }
         let supplied = self.supplied(edge);
         if let (Some(ts), Some(supplied)) = (edge.target_slice, supplied) {
             if let Some(ts_end) = ts.end {
-                let window = ts_end - ts.start;
+                let window = ts_end as i64 - ts.start as i64;
                 if supplied != window {
                     let repeat = if edge.repeat > 1 {
                         format!(" (repeated {} times)", edge.repeat)

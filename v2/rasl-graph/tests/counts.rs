@@ -550,3 +550,137 @@ fn output_shapes_report_types_and_widths_without_checking() {
     let _: BTreeMap<_, _> = shapes;
     let _ = PortSpecs::<InputPortSpec>::empty();
 }
+
+/// Review of PR 38: a source slice starting past a count resolved at build supplies a
+/// negative count, worded as Python words it.
+#[test]
+fn test_a_source_slice_past_a_resolved_count_supplies_a_negative_count() {
+    let mut b = builder(vec![
+        Mock::ported(
+            "src",
+            Some(OutputPortSpec::new(&MATRIX).count(fixed(4))),
+            None,
+        ),
+        Mock::ported(
+            "mid",
+            Some(OutputPortSpec::new(&MATRIX).same_as(&["in"])),
+            None,
+        ),
+        Mock::ported("b", None, None),
+    ]);
+    connect(&mut b, "src", "out", "mid", "in").unwrap();
+    b.connect(
+        "mid",
+        "out",
+        "b",
+        "in",
+        slice(6, None),
+        slice(0, Some(2)),
+        1,
+        None,
+    )
+    .unwrap();
+    let err = b.build(false).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Count mismatch: mid.out[6~] supplies -2 elements, but b.in[0~2] takes 2"
+    );
+    let connect = err.as_connect().unwrap();
+    assert_eq!((connect.supplied, connect.takes), (Some(-2), Some(2)));
+}
+
+/// Python's version loads Waveform, Math, Color and Reshape; the graph's rule is that a
+/// hook's output passes on its width (`OutputSize.components`), so a hook after it can
+/// regroup: Math-, Color- and Reshape-like test nodes with the same hooks.
+#[test]
+fn test_a_computed_output_passes_on_its_width() {
+    let math = Mock::new(
+        "m",
+        vec![
+            ("a", InputPortSpec::new(&MATRIX)),
+            ("b", InputPortSpec::new(&MATRIX)),
+        ],
+        vec![("out", OutputPortSpec::new(&MATRIX))],
+    )
+    .hook(|inputs| {
+        let (a, b) = (inputs["a"], inputs["b"]);
+        let count = a.count.zip(b.count).map(|(x, y)| x.max(y));
+        Ok([("out".to_string(), sizes(count, a.components))].into())
+    });
+    let regroup = |id: &str, port: &'static str| {
+        Mock::with_out(id, OutputPortSpec::new(&MATRIX)).hook(move |inputs| {
+            let input = inputs["in"];
+            let values = input.count.zip(input.components.or(Some(1)));
+            let count = values.map(|(rows, comps)| rows * comps / 3);
+            Ok([(port.to_string(), sizes(count, Some(3)))].into())
+        })
+    };
+    let mut b = builder(vec![
+        source("w", 9),
+        source("half", 1),
+        math,
+        regroup("rgb", "out"),
+        regroup("r", "out"),
+        sink("s1"),
+        sink("s2"),
+    ]);
+    connect(&mut b, "w", "out", "m", "a").unwrap();
+    connect(&mut b, "half", "out", "m", "b").unwrap();
+    connect(&mut b, "m", "out", "rgb", "in").unwrap();
+    connect(&mut b, "m", "out", "r", "in").unwrap();
+    connect(&mut b, "rgb", "out", "s1", "dmx").unwrap();
+    connect(&mut b, "r", "out", "s2", "dmx").unwrap();
+    let plan = b.build(false).unwrap();
+    assert_eq!(plan.output_counts[&key("m", "out")], 9);
+    assert_eq!(plan.output_counts[&key("rgb", "out")], 3);
+    assert_eq!(plan.output_counts[&key("r", "out")], 3);
+    assert_eq!(plan.input_counts[&key("s1", "dmx")], 3);
+}
+
+/// Python's version loads Compose, literal, Allocate, ConsoleSink and the hue nodes; the
+/// graph's rules are that a same_as output with its own fixed count keeps that count and
+/// passes on its input's type, which a port taking sRGB only then refuses.
+#[test]
+fn test_allocate_s_out_has_its_count_and_the_type_and_width_of_colors() {
+    let build = |count: usize, reader: Mock, port: &'static str| {
+        let id = reader_id(&reader);
+        let allocate = Mock::new(
+            "lights",
+            vec![
+                ("colors", InputPortSpec::new(&MATRIX)),
+                ("shares", InputPortSpec::new(&MATRIX)),
+            ],
+            vec![(
+                "out",
+                OutputPortSpec::new(&MATRIX)
+                    .same_as(&["colors"])
+                    .count(fixed(count)),
+            )],
+        );
+        let mut b = builder(vec![
+            Mock::with_out("lab", OutputPortSpec::new(&OKLAB).count(fixed(2))),
+            source("weights", 2),
+            allocate,
+            reader,
+        ]);
+        connect(&mut b, "lab", "out", "lights", "colors").unwrap();
+        connect(&mut b, "weights", "out", "lights", "shares").unwrap();
+        connect(&mut b, "lights", "out", &id, port).unwrap();
+        b.build(false)
+    };
+    let plan = build(7, sink("s"), "dmx").unwrap();
+    assert_eq!(plan.output_counts[&key("lights", "out")], 7);
+    assert_eq!(plan.input_counts[&key("s", "dmx")], 7);
+    assert_eq!(
+        plan.output_types[&key("lights", "out")].class_name,
+        "OklabColorPayload"
+    );
+    let distance = Mock::new("d", vec![("a", InputPortSpec::new(&RGB))], vec![]);
+    let error = build(362, distance, "a").unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("lights.out passes on OklabColorPayload from its 'colors' input"),
+        "{error}"
+    );
+}

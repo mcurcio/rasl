@@ -2,8 +2,11 @@
 
 A plan dump is what ``GraphBuilder.build`` decided for a config, as JSON: the node order, the
 edges, the back edges, the element counts, the output types and each input port's route.
-``rasl_graph::testing::plan_dump`` writes the same document from a Rust ``ExecutionPlan``, so
-the Rust builder is checked against Python's for the shipped configs and the per-node graphs.
+``ExecutionPlan::plan_dump`` (rasl-graph) writes the same document from a Rust plan, so the
+Rust builder is checked against Python's: for the shipped configs and the per-node graphs once
+rasl-config builds plans, and today for the builder-level graphs in
+``v2/parity/plans/fixtures/graphs.json``, which ``rasl-graph/tests/plan_dump.rs`` builds from the
+same specs on test nodes and compares in ``cargo test``.
 Run from the repository root::
 
     uv run python -m tools.parity.plans            # rewrite every dump
@@ -12,7 +15,7 @@ Run from the repository root::
 
 Format (version 1); every map is sorted by key, so the bytes repeat:
 
-- ``format``: 1; ``config``: the config's file name.
+- ``format``: 1; ``config``: the config's file name (a fixture graph's name).
 - ``order``: the plan's topological order.
 - ``edges``: per edge, in the plan's adjacency order, ``[source, source_port, target,
   target_port, source_slice, target_slice, repeat, repeat_until]``; a slice is ``[start, end]``
@@ -40,6 +43,7 @@ PLAN_FORMAT = 1
 SHIPPED = ("family_room.conf", "hyperhdr.conf", "virtual.conf")
 GRAPHS = Path("v2/parity/graphs")
 PLANS = Path("v2/parity/plans")
+FIXTURES = PLANS / "fixtures" / "graphs.json"
 
 
 def _slice(value: Any) -> Optional[List[Optional[int]]]:
@@ -121,7 +125,107 @@ def render(config: Path) -> bytes:
     from rasl.config.reload import ConfigSession
 
     plan = ConfigSession(config).plan
-    return (json.dumps(dump(plan, config.name), indent=1, sort_keys=True) + "\n").encode()
+    return _text(dump(plan, config.name))
+
+
+def _payload_class(name: str) -> Any:
+    import rasl.color as color
+    import rasl.signal as signal
+
+    for module in (signal, color):
+        if hasattr(module, name):
+            return getattr(module, name)
+    raise KeyError(f"unknown payload class {name}")
+
+
+def _count(value: Any) -> Any:
+    return tuple(value) if isinstance(value, list) else value
+
+
+def _input_spec(spec: Dict[str, Any]) -> Any:
+    from rasl.graph.ports import InputPortSpec
+
+    kwargs: Dict[str, Any] = {"count": _count(spec.get("count"))}
+    for key in ("feedback", "components"):
+        if key in spec:
+            kwargs[key] = spec[key]
+    if "device_model" in spec:
+        kwargs["device_model"] = _payload_class(spec["device_model"])
+    return InputPortSpec(_payload_class(spec["type"]), **kwargs)
+
+
+def _output_spec(spec: Dict[str, Any]) -> Any:
+    from rasl.graph.ports import OutputPortSpec
+
+    kwargs: Dict[str, Any] = {"count": _count(spec.get("count"))}
+    if "same_as" in spec:
+        kwargs["same_as"] = tuple(spec["same_as"])
+    if "pushed" in spec:
+        kwargs["pushed"] = spec["pushed"]
+    return OutputPortSpec(_payload_class(spec["type"]), **kwargs)
+
+
+class _FixtureNode:
+    """A node of the given port specs that does nothing (Rust's test ``Mock``)."""
+
+    def __init__(self, node: Dict[str, Any]) -> None:
+        from rasl.graph.ports import PortGroup
+
+        self.id = node["id"]
+        self.inputs = PortGroup.inputs(**{n: _input_spec(s) for n, s in node["inputs"].items()})
+        self.outputs = PortGroup.outputs(**{n: _output_spec(s) for n, s in node["outputs"].items()})
+
+    async def start(self, ctx: Any) -> None:
+        pass
+
+    async def stop(self, ctx: Any) -> None:
+        pass
+
+
+def _slice_of(value: Any) -> Any:
+    from rasl.graph.slices import Slice
+
+    return None if value is None else Slice(value[0], value[1])
+
+
+def build_fixture(graph: Dict[str, Any]) -> Any:
+    """Build one fixture graph of ``graphs.json`` with Python's builder."""
+    from rasl.graph.builder import GraphBuilder
+    from rasl.graph.node import GraphInputNode
+
+    builder = GraphBuilder()
+    for node in graph["nodes"]:
+        builder.add_node(GraphInputNode(GraphInputNode.Config(id=node["id"])) if node.get("class") == "GraphInputNode" else _FixtureNode(node))
+    for source, source_port, target, target_port, ss, ts, repeat, until in graph["edges"]:
+        builder.connect(
+            source,
+            source_port,
+            target,
+            target_port,
+            source_slice=_slice_of(ss),
+            target_slice=_slice_of(ts),
+            repeat=repeat,
+            repeat_until=until,
+        )
+    return builder.build(allow_cycles=graph.get("allow_cycles", False))
+
+
+def _text(document: Dict[str, Any]) -> bytes:
+    return (json.dumps(document, indent=1, sort_keys=True) + "\n").encode()
+
+
+def fixtures() -> List[Tuple[Path, bytes]]:
+    """Every fixture graph's dump path and text."""
+    import warnings
+
+    graphs = json.loads(FIXTURES.read_text())["graphs"]
+    out = []
+    for name, graph in sorted(graphs.items()):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            plan = build_fixture(graph)
+        out.append((FIXTURES.parent / f"{name}.json", _text(dump(plan, name))))
+    return out
 
 
 def plans() -> List[Tuple[Path, Path]]:
@@ -138,10 +242,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("only", nargs="*", help="only dumps whose name contains one of these")
     args = parser.parse_args(argv)
     stale = []
-    for config, path in plans():
+    rendered = [(path, lambda c=config: render(c)) for config, path in plans()]
+    rendered += [(path, lambda t=text: t) for path, text in fixtures()]
+    for path, make in rendered:
         if args.only and not any(o in path.name for o in args.only):
             continue
-        text = render(config)
+        text = make()
         if args.check:
             if not path.exists() or path.read_bytes() != text:
                 stale.append(path)
