@@ -286,7 +286,8 @@ fn send_now<O: Outlet>(outlet: &mut O, item: &O::Item) {
 
 /// A matrix input copied as it came, for a sending task to convert and check off the show
 /// thread: its type, colour tags, shape and values. Filling one allocates only when the
-/// values outgrow its capacity; clones keep the capacity, so every mailbox slot does.
+/// values outgrow its capacity, and frees only when they do or the colour tags change;
+/// clones keep the capacity, so every mailbox slot does.
 #[derive(Debug, Default)]
 pub(crate) struct RawMatrix {
     ty: Option<&'static rasl_signal::PayloadType>,
@@ -322,7 +323,16 @@ impl RawMatrix {
     /// Copy `matrix` in.
     pub fn fill(&mut self, matrix: &rasl_signal::MatrixPayload) {
         self.ty = Some(matrix.payload_type());
-        self.tags.clone_from(matrix.tags());
+        // Equal tags are kept, not cloned: colour payloads carry fresh tag `Arc`s each
+        // frame, and replacing ours would free, on the show thread, the last reference to
+        // a frame's tags from two puts ago. Only a change of model or encoding frees one.
+        let tags = matrix.tags();
+        if self.tags.model.as_deref() != tags.model.as_deref() {
+            self.tags.model.clone_from(&tags.model);
+        }
+        if self.tags.encoding.as_deref() != tags.encoding.as_deref() {
+            self.tags.encoding.clone_from(&tags.encoding);
+        }
         (self.rows, self.cols) = matrix.data().dim();
         self.values.clear();
         self.values.extend(matrix.data().iter().copied());

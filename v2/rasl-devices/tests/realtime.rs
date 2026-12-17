@@ -31,6 +31,29 @@ fn wiring(input: &str) -> Wiring {
     }
 }
 
+/// Pull `node` `n` times as the show thread does, ending each tick, and count the pulls'
+/// allocator calls. Each pull reads a frame made outside the count (`frame`), as a colour
+/// node upstream makes a fresh one each tick. The end of the tick is not counted here: the
+/// test harness's `UnsharedResources::end_tick` allocates itself; the sACN sender's own end
+/// of tick is counted in its unit tests (`sacn::transport::tests`).
+fn run(
+    node: &mut dyn Node,
+    io: &mut TestIo,
+    input: &str,
+    frame: &dyn Fn() -> Frame,
+    resources: &UnsharedResources,
+    n: usize,
+) -> u64 {
+    let mut calls = 0;
+    for _ in 0..n {
+        io.set(input, frame());
+        calls += allocations(|| node.pull(&TICK, io).unwrap());
+        resources.end_tick(&TICK).unwrap();
+    }
+    calls
+}
+
+/// A plain matrix of `n` rows of 3 values.
 fn levels(n: usize) -> Frame {
     Frame::new(
         "src",
@@ -39,17 +62,10 @@ fn levels(n: usize) -> Frame {
     )
 }
 
-/// Pull `node` `n` times as the show thread does, ending each tick, and count the pulls'
-/// allocator calls. The end of the tick is not counted here: the test harness's
-/// `UnsharedResources::end_tick` allocates itself; the sACN sender's own end of tick is
-/// counted in its unit tests (`sacn::transport::tests`).
-fn run(node: &mut dyn Node, io: &mut TestIo, resources: &UnsharedResources, n: usize) -> u64 {
-    let mut calls = 0;
-    for _ in 0..n {
-        calls += allocations(|| node.pull(&TICK, io).unwrap());
-        resources.end_tick(&TICK).unwrap();
-    }
-    calls
+/// An sRGB colour of `n` rows, with fresh colour tags, as rasl-color makes each one.
+fn colours(n: usize) -> Frame {
+    let rgb = rasl_color::new_color(&rasl_color::RGB, Array2::from_elem((n, 3), 0.5), None);
+    Frame::new("src", 0.0, rgb.unwrap())
 }
 
 // The bell is the runtime's relayed one, so a pull's mailbox put only marks it; its relay
@@ -57,15 +73,37 @@ fn run(node: &mut dyn Node, io: &mut TestIo, resources: &UnsharedResources, n: u
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
 async fn a_running_device_sink_pull_allocates_and_frees_nothing() {
     let (bell, _relay) = Bell::relayed();
-    for (config, input) in [
+    let free = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = free.local_addr().unwrap().port();
+    let plain: &dyn Fn() -> Frame = &|| levels(170);
+    let colour: &dyn Fn() -> Frame = &|| colours(1);
+    let strip: &dyn Fn() -> Frame = &|| colours(4);
+    for (config, input, frame) in [
         (
             json!({"id": "d", "type": "DdpSink", "target": "127.0.0.1"}),
             "input",
+            plain,
+        ),
+        (
+            json!({"id": "dc", "type": "DdpSink", "target": "127.0.0.1"}),
+            "input",
+            strip,
         ),
         (
             json!({"id": "u", "type": "SacnUniverse", "universe": 1, "channels": 510,
                    "sync": 9, "target": "127.0.0.1"}),
             "dmx",
+            plain,
+        ),
+        (
+            json!({"id": "g", "type": "GoveeLight", "host": "127.0.0.1", "port": port}),
+            "light",
+            colour,
+        ),
+        (
+            json!({"id": "l", "type": "LifxSink", "target": "127.0.0.1"}),
+            "color",
+            strip,
         ),
     ] {
         let ty = get_node_type(config["type"].as_str().unwrap()).unwrap();
@@ -85,9 +123,8 @@ async fn a_running_device_sink_pull_allocates_and_frees_nothing() {
         .with_bell(bell.clone());
         node.start(&ctx).await.unwrap();
         let mut io = TestIo::for_node(node.as_ref());
-        io.set(input, levels(170));
-        run(node.as_mut(), &mut io, &resources, 3); // the first ticks size the buffers
-        let calls = run(node.as_mut(), &mut io, &resources, 50);
+        run(node.as_mut(), &mut io, input, frame, &resources, 8); // the first ticks size every mailbox slot
+        let calls = run(node.as_mut(), &mut io, input, frame, &resources, 50);
         assert_eq!(calls, 0, "{} allocated in its steady pull", node.id());
         node.stop(&ctx).await.unwrap();
     }
