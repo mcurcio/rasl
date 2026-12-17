@@ -17,12 +17,15 @@
 //!    show's fades will live in, with room for every one.
 //! 4. **Swap** (show, [`crate::Executor`]): the input's frame (what the sink was last given,
 //!    a blend if a fade was running: a reload mid-fade starts from what is shown) is copied
-//!    into the fade's `from`. The fade starts at the tick time of the input's next fill.
+//!    into the fade's `from`. The fade's clock starts at the swap tick (`begin_tick`).
 //! 5. **Each fill** (show, in the tick): the new frame and `from` are mixed into a free
 //!    output buffer with [`quintic`] of the time gone, through the payload type's mix, and
 //!    the sink is given that. Once the time is up the sink reads its input directly again.
 //! 6. **Done**: a fade's buffers go back to the control side at the next swap, to be freed
 //!    there.
+//!
+//! A transition shorter than two of a sink's periods is stretched to two periods for that
+//! sink ([`MIN_PERIODS`]), so a slow sink never skips its fade.
 //!
 //! A fade cuts (the sink reads the new frame directly) when the transition is 0 s (the
 //! default, which changes nothing), when the input holds no matrix frame at the swap or the
@@ -46,14 +49,21 @@ use crate::timing::Rates;
 /// behind.
 pub(crate) const OUT_BUFFERS: usize = 3;
 
+/// The shortest fade, in periods of its sink: a sink is pulled once a period at a phase of
+/// its own, so a shorter fade could fall between two pulls and cut. Two periods give every
+/// fade at least one blended frame, whatever the phase.
+pub(crate) const MIN_PERIODS: f64 = 2.0;
+
 /// An input that a plan update may fade: a node it keeps and an input port whose upstream it
 /// changes, with the shape (rows, columns) of the frame the port holds, once the show has
 /// looked ([`fill_shapes`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct FadeTarget {
     pub(crate) node: Arc<str>,
     pub(crate) port: Arc<str>,
     pub(crate) shape: Option<(usize, usize)>,
+    /// The sink's period in seconds (1 / its rate), once the show has looked; 0 if unknown.
+    pub(crate) period: f64,
 }
 
 /// The inputs of the nodes `update` keeps whose upstream it changes (step 1), in the new
@@ -113,6 +123,7 @@ pub(crate) fn targets(current: &RunPlan, update: &PlanUpdate) -> Vec<FadeTarget>
                     node: Arc::clone(id),
                     port: Arc::from(port),
                     shape: None,
+                    period: 0.0,
                 });
             }
         }
@@ -190,11 +201,15 @@ fn reaches<'a>(
     false
 }
 
-/// Drop the targets fed (in `plan`, over any edges) by another target's node: that node
-/// already fades, so what it passes on is smooth, and fading again would only slow it.
-/// Runs on the control side, after the show kept the rate drivers.
+/// Drop the targets whose own port is fed (in `plan`, over any edges, through the edges
+/// into that port) by another target's node: that node already fades, so what it passes on
+/// is smooth, and fading again would only slow it. A target's other ports do not count.
+/// Runs on the control side, after the show kept the rate drivers. A fade upstream that
+/// then cuts at the swap (no frame, a shape too large) leaves the one below it dropped:
+/// that input cuts too.
 pub(crate) fn drop_downstream(targets: &mut Vec<FadeTarget>, plan: &RunPlan) {
     let sources = sources_of(plan);
+    let inputs = inputs_of(plan);
     let fading: HashSet<&str> = targets.iter().map(|t| &*t.node).collect();
     let keep: Vec<bool> = targets
         .iter()
@@ -204,7 +219,11 @@ pub(crate) fn drop_downstream(targets: &mut Vec<FadeTarget>, plan: &RunPlan) {
                 .copied()
                 .filter(|id| *id != &*t.node)
                 .collect();
-            let start = sources.get(&*t.node).into_iter().flatten().copied();
+            let start = inputs
+                .get(&(&*t.node, &*t.port))
+                .into_iter()
+                .flatten()
+                .map(|e| e.0);
             !reaches(&sources, start, &others)
         })
         .collect();
@@ -218,6 +237,10 @@ pub(crate) fn drop_downstream(targets: &mut Vec<FadeTarget>, plan: &RunPlan) {
 pub(crate) fn fill_shapes(targets: &mut Vec<FadeTarget>, drivers: &Rates, nodes: &NodeMap) {
     targets.retain(|t| drivers.iter().any(|(id, _)| **id == *t.node));
     for target in targets.iter_mut() {
+        target.period = drivers
+            .iter()
+            .find(|(id, _)| **id == *target.node)
+            .map_or(0.0, |(_, hz)| if *hz > 0.0 { 1.0 / hz } else { 0.0 });
         target.shape = nodes
             .get(&target.node)
             .and_then(|runtime| runtime.ports.inputs.iter().find(|s| s.name == target.port))
@@ -248,12 +271,12 @@ pub(crate) struct FadeStart {
     pub(crate) node: Arc<str>,
     pub(crate) port: Arc<str>,
     pub(crate) buffers: Option<FadeBuffers>,
+    /// This input's fade length: the transition, stretched to two of its sink's periods.
+    pub(crate) seconds: f64,
 }
 
 /// What a swap brings for fades (step 3), built on the control side.
 pub(crate) struct Fades {
-    /// The transition, seconds of tick time.
-    pub(crate) seconds: f64,
     /// The inputs the update changes.
     pub(crate) starts: Vec<FadeStart>,
     /// Empty, with room for every fade the show will hold after the swap: the ones running
@@ -270,13 +293,13 @@ impl Fades {
             .into_iter()
             .map(|t| FadeStart {
                 buffers: t.shape.filter(|_| fading).map(FadeBuffers::new),
+                seconds: seconds.max(MIN_PERIODS * t.period),
                 node: t.node,
                 port: t.port,
             })
             .collect();
         let starting = starts.iter().filter(|s| s.buffers.is_some()).count();
         Self {
-            seconds,
             starts,
             list: Vec::with_capacity(live + starting),
         }
@@ -297,7 +320,7 @@ pub(crate) struct Fade {
     node: Arc<str>,
     port: Arc<str>,
     seconds: f64,
-    /// The tick time of the first fill after the swap.
+    /// The tick time of the swap tick that started it (`Fades::begin_tick`).
     start: Option<f64>,
     /// A copy of the frame faded from, in the fade's own buffer.
     from: MatrixPayload,
@@ -479,7 +502,7 @@ impl FadeSet {
                 .get(&start.node)
                 .and_then(|runtime| runtime.ports.inputs.iter().find(|s| s.name == start.port))
                 .and_then(|slot| slot.frame.as_ref());
-            match Fade::begin(&start.node, &start.port, incoming.seconds, buffers, frame) {
+            match Fade::begin(&start.node, &start.port, start.seconds, buffers, frame) {
                 Ok(fade) if self.list.len() < self.list.capacity() => self.list.push(fade),
                 Ok(fade) => start.buffers = Some(fade.into_buffers()),
                 Err(buffers) => start.buffers = Some(buffers),
@@ -624,11 +647,33 @@ mod tests {
 
     #[test]
     fn test_a_rerouted_list_that_is_wrong_changes_nothing() {
-        // The caller says the sink was rerouted; its wiring is the same
-        let current = plan(&["a", "sink"], &[("a", "sink", "in")]);
-        let mut update = PlanUpdate::new(plan(&["a", "sink"], &[("a", "sink", "in")]));
-        update.rerouted = vec!["sink".into()];
+        // The caller says the source upstream of the sink was rerouted; no wiring changed
+        let current = plan(&["src", "a", "sink"], &[("src", "a", "in"), ("a", "sink", "in")]);
+        let mut update = PlanUpdate::new(plan(
+            &["src", "a", "sink"],
+            &[("src", "a", "in"), ("a", "sink", "in")],
+        ));
+        update.rerouted = vec!["a".into(), "src".into(), "sink".into()];
         assert!(found(&current, &update).is_empty());
+    }
+
+    #[test]
+    fn test_a_target_fed_through_another_port_is_kept() {
+        // one -> two.in1 and b -> two.in2: two.in2's change does not pass through one
+        let new = plan(
+            &["a", "b", "one", "two"],
+            &[("a", "one", "in"), ("one", "two", "in1"), ("b", "two", "in2")],
+        );
+        let target = |node: &str, port: &str| FadeTarget {
+            node: node.into(),
+            port: port.into(),
+            shape: Some((1, 1)),
+            period: 0.0,
+        };
+        let mut targets = vec![target("one", "in"), target("two", "in1"), target("two", "in2")];
+        drop_downstream(&mut targets, &new);
+        let kept: Vec<(&str, &str)> = targets.iter().map(|t| (&*t.node, &*t.port)).collect();
+        assert_eq!(kept, vec![("one", "in"), ("two", "in2")]);
     }
 
     #[test]
@@ -644,6 +689,7 @@ mod tests {
                 node: id.into(),
                 port: "in".into(),
                 shape: Some((1, 1)),
+                period: 0.0,
             })
             .collect();
         drop_downstream(&mut targets, &new);

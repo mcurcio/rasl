@@ -899,3 +899,21 @@ class TestRestartOnChange:
         assert reload_and_commit(session).restarted == ("b",)
         edit(path, "blend 0;", "blend 0.5;")
         assert "b" in reload_and_commit(session).updated
+
+
+def test_a_transition_warns_once_that_python_applies_reloads_at_once(tmp_path: Path) -> None:
+    """`runtime { transition }` is the Rust runtime's: Python reads it and says it ignores it."""
+    from structlog.testing import capture_logs
+
+    def warnings(text: str) -> list[dict]:
+        config = tmp_path / "rasl.conf"
+        config.write_text(text)
+        with capture_logs() as logs:
+            ConfigSession(config)
+        return [entry for entry in logs if entry["event"] == "transition_not_supported"]
+
+    found = warnings("runtime { transition 500ms; }\n" + BASE)
+    assert len(found) == 1
+    assert found[0]["log_level"] == "warning"
+    assert warnings("runtime { transition 0s; }\n" + BASE) == []
+    assert warnings(BASE) == []

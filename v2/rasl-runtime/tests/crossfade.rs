@@ -489,12 +489,7 @@ fn source(
 }
 
 fn tick_at(n: u64, t: f64) -> TickContext {
-    TickContext {
-        tick: n,
-        t,
-        dt: 0.0,
-        wall_time: 1000.0 + t,
-    }
+    TickContext::new(n, t, 0.0, 1000.0 + t)
 }
 
 /// The fade starts at the first tick after the swap, not at the sink's next pull: a 10 Hz
@@ -526,6 +521,47 @@ async fn test_a_slow_sink_fades_from_the_tick_after_the_swap() {
     update.added = vec!["c".into()];
     update.removed = vec!["a".into()];
     update.transition = 0.2;
+    rt.apply_update(update).await.unwrap();
+    // The first tick after the swap is 0.01; the slow sink is next due at 0.1
+    for n in 1..10 {
+        rt.tick(&tick_at(n, n as f64 * 0.01), &["fast"]).await;
+    }
+    rt.tick(&tick_at(10, 0.1), &["fast", "slow"]).await;
+    rt.stop_nodes().await;
+    let expected = [0.0, 10.0 * ease((0.1 - 0.01) / 0.2)];
+    assert!(close(&seen(&slow_log), &expected), "{:?}", seen(&slow_log));
+}
+
+/// A transition shorter than the sink's period would fall between two of its pulls and
+/// cut: it is stretched to two of the sink's periods, so the 10 Hz sink still blends at its
+/// next pull (PR 47 re-review).
+#[tokio::test]
+async fn test_a_transition_shorter_than_a_sinks_period_still_blends() {
+    let (fast, slow) = (
+        Probe::sink("fast", 100.0).writes(Writes::Nothing),
+        Probe::sink("slow", 10.0).writes(Writes::Nothing),
+    );
+    let slow_log = slow.log.clone();
+    let mut rt = runtime(
+        plan(&["a", "b", "fast", "slow"], &[("b", "fast"), ("a", "slow")]),
+        vec![
+            level("a", 0.0, 1),
+            level("b", 4.0, 1),
+            fast.boxed(),
+            slow.boxed(),
+        ],
+    );
+    rt.start_nodes().await.unwrap();
+    rt.tick(&tick_at(0, 0.0), &["fast", "slow"]).await;
+    let mut update = PlanUpdate::new(plan(
+        &["c", "b", "fast", "slow"],
+        &[("b", "fast"), ("c", "slow")],
+    ));
+    let (id, node) = level("c", 10.0, 1);
+    update.nodes = vec![(id.into(), node)];
+    update.added = vec!["c".into()];
+    update.removed = vec!["a".into()];
+    update.transition = 0.05;
     rt.apply_update(update).await.unwrap();
     // The first tick after the swap is 0.01; the slow sink is next due at 0.1
     for n in 1..10 {

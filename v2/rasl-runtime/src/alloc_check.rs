@@ -609,6 +609,7 @@ fn test_a_fades_swap_allocates_nothing() {
             node: "sink".into(),
             port: "in".into(),
             shape: Some((ROWS, 1)),
+            period: 0.01,
         }]
     };
     // Built on the control side, as each swap's are
