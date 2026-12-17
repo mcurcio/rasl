@@ -81,12 +81,6 @@ pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(T)).expect("a schema is JSON")
 }
 
-/// A node config's JSON Schema, as `NodeType.schema` returns it (Python's
-/// `Config.model_json_schema()`).
-pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(T)).expect("a schema serializes")
-}
-
 /// Check a source's `fps` (0.1 to 1000 Hz), with Python's message.
 ///
 /// # Errors
