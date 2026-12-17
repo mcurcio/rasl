@@ -1,6 +1,5 @@
 //! The real-time rule for the effect nodes that keep their output buffers (SeededRandom,
-//! Waveform, cron): once running, a pull allocates and frees nothing, a Waveform's fade
-//! after a reload included. The other effect nodes
+//! Waveform, cron): once running, a pull allocates and frees nothing. The other effect nodes
 //! write a fresh array on every pull, as Python's do, until bead rasl-r7t.
 
 use ndarray::Array2;
@@ -92,53 +91,6 @@ fn a_waveform_pull_allocates_nothing_with_or_without_modulation() {
             0,
             "modulated {modulated}"
         );
-    }
-}
-
-/// A reload with a transition: taking the settings (`apply_update_eased`) frees only the
-/// prepared settings it is handed, as dropping them would, and every pull of the fade,
-/// the one that starts it included, allocates nothing.
-#[test]
-fn a_waveform_fading_to_a_new_frequency_allocates_nothing() {
-    let ty = get_node_type("WaveformNode").unwrap();
-    let old = json!({"id": "w", "shape": "attack_decay", "output_channels": 530});
-    let new = json!({"id": "w", "shape": "attack_decay", "output_channels": 530,
-                     "frequency_hz": 3.5, "attack_ratio": 0.6});
-    let prepared = || match rasl_graph::prepare_update(ty, &old, ty, &new).unwrap() {
-        rasl_graph::PreparedUpdate::InPlace { own, .. } => own,
-        rasl_graph::PreparedUpdate::Restart(_) => panic!("expected in place"),
-    };
-    for modulated in [false, true] {
-        let mut node = build("WaveformNode", old.clone());
-        let mut io = TestIo::for_node(node.as_ref());
-        if modulated {
-            let column = |v: f32| MatrixPayload::new(Array2::from_elem((200, 1), v));
-            io.set("phase", Frame::new("p", 0.0, column(0.25)));
-            io.set("speed", Frame::new("s", 0.0, column(1.5)));
-        } else {
-            io.clear("phase").clear("speed");
-        }
-        let mut published = None;
-        for k in 0..2 {
-            node.pull(&tick(k), &mut io).unwrap();
-            published = io.buffers_mut("out").unwrap().publish();
-        }
-        let (own, same) = (prepared(), prepared());
-        let applying = allocations(|| node.apply_update_eased(own, 2.0));
-        assert_eq!(
-            applying,
-            allocations(|| drop(same)),
-            "modulated {modulated}"
-        );
-        // 50 pulls of 25 ms: all inside the 2 s fade
-        let calls = allocations(|| {
-            for k in 2..52 {
-                node.pull(&tick(k), &mut io).unwrap();
-                published = io.buffers_mut("out").unwrap().publish();
-            }
-        });
-        drop(published);
-        assert_eq!(calls, 0, "modulated {modulated}");
     }
 }
 

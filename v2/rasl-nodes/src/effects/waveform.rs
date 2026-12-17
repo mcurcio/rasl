@@ -6,14 +6,14 @@ use std::f64::consts::PI;
 use ndarray::Array2;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::MATRIX;
 use serde::Deserialize;
 
 use crate::support::{
     check, header, matrix_of, mod_f32, mod_f64, node_accessors, parse, resized_at, schema, stamp,
-    Eased, NodeBase, PhaseFade,
+    NodeBase,
 };
 
 /// The attack-decay value of one phase in [0, 1]: a fast rise over `attack_ratio`, then a
@@ -158,11 +158,6 @@ impl WaveformConfig {
 
 /// Source node that generates a waveform per channel from the tick's time, with optional
 /// per-channel phase offsets (`phase`) and speed multipliers (`speed`).
-///
-/// A reload takes `shape`, `frequency_hz`, `attack_ratio` and `duty` in place (a change of
-/// `output_channels`, `fps` or `topic` restarts it). Over the reload's transition a new
-/// frequency keeps each channel's phase and eases back onto the new frequency's
-/// ([`PhaseFade`]), and `attack_ratio` and `duty` ease ([`Eased`]); the shape steps.
 pub struct WaveformNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
@@ -171,10 +166,9 @@ pub struct WaveformNode {
     header: rasl_graph::FrameHeader,
     channels: usize,
     shape: WaveShape,
-    /// The frequency in Hz, and each channel's phase offset while a change of it fades.
-    phase: PhaseFade,
-    attack_ratio: Eased,
-    duty: Eased,
+    frequency_hz: f64,
+    attack_ratio: f64,
+    duty: f64,
 }
 
 impl WaveformNode {
@@ -209,9 +203,9 @@ impl WaveformNode {
             header,
             channels,
             shape: config.shape,
-            phase: PhaseFade::new(config.frequency_hz, channels),
-            attack_ratio: Eased::new(config.attack_ratio),
-            duty: Eased::new(config.duty),
+            frequency_hz: config.frequency_hz,
+            attack_ratio: config.attack_ratio,
+            duty: config.duty,
         }
     }
 
@@ -219,38 +213,22 @@ impl WaveformNode {
         Ok(Box::new(Self::new(&WaveformConfig::parse(value)?)))
     }
 
-    /// Channel `i`'s speed multiplier: the `speed` input's, repeated as `np.resize` does, or 1.
-    fn speed(&self, i: usize, speeds: Option<&Array2<f32>>) -> f64 {
-        speeds.map_or(1.0, |s| f64::from(resized_at(s, i, self.channels)))
-    }
-
     /// The value of channel `i` at `cycles` (frequency times time), as Python computes it:
     /// the speed scales the cycles before the phase wraps, in float64, then the offset is
     /// added and wrapped in float32. `speeds` and `offsets` repeat as `np.resize` does.
-    /// `fade` is the weight of a frequency change's phase offsets ([`PhaseFade::begin`]),
-    /// `None` when none fades (the phase is then exactly Python's); `attack_ratio` and `duty`
-    /// are this pull's values.
-    #[allow(clippy::too_many_arguments)]
     fn value(
         &self,
         i: usize,
         cycles: f64,
         speeds: Option<&Array2<f32>>,
         offsets: Option<&Array2<f32>>,
-        fade: Option<f64>,
-        attack_ratio: f64,
-        duty: f64,
     ) -> f32 {
-        let wrapped = match (speeds, fade) {
-            (Some(speeds), None) => {
+        let wrapped = match speeds {
+            Some(speeds) => {
                 let s = resized_at(speeds, i, self.channels);
                 mod_f64(cycles * f64::from(s), 1.0) as f32
             }
-            (None, None) => mod_f64(cycles, 1.0) as f32,
-            (_, Some(w)) => {
-                let raw = cycles * self.speed(i, speeds) + self.phase.offset(i, w);
-                mod_f64(raw, 1.0) as f32
-            }
+            None => mod_f64(cycles, 1.0) as f32,
         };
         let phase = match offsets {
             Some(offsets) => mod_f32(wrapped + resized_at(offsets, i, self.channels), 1.0),
@@ -260,8 +238,8 @@ impl WaveformNode {
             WaveShape::Sine => sine(phase),
             WaveShape::Triangle => triangle(phase),
             WaveShape::Sawtooth => phase,
-            WaveShape::AttackDecay => attack_decay(phase, attack_ratio),
-            WaveShape::Square => square(phase, duty),
+            WaveShape::AttackDecay => attack_decay(phase, self.attack_ratio),
+            WaveShape::Square => square(phase, self.duty),
         }
     }
 }
@@ -270,26 +248,9 @@ impl WaveformNode {
 impl Node for WaveformNode {
     node_accessors!();
 
-    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
-        self.apply_update_eased(update, 0.0);
-    }
-
-    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
-        let c = update
-            .downcast::<WaveformConfig>()
-            .expect("the reload check gives a WaveformConfig");
-        self.shape = c.shape;
-        self.phase.retarget(c.frequency_hz, seconds);
-        self.attack_ratio.retarget(c.attack_ratio, seconds);
-        self.duty.retarget(c.duty, seconds);
-    }
-
-    /// Fills the output's buffer in place (Python's `acquire`/`commit`): nothing allocates,
-    /// a fade included.
+    /// Fills the output's buffer in place (Python's `acquire`/`commit`): nothing allocates.
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let cycles = self.phase.rate() * tick.t;
-        let attack_ratio = self.attack_ratio.at(tick.t);
-        let duty = self.duty.at(tick.t);
+        let cycles = self.frequency_hz * tick.t;
         // The input frames are held by handle (no copy) so `io` can lend the output buffer
         let speed = io.read("speed")?.cloned();
         let phase = io.read("phase")?.cloned();
@@ -302,27 +263,13 @@ impl Node for WaveformNode {
             .map(|f| matrix_of(f, self.base.id()))
             .transpose()?;
         let (speeds, offsets) = (speeds.map(|m| m.data()), offsets.map(|m| m.data()));
-        let channels = self.channels;
-        let fade = self.phase.begin(tick.t, |i| {
-            speeds.map_or(1.0, |s| f64::from(resized_at(s, i, channels)))
-        });
         let mut out = io.acquire("out", self.channels)?.buf;
         for (i, v) in out.iter_mut().enumerate() {
-            *v = self.value(i, cycles, speeds, offsets, fade, attack_ratio, duty);
+            *v = self.value(i, cycles, speeds, offsets);
         }
         stamp(&mut self.header, &self.base, tick.wall_time);
         io.commit("out", &self.header)
     }
-}
-
-/// The reload check ([`NodeType::with_update`]): a change of `output_channels`, `fps` or
-/// `topic` restarts the node; every other change is taken in place.
-fn update(old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-    let (o, c) = (WaveformConfig::parse(old)?, WaveformConfig::parse(new)?);
-    if c.output_channels != o.output_channels || c.fps != o.fps || c.topic != o.topic {
-        return Ok(UpdatePlan::Restart);
-    }
-    Ok(UpdatePlan::InPlace(Box::new(c)))
 }
 
 register_node!(NodeType::new(
@@ -331,7 +278,6 @@ register_node!(NodeType::new(
     WaveformNode::build,
     schema::<WaveformConfig>
 )
-.with_update(update)
 .with_aliases(&["Waveform"]));
 
 #[cfg(test)]
