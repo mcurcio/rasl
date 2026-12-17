@@ -77,6 +77,11 @@ pub enum RuntimeError {
         "a show thread needs a real-time clock (SystemClock); use ShowMode::Inline with this one"
     )]
     Clock,
+    /// An [`Executor::observer`](crate::Executor::observer) is set and the show was asked to
+    /// run on its own thread: observers lock and allocate inside the tick, so they are for
+    /// [`ShowMode::Inline`] runs only.
+    #[error("an executor observer is set; observers run only with ShowMode::Inline")]
+    Observer,
     /// The show thread could not be started, or panicked.
     #[error("show thread: {0}")]
     ShowThread(String),
@@ -547,8 +552,13 @@ impl Runtime {
     ///
     /// # Errors
     /// If a node fails to start when the run begins, or the show thread cannot start or
-    /// panics (its nodes are then lost unstopped; the resources are still closed).
+    /// panics (its nodes are then lost unstopped; the resources are still closed);
+    /// [`RuntimeError::Observer`], before anything starts, if an executor observer is set
+    /// for a show thread.
     pub async fn run(&mut self) -> Result<(), RuntimeError> {
+        if matches!(self.mode, ShowMode::Thread(_)) && self.show().executor.observer.is_some() {
+            return Err(RuntimeError::Observer);
+        }
         self.start_nodes().await?;
         self.stop_at = self.stop_after.map(|s| self.show().scheduler.t0 + s);
         let ran = match self.mode.clone() {

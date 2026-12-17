@@ -93,6 +93,29 @@ jobs:
             - name: Test
               run: cargo test --workspace --locked
 
+    rust-parity:
+        # The Rust runtime traced by the same rules as Python (rasl_parity::tracer: the tick
+        # body inline, devices offline) and compared with every golden: the shipped configs,
+        # their long runs and each node graph. Its own job, so a stale Python fixture in
+        # `parity` cannot skip it. Non-blocking like `parity` (owner, 2026-12-17: rasl-p7k).
+        name: Rust parity (non-blocking)
+        runs-on: ubuntu-24.04
+        continue-on-error: true
+        defaults:
+            run:
+                working-directory: v2
+        steps:
+            - uses: actions/checkout@v4
+            - name: Toolchain
+              run: |
+                  rustup toolchain install 1.97.0 --profile minimal
+                  rustup default 1.97.0
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: v2
+            - name: Rust traces against the goldens
+              run: cargo test --release --locked -p rasl-parity --test rust_parity -- --ignored
+
     web-editor:
         # The graph editor in Chromium against a running rasl (js/packages/web/e2e): edits made
         # in the page are written to the config file and the running graph reloads them.
@@ -161,16 +184,3 @@ jobs:
               run: uv run python -m tools.parity.plans --check
             - name: Test coverage (report only)
               run: uv run python -m tools.parity.coverage
-            - name: Rust toolchain
-              run: |
-                  rustup toolchain install 1.97.0 --profile minimal
-                  rustup default 1.97.0
-            - uses: Swatinem/rust-cache@v2
-              with:
-                  workspaces: v2
-            - name: Rust traces against the goldens
-              # The Rust runtime traced by the same rules as Python (rasl_parity::tracer) and
-              # compared with every golden: the shipped configs, their long runs and each
-              # node graph
-              working-directory: v2
-              run: cargo test --release --locked -p rasl-parity --test rust_parity -- --ignored

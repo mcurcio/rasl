@@ -81,6 +81,12 @@ time and no network. A Rust candidate trace must be run the same way, with the v
 
 ## Recording a Rust trace
 
+What a Rust trace covers: the tick body (push-slot intake, the pulls, the double-buffered
+outputs, end-of-tick hooks) run inline, with the devices offline sending inside their pull or
+end of tick. It does not cover the show thread's loop (its command queue, lateness, stats, the
+bell relay) or the device I/O tasks and their mailboxes; that is rasl-s9t.
+`rasl-app/tests/run.rs` checks that a config ticks on time on the show thread.
+
 `rasl_parity::tracer` runs a config on the Rust runtime by the run rules: the show inline
 (`ShowMode::Inline`) on a `SimClock`, with tokio's clock paused and moved to each tick (so a
 node task's timer, such as a cron node's minute, wakes on the synthetic clock), and the
