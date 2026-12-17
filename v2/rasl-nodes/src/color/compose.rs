@@ -16,9 +16,9 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, Edge, FrameHeader, InputCountError, InputPortSpec, InputSize,
-    Node, NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, OutputSize, PortIo,
-    PortSpecs, TickContext,
+    register_node, BaseNodeConfig, ConfigValue, Edge, FrameHeader, InputCountError, InputPortSpec,
+    InputSize, Node, NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, OutputSize,
+    PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::{get_payload_type, Frame, PayloadType, MATRIX};
 use serde::{Deserialize, Deserializer};
@@ -362,7 +362,12 @@ impl Node for ComposeNode {
 impl ComposeNode {
     /// Fill the output with this pull's columns and commit it; a model's type whose width
     /// is not the ports' builds the frame as before (new_color regroups or refuses it).
-    fn write(&mut self, count: usize, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
+    fn write(
+        &mut self,
+        count: usize,
+        tick: &TickContext,
+        io: &mut dyn PortIo,
+    ) -> Result<(), NodeError> {
         let ty = self.output_type;
         let width = self.port_names.len();
         let colour = ty.is_a(&rasl_color::COLOR) && !std::ptr::eq(ty, &rasl_color::COLOR);
@@ -398,7 +403,9 @@ impl ComposeNode {
                 continue;
             }
             column.fill(0.0);
-            let Some(buf) = &self.columns[i] else { continue };
+            let Some(buf) = &self.columns[i] else {
+                continue;
+            };
             if buf.ncols() == 0 {
                 continue;
             }

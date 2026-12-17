@@ -76,7 +76,10 @@ pub fn stamp_from(header: &mut rasl_graph::FrameHeader, frame: &Frame) {
 
 /// A header a node keeps for its commits, before its first pull: its own metadata, an
 /// empty topic, untagged, of type `ty`. [`stamp_from`] or [`stamp`] fill it in each pull.
-pub fn blank_header(base: &NodeBase, ty: &'static rasl_signal::PayloadType) -> rasl_graph::FrameHeader {
+pub fn blank_header(
+    base: &NodeBase,
+    ty: &'static rasl_signal::PayloadType,
+) -> rasl_graph::FrameHeader {
     rasl_graph::FrameHeader {
         topic: Arc::from(""),
         timestamp: 0.0,
@@ -113,7 +116,46 @@ pub fn retag(header: &mut rasl_graph::FrameHeader, payload: &MatrixPayload) {
 pub fn keeps_type(payload: &MatrixPayload, cols: usize) -> bool {
     let ty = payload.payload_type();
     let checked = ty.validate.is_some() && !std::ptr::eq(ty, &rasl_signal::BOOL);
-    !checked && !(ty.domain == "color" && ty.model.is_some() && ty.components.is_some_and(|w| w != cols))
+    !checked
+        && !(ty.domain == "color" && ty.model.is_some() && ty.components.is_some_and(|w| w != cols))
+}
+
+/// The type `clone_payload_like(payload, values.clone())` gives, without the copy: the
+/// first type of `payload`'s ancestry that takes `values` as they are (no reshape; its
+/// check, run on `scratch`, a reused copy, passes), down to a plain matrix. A normalising
+/// type (`BoolPayload`) takes any values: a commit normalises them in the buffer, as
+/// `of_type` does in its copy. `None` when a type would reshape `values` (a colour type of
+/// another width): only the copy can say then.
+pub fn type_like(
+    payload: &MatrixPayload,
+    values: &Array2<f32>,
+    scratch: &mut Array2<f32>,
+) -> Option<&'static rasl_signal::PayloadType> {
+    for ty in payload.payload_type().ancestry() {
+        if ty.kind != rasl_signal::PayloadKind::Matrix {
+            break;
+        }
+        if ty.domain == "color"
+            && ty.model.is_some()
+            && ty.components.is_some_and(|w| w != values.ncols())
+        {
+            return None;
+        }
+        let Some(validate) = ty.validate else {
+            return Some(ty);
+        };
+        if std::ptr::eq(ty, &rasl_signal::BOOL) {
+            return Some(ty);
+        }
+        if scratch.dim() != values.dim() {
+            *scratch = Array2::zeros(values.dim());
+        }
+        scratch.assign(values);
+        if validate(ty, scratch).is_ok() {
+            return Some(ty);
+        }
+    }
+    Some(&MATRIX)
 }
 
 /// Ready `header` for `clone_payload_like(payload, ..)` of data that keeps its type

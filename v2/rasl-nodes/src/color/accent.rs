@@ -10,11 +10,13 @@ use rasl_graph::{
 };
 use serde::Deserialize;
 
-use crate::support::{check, node_accessors, parse, schema, MakeFrame, NodeBase};
+use crate::support::{check, header, node_accessors, parse, schema, NodeBase};
 use rasl_color::hue_table::{
-    is_coloured, read_cells, Cells, MIN_SATURATION, MIN_SATURATION_CEILING, MIN_SATURATION_FLOOR,
+    is_coloured_at, read_cells_of, CellScratch, Cells, MIN_SATURATION, MIN_SATURATION_CEILING,
+    MIN_SATURATION_FLOOR,
 };
-use rasl_color::{new_color, COLOR, OKLAB};
+use rasl_color::payloads::{default_encoding, tags};
+use rasl_color::{Model, COLOR, OKLAB};
 
 /// Settings of an `Accent` or `HueHistogram` node: the one threshold of what has colour.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -59,9 +61,18 @@ impl MinSaturationConfig {
 /// `[[0, 0, 0]]` when none is coloured (Python's `accent`).
 #[allow(clippy::cast_possible_truncation)]
 pub fn accent(cells: &Cells, min_saturation: f64) -> Array2<f32> {
-    let pool = is_coloured(cells, min_saturation);
+    let row = accent_row(cells, min_saturation);
+    Array2::from_shape_fn((1, 3), |(_, c)| row[c])
+}
+
+/// [`accent`]'s one row, allocating nothing.
+#[allow(clippy::cast_possible_truncation)]
+pub fn accent_row(cells: &Cells, min_saturation: f64) -> [f32; 3] {
     let mut best: Option<(usize, f64)> = None;
-    for (i, &coloured) in pool.iter().enumerate() {
+    let mut any = false;
+    for i in 0..cells.peak.len() {
+        let coloured = is_coloured_at(cells, i, min_saturation);
+        any |= coloured;
         let chroma = if coloured {
             cells.lab[[i, 1]].hypot(cells.lab[[i, 2]])
         } else {
@@ -77,10 +88,8 @@ pub fn accent(cells: &Cells, min_saturation: f64) -> Array2<f32> {
         }
     }
     match best {
-        Some((i, _)) if pool.iter().any(|&p| p) => {
-            Array2::from_shape_fn((1, 3), |(_, c)| cells.lab[[i, c]] as f32)
-        }
-        _ => Array2::zeros((1, 3)),
+        Some((i, _)) if any => [0, 1, 2].map(|c| cells.lab[[i, c]] as f32),
+        _ => [0.0; 3],
     }
 }
 
@@ -95,17 +104,23 @@ pub struct AccentNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     min_saturation: f64,
-    topic: Arc<str>,
     last_stamp: Option<f64>,
-    accent: Option<Array2<f32>>,
-    stamp: f64,
+    accent: Option<[f32; 3]>,
+    cells: Cells,
+    scratch: CellScratch,
+    /// The header of every commit (OKLab, as `new_color` tags it; stamped with the input
+    /// the accent was found in), kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl AccentNode {
     /// A node with these settings.
     pub fn new(config: &MinSaturationConfig) -> Self {
+        let base = NodeBase::new(&config.base);
+        let topic: Arc<str> = format!("accent.{}", config.base.id).into();
+        let mut header = header(&base, &topic, 0.0, &OKLAB);
+        header.tags = tags(Model::Oklab, default_encoding(&OKLAB));
         Self {
-            base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([(
                 "input",
                 InputPortSpec::new(&COLOR).describe(
@@ -119,10 +134,12 @@ impl AccentNode {
                     .describe("1 x 3 OKLab: the most colourful coloured cell; black when none is coloured"),
             )]),
             min_saturation: config.min_saturation,
-            topic: format!("accent.{}", config.base.id).into(),
             last_stamp: None,
             accent: None,
-            stamp: 0.0,
+            cells: Cells::default(),
+            scratch: CellScratch::default(),
+            header,
+            base,
         }
     }
 
@@ -150,16 +167,20 @@ impl Node for AccentNode {
         if let Some(frame) = io.read("input")? {
             if Some(frame.timestamp()) != self.last_stamp {
                 self.last_stamp = Some(frame.timestamp());
-                let cells = read_cells(frame.payload()).map_err(NodeError::from_error)?;
-                if !cells.peak.is_empty() {
-                    self.accent = Some(accent(&cells, self.min_saturation));
-                    self.stamp = frame.timestamp();
+                read_cells_of(frame.payload(), &mut self.cells, &mut self.scratch)
+                    .map_err(NodeError::from_error)?;
+                if !self.cells.peak.is_empty() {
+                    self.accent = Some(accent_row(&self.cells, self.min_saturation));
+                    self.header.timestamp = frame.timestamp();
                 }
             }
         }
-        if let Some(accent) = &self.accent {
-            let payload = new_color(&OKLAB, accent.clone(), None).map_err(NodeError::from_error)?;
-            io.write("out", self.base.frame(&self.topic, self.stamp, payload))?;
+        if let Some(accent) = self.accent {
+            let mut out = io.acquire_with("out", 1, Some(3))?.buf;
+            for (o, v) in out.iter_mut().zip(accent) {
+                *o = v;
+            }
+            io.commit("out", &self.header)?;
         }
         Ok(())
     }

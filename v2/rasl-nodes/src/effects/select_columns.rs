@@ -11,7 +11,7 @@ use rasl_graph::{
 use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{plain, check, matrix_of, node_accessors, parse, schema, NodeBase};
+use crate::support::{check, matrix_of, node_accessors, parse, plain, schema, NodeBase};
 
 const OUT: &str = "R x len(columns): the chosen columns";
 
@@ -59,7 +59,10 @@ impl SelectColumnsNode {
     pub fn new(config: &SelectColumnsConfig) -> Self {
         let columns: Vec<usize> = config.columns.iter().map(|&c| c as usize).collect();
         Self {
-            header: crate::support::blank_header(&NodeBase::new(&config.base), &rasl_signal::MATRIX),
+            header: crate::support::blank_header(
+                &NodeBase::new(&config.base),
+                &rasl_signal::MATRIX,
+            ),
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([(
                 "input",
@@ -139,7 +142,9 @@ impl Node for SelectColumnsNode {
         }
         // data.select(Axis(1), columns), into the output's buffer: a plain matrix
         plain(&mut self.header, &frame);
-        let mut out = io.acquire_with("out", data.nrows(), Some(self.columns.len()))?.buf;
+        let mut out = io
+            .acquire_with("out", data.nrows(), Some(self.columns.len()))?
+            .buf;
         for (j, &c) in self.columns.iter().enumerate() {
             out.column_mut(j).assign(&data.column(c));
         }
@@ -158,10 +163,10 @@ register_node!(NodeType::new(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::{Array2, Axis};
-    use rasl_signal::MatrixPayload;
     use crate::support::testing::*;
+    use ndarray::{Array2, Axis};
     use rasl_graph::testing::TestIo;
+    use rasl_signal::MatrixPayload;
     use serde_json::json;
 
     fn node(columns: &[i64]) -> SelectColumnsNode {

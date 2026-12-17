@@ -11,8 +11,8 @@ use rasl_graph::{
 use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{keeps_type, like, 
-    check, clone_payload_like, matrix_of, node_accessors, parse, schema, NodeBase,
+use crate::support::{
+    check, clone_payload_like, keeps_type, like, matrix_of, node_accessors, parse, schema, NodeBase,
 };
 
 /// Settings of a PadRows node.
@@ -68,7 +68,10 @@ impl PadRowsNode {
     /// A node with these settings.
     pub fn new(config: &PadRowsConfig) -> Self {
         Self {
-            header: crate::support::blank_header(&NodeBase::new(&config.base), &rasl_signal::MATRIX),
+            header: crate::support::blank_header(
+                &NodeBase::new(&config.base),
+                &rasl_signal::MATRIX,
+            ),
             base: NodeBase::new(&config.base),
             rows: config.rows as usize,
             value: config.value as f32,
@@ -122,9 +125,12 @@ impl Node for PadRowsNode {
         if keeps_type(payload, data.ncols()) {
             // The rows, then `rows` rows of `value`, into the output's buffer
             like(&mut self.header, &frame, payload);
-            let mut out = io.acquire_with("out", data.nrows() + self.rows, Some(data.ncols()))?.buf;
+            let mut out = io
+                .acquire_with("out", data.nrows() + self.rows, Some(data.ncols()))?
+                .buf;
             out.slice_mut(ndarray::s![..data.nrows(), ..]).assign(data);
-            out.slice_mut(ndarray::s![data.nrows().., ..]).fill(self.value);
+            out.slice_mut(ndarray::s![data.nrows().., ..])
+                .fill(self.value);
             return io.commit("out", &self.header);
         }
         let extra = Array2::from_elem((self.rows, data.ncols()), self.value);

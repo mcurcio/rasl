@@ -5,18 +5,22 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use ndarray::Array2;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputCountError, InputPortSpec,
     InputSize, Node, NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, OutputSize,
     PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::bins::{
-    assign, encode_slots, pick, Binning, BinsError, PickRules, SLOTS_LAYOUT, SLOT_COLUMNS,
+    assign_into, encode_slots_into, pick_into, Binning, BinsError, Candidate, PickRules,
+    PickScratch, SLOTS_LAYOUT, SLOT_COLUMNS,
 };
-use rasl_signal::{MatrixPayload, MATRIX};
+use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{check, matrix_of, node_accessors, parse, schema, MakeFrame, NodeBase};
+use crate::support::{
+    check, header, matrix_of, node_accessors, parse, schema, stamp as stamp_header, NodeBase,
+};
 
 /// Default window width, a fraction of the range: 22 degrees of hue, in turns.
 pub const DEFAULT_WIDTH: f64 = 22.0 / 360.0;
@@ -95,7 +99,6 @@ pub struct SlotPickerNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
     count: usize,
     extras: i64,
     circular: bool,
@@ -111,16 +114,35 @@ pub struct SlotPickerNode {
     /// The newest of them: the held slots' timestamp.
     stamp: f64,
     held: Vec<Option<usize>>,
-    /// The held slots, written on every pull.
-    slots: Option<MatrixPayload>,
+    /// The held slots (`count` x 3), written on every pull once decided.
+    slots: Option<Array2<f32>>,
+    /// Working arrays of a decision, kept so a pull allocates nothing.
+    work: Work,
+    /// The header of every commit (a plain matrix), kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
+}
+
+/// A decision's working arrays.
+#[derive(Default)]
+struct Work {
+    cover: Vec<f64>,
+    score: Vec<f64>,
+    part: Vec<f64>,
+    chosen: Vec<Candidate>,
+    next_held: Vec<Option<usize>>,
+    encoded: Option<Array2<f32>>,
+    pick: PickScratch,
 }
 
 impl SlotPickerNode {
     /// A node with these settings; `slots` declares `count` rows.
     pub fn new(config: &SlotPickerConfig) -> Self {
         let count = config.count as usize;
+        let base = NodeBase::new(&config.base);
+        let topic: Arc<str> = format!("slot_picker.{}", config.base.id).into();
+        let header = header(&base, &topic, 0.0, &MATRIX);
         Self {
-            base: NodeBase::new(&config.base),
+            base,
             inputs: PortSpecs::new([
                 (
                     "cover",
@@ -153,7 +175,6 @@ impl SlotPickerNode {
                     .count(CountSpec::Fixed(count))
                     .describe(format!("The slots ({SLOTS_LAYOUT})")),
             )]),
-            topic: format!("slot_picker.{}", config.base.id).into(),
             count,
             extras: config.extras,
             circular: config.circular,
@@ -165,6 +186,8 @@ impl SlotPickerNode {
             stamp: 0.0,
             held: vec![None; count],
             slots: None,
+            work: Work::default(),
+            header,
         }
     }
 
@@ -199,18 +222,15 @@ impl SlotPickerNode {
         Ok(b)
     }
 
-    /// Move the held slots for new inputs (`pick`, then `assign`); the slots matrix.
-    fn decide(
-        &mut self,
-        cover: &[f64],
-        score: &[f64],
-        part: Option<f64>,
-    ) -> Result<MatrixPayload, BinsError> {
-        let rows = cover.len();
-        if score.len() != rows {
+    /// Move the held slots for the inputs in `self.work` (`pick`, then `assign`) and encode
+    /// them as the slots matrix: the held rows and slots change only once the whole
+    /// decision has succeeded.
+    fn decide(&mut self, part: Option<f64>) -> Result<(), BinsError> {
+        let rows = self.work.cover.len();
+        if self.work.score.len() != rows {
             return Err(BinsError(format!(
                 "cover has {rows} rows and score {}",
-                score.len()
+                self.work.score.len()
             )));
         }
         let binning = self.binning(rows as i64)?;
@@ -221,23 +241,49 @@ impl SlotPickerNode {
             min_coverage: self.min_coverage,
             stickiness: self.stickiness,
         };
-        let chosen = pick(cover, score, &binning, rules, &self.held, part)?;
-        self.held = assign(&chosen, &self.held, &binning)?;
-        let held: Vec<Option<i64>> = self.held.iter().map(|h| h.map(|r| r as i64)).collect();
-        Ok(MatrixPayload::new(encode_slots(
-            &held,
+        let w = &mut self.work;
+        pick_into(
+            &w.cover,
+            &w.score,
+            &binning,
+            rules,
+            &self.held,
+            part,
+            &mut w.pick,
+            &mut w.chosen,
+        )?;
+        assign_into(
+            &w.chosen,
+            &self.held,
+            &binning,
+            &mut w.next_held,
+            &mut w.pick,
+        )?;
+        let held = &w.next_held;
+        let encoded = w
+            .encoded
+            .get_or_insert_with(|| Array2::zeros((held.len(), SLOT_COLUMNS)));
+        encode_slots_into(
+            held.iter().map(|h| h.map(|r| r as i64)),
             &binning,
             span as i64,
-        )?))
+            encoded.view_mut(),
+        )?;
+        std::mem::swap(&mut self.held, &mut w.next_held);
+        std::mem::swap(&mut self.slots, &mut w.encoded);
+        Ok(())
     }
 }
 
-fn column(frame: &rasl_signal::Frame, node: &str) -> Result<Vec<f64>, NodeError> {
-    Ok(matrix_of(frame, node)?
-        .data()
-        .iter()
-        .map(|&v| f64::from(v))
-        .collect())
+/// `frame`'s values, as float64, into `out`.
+fn column_into(
+    frame: &rasl_signal::Frame,
+    node: &str,
+    out: &mut Vec<f64>,
+) -> Result<(), NodeError> {
+    out.clear();
+    out.extend(matrix_of(frame, node)?.data().iter().map(|&v| f64::from(v)));
+    Ok(())
 }
 
 impl SlotPickerNode {
@@ -347,19 +393,25 @@ impl Node for SlotPickerNode {
                     part.as_ref().map(rasl_signal::Frame::timestamp),
                 );
                 if self.pair != Some(stamps) {
-                    let id = self.base.id().to_string();
-                    let cover = column(cover, &id)?;
-                    let score = column(score, &id)?;
+                    let id = self.base.id();
+                    column_into(cover, id, &mut self.work.cover)?;
+                    column_into(score, id, &mut self.work.score)?;
                     let part = match &part {
-                        Some(p) => Some(column(p, &id)?.first().copied().unwrap_or(f64::NAN)),
+                        Some(p) => {
+                            column_into(p, id, &mut self.work.part)?;
+                            Some(self.work.part.first().copied().unwrap_or(f64::NAN))
+                        }
                         None => None,
                     };
                     // Taken only once decided: timestamps whose decision failed are decided
                     // again on the next pull, and the old slots are never written under them
-                    let slots = self
-                        .decide(&cover, &score, part)
-                        .map_err(|e| NodeError::new(format!("SlotPicker {id}: {}", e.0)))?;
-                    self.slots = Some(slots);
+                    if let Err(e) = self.decide(part) {
+                        return Err(NodeError::new(format!(
+                            "SlotPicker {}: {}",
+                            self.base.id(),
+                            e.0
+                        )));
+                    }
                     self.stamp = stamps
                         .0
                         .max(stamps.1)
@@ -371,8 +423,11 @@ impl Node for SlotPickerNode {
         let Some(slots) = &self.slots else {
             return Ok(());
         };
-        let frame = self.base.frame(&self.topic, self.stamp, slots.clone());
-        io.write("slots", frame)
+        stamp_header(&mut self.header, &self.base, self.stamp);
+        io.acquire_with("slots", slots.nrows(), Some(SLOT_COLUMNS))?
+            .buf
+            .assign(slots);
+        io.commit("slots", &self.header)
     }
 }
 

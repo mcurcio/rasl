@@ -9,9 +9,9 @@ use rasl_graph::{
 use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{keeps_type, like, 
-    check, clone_payload_like, matrix_of, node_accessors, np_maximum, np_minimum, parse, schema,
-    NodeBase,
+use crate::support::{
+    check, clone_payload_like, keeps_type, like, matrix_of, node_accessors, np_maximum, np_minimum,
+    parse, schema, NodeBase,
 };
 
 fn yes() -> bool {
@@ -84,7 +84,10 @@ impl RangeMapNode {
         let maxs: Vec<f32> = config.ranges.iter().map(|p| p[1] as f32).collect();
         let spans = maxs.iter().zip(&mins).map(|(h, l)| h - l).collect();
         Self {
-            header: crate::support::blank_header(&NodeBase::new(&config.base), &rasl_signal::MATRIX),
+            header: crate::support::blank_header(
+                &NodeBase::new(&config.base),
+                &rasl_signal::MATRIX,
+            ),
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([("input", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX).same_as(&["input"]))]),

@@ -320,6 +320,14 @@ impl Generator {
         values
     }
 
+    /// `permutation(x)` of a 1-D array into `out` (replaced): the same draws as
+    /// [`Generator::permutation_of`], allocating nothing once `out` has grown.
+    pub fn permutation_of_into<T: Clone>(&mut self, values: &[T], out: &mut Vec<T>) {
+        out.clear();
+        out.extend_from_slice(values);
+        self.shuffle(out);
+    }
+
     /// `permutation(x)` of a 1-D array: a shuffled copy.
     pub fn permutation_of<T: Clone>(&mut self, values: &[T]) -> Vec<T> {
         let mut out = values.to_vec();
@@ -342,18 +350,54 @@ impl Generator {
     }
 
     fn sample_indices(&mut self, pop: usize, size: usize) -> Vec<i64> {
+        let mut idx = Vec::new();
+        self.sample_indices_into(pop, size, &mut idx, &mut Vec::new());
+        idx
+    }
+
+    /// [`Generator::choice_indices`] into `idx`, its hash set in `hash`: both reused, so a
+    /// draw allocates nothing once they have grown. The same draws.
+    ///
+    /// # Errors
+    /// As [`Generator::choice_indices`]; nothing is drawn.
+    pub fn choice_indices_into(
+        &mut self,
+        pop: usize,
+        size: usize,
+        idx: &mut Vec<i64>,
+        hash: &mut Vec<u64>,
+    ) -> Result<(), RngError> {
+        if size > pop {
+            return Err(RngError(
+                "Cannot take a larger sample than population when replace is False".into(),
+            ));
+        }
+        self.sample_indices_into(pop, size, idx, hash);
+        Ok(())
+    }
+
+    fn sample_indices_into(
+        &mut self,
+        pop: usize,
+        size: usize,
+        idx: &mut Vec<i64>,
+        hash_set: &mut Vec<u64>,
+    ) {
+        idx.clear();
         if size == 0 {
-            return Vec::new();
+            return;
         }
         if pop > 10_000 && size > pop / 50 {
-            let mut idx: Vec<i64> = (0..pop as i64).collect();
-            self.shuffle_int(&mut idx, (pop - size).max(1));
-            return idx[pop - size..].to_vec();
+            idx.extend(0..pop as i64);
+            self.shuffle_int(idx, (pop - size).max(1));
+            idx.drain(..pop - size);
+            return;
         }
         let set_size = (1.2 * size as f64) as u64;
         let mask = gen_mask(set_size);
-        let mut hash_set = vec![u64::MAX; (mask + 1) as usize];
-        let mut idx = vec![0i64; size];
+        hash_set.clear();
+        hash_set.resize((mask + 1) as usize, u64::MAX);
+        idx.resize(size, 0);
         for j in (pop - size) as u64..pop as u64 {
             let val = self.bounded(j);
             let mut loc = (val & mask) as usize;
@@ -373,8 +417,7 @@ impl Generator {
                 idx[slot] = j as i64;
             }
         }
-        self.shuffle_int(&mut idx, 1);
-        idx
+        self.shuffle_int(idx, 1);
     }
 
     /// `choice(values, size, replace=False)`: the values at [`Generator::choice_indices`].

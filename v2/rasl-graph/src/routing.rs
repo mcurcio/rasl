@@ -238,6 +238,9 @@ pub struct InputPortProgram {
     coercions: HashMap<&'static PayloadType, Coercion>,
     models: HashMap<(&'static PayloadType, Arc<str>), &'static PayloadType>,
     buffers: InputBuffers,
+    /// Each source's colours converted to the device model (one per op; one for a
+    /// passthrough), double-buffered as `buffers` is.
+    converted: Vec<InputBuffers>,
     sources: Vec<(usize, MatrixPayload)>,
     kept: Option<KeptModel>,
 }
@@ -263,10 +266,38 @@ struct KeptModel {
 struct InputBuffers {
     arrays: [Option<Arc<Array2<f32>>>; 2],
     last: usize,
+    lent: usize,
     fallbacks: u64,
 }
 
 impl InputBuffers {
+    /// The array no reader holds (allocating a fresh, empty one if a reader holds both),
+    /// lent to be filled; [`Self::hand_out`] then makes it the last one. Not zeroed.
+    fn lend(&mut self) -> &mut Array2<f32> {
+        let unique = |a: &mut Option<Arc<Array2<f32>>>| {
+            a.as_mut().is_some_and(|a| Arc::get_mut(a).is_some())
+        };
+        let mut next = 1 - self.last;
+        if !unique(&mut self.arrays[next]) {
+            if unique(&mut self.arrays[self.last]) {
+                next = self.last;
+            } else {
+                if self.arrays[next].is_some() {
+                    self.fallbacks += 1;
+                }
+                self.arrays[next] = Some(Arc::new(Array2::zeros((0, 0))));
+            }
+        }
+        self.lent = next;
+        Arc::get_mut(self.arrays[next].as_mut().expect("set above")).expect("unique")
+    }
+
+    /// The array [`Self::lend`] lent, as the last one handed out.
+    fn hand_out(&mut self) -> Arc<Array2<f32>> {
+        self.last = self.lent;
+        Arc::clone(self.arrays[self.lent].as_ref().expect("lent"))
+    }
+
     /// A zeroed array of `shape` that no reader holds, as an `Arc` the caller fills and
     /// hands out; it becomes the last one.
     fn fill(
@@ -335,7 +366,7 @@ impl InputPortProgram {
             };
             let retyped = self.retype(frame.payload(), &src_node, &src_port)?;
             let base = retyped.as_ref().unwrap_or(frame.payload());
-            let converted = self.on_input(base, &src_node, &src_port)?;
+            let converted = self.on_input(0, base, &src_node, &src_port)?;
             return Ok(Some(match converted.or(retyped) {
                 Some(p) => frame.with_payload(p),
                 None => frame,
@@ -365,7 +396,7 @@ impl InputPortProgram {
             }
             self.retype(frame.payload(), &node, &port)?;
             let payload = self
-                .on_input(frame.payload(), &node, &port)?
+                .on_input(index, frame.payload(), &node, &port)?
                 .unwrap_or_else(|| frame.payload().clone());
             let Payload::Matrix(matrix) = payload else {
                 continue;
@@ -476,7 +507,8 @@ impl InputPortProgram {
 
     /// A colour converted to the port's device model; `None` when nothing changes.
     fn on_input(
-        &self,
+        &mut self,
+        slot: usize,
         payload: &Payload,
         source: &str,
         source_port: &str,
@@ -490,12 +522,29 @@ impl InputPortProgram {
         if matrix.tags().model.is_none() {
             return Ok(None);
         }
-        let convert = device
-            .to_model
-            .expect("a device model's to_model is checked when the plan is built");
-        convert(device, matrix)
-            .map(|m| Some(Payload::Matrix(m)))
-            .map_err(|e| self.error(source, source_port, e.0))
+        let Some(convert_into) = device.to_model_into else {
+            let convert = device
+                .to_model
+                .expect("a device model's to_model is checked when the plan is built");
+            return convert(device, matrix)
+                .map(|m| Some(Payload::Matrix(m)))
+                .map_err(|e| self.error(source, source_port, e.0));
+        };
+        if self.converted.len() <= slot {
+            self.converted.resize_with(slot + 1, InputBuffers::default);
+        }
+        let buffers = &mut self.converted[slot];
+        match convert_into(device, matrix, buffers.lend()) {
+            // Already the device's model: handed on as it is (to_model's clone)
+            Ok(None) => Ok(Some(payload.clone())),
+            Ok(Some(tags)) => {
+                let data = buffers.hand_out();
+                MatrixPayload::shared(device, data, tags)
+                    .map(|m| Some(Payload::Matrix(m)))
+                    .map_err(|e| self.error(source, source_port, e.0))
+            }
+            Err(e) => Err(self.error(source, source_port, e.0)),
+        }
     }
 
     /// The type a buffer built from a model-tagged payload keeps: that model's registered
@@ -627,6 +676,7 @@ pub fn compile_input_programs(
                 coercions: HashMap::new(),
                 models: HashMap::new(),
                 buffers: InputBuffers::default(),
+                converted: Vec::new(),
                 sources: Vec::with_capacity(port_edges.len()),
                 kept: None,
             };

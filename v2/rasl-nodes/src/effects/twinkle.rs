@@ -13,8 +13,8 @@ use rasl_color::payloads::{default_encoding, model_of, model_of_type, new_generi
 use rasl_color::{convert_finite_into, Model, COLOR, OKHSL, RGB};
 use rasl_graph::ports::spec::Keeps;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, FrameHeader, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
+    register_node, BaseNodeConfig, ConfigValue, FrameHeader, InputPortSpec, Node, NodeConfigError,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::rng::Generator;
 use rasl_signal::{PayloadType, Tags};
@@ -271,7 +271,9 @@ impl TwinkleEffectNode {
             self.header.payload_type = ty;
             self.header.tags = Tags {
                 model: Some(Arc::from(model.name())),
-                encoding: Some(encoding.map_or_else(|| Arc::from(default_encoding(ty)), Arc::clone)),
+                encoding: Some(
+                    encoding.map_or_else(|| Arc::from(default_encoding(ty)), Arc::clone),
+                ),
             };
             self.header_for = Some(ty);
         }
@@ -416,9 +418,9 @@ mod tests {
     use crate::support::testing::*;
     use ndarray::array;
     use rasl_color::{as_model, convert, new_color, LINEAR, OKLAB};
-    use rasl_signal::Payload;
     use rasl_graph::testing::TestIo;
     use rasl_signal::MatrixPayload;
+    use rasl_signal::Payload;
     use serde_json::json;
 
     fn twinkle(settings: serde_json::Value) -> TwinkleEffectNode {

@@ -53,6 +53,9 @@ struct BellInner {
     closed: AtomicBool,
     relay: OnceLock<Thread>,
     signals: Mutex<Vec<Weak<Signal>>>,
+    /// The signals one wake round holds while it wakes them, reused so a round allocates
+    /// nothing once it has grown.
+    woken: Mutex<Vec<Arc<Signal>>>,
 }
 
 /// How a writer wakes its reader: at once ([`Bell::immediate`]), or through the runtime's
@@ -150,11 +153,12 @@ impl BellRelay {
     /// Wake every marked reader, once. [`BellRelay::run`] calls it on every ring; a runtime
     /// that drives the show inline (a test, a simulated clock) may call it itself.
     pub fn wake_marked(&self) {
-        let signals: Vec<Arc<Signal>> = {
+        let mut woken = self.inner.woken.lock().unwrap_or_else(|e| e.into_inner());
+        {
             let signals = self.inner.signals.lock().unwrap_or_else(|e| e.into_inner());
-            signals.iter().filter_map(Weak::upgrade).collect()
-        };
-        for signal in signals {
+            woken.extend(signals.iter().filter_map(Weak::upgrade));
+        }
+        for signal in woken.drain(..) {
             if signal.marked.load(Ordering::Acquire) {
                 signal.wake();
             }

@@ -9,8 +9,8 @@ use rasl_graph::{
 use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{keeps_type, like, 
-    check, clone_payload_like, matrix_of, node_accessors, parse, schema, NodeBase,
+use crate::support::{
+    check, clone_payload_like, keeps_type, like, matrix_of, node_accessors, parse, schema, NodeBase,
 };
 
 /// Settings of a MatrixMultiply node.
@@ -67,7 +67,10 @@ impl MatrixMultiplyNode {
         let n = config.matrix.len();
         let flat: Vec<f32> = config.matrix.iter().flatten().map(|&v| v as f32).collect();
         Self {
-            header: crate::support::blank_header(&NodeBase::new(&config.base), &rasl_signal::MATRIX),
+            header: crate::support::blank_header(
+                &NodeBase::new(&config.base),
+                &rasl_signal::MATRIX,
+            ),
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([("input", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX).same_as(&["input"]))]),
@@ -121,7 +124,8 @@ impl Node for MatrixMultiplyNode {
             let mut out = io.acquire_with("out", rows, Some(k))?.buf;
             for r in 0..rows {
                 for j in 0..k {
-                    out[[r, j]] = (0..n).fold(0.0f32, |acc, i| acc + data[[r, i]] * self.matrix[[i, j]]);
+                    out[[r, j]] =
+                        (0..n).fold(0.0f32, |acc, i| acc + data[[r, i]] * self.matrix[[i, j]]);
                 }
             }
             return io.commit("out", &self.header);

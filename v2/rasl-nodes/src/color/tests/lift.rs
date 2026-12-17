@@ -320,3 +320,24 @@ fn test_an_out_of_gamut_oklab_colour_keeps_its_hue_and_its_negative_channel() {
         );
     }
 }
+
+#[test]
+fn test_the_node_writes_what_lift_gives_bit_for_bit() {
+    // The node lifts into its output's buffer; `lift` builds a new array: the same values
+    let mut srgb = vivid();
+    srgb[[1, 2]] = f32::NAN;
+    srgb[[2, 0]] = f32::INFINITY;
+    srgb.row_mut(3).fill(0.0);
+    for name in LIGHT_MODELS {
+        let input = payload(name, &srgb);
+        for level in [1.0f32, 0.37, 0.0, f32::NAN] {
+            let out = data(&lift(Some(input.clone()), Some(level), 1.0).unwrap());
+            let whole = crate::color::lift::lift(&input, f64::from(level)).unwrap();
+            let same = out
+                .iter()
+                .zip(&whole)
+                .all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()));
+            assert!(same, "{name} at {level}: {out} vs {whole}");
+        }
+    }
+}

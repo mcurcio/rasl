@@ -208,13 +208,19 @@ impl Node for SharesNode {
             &mut self.shares,
         );
         // Both outputs filled in their buffers, plain matrices with the node's topic
-        stamp(&mut self.header, &self.base, parts.timestamp().max(off.timestamp()));
+        stamp(
+            &mut self.header,
+            &self.base,
+            parts.timestamp().max(off.timestamp()),
+        );
         let mut out = io.acquire_with("shares", self.shares.len(), Some(1))?.buf;
         for (o, &s) in out.iter_mut().zip(&self.shares) {
             *o = s as f32;
         }
         io.commit("shares", &self.header)?;
-        io.acquire_with("uncounted", 1, Some(1))?.buf.fill(uncounted as f32);
+        io.acquire_with("uncounted", 1, Some(1))?
+            .buf
+            .fill(uncounted as f32);
         io.commit("uncounted", &self.header)
     }
 }
@@ -230,9 +236,9 @@ register_node!(NodeType::new(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rasl_signal::MatrixPayload;
     use crate::support::testing::*;
     use rasl_graph::testing::TestIo;
+    use rasl_signal::MatrixPayload;
     use serde_json::json;
 
     fn approx(a: &[f64], b: &[f64]) {

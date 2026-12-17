@@ -10,8 +10,9 @@ use rasl_signal::rng::Generator;
 use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{keeps_type, like, 
-    check, clone_payload_like, entropy_seed, matrix_of, node_accessors, parse, schema, NodeBase,
+use crate::support::{
+    check, clone_payload_like, entropy_seed, keeps_type, like, matrix_of, node_accessors, parse,
+    schema, NodeBase,
 };
 
 /// Settings of a RandomMap node.
@@ -65,7 +66,10 @@ impl RandomMapNode {
     /// A node with these settings.
     pub fn new(config: &RandomMapConfig) -> Self {
         Self {
-            header: crate::support::blank_header(&NodeBase::new(&config.base), &rasl_signal::MATRIX),
+            header: crate::support::blank_header(
+                &NodeBase::new(&config.base),
+                &rasl_signal::MATRIX,
+            ),
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([("input", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX).same_as(&["input"]))]),
@@ -150,7 +154,9 @@ impl Node for RandomMapNode {
         if keeps_type(payload, data.ncols()) {
             // data.select(Axis(0), mapping), into the output's buffer
             like(&mut self.header, &frame, payload);
-            let mut out = io.acquire_with("out", mapping.len(), Some(data.ncols()))?.buf;
+            let mut out = io
+                .acquire_with("out", mapping.len(), Some(data.ncols()))?
+                .buf;
             for (mut row, &i) in out.rows_mut().into_iter().zip(mapping) {
                 row.assign(&data.row(i));
             }

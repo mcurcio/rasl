@@ -13,10 +13,10 @@
 
 use std::f64::consts::PI;
 
-use ndarray::{s, Array1, Array2, ArrayView1, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2};
 
 use crate::error::{shape_repr, ColorError};
-use crate::light::{peak_light_rows, srgb_encode};
+use crate::light::{peak_light_rows_into, srgb_encode};
 use crate::models::{clamp_row, Model};
 use crate::np::{self, Real};
 use rasl_signal::bins::{self, Binning};
@@ -24,8 +24,6 @@ use rasl_signal::{
     register_payload_type, MatrixPayload, Payload, PayloadError, PayloadKind, PayloadType, Tags,
     MATRIX,
 };
-
-use crate::convert_finite;
 
 /// Rows of coloured cells, the hue bins: row i holds OKLCH hues i/360 to (i + 1)/360 turn.
 pub const HUE_ROWS: usize = 360;
@@ -139,10 +137,6 @@ fn values(table: &MatrixPayload) -> &Array2<f32> {
     table.data()
 }
 
-fn wide(table: &MatrixPayload) -> Array2<f64> {
-    values(table).mapv(f64::from)
-}
-
 /// Whether `data` is a valid hue table (the check every [`HUE_TABLE`] payload passes), with Python's messages.
 ///
 /// # Errors
@@ -163,7 +157,7 @@ pub fn check(data: ArrayView2<'_, f32>) -> Result<(), ColorError> {
             "a hue table's n column holds no negative value",
         ));
     }
-    let total = np::sum(&cells.iter().map(|&v| f64::from(v)).collect::<Vec<_>>());
+    let total = np::sum_by(cells.len(), |i| f64::from(cells[i]));
     if (total - 1.0).abs() > SUM_TOLERANCE {
         return Err(ColorError::value(format!(
             "a hue table's n column sums to 1, got {}",
@@ -205,7 +199,7 @@ fn py_float(v: f64) -> String {
 }
 
 /// A picture's cells as the hue table reads them.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Cells {
     /// N x 3 OKLab.
     pub lab: Array2<f64>,
@@ -224,6 +218,30 @@ pub struct Cells {
 /// # Errors
 /// [`ColorError::Value`] if `rows` does not have the model's number of columns.
 pub fn read_cells_rows(model: Model, rows: ArrayView2<'_, f32>) -> Result<Cells, ColorError> {
+    let mut cells = Cells::default();
+    read_cells_into(model, rows, &mut cells, &mut CellScratch::default())?;
+    Ok(cells)
+}
+
+/// Working arrays [`read_cells_into`] reuses.
+#[derive(Debug, Clone, Default)]
+pub struct CellScratch {
+    clean: Array2<f32>,
+    converted: Array2<f32>,
+    linear: Array2<f32>,
+}
+
+/// [`read_cells_rows`] into `cells`, reusing its arrays and `scratch`: the same values,
+/// allocating nothing once they have grown. On an error `cells` is unspecified.
+///
+/// # Errors
+/// As [`read_cells_rows`].
+pub fn read_cells_into(
+    model: Model,
+    rows: ArrayView2<'_, f32>,
+    cells: &mut Cells,
+    scratch: &mut CellScratch,
+) -> Result<(), ColorError> {
     if rows.ncols() != model.components() {
         return Err(ColorError::value(format!(
             "{model} values are k x {}, got shape {}",
@@ -231,8 +249,10 @@ pub fn read_cells_rows(model: Model, rows: ArrayView2<'_, f32>) -> Result<Cells,
             shape_repr(rows.shape())
         )));
     }
-    let mut clean = rows.mapv(|v| {
-        if v.is_nan() {
+    let clean = &mut scratch.clean;
+    np::fit2(clean, rows.dim());
+    clean.zip_mut_with(&rows, |c, &v| {
+        *c = if v.is_nan() {
             0.0
         } else if v == f32::INFINITY {
             f32::MAX
@@ -249,11 +269,16 @@ pub fn read_cells_rows(model: Model, rows: ArrayView2<'_, f32>) -> Result<Cells,
             model,
         );
     }
-    let mut lab = if model == Model::Oklab {
-        clean.mapv(f64::from)
+    let lab = &mut cells.lab;
+    np::fit2(lab, (rows.nrows(), 3));
+    if model == Model::Oklab {
+        lab.zip_mut_with(&*clean, |l, &v| *l = f64::from(v));
     } else {
-        convert_finite(clean.view(), model, Model::Oklab)?.mapv(f64::from)
-    };
+        let converted = &mut scratch.converted;
+        np::fit2(converted, (rows.nrows(), 3));
+        crate::convert_finite_into(clean.view(), model, Model::Oklab, converted.view_mut())?;
+        lab.zip_mut_with(&*converted, |l, &v| *l = f64::from(v));
+    }
     let mut over_any = false;
     for mut cell in lab.rows_mut() {
         let chroma = cell[1].hypot(cell[2]);
@@ -264,14 +289,23 @@ pub fn read_cells_rows(model: Model, rows: ArrayView2<'_, f32>) -> Result<Cells,
             over_any = true;
         }
     }
-    let peaks = if over_any {
-        let held = lab.mapv(|v| v as f32);
-        peak_light_rows(Model::Oklab, held.view())?
+    if over_any {
+        let held = &mut scratch.converted;
+        np::fit2(held, (rows.nrows(), 3));
+        held.zip_mut_with(&*lab, |h, &v| *h = v as f32);
+        peak_light_rows_into(
+            Model::Oklab,
+            held.view(),
+            &mut cells.peak,
+            &mut scratch.linear,
+        )?;
     } else {
-        peak_light_rows(model, clean.view())?
-    };
-    let peak = peaks.mapv(|v| np::clip(srgb_encode(v), 0.0, 1.0));
-    Ok(Cells { lab, peak })
+        peak_light_rows_into(model, clean.view(), &mut cells.peak, &mut scratch.linear)?;
+    }
+    cells
+        .peak
+        .mapv_inplace(|v| np::clip(srgb_encode(v), 0.0, 1.0));
+    Ok(())
 }
 
 /// A picture's cells as the hue table reads them: [`read_cells_rows`] of the payload read as a
@@ -283,6 +317,19 @@ pub fn read_cells_rows(model: Model, rows: ArrayView2<'_, f32>) -> Result<Cells,
 pub fn read_cells(payload: &Payload) -> Result<Cells, ColorError> {
     let (model, color) = crate::payloads::rows_of(payload)?;
     read_cells_rows(model, color.view())
+}
+
+/// [`read_cells`] into `cells`, reusing its arrays and `scratch` ([`read_cells_into`]).
+///
+/// # Errors
+/// As [`read_cells`].
+pub fn read_cells_of(
+    payload: &Payload,
+    cells: &mut Cells,
+    scratch: &mut CellScratch,
+) -> Result<(), ColorError> {
+    let (model, color) = crate::payloads::rows_of(payload)?;
+    read_cells_into(model, color.data().view(), cells, scratch)
 }
 
 /// Which cells are dark: largest sRGB channel under [`DARK_PEAK`], whatever the hue.
@@ -311,6 +358,16 @@ pub fn is_coloured(cells: &Cells, min_saturation: f64) -> Array1<bool> {
     }))
 }
 
+/// [`is_coloured`] of cell `i` alone.
+pub fn is_coloured_at(cells: &Cells, i: usize, min_saturation: f64) -> bool {
+    coloured_cell(
+        cells.peak[i],
+        cells.lab[[i, 0]],
+        cells.lab[[i, 1]].hypot(cells.lab[[i, 2]]),
+        min_saturation,
+    )
+}
+
 #[inline]
 fn coloured_cell(peak: f64, lightness: f64, chroma: f64, min_saturation: f64) -> bool {
     !dark_cell(peak) && chroma >= min_saturation * lightness && chroma > ZERO_CHROMA
@@ -331,11 +388,41 @@ fn hue_bin(turns: f64) -> usize {
 /// # Errors
 /// [`ColorError::Value`] if `cells` holds no cell.
 pub fn measure(cells: &Cells, min_saturation: f64) -> Result<MatrixPayload, ColorError> {
+    let mut out = Array2::<f32>::zeros((ROWS, COLUMNS));
+    measure_into(
+        cells,
+        min_saturation,
+        &mut Array2::zeros((0, 0)),
+        out.view_mut(),
+    )?;
+    new_hue_table(out)
+}
+
+/// [`measure`]'s table into `out` (362 x 7), summed in `sums` (reused): the same values,
+/// allocating nothing once `sums` has grown. A valid table, so a [`HUE_TABLE`] commit of
+/// `out` passes its check.
+///
+/// # Errors
+/// As [`measure`]; [`ColorError::Value`] if `out` is not 362 x 7.
+pub fn measure_into(
+    cells: &Cells,
+    min_saturation: f64,
+    sums: &mut Array2<f64>,
+    mut out: ndarray::ArrayViewMut2<'_, f32>,
+) -> Result<(), ColorError> {
     let count = cells.peak.len();
     if count == 0 {
         return Err(ColorError::value("measure takes at least one cell"));
     }
-    let mut table = Array2::<f64>::zeros((ROWS, COLUMNS));
+    if out.dim() != (ROWS, COLUMNS) {
+        return Err(ColorError::value(format!(
+            "a hue table is {ROWS} x {COLUMNS}, got shape {}",
+            shape_repr(out.shape())
+        )));
+    }
+    np::fit2(sums, (ROWS, COLUMNS));
+    sums.fill(0.0);
+    let table = sums;
     for i in 0..count {
         let (lightness, a, b) = (cells.lab[[i, 0]], cells.lab[[i, 1]], cells.lab[[i, 2]]);
         let chroma = a.hypot(b);
@@ -360,21 +447,23 @@ pub fn measure(cells: &Cells, min_saturation: f64) -> Result<MatrixPayload, Colo
         }
     }
     let n = count as f64;
-    new_hue_table(table.mapv(|v| (v / n) as f32))
+    out.zip_mut_with(&*table, |o, &v| *o = (v / n) as f32);
+    Ok(())
 }
 
 /// The parts of the three kinds of cell: (coloured, neutral, dark).
-fn kinds(values: &Array2<f64>) -> [f64; 3] {
+fn kinds(values: &Array2<f32>) -> [f64; 3] {
     [
         column_sum(values, Col::N, 0, HUE_ROWS),
-        values[[NEUTRAL_ROW, 0]],
-        values[[DARK_ROW, 0]],
+        f64::from(values[[NEUTRAL_ROW, 0]]),
+        f64::from(values[[DARK_ROW, 0]]),
     ]
 }
 
-/// numpy's sum of one column over rows `from..to`.
-fn column_sum(values: &Array2<f64>, col: Col, from: usize, to: usize) -> f64 {
-    np::sum(&values.slice(s![from..to, col as usize]).to_vec())
+/// numpy's sum of one column (as float64) over rows `from..to`.
+fn column_sum(values: &Array2<f32>, col: Col, from: usize, to: usize) -> f64 {
+    let col = col as usize;
+    np::sum_by(to - from, |i| f64::from(values[[from + i, col]]))
 }
 
 /// `numerator / part`, or 0 when `part` is under `PART_EPS`.
@@ -386,23 +475,32 @@ fn part(numerator: f64, part: f64) -> f64 {
     }
 }
 
-fn brightness_of(values: &Array2<f64>) -> f64 {
+fn brightness_of(values: &Array2<f32>) -> f64 {
     part(
         column_sum(values, Col::Peak, 0, NEUTRAL_ROW + 1),
-        1.0 - values[[DARK_ROW, 0]],
+        1.0 - f64::from(values[[DARK_ROW, 0]]),
     )
 }
 
 /// numpy's median of float64 values: the middle value, or the mean of the middle two.
-fn median(values: &[f64]) -> f64 {
-    let mut sorted = values.to_vec();
-    sorted.sort_by(f64::total_cmp);
+/// `sorted` is reused.
+fn median(values: &[f64], sorted: &mut Vec<f64>) -> f64 {
+    sorted.clear();
+    sorted.extend_from_slice(values);
+    sorted.sort_unstable_by(f64::total_cmp);
     let n = sorted.len();
     if n % 2 == 1 {
         sorted[n / 2]
     } else {
         (0.0 + sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
     }
+}
+
+/// Working arrays [`distance_with`] reuses.
+#[derive(Debug, Clone, Default)]
+pub struct DistanceScratch {
+    gap: Vec<f64>,
+    sorted: Vec<f64>,
 }
 
 /// How far apart two tables are, >= 0; 0 for equal tables.
@@ -412,8 +510,13 @@ fn median(values: &[f64]) -> f64 {
 /// distributions in turns / 0.5, times the smaller coloured part; and the change of [`brightness`],
 /// times the smaller lit part.
 pub fn distance(x: &MatrixPayload, y: &MatrixPayload) -> f64 {
-    let (tx, ty) = (wide(x), wide(y));
-    let (kx, ky) = (kinds(&tx), kinds(&ty));
+    distance_with(x, y, &mut DistanceScratch::default())
+}
+
+/// [`distance`], its working arrays reused: allocates nothing once they have grown.
+pub fn distance_with(x: &MatrixPayload, y: &MatrixPayload, scratch: &mut DistanceScratch) -> f64 {
+    let (tx, ty) = (values(x), values(y));
+    let (kx, ky) = (kinds(tx), kinds(ty));
     let mut total = 0.5
         * np::sum(&[
             (kx[0] - ky[0]).abs(),
@@ -423,19 +526,19 @@ pub fn distance(x: &MatrixPayload, y: &MatrixPayload) -> f64 {
     let (cx, cy) = (kx[0], ky[0]);
     if cx > bins::PART_EPS && cy > bins::PART_EPS {
         let mut acc = 0.0;
-        let gap: Vec<f64> = (0..HUE_ROWS)
-            .map(|i| {
-                acc += tx[[i, 0]] / cx - ty[[i, 0]] / cy;
-                acc
-            })
-            .collect();
-        let mid = median(&gap);
-        let spread: Vec<f64> = gap.iter().map(|g| (g - mid).abs()).collect();
+        let gap = &mut scratch.gap;
+        gap.clear();
+        gap.extend((0..HUE_ROWS).map(|i| {
+            acc += f64::from(tx[[i, 0]]) / cx - f64::from(ty[[i, 0]]) / cy;
+            acc
+        }));
+        let mid = median(gap, &mut scratch.sorted);
+        let spread = np::sum_by(gap.len(), |i| (gap[i] - mid).abs());
         // gap is in bins (1/360 turn each): / 360 gives turns, then / 0.5 (the farthest two hues are apart)
-        total += cx.min(cy) * np::sum(&spread) / 180.0;
+        total += cx.min(cy) * spread / 180.0;
     }
     let (lit_x, lit_y) = (1.0 - kx[2], 1.0 - ky[2]);
-    total + lit_x.min(lit_y) * (brightness_of(&tx) - brightness_of(&ty)).abs()
+    total + lit_x.min(lit_y) * (brightness_of(tx) - brightness_of(ty)).abs()
 }
 
 /// The part of the picture that is lit: 1 minus the dark row's `n`, 0..1.
@@ -455,18 +558,12 @@ pub fn neutral(table: &MatrixPayload) -> f64 {
 
 /// The part of the picture that is coloured: `n` summed over the hue rows, 0..1.
 pub fn coloured(table: &MatrixPayload) -> f64 {
-    np::sum(
-        &values(table)
-            .slice(s![..HUE_ROWS, 0])
-            .iter()
-            .map(|&v| f64::from(v))
-            .collect::<Vec<_>>(),
-    )
+    column_sum(values(table), Col::N, 0, HUE_ROWS)
 }
 
 /// The lit cells' mean largest sRGB channel, 0..1; 0 when [`lit`] is under `PART_EPS`.
 pub fn brightness(table: &MatrixPayload) -> f64 {
-    brightness_of(&wide(table))
+    brightness_of(values(table))
 }
 
 /// The dark cells' mean largest sRGB channel, 0..[`DARK_PEAK`]; 0 when [`dark`] is under `PART_EPS`.
@@ -480,27 +577,39 @@ pub fn dark_depth(table: &MatrixPayload) -> f64 {
 /// The coloured cells' chroma-weighted mean saturation, >= 0: the sum of `SATW` over the sum of
 /// `CHROMA`, over the hue rows; 0 when the coloured part is under `PART_EPS`.
 pub fn saturation(table: &MatrixPayload) -> f64 {
-    let values = wide(table);
-    let chroma = column_sum(&values, Col::Chroma, 0, HUE_ROWS);
-    if column_sum(&values, Col::N, 0, HUE_ROWS) < bins::PART_EPS || chroma <= 0.0 {
+    let values = values(table);
+    let chroma = column_sum(values, Col::Chroma, 0, HUE_ROWS);
+    if column_sum(values, Col::N, 0, HUE_ROWS) < bins::PART_EPS || chroma <= 0.0 {
         return 0.0;
     }
-    column_sum(&values, Col::Satw, 0, HUE_ROWS) / chroma
+    column_sum(values, Col::Satw, 0, HUE_ROWS) / chroma
 }
 
 /// The coloured cells' chroma share per 1/360 turn: 360 values, scaled so they sum to the coloured
 /// part. All 0 when the coloured part is under `PART_EPS`.
 pub fn hues(table: &MatrixPayload) -> Array1<f64> {
-    let values = wide(table);
-    let coloured = column_sum(&values, Col::N, 0, HUE_ROWS);
-    let total = column_sum(&values, Col::Chroma, 0, HUE_ROWS);
+    let mut out = Array1::zeros(HUE_ROWS);
+    hues_into(table, out.as_slice_mut().expect("contiguous"));
+    out
+}
+
+/// [`hues`] into `out` (360 values).
+///
+/// # Panics
+/// If `out` is not 360 long.
+pub fn hues_into(table: &MatrixPayload, out: &mut [f64]) {
+    assert_eq!(out.len(), HUE_ROWS, "hues are {HUE_ROWS} values");
+    let values = values(table);
+    let coloured = column_sum(values, Col::N, 0, HUE_ROWS);
+    let total = column_sum(values, Col::Chroma, 0, HUE_ROWS);
     if coloured < bins::PART_EPS || total <= 0.0 {
-        return Array1::zeros(HUE_ROWS);
+        out.fill(0.0);
+        return;
     }
     let scale = coloured / total;
-    values
-        .slice(s![..HUE_ROWS, Col::Chroma as usize])
-        .mapv(|c| c * scale)
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = f64::from(values[[i, Col::Chroma as usize]]) * scale;
+    }
 }
 
 /// The OKLab colour of each of k summed slots: k x 3, each at its own lightness.
@@ -516,6 +625,20 @@ pub fn slot_colors(
     sums: ArrayView2<'_, f64>,
     kinds: &[bins::SlotKind],
 ) -> Result<Array2<f64>, ColorError> {
+    let mut colors = Array2::<f64>::zeros((sums.nrows(), 3));
+    slot_colors_into(sums, kinds, colors.view_mut())?;
+    Ok(colors)
+}
+
+/// [`slot_colors`] into `out` (k x 3).
+///
+/// # Errors
+/// As [`slot_colors`]; [`ColorError::Value`] if `out` is not k x 3.
+pub fn slot_colors_into(
+    sums: ArrayView2<'_, f64>,
+    kinds: &[bins::SlotKind],
+    mut colors: ndarray::ArrayViewMut2<'_, f64>,
+) -> Result<(), ColorError> {
     if sums.ncols() != COLUMNS {
         return Err(ColorError::value(format!(
             "slot sums are k x {COLUMNS}, got {}",
@@ -529,7 +652,13 @@ pub fn slot_colors(
             kinds.len()
         )));
     }
-    let mut colors = Array2::<f64>::zeros((sums.nrows(), 3));
+    if colors.dim() != (sums.nrows(), 3) {
+        return Err(ColorError::value(format!(
+            "slot colours are k x 3, got {}",
+            shape_repr(colors.shape())
+        )));
+    }
+    colors.fill(0.0);
     for (row, (inside, kind)) in sums.rows().into_iter().zip(kinds).enumerate() {
         let cells = inside[0];
         if *kind == bins::SlotKind::Empty || cells <= NO_CELLS {
@@ -551,5 +680,5 @@ pub fn slot_colors(
         colors[[row, 1]] = lightness * saturation * hue.c_cos();
         colors[[row, 2]] = lightness * saturation * hue.c_sin();
     }
-    Ok(colors)
+    Ok(())
 }

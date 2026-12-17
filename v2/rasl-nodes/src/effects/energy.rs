@@ -1,7 +1,6 @@
 //! Energy: how fast a picture changes, and when it cuts to a new scene. A port of
 //! `nodes/effects/energy.py`.
 
-
 use ndarray::Array2;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
@@ -229,7 +228,9 @@ impl Node for EnergyNode {
         let flag = if cut || self.cut_left > 0.0 { 1.0 } else { 0.0 };
         stamp(&mut self.energy_header, &self.base, tick.wall_time);
         stamp(&mut self.cut_header, &self.base, tick.wall_time);
-        io.acquire_with("energy", 1, Some(1))?.buf.fill(self.energy as f32);
+        io.acquire_with("energy", 1, Some(1))?
+            .buf
+            .fill(self.energy as f32);
         io.commit("energy", &self.energy_header)?;
         io.acquire_with("cut", 1, Some(1))?.buf.fill(flag);
         io.commit("cut", &self.cut_header)
@@ -253,9 +254,9 @@ register_node!(NodeType::new(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rasl_signal::MatrixPayload;
     use crate::support::testing::*;
     use rasl_graph::testing::TestIo;
+    use rasl_signal::MatrixPayload;
     use serde_json::json;
 
     const DT: f64 = 0.25;

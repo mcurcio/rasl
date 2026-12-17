@@ -12,7 +12,7 @@ use std::fmt;
 use std::sync::OnceLock;
 
 use crate::counter::RollingCounter;
-use crate::matrix::MatrixPayload;
+use crate::matrix::{MatrixPayload, Tags};
 
 /// What kind of value a payload type's instances are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +69,16 @@ pub type CompatibleFn = fn(&'static PayloadType, &'static PayloadType) -> bool;
 /// model): [`PayloadType::to_model`].
 pub type ToModelFn =
     fn(target: &'static PayloadType, &MatrixPayload) -> Result<MatrixPayload, PayloadError>;
+/// [`ToModelFn`] into a caller's array, for a hot path that must not allocate:
+/// `Ok(None)` when the payload is already the target's (as [`ToModelFn`] would hand it back
+/// as it is; `out` is untouched); else `out` is resized to the converted shape (its memory
+/// reused when it fits) and filled, and the tags of the converted payload are returned.
+/// The same values as [`ToModelFn`], bit for bit: [`PayloadType::to_model_into`].
+pub type ToModelIntoFn = fn(
+    target: &'static PayloadType,
+    &MatrixPayload,
+    out: &mut ndarray::Array2<f32>,
+) -> Result<Option<Tags>, PayloadError>;
 /// Mixes two payloads of one type into a buffer: [`PayloadType::mix_into`] has the rules.
 /// Called only with `a`, `b` and `out` of one shape, and both payloads of the type.
 pub type MixFn = fn(
@@ -173,6 +183,10 @@ pub struct PayloadType {
     /// this model), or `None` if none does. Set by the crate that declares the type, so a
     /// port that needs a conversion is checked when the graph is built.
     pub to_model: Option<ToModelFn>,
+    /// [`PayloadType::to_model`] into a reused array: set beside it by a crate whose
+    /// conversions run on the real-time thread (input ports with a device model). `None`
+    /// falls back to `to_model`, which allocates.
+    pub to_model_into: Option<ToModelIntoFn>,
     /// How two payloads of this type blend ([`PayloadType::mix_into`]), or `None` for a type
     /// whose values do not blend (a mask, a table, discrete values), which switches from
     /// one payload to the other halfway. Not inherited: a type declares its own.
@@ -201,6 +215,7 @@ impl PayloadType {
             is_compatible_with: None,
             model: None,
             to_model: None,
+            to_model_into: None,
             mix: None,
         }
     }

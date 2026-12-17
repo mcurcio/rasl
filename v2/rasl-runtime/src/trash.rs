@@ -16,8 +16,9 @@
 
 use std::sync::Arc;
 
+use ndarray::Array2;
 use rasl_graph::mailbox::{mailbox, Bell, Mailbox, MailboxReader};
-use rasl_signal::{Frame, Payload};
+use rasl_signal::{Frame, MatrixPayload, Payload, Tags, MATRIX};
 
 /// How many frames can wait for the control side to free them.
 pub(crate) const TRASH_CAPACITY: usize = 1024;
@@ -29,6 +30,8 @@ pub(crate) struct Trash {
     /// Marks the control side awake once the queue is half full.
     nudge: Mailbox<u64>,
     nudged: bool,
+    /// An empty array a frame sent away for its header carries in place of its data.
+    empty: Arc<Array2<f32>>,
 }
 
 /// The control side's end: frees what the show put in the trash.
@@ -48,33 +51,42 @@ pub(crate) fn trash(bell: &Bell) -> (Trash, TrashBin) {
             freed_here: 0,
             nudge,
             nudged: false,
+            empty: Arc::new(Array2::zeros((0, 0))),
         },
         TrashBin { rx, nudged },
     )
 }
 
 impl Trash {
-    /// Let go of `frame`. One whose data is held elsewhere is dropped here: sending it away
-    /// would keep its data from going back to the output that lent it. One whose data only
-    /// it holds goes to the control side; when the queue is full it is freed here, and
-    /// counted. So is one whose data is shared but whose topic, metadata or tags it alone
-    /// holds (a node that builds a new header every pull).
+    /// Let go of `frame`. One that frees nothing is dropped here. One whose data only it
+    /// holds goes to the control side. One whose data is held elsewhere but whose topic,
+    /// metadata or tags it alone holds (a pushed frame's metadata, or a node that builds a
+    /// new header every pull) goes there too, over an empty array: sending its data would
+    /// keep it from going back to the output that lent it. When the queue is full the frame
+    /// is freed here, and counted.
     pub(crate) fn discard(&mut self, frame: Frame) {
-        match frees_on_drop(&frame) {
-            Frees::Nothing => {}
-            Frees::Header => self.freed_here += 1,
-            Frees::Data => {
-                if let Err(rtrb::PushError::Full(frame)) = self.tx.push(frame) {
-                    self.freed_here += 1;
-                    drop(frame);
-                }
-                let half_full = self.tx.slots() <= TRASH_CAPACITY / 2;
-                if half_full && !self.nudged {
-                    self.nudge.put(|n| *n += 1);
-                }
-                self.nudged = half_full;
+        let frame = match frees_on_drop(&frame) {
+            Frees::Nothing => return,
+            Frees::Data => frame,
+            Frees::Header => {
+                let tags = match frame.payload() {
+                    Payload::Matrix(m) => m.tags().clone(),
+                    Payload::Counter(_) => Tags::default(),
+                };
+                let empty = MatrixPayload::shared(&MATRIX, Arc::clone(&self.empty), tags)
+                    .expect("a plain matrix over any array");
+                frame.with_payload(empty)
             }
+        };
+        if let Err(rtrb::PushError::Full(frame)) = self.tx.push(frame) {
+            self.freed_here += 1;
+            drop(frame);
         }
+        let half_full = self.tx.slots() <= TRASH_CAPACITY / 2;
+        if half_full && !self.nudged {
+            self.nudge.put(|n| *n += 1);
+        }
+        self.nudged = half_full;
     }
 
     /// Frames whose memory the show freed itself, since the runtime was made.
@@ -153,12 +165,17 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_whose_data_is_shared_is_dropped_here_and_its_own_header_counted() {
+    fn a_frame_whose_data_is_shared_sends_only_its_own_header_to_the_bin() {
         let (mut trash, mut bin) = trash(&Bell::immediate());
         let held = frame();
         trash.discard(Frame::new("own", 0.0, held.payload().clone()));
-        assert_eq!(bin.empty(), 0);
-        assert_eq!(trash.freed_here(), 1);
+        // The data stays with its holder alone
+        let Payload::Matrix(m) = held.payload() else {
+            unreachable!()
+        };
+        assert_eq!(Arc::strong_count(m.shared_data()), 1);
+        assert_eq!(bin.empty(), 1);
+        assert_eq!(trash.freed_here(), 0);
     }
 
     #[test]

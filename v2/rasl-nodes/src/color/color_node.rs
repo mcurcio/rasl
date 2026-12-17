@@ -237,7 +237,9 @@ impl Node for ColorNode {
             return Err(NodeError::from_error(error));
         }
         stamp_from(&mut self.labelled, frame);
-        let mut out = io.acquire_with("color", rows * channels / width, Some(width))?.buf;
+        let mut out = io
+            .acquire_with("color", rows * channels / width, Some(width))?
+            .buf;
         if channels == width {
             out.assign(data);
         } else {

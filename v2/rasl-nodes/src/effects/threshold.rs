@@ -1,7 +1,6 @@
 //! Threshold: true once a matrix has stayed below a level for a while. A port of
 //! `nodes/effects/threshold.py`.
 
-
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
     NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
@@ -243,8 +242,8 @@ register_node!(NodeType::new(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ndarray::Array2;
     use crate::support::testing::*;
+    use ndarray::Array2;
     use rasl_graph::testing::TestIo;
     use serde_json::json;
 

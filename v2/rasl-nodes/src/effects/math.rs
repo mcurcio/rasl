@@ -147,7 +147,10 @@ impl Operand<'_> {
             (Operand::Rows(v), Fit::Same) => v[[r, c]],
             (Operand::Rows(v), Fit::Broadcast) => {
                 let (rows, columns) = v.dim();
-                v[[if rows == 1 { 0 } else { r }, if columns == 1 { 0 } else { c }]]
+                v[[
+                    if rows == 1 { 0 } else { r },
+                    if columns == 1 { 0 } else { c },
+                ]]
             }
             (Operand::Rows(v), Fit::Resize) => {
                 let len = v.len();
@@ -424,7 +427,10 @@ impl MathNode {
         if model.is_some_and(|m| m.components() != shape.1) {
             return Ok(None);
         }
-        let frame = frames[0].as_ref().or(frames[1].as_ref()).expect("one input is there");
+        let frame = frames[0]
+            .as_ref()
+            .or(frames[1].as_ref())
+            .expect("one input is there");
         stamp_from(&mut self.header, frame);
         match model_type {
             Some(ty) => {

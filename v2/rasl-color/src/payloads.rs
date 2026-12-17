@@ -49,6 +49,7 @@ macro_rules! model_type {
             from_data: Some(model_from_data),
             model: Some($model),
             to_model: Some(convert_into),
+            to_model_into: Some(convert_model_into),
             mix: Some(color_mix),
             ..PayloadType::plain(
                 $class,
@@ -361,6 +362,35 @@ fn convert_into(
     to_model(color, target).map_err(|e| PayloadError(e.message().to_string()))
 }
 
+/// [`convert_into`] into `out` (the contract's `ToModelIntoFn`): `None` when [`to_model`]
+/// would hand `color` back as it is, else `out` resized to k x the target's width and filled
+/// with [`crate::convert_into`] (the conversion [`to_model`] makes), and the target's tags.
+fn convert_model_into(
+    target: &'static PayloadType,
+    color: &MatrixPayload,
+    out: &mut Array2<f32>,
+) -> Result<Option<Tags>, PayloadError> {
+    let error = |e: ColorError| PayloadError(e.message().to_string());
+    let target_model = target_model(target, "ColorPayload.to_model()").map_err(error)?;
+    let Some(model) = model_of(color) else {
+        return Err(error(ColorError::type_error(format!(
+            "to_model converts colours, not a {}",
+            color.payload_type().class_name
+        ))));
+    };
+    if model == target_model && color.payload_type().is_a(target) {
+        return Ok(None);
+    }
+    let shape = (color.count(), target_model.components());
+    if out.dim() != shape {
+        let (mut values, _) = std::mem::take(out).into_raw_vec_and_offset();
+        values.resize(shape.0 * shape.1, 0.0);
+        *out = Array2::from_shape_vec(shape, values).expect("sized above");
+    }
+    crate::convert_into(color.view(), model, target_model, out.view_mut()).map_err(error)?;
+    Ok(Some(tags(target_model, default_encoding(target))))
+}
+
 /// The generic type from bare data: an sRGB payload, the one reading of a plain matrix as a
 /// colour.
 fn color_from_data(
@@ -517,8 +547,8 @@ pub fn as_model_rows<'a>(
         scratch.assign(data);
         return Ok(scratch.view());
     };
-    let as_is = ty.is_a(target)
-        || (model == target_model && matrix.data().iter().all(|v| v.is_finite()));
+    let as_is =
+        ty.is_a(target) || (model == target_model && matrix.data().iter().all(|v| v.is_finite()));
     if as_is {
         return Ok(matrix.data().view());
     }
@@ -528,7 +558,13 @@ pub fn as_model_rows<'a>(
         values.resize(shape.0 * shape.1, 0.0);
         *scratch = Array2::from_shape_vec(shape, values).expect("sized above");
     }
-    convert::convert_rows_into(matrix.data().view(), model, target_model, scratch.view_mut(), true)?;
+    convert::convert_rows_into(
+        matrix.data().view(),
+        model,
+        target_model,
+        scratch.view_mut(),
+        true,
+    )?;
     Ok(scratch.view())
 }
 

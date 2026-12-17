@@ -15,8 +15,8 @@ use rasl_units::Duration;
 use serde::Deserialize;
 
 use crate::support::{
-    check, clone_payload_like, keeps_type, like, matrix_of, node_accessors, np_resize, parse,
-    schema, NodeBase,
+    check, clone_payload_like, like, matrix_of, node_accessors, np_resize, parse, schema,
+    type_like, NodeBase,
 };
 
 /// When the output moves.
@@ -104,6 +104,8 @@ pub struct SmoothNode {
     /// allocates nothing.
     rates: Vec<f32>,
     mask: Vec<bool>,
+    /// A copy of the state that a checked type's check runs on.
+    checked: Array2<f32>,
     header: rasl_graph::FrameHeader,
 }
 
@@ -149,6 +151,7 @@ impl SmoothNode {
             since: 0.0,
             rates: Vec::new(),
             mask: Vec::new(),
+            checked: Array2::zeros((0, 0)),
             header: crate::support::blank_header(&NodeBase::new(&config.base), &MATRIX),
         };
         node.apply_settings(config);
@@ -334,7 +337,10 @@ impl Node for SmoothNode {
         let payload = matrix_of(&frame, self.base.id())?;
         let model = model_of(payload);
         let cols = payload.channels();
-        if !keeps_type(payload, cols) || model.is_some_and(|m| m.components() != cols) {
+        let reshapes = payload.payload_type().ancestry().any(|ty| {
+            ty.domain == "color" && ty.model.is_some() && ty.components.is_some_and(|w| w != cols)
+        });
+        if reshapes || model.is_some_and(|m| m.components() != cols) {
             return self.pull_general(tick, io);
         }
         self.pull_in_place(tick, &frame, payload, model, io)
@@ -416,7 +422,14 @@ impl SmoothNode {
         like(&mut self.header, frame, payload);
         self.header.timestamp = self.out_stamp.expect("set above");
         let state = self.state.as_ref().expect("a state");
-        let mut out = io.acquire_with("output", state.nrows(), Some(state.ncols()))?.buf;
+        if payload.payload_type().validate.is_some() {
+            // A checked type (a hue table) holds the state only if it passes the check
+            self.header.payload_type = type_like(payload, state, &mut self.checked)
+                .expect("no colour type of another width reaches the in-place pull");
+        }
+        let mut out = io
+            .acquire_with("output", state.nrows(), Some(state.ncols()))?
+            .buf;
         out.assign(state);
         io.commit("output", &self.header)
     }
@@ -429,7 +442,9 @@ impl SmoothNode {
         };
         let raw = matrix_of(frame, self.base.id())?.data();
         if raw.len() == 1 {
-            return Ok(RateNow::One(f64::from(*raw.iter().next().expect("one value"))));
+            return Ok(RateNow::One(f64::from(
+                *raw.iter().next().expect("one value"),
+            )));
         }
         if raw.len() != size {
             return Err(NodeError::new(format!(
@@ -444,7 +459,10 @@ impl SmoothNode {
 
     /// [`SmoothNode::reset_mask`] into `mask`: whether anything is selected.
     fn reset_mask_into(frame: Option<&Frame>, length: usize, mask: &mut Vec<bool>) -> bool {
-        let Some(raw) = frame.and_then(|f| f.payload().as_matrix()).map(|m| m.data()) else {
+        let Some(raw) = frame
+            .and_then(|f| f.payload().as_matrix())
+            .map(|m| m.data())
+        else {
             return false;
         };
         let n = raw.len();

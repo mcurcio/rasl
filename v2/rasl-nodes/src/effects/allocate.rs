@@ -23,10 +23,15 @@ const UNASSIGNED: i64 = -1;
 
 /// The indices of `items` sorted by `key` descending, ties to the lower index (numpy's
 /// `argsort(-key, kind="stable")`).
-fn descending(items: Vec<usize>, key: impl Fn(usize) -> f64) -> Vec<usize> {
-    let mut items = items;
-    items.sort_by(|&a, &b| (-key(a)).partial_cmp(&-key(b)).unwrap_or(Ordering::Equal));
-    items
+fn descending(items: &mut [usize], key: impl Fn(usize) -> f64) {
+    // Unstable, with the index as the tie-break: the order a stable sort of ascending
+    // indices gives, without the stable sort's buffer
+    items.sort_unstable_by(|&a, &b| {
+        (-key(a))
+            .partial_cmp(&-key(b))
+            .unwrap_or(Ordering::Equal)
+            .then(a.cmp(&b))
+    });
 }
 
 /// Whole numbers of lights for `quotas` (non-negative, summing to a whole number), kept near
@@ -48,16 +53,22 @@ pub fn apportion(quotas: &[f64], current: &[i64]) -> Vec<i64> {
 pub struct Apportion {
     low: Vec<i64>,
     high: Vec<i64>,
+    room: Vec<usize>,
     /// The counts [`apportion`] gives.
     pub counts: Vec<i64>,
 }
 
 /// [`apportion`] into `scratch.counts`, allocating only when the arrays outgrow their
-/// capacity, or when the counts must be moved to sum to the total (rare: a share changed).
+/// capacity.
 pub fn apportion_into(quotas: &[f64], current: &[i64], scratch: &mut Apportion) {
     let total = sum_f64(quotas).round_ties_even() as i64;
     let slack = 1e-6 * total.max(1) as f64;
-    let Apportion { low, high, counts } = scratch;
+    let Apportion {
+        low,
+        high,
+        room,
+        counts,
+    } = scratch;
     low.clear();
     low.extend(quotas.iter().map(|q| (q + slack).floor() as i64));
     high.clear();
@@ -76,15 +87,17 @@ pub fn apportion_into(quotas: &[f64], current: &[i64], scratch: &mut Apportion) 
     );
     let short = total - counts.iter().sum::<i64>();
     if short > 0 {
-        let room: Vec<usize> = (0..counts.len()).filter(|&i| counts[i] < high[i]).collect();
-        let order = descending(room, |i| quotas[i] - counts[i] as f64);
-        for &i in order.iter().take(short as usize) {
+        room.clear();
+        room.extend((0..counts.len()).filter(|&i| counts[i] < high[i]));
+        descending(room, |i| quotas[i] - counts[i] as f64);
+        for &i in room.iter().take(short as usize) {
             counts[i] += 1;
         }
     } else if short < 0 {
-        let room: Vec<usize> = (0..counts.len()).filter(|&i| counts[i] > low[i]).collect();
-        let order = descending(room, |i| counts[i] as f64 - quotas[i]);
-        for &i in order.iter().take((-short) as usize) {
+        room.clear();
+        room.extend((0..counts.len()).filter(|&i| counts[i] > low[i]));
+        descending(room, |i| counts[i] as f64 - quotas[i]);
+        for &i in room.iter().take((-short) as usize) {
             counts[i] -= 1;
         }
     }
@@ -138,6 +151,10 @@ pub struct AllocateNode {
     quotas: Vec<f64>,
     target: Apportion,
     free: Vec<i64>,
+    mine: Vec<i64>,
+    picks: Vec<i64>,
+    hash: Vec<u64>,
+    pool: Vec<i64>,
     header: rasl_graph::FrameHeader,
 }
 
@@ -175,7 +192,13 @@ impl AllocateNode {
             current: Vec::new(),
             quotas: Vec::new(),
             target: Apportion::default(),
-            free: Vec::new(),
+            // Sized for the most lights a reallocation moves, so it never grows on the show
+            free: Vec::with_capacity(count),
+            mine: Vec::with_capacity(count),
+            picks: Vec::with_capacity(count),
+            // numpy's hash set for a draw of up to `count`: the mask covering 1.2 x count
+            hash: Vec::with_capacity(((1.2 * count as f64) as usize + 1).next_power_of_two()),
+            pool: Vec::with_capacity(count),
             header: header(
                 &NodeBase::new(&config.base),
                 &format!("allocate.{}", config.base.id).into(),
@@ -227,27 +250,32 @@ impl AllocateNode {
         free.extend((0..self.count as i64).filter(|&i| self.row[i as usize] < 0));
         for r in 0..k {
             if current[r] > target[r] {
-                let mine: Vec<i64> = (0..self.count as i64)
-                    .filter(|&i| self.row[i as usize] == r as i64)
-                    .collect();
+                let mine = &mut self.mine;
+                mine.clear();
+                mine.extend((0..self.count as i64).filter(|&i| self.row[i as usize] == r as i64));
                 // never more than the row holds: current[r] counts these lights
-                let dropped = self
-                    .rng
-                    .choice(&mine, (current[r] - target[r]) as usize)
+                self.rng
+                    .choice_indices_into(
+                        mine.len(),
+                        (current[r] - target[r]) as usize,
+                        &mut self.picks,
+                        &mut self.hash,
+                    )
                     .expect("a row gives up at most the lights it has");
-                free.extend(dropped);
+                free.extend(self.picks.iter().map(|&i| mine[i as usize]));
             }
         }
-        // A permutation of no free light draws nothing and allocates nothing
-        let pool = self.rng.permutation_of(free);
-        for &light in &pool {
+        // A permutation of no free light draws nothing
+        let pool = &mut self.pool;
+        self.rng.permutation_of_into(free, pool);
+        for &light in pool.iter() {
             self.row[light as usize] = UNASSIGNED;
         }
         let mut start = 0usize;
         for r in 0..k {
             if target[r] > current[r] {
                 let need = (target[r] - current[r]) as usize;
-                for &light in &pool[start..start + need] {
+                for &light in &self.pool[start..start + need] {
                     self.row[light as usize] = r as i64;
                 }
                 start += need;

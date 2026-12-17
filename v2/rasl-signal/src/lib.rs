@@ -29,7 +29,7 @@ pub use matrix::{MatrixPayload, Tags};
 pub use payload::{
     get_payload_type, list_payload_types, mix_linear, payload_registry, MixError, MixFn, Payload,
     PayloadCoercionError, PayloadDescriptor, PayloadError, PayloadKind, PayloadRegistration,
-    PayloadType, ToModelFn, BOOL, COUNTER, FRAME_PAYLOAD, LEVELS, MATRIX,
+    PayloadType, ToModelFn, ToModelIntoFn, BOOL, COUNTER, FRAME_PAYLOAD, LEVELS, MATRIX,
 };
 pub use rng::RngError;
 pub use smoothing::{quintic, share};
