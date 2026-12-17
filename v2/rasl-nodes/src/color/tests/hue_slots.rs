@@ -1243,9 +1243,9 @@ fn test_a_reload_takes_new_settings_at_once_and_keeps_the_slots() {
             .extend(extra.as_object().unwrap().clone());
         assert!(matches!(d.node().update_config(&v), UpdateOutcome::Applied));
     };
-    // same slots; the new stickiness is private to the node (Python reads `_stickiness`)
     reload(&mut d, json!({"stickiness": 2.0}));
-    assert_eq!(d.node().held(), held);
+    assert_eq!(d.node().held(), held); // same slots, the new stickiness
+    assert_eq!(d.node().stickiness(), 2.0);
     let (after, _) = d.pull(&cells(&[(BLUE, 70), (RED, 54), (GREEN, 20)]));
     assert!(allclose(&after, &before, 0.02)); // same slots, same rows
     reload(&mut d, json!({"width": 1.0 / 3.0}));
