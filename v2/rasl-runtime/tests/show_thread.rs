@@ -236,3 +236,56 @@ async fn test_with_no_rate_driver_the_show_thread_waits_for_the_stop() {
         .unwrap();
     stopper.await.unwrap();
 }
+
+/// Records the text of the show events that reach the application's subscriber.
+struct Capture(Arc<Mutex<Vec<String>>>);
+
+struct EventName<'a>(&'a mut Option<String>);
+
+impl tracing::field::Visit for EventName<'_> {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            *self.0 = Some(format!("{value:?}"));
+        }
+    }
+}
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        if event.metadata().target() != "rasl_runtime::show" {
+            return;
+        }
+        let mut name = None;
+        event.record(&mut EventName(&mut name));
+        if let Some(name) = name {
+            self.0.lock().unwrap().push(name);
+        }
+    }
+    fn enter(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_the_show_threads_log_events_reach_the_applications_subscriber() {
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    tracing::subscriber::set_global_default(Capture(Arc::clone(&seen))).unwrap();
+    let sink = Probe::sink("sink", 100.0).broken();
+    let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
+    rt.stop_after(0.05);
+    rt.run().await.unwrap();
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.starts_with("pull_failed node_id=sink")),
+        "{seen:?}"
+    );
+}

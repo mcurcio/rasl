@@ -15,6 +15,7 @@
 
 pub mod clock;
 pub mod diagnostics;
+mod events;
 pub mod executor;
 pub mod lifecycle;
 pub mod monitor;

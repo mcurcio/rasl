@@ -19,6 +19,7 @@ use tokio::sync::{oneshot, Notify};
 
 use crate::clock::{Clock, SystemClock};
 use crate::diagnostics::TimingStats;
+use crate::events::event_rings;
 use crate::executor::{panicked, Executor};
 use crate::lifecycle::{bind_ports, start_node, stop_all, stop_node, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
@@ -620,9 +621,14 @@ impl Runtime {
         // A reply wakes the control side: Notify's notify_one is an atomic update when this
         // task is not waiting, else one short lock
         let wake_control = move || shared.wake.notify_one();
+        // The show thread logs into rings the control side drains (crate::events)
+        let (subscriber, mut events) = event_rings(tracing::level_filters::LevelFilter::current());
         let thread = std::thread::Builder::new()
             .name("rasl-show".into())
-            .spawn(move || show.run_thread(cmd_rx, ret_tx, &options, stop_at, &wake_control))
+            .spawn(move || {
+                let _logging = tracing::subscriber::set_default(subscriber);
+                show.run_thread(cmd_rx, ret_tx, &options, stop_at, &wake_control)
+            })
             .map_err(|e| RuntimeError::ShowThread(e.to_string()))?;
         let show_thread = thread.thread().clone();
         let mut send = |cmd: Cmd| {
@@ -635,6 +641,7 @@ impl Runtime {
         let mut in_flight: Option<InFlight> = None;
         let mut stop_sent = false;
         while !thread.is_finished() {
+            events.drain();
             while let Ok(ret) = rets.pop() {
                 match ret {
                     Ret::Prepared(outcome) => {
@@ -696,6 +703,7 @@ impl Runtime {
         let joined = tokio::task::spawn_blocking(move || thread.join())
             .await
             .map_err(|e| RuntimeError::ShowThread(e.to_string()))?;
+        events.drain();
         match joined {
             Ok(show) => {
                 self.show = Some(Box::new(show));
