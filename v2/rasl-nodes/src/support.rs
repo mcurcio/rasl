@@ -27,6 +27,37 @@ impl MakeFrame for NodeBase {
     }
 }
 
+/// The header of a frame a node commits from its output buffer ([`PortIo::commit`]): its own
+/// topic and metadata, untagged.
+///
+/// [`PortIo::commit`]: rasl_graph::PortIo::commit
+pub fn header(
+    base: &NodeBase,
+    topic: &Arc<str>,
+    timestamp: f64,
+    payload_type: &'static rasl_signal::PayloadType,
+) -> rasl_graph::FrameHeader {
+    rasl_graph::FrameHeader {
+        topic: Arc::clone(topic),
+        timestamp,
+        payload_type,
+        tags: rasl_signal::Tags::default(),
+        metadata: Arc::clone(base.metadata_arc()),
+    }
+}
+
+/// Element `i` of `np.resize(values.ravel()[:n], n)`: the first `n` values, repeated in
+/// order (0 when there are none), without building the array.
+pub fn resized_at(values: &Array2<f32>, i: usize, n: usize) -> f32 {
+    let len = values.len().min(n);
+    if len == 0 {
+        return 0.0;
+    }
+    let k = i % len;
+    let cols = values.ncols();
+    values[[k / cols, k % cols]]
+}
+
 /// A node config struct that keeps the base settings beside its own. The base is not read
 /// by serde (`#[serde(skip, default = "crate::support::unset_base")]`): [`parse`] reads it
 /// separately and puts it here, so the struct can refuse unknown settings

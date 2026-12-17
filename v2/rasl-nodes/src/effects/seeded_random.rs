@@ -9,10 +9,10 @@ use rasl_graph::{
     NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::rng::Generator;
-use rasl_signal::{MatrixPayload, MATRIX};
+use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{check, node_accessors, parse, schema, MakeFrame, NodeBase};
+use crate::support::{check, header, node_accessors, parse, schema, NodeBase};
 
 /// The distribution of the values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema, Default)]
@@ -179,9 +179,14 @@ impl SeededRandomNode {
 impl Node for SeededRandomNode {
     node_accessors!();
 
+    /// Copies the drawn values into the output's buffer (Python's `acquire`/`commit`).
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let payload = MatrixPayload::new((*self.values).clone());
-        io.write("out", self.base.frame(&self.topic, tick.wall_time, payload))
+        let mut out = io.acquire("out", self.values.nrows())?.buf;
+        out.assign(&*self.values);
+        io.commit(
+            "out",
+            header(&self.base, &self.topic, tick.wall_time, &MATRIX),
+        )
     }
 }
 
