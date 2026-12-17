@@ -3,13 +3,17 @@
 //! hook, ticked as the show thread ticks them (statistics included: `tick_due` publishes
 //! them every 0.1 s). The second check runs a plan the graph builder made, with a back
 //! edge, sinks at three rates (one reading the pushed source more slowly than it is pushed),
-//! sliced sources merged into one input, a node that fails every pull, late ticks and the
-//! report interval, logging into the show thread's rings.
+//! sliced sources merged into one input (plain and colour), a node that fails every pull,
+//! late ticks and the report interval, logging into the show thread's rings, set up as on its
+//! own thread. Every node here fills its output in place: this checks the runtime's own
+//! per-tick work, not any shipped node.
 //!
 //! Not covered, because they allocate by design: a port that coerces to a type that
 //! normalises or reshapes values, or converts colours to a device model (rasl-r4a, waiting
-//! on rasl-c9r); nodes that build a new array or header every pull (rasl-r7t, rasl-c9r);
-//! a failing node's own error value and a panic's message; and plan updates (rasl-s7d).
+//! on rasl-c9r); nodes that build a new array or header every pull, which most shipped
+//! nodes still do (rasl-r7t, rasl-c9r); a failing node's own error value (its `String`) and a
+//! panic's message; and plan updates (rasl-s7d). The failing node here fails with a static
+//! message, so a runtime that copied the message on every failure would be caught.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +25,9 @@ use rasl_graph::{
     NodeBase, NodeContext, NodeError, OutputPortSpec, PortIo, PortSpecs, Pusher, ResourceKey,
     Slice, TickContext, Wiring,
 };
-use rasl_signal::{Frame, MatrixPayload, Tags, MATRIX};
+use rasl_signal::{
+    Frame, MatrixPayload, Payload, PayloadCoercionError, PayloadKind, PayloadType, Tags, MATRIX,
+};
 
 use crate::clock::{Clock, SimClock};
 use crate::plan::RunPlan;
@@ -30,8 +36,48 @@ use crate::show::ShowMode;
 
 const ROWS: usize = 64;
 
+// Colour types as rasl-color declares them (its RGB's from_data retypes and tags the data);
+// rasl-color is not a dependency of the runtime
+
+fn colour_from_data(
+    _: &'static PayloadType,
+    m: &MatrixPayload,
+) -> Result<Payload, PayloadCoercionError> {
+    let tags = Tags {
+        model: Some(Arc::from("srgb")),
+        encoding: m.tags().encoding.clone(),
+    };
+    MatrixPayload::of_type(&RGB, m.data().clone(), tags)
+        .map(Payload::Matrix)
+        .map_err(|e| PayloadCoercionError::new(e.0))
+}
+
+static COLOR: PayloadType = PayloadType {
+    from_data: Some(colour_from_data),
+    coerced_type: Some(|ty, other| if other.is_a(ty) { ty } else { &RGB }),
+    ..PayloadType::plain(
+        "ColorPayload",
+        "color",
+        Some(&MATRIX),
+        Some(3),
+        PayloadKind::Matrix,
+    )
+};
+
+static RGB: PayloadType = PayloadType {
+    from_data: Some(colour_from_data),
+    model: Some("srgb"),
+    ..PayloadType::plain(
+        "RgbColorPayload",
+        "color",
+        Some(&COLOR),
+        Some(3),
+        PayloadKind::Matrix,
+    )
+};
+
 /// Adds one to the sum of its inputs (or fills ones), in place; a sink when it has a rate.
-/// One that fails does so every pull, with an error that allocates nothing.
+/// One that fails does so every pull, with a static message (allocates nothing).
 struct Step {
     hz: Option<f64>,
     names: Vec<&'static str>,
@@ -86,7 +132,7 @@ impl Node for Step {
     }
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         if self.fails {
-            return Err(NodeError::new(""));
+            return Err(NodeError::new("failed on purpose"));
         }
         // Read through a borrow: an owned copy of the input would clone its Arcs only, but
         // a node need not even do that
@@ -192,6 +238,31 @@ impl Step {
     }
 }
 
+impl Step {
+    /// This step writes RGB colours, tagged with their model.
+    fn rgb(mut self) -> Self {
+        self.outputs = PortSpecs::new([(
+            "out",
+            OutputPortSpec::new(&RGB).count(CountSpec::Fixed(ROWS)),
+        )]);
+        self.header.payload_type = &RGB;
+        self.header.tags = Tags {
+            model: Some(Arc::from("srgb")),
+            encoding: None,
+        };
+        self
+    }
+
+    /// This step's `in` takes any colour.
+    fn colour_input(mut self, rows: usize) -> Self {
+        self.inputs = PortSpecs::new([(
+            "in",
+            InputPortSpec::new(&COLOR).count(CountSpec::Fixed(rows)),
+        )]);
+        self
+    }
+}
+
 fn pushed_node(id: &str, pusher: &Arc<Mutex<Option<Pusher>>>) -> Pushed {
     Pushed {
         pusher: Arc::clone(pusher),
@@ -246,6 +317,10 @@ fn test_a_builder_made_plan_with_back_edges_rates_failures_and_late_ticks_alloca
         Box::new(Step::shaped("slow", Some(30.0), &[("in", ROWS, false)])),
         // a and b sliced into one input
         Box::new(Step::shaped("mix", Some(20.0), &[("in", 2 * ROWS, false)])),
+        // Two colour sources sliced into one colour input (a model kept through the merge)
+        Box::new(Step::shaped("red", None, &[]).rgb()),
+        Box::new(Step::shaped("green", None, &[]).rgb()),
+        Box::new(Step::shaped("lamp", Some(25.0), &[]).colour_input(2 * ROWS)),
         Box::new({
             let mut bad = Step::shaped("bad", Some(50.0), &[("in", ROWS, false)]);
             bad.fails = true;
@@ -270,6 +345,8 @@ fn test_a_builder_made_plan_with_back_edges_rates_failures_and_late_ticks_alloca
     connect(&mut builder, "a", "mix", "in", Some(half(0)));
     connect(&mut builder, "b", "mix", "in", Some(half(ROWS)));
     connect(&mut builder, "b", "bad", "in", None);
+    connect(&mut builder, "red", "lamp", "in", Some(half(0)));
+    connect(&mut builder, "green", "lamp", "in", Some(half(ROWS)));
     let (plan, nodes) = RunPlan::from_execution_plan(builder.build(true).unwrap());
     assert!(!plan.back_edges.is_empty(), "c -> a is a back edge");
 
@@ -287,8 +364,8 @@ fn test_a_builder_made_plan_with_back_edges_rates_failures_and_late_ticks_alloca
     let (subscriber, mut events) =
         crate::events::event_rings(tracing::level_filters::LevelFilter::TRACE);
     let show = rt.show_mut();
-    // As on its own thread: the control side writes the report
-    show.reports = false;
+    // Set up as on its own thread (the control side writes the report)
+    show.on_own_thread();
     show.executor.timing.report_interval = 1.0;
     let mut due = show.due_times(false);
     let mut sinks = crate::timing::DueSinks::default();

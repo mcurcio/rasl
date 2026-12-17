@@ -343,13 +343,13 @@ impl Runtime {
         let plan = Arc::new(plan);
         let mut pushes = PushIntake::new(Arc::clone(&hub));
         pushes.add(hub.take_new());
-        let (trash, trash_bin) = trash();
+        let (bell, relay) = Bell::relayed();
+        let (trash, trash_bin) = trash(&bell);
         let executor = Executor::new(options.max_consecutive_errors, pushes, trash);
         let resources = Arc::new(ResourceRegistry::with_clock(Arc::clone(&clock)));
         // Nobody waits on the statistics (they are read when asked for): an immediate bell
         // with no waiter costs the show one atomic operation
         let (stats_tx, stats_rx) = mailbox(Stats::default(), &Bell::immediate());
-        let (bell, relay) = Bell::relayed();
         let show = Show::new(
             Arc::clone(&plan),
             map,
@@ -707,7 +707,7 @@ impl Runtime {
         let mut show = self.show.take().expect("the show is here before run");
         show.warn_undriven();
         // The timing report allocates: written here, from the statistics
-        show.reports = false;
+        show.on_own_thread();
         let mut reported_at = self.clock.now();
         // The relay wakes, at normal priority, the readers the show's pulls marked; the show
         // only rings it once a tick
@@ -793,6 +793,7 @@ impl Runtime {
             tokio::select! {
                 () = self.shared.wake.notified() => {}
                 _ = replies_seen.next() => {}
+                () = self.trash.half_full() => {}
                 () = tokio::time::sleep(wait) => {}
             }
         }
