@@ -38,6 +38,14 @@ impl Device {
         (0..n).map(|_| self.recv()).collect()
     }
 
+    /// The first datagram, waiting for it up to a second (a sending task sends on its own
+    /// clock), then every other that arrives within `wait`.
+    pub fn arrived(&self, wait: Duration) -> Vec<Vec<u8>> {
+        let mut out = vec![self.recv()];
+        out.extend(self.drain(wait));
+        out
+    }
+
     /// Every datagram that arrives within `wait`.
     pub fn drain(&self, wait: Duration) -> Vec<Vec<u8>> {
         std::thread::sleep(wait);

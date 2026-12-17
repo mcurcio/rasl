@@ -2,11 +2,8 @@
 //! `rasl/devices/ddp/sink.py`.
 
 use std::any::Any;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-
-use rasl_graph::mailbox::Mailbox;
 
 use rasl_graph::node::config::{node_config_schema, parse_node_config};
 use rasl_graph::{
@@ -19,7 +16,10 @@ use rasl_units::Frequency;
 use serde::Deserialize;
 
 use super::client::{DdpClient, DDP_PORT};
-use crate::common::{check_ge, level_byte, resolve, spawn_outlet, value_error, Outlet};
+use crate::common::{
+    check_ge, level_byte, poll_period, resolve, spawn_outlet, value_error, Outbox, Outlet,
+    SinkStats,
+};
 
 /// `DdpSink`'s own settings (Python's `DdpSinkNode.Config` less the base settings). The
 /// schema's descriptions are Python's.
@@ -84,39 +84,47 @@ impl DdpSinkConfig {
 /// a plain matrix is sent raw at any width.
 ///
 /// Drives the scheduler at `fps`. Each pull quantizes the input's frame into a
-/// latest-wins mailbox; the node's own task sends it whole, waiting up to
-/// [`SEND_WAIT`] for socket buffer space, so a slow network never reaches the show thread
-/// (owner, 2026-12-17). A frame not sent whole (cut short, superseded by a newer one
-/// before the task got to it, or failed) is counted as dropped. A send error is logged,
-/// never raised.
+/// latest-wins mailbox; the node's own task sends it whole, waiting for socket buffer space
+/// up to [`SEND_WAIT`] or one frame period, whichever is shorter, so a slow network never
+/// reaches the show thread (owner, 2026-12-17). A frame not sent whole (cut short,
+/// superseded by a newer one before the task got to it, or failed) is counted as dropped.
+/// A send error is logged, never raised.
 pub struct DdpSinkNode {
     base: NodeBase,
     config: DdpSinkConfig,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    outbox: Option<Mailbox<DdpFrame>>,
+    outbox: Option<Outbox<DdpOutlet>>,
     port: u16,
     span: tracing::Span,
-    handed_over: u64,
-    stats: Arc<DdpStats>,
+    stats: Arc<SinkStats>,
 }
 
 /// How long the sending task waits for socket buffer space before giving up on the rest
 /// of a frame. Python sent without waiting and dropped the frame at once.
 pub const SEND_WAIT: Duration = Duration::from_millis(50);
 
+/// Bytes each mailbox slot holds before a frame outgrows it, without `max_count`: 4096
+/// RGB pixels. With `max_count`, room for that many 4-channel pixels.
+const DEFAULT_FRAME_BYTES: usize = 4096 * 3;
+
 /// One frame for the sending task: the bytes, and the channels a pixel has (for the
-/// diagnostics).
-#[derive(Debug, Clone, Default)]
+/// diagnostics). Clones keep the capacity, so every mailbox slot is sized at start.
+#[derive(Debug, Default)]
 struct DdpFrame {
     bytes: Vec<u8>,
     channels: usize,
 }
 
-/// What the sending task counts.
-#[derive(Debug, Default)]
-struct DdpStats {
-    sent: AtomicU64,
+impl Clone for DdpFrame {
+    fn clone(&self) -> Self {
+        let mut bytes = Vec::with_capacity(self.bytes.capacity());
+        bytes.extend_from_slice(&self.bytes);
+        Self {
+            bytes,
+            channels: self.channels,
+        }
+    }
 }
 
 impl DdpSinkNode {
@@ -135,7 +143,6 @@ impl DdpSinkNode {
             outbox: None,
             port: DDP_PORT,
             span: tracing::Span::none(),
-            handed_over: 0,
             stats: Arc::default(),
         }
     }
@@ -158,8 +165,12 @@ impl DdpSinkNode {
     /// Frames sent whole, and frames handed to the sending task but not (yet) sent whole,
     /// since the node was made.
     pub fn stats(&self) -> (u64, u64) {
-        let sent = self.stats.sent.load(Ordering::Relaxed);
-        (sent, self.handed_over.saturating_sub(sent))
+        (self.stats.sent(), self.stats.dropped())
+    }
+
+    /// The node's counters, readable while it runs.
+    pub fn sink_stats(&self) -> Arc<SinkStats> {
+        Arc::clone(&self.stats)
     }
 }
 
@@ -189,10 +200,23 @@ impl Node for DdpSinkNode {
         let addr = resolve(&self.config.target, self.port).await?;
         let mut client = DdpClient::new(addr);
         client.connect(false)?;
+        let capacity = self.config.max_count.map_or(DEFAULT_FRAME_BYTES, |n| {
+            usize::try_from(n)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(4)
+                .min(DEFAULT_FRAME_BYTES * 16)
+        });
+        let period = Duration::from_secs_f64(1.0 / self.config.fps.hz());
         self.outbox = Some(spawn_outlet(
             ctx,
-            DdpFrame::default(),
+            DdpFrame {
+                bytes: Vec::with_capacity(capacity),
+                channels: 0,
+            },
+            poll_period(self.config.fps.hz()),
+            &self.stats,
             DdpOutlet {
+                wait: SEND_WAIT.min(period),
                 client,
                 target: self.config.target.clone(),
                 push_every_packet: self.config.push_every_packet,
@@ -213,6 +237,7 @@ impl Node for DdpSinkNode {
         let Some(outbox) = self.outbox.as_mut() else {
             return Ok(());
         };
+        self.stats.check_task()?;
         let Some(frame) = io.read(&self.config.input_port)? else {
             return Ok(());
         };
@@ -238,7 +263,7 @@ impl Node for DdpSinkNode {
             slot.bytes
                 .extend(matrix.data().iter().take(len).map(|&v| level_byte(v)));
         });
-        self.handed_over += 1;
+        self.stats.handed();
         Ok(())
     }
 
@@ -258,32 +283,37 @@ impl Node for DdpSinkNode {
 
 /// The sending task's side of a [`DdpSinkNode`].
 struct DdpOutlet {
+    wait: Duration,
     client: DdpClient,
     target: String,
     push_every_packet: bool,
     span: tracing::Span,
     diag: Diagnostics,
-    stats: Arc<DdpStats>,
+    stats: Arc<SinkStats>,
 }
 
 #[async_trait::async_trait]
 impl Outlet for DdpOutlet {
     type Item = DdpFrame;
 
-    /// Send the frame whole, packet after packet, waiting for buffer space up to
-    /// [`SEND_WAIT`]; what is left after that is dropped with the frame.
+    /// Send the frame whole, packet after packet, waiting for buffer space up to the
+    /// outlet's wait; what is left after that is dropped with the frame (the push flag is on
+    /// the last packet only, so a device never shows a part).
     async fn send(&mut self, frame: &DdpFrame) {
         let started = Instant::now();
         self.diag
             .run(&self.span, &self.target, &frame.bytes, frame.channels);
         let mut offset = 0;
+        let mut sending = Duration::ZERO;
         let outcome = loop {
-            match self
+            let attempt = Instant::now();
+            let result = self
                 .client
-                .send_nonblocking(&frame.bytes, offset, self.push_every_packet)
-            {
+                .send_nonblocking(&frame.bytes, offset, self.push_every_packet);
+            sending += attempt.elapsed();
+            match result {
                 Ok(0) => break Ok(true),
-                Ok(next) if started.elapsed() < SEND_WAIT => {
+                Ok(next) if started.elapsed() < self.wait => {
                     offset = next;
                     tokio::time::sleep(Duration::from_millis(1)).await;
                 }
@@ -292,16 +322,18 @@ impl Outlet for DdpOutlet {
             }
         };
         match outcome {
-            Ok(true) => {
-                self.stats.sent.fetch_add(1, Ordering::Relaxed);
+            Ok(true) => self.stats.sent_one(),
+            Ok(false) => {
+                tracing::warn!(parent: &self.span, event = "ddp_frame_cut", target = %self.target,
+                    payload_bytes = frame.bytes.len(), sent_bytes = offset,
+                    waited_ms = started.elapsed().as_secs_f64() * 1000.0);
             }
-            Ok(false) => {}
             Err(e) => {
                 tracing::error!(parent: &self.span, event = "ddp_send_error", target = %self.target,
                     error = %e);
             }
         }
-        let send_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let send_ms = sending.as_secs_f64() * 1000.0;
         if send_ms > 10.0 {
             tracing::warn!(parent: &self.span, event = "ddp_send_slow", target = %self.target,
                 send_ms, payload_bytes = frame.bytes.len(), next_offset = offset);

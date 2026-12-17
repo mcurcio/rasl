@@ -2,10 +2,7 @@
 //! `rasl/devices/govee/node.py` (PR 32).
 
 use std::any::Any;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
-
-use rasl_graph::mailbox::Mailbox;
 
 use rasl_graph::node::config::{node_config_schema, parse_node_config};
 use rasl_graph::{
@@ -18,7 +15,10 @@ use rasl_units::Frequency;
 use serde::Deserialize;
 
 use super::client::{GoveeLightClient, DEFAULT_GOVEE_PORT};
-use crate::common::{check_range, rounded_byte, spawn_outlet, Events, Outlet};
+use crate::common::{
+    check_range, poll_period, rounded_byte, spawn_outlet, Events, Outbox, Outlet, RawMatrix,
+    SinkStats,
+};
 
 /// `GoveeLight`'s own settings (Python's `GoveeLightNode.Config` less the base settings).
 /// The schema's descriptions are Python's.
@@ -72,23 +72,20 @@ impl GoveeLightConfig {
 
 /// A pull-driven sink that sends one RGB colour per pull to a Govee light as `colorwc`.
 ///
-/// Each pull converts the input's colour to rgb (a plain matrix is read as rgb), rounds
-/// each component of its one row to a byte (clipped to 0..1 first) and sends one
-/// datagram. A frame that is not exactly one row, does not convert, finds the previous
-/// datagram unsent, or meets a socket error is dropped and counted. An unreachable device
-/// never fails the pull: the first failed send logs `govee_send_failed`, the next good one
-/// `govee_send_recovered`.
+/// Each pull copies the input's colour into a latest-wins mailbox. The node's sending task
+/// converts it to rgb (a plain matrix is read as rgb), rounds each component of its one row
+/// to a byte (clipped to 0..1 first) and sends one datagram, off the show thread. A frame
+/// that is not exactly one row, does not convert, finds the socket buffer full, or meets a
+/// socket error is dropped and counted. An unreachable device never fails the pull: the
+/// first failed send logs `govee_send_failed`, the next good one `govee_send_recovered`.
 pub struct GoveeLightNode {
     base: NodeBase,
     config: GoveeLightConfig,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    outbox: Option<Mailbox<[u8; 3]>>,
+    outbox: Option<Outbox<GoveeOutlet>>,
     span: tracing::Span,
-    handed_over: u64,
-    frames_dropped: u64,
-    sent: Arc<AtomicU64>,
-    bad_row_count: Option<usize>,
+    stats: Arc<SinkStats>,
     pub(crate) events: Arc<Events>,
 }
 
@@ -105,10 +102,7 @@ impl GoveeLightNode {
             config,
             outbox: None,
             span: tracing::Span::none(),
-            handed_over: 0,
-            frames_dropped: 0,
-            sent: Arc::default(),
-            bad_row_count: None,
+            stats: Arc::default(),
             events: Arc::default(),
         }
     }
@@ -123,11 +117,29 @@ impl GoveeLightNode {
 
     /// Frames sent and frames dropped since the node was made.
     pub fn stats(&self) -> (u64, u64) {
-        let sent = self.sent.load(Ordering::Relaxed);
-        (
-            sent,
-            self.frames_dropped + self.handed_over.saturating_sub(sent),
-        )
+        (self.stats.sent(), self.stats.dropped())
+    }
+
+    /// The node's counters, readable while it runs.
+    pub fn sink_stats(&self) -> Arc<SinkStats> {
+        Arc::clone(&self.stats)
+    }
+}
+
+/// Converts and checks a Govee frame on the sending task.
+pub(crate) struct RgbRow {
+    span: tracing::Span,
+    bad_row_count: Option<usize>,
+    pub(crate) events: Arc<Events>,
+}
+
+impl RgbRow {
+    pub(crate) fn new(span: tracing::Span, events: Arc<Events>) -> Self {
+        Self {
+            span,
+            bad_row_count: None,
+            events,
+        }
     }
 
     /// The payload's one row as rgb bytes, or `None` (logged) when it cannot be sent.
@@ -193,44 +205,42 @@ impl Node for GoveeLightNode {
         client.start().await?;
         self.outbox = Some(spawn_outlet(
             ctx,
-            [0; 3],
+            RawMatrix::with_capacity(RAW_CAPACITY),
+            poll_period(self.config.fps.hz()),
+            &self.stats,
             GoveeOutlet {
                 client,
                 host: self.config.host.clone(),
                 port: self.config.port,
                 failing: false,
-                sent: Arc::clone(&self.sent),
+                rgb: RgbRow::new(self.span.clone(), Arc::clone(&self.events)),
+                stats: Arc::clone(&self.stats),
                 span: self.span.clone(),
                 events: Arc::clone(&self.events),
             },
         ));
-        self.bad_row_count = None;
         tracing::info!(parent: &self.span, event = "govee_node_started", host = %self.config.host,
             port = self.config.port, fps = self.config.fps.hz());
         Ok(())
     }
 
-    /// Convert the input's colour to one sRGB byte triple and hand it to the sending
-    /// task. A frame that is not one colour is dropped and logged.
+    /// Copy the input's colour into the sending task's mailbox; the task converts, checks
+    /// and sends it. Logs nothing and allocates nothing in the steady state; a frame that is
+    /// not a matrix is only counted.
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        if self.outbox.is_none() {
+        let Some(outbox) = self.outbox.as_mut() else {
             return Ok(());
-        }
-        let Some(frame) = io.read(&self.config.input_port)?.cloned() else {
+        };
+        self.stats.check_task()?;
+        let Some(frame) = io.read(&self.config.input_port)? else {
             return Ok(());
         };
         let Some(matrix) = frame.payload().as_matrix() else {
-            tracing::error!(parent: &self.span, event = "govee_invalid_payload", reason = "unsupported_type");
-            self.frames_dropped += 1;
+            self.stats.reject();
             return Ok(());
         };
-        let Some(rgb) = self.rgb_row(matrix) else {
-            self.frames_dropped += 1;
-            return Ok(());
-        };
-        let outbox = self.outbox.as_mut().expect("checked above");
-        outbox.put(|slot| *slot = rgb);
-        self.handed_over += 1;
+        outbox.put(|slot| slot.fill(matrix));
+        self.stats.handed();
         Ok(())
     }
 
@@ -254,18 +264,30 @@ struct GoveeOutlet {
     host: String,
     port: i64,
     failing: bool,
-    sent: Arc<AtomicU64>,
+    rgb: RgbRow,
+    stats: Arc<SinkStats>,
     span: tracing::Span,
     events: Arc<Events>,
 }
 
+/// Values a Govee mailbox slot holds without allocating: a few rows of a colour.
+const RAW_CAPACITY: usize = 16;
+
 #[async_trait::async_trait]
 impl Outlet for GoveeOutlet {
-    type Item = [u8; 3];
+    type Item = RawMatrix;
 
-    /// Send one `colorwc` datagram without waiting: a full buffer drops it. The first
-    /// failure of a streak is logged, and the recovery after it.
-    async fn send(&mut self, &[r, g, b]: &[u8; 3]) {
+    /// Convert the frame to one rgb row and send one `colorwc` datagram without waiting: a
+    /// full buffer drops it. The first failure of a streak is logged, and the recovery
+    /// after it.
+    async fn send(&mut self, raw: &RawMatrix) {
+        let Some(payload) = raw.payload() else {
+            tracing::error!(parent: &self.span, event = "govee_invalid_payload", reason = "unsupported_type");
+            return;
+        };
+        let Some([r, g, b]) = self.rgb.rgb_row(&payload) else {
+            return;
+        };
         let sent = match self
             .client
             .send_color(i64::from(r), i64::from(g), i64::from(b))
@@ -294,7 +316,7 @@ impl Outlet for GoveeOutlet {
             self.events.note("govee_send_recovered", "");
         }
         self.failing = false;
-        self.sent.fetch_add(1, Ordering::Relaxed);
+        self.stats.sent_one();
     }
 }
 

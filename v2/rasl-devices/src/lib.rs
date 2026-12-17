@@ -2,8 +2,10 @@
 //!
 //! Each protocol is a module with the same split as Python: a codec or client that knows the
 //! wire format and nothing about the graph, and a node that reads its input port and hands
-//! the client bytes. Every send is non-blocking (`pull` is synchronous): a full socket buffer
-//! drops the packet and counts it, never waits.
+//! the client bytes. No socket is touched on the show thread (owner, 2026-12-17): a pull
+//! copies its frame into a mailbox and the node's sending task, or the shared sACN sender's,
+//! sends it. [`net`] can take every device offline for the parity tracer; packets are then
+//! recorded in pull order on the show thread instead.
 //!
 //! - [`ddp`]: `DdpSink` and the DDP client.
 //! - [`sacn`]: `SacnUniverse` (sends and receives one universe), the E1.31 codec and source
@@ -18,8 +20,11 @@
 pub mod ddp;
 pub mod govee;
 pub mod lifx;
+pub mod net;
 pub mod sacn;
 
 mod common;
+
+pub use common::SinkStats;
 #[cfg(test)]
 mod testutil;

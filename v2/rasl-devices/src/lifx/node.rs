@@ -4,8 +4,6 @@
 use std::any::Any;
 use std::sync::Arc;
 
-use rasl_graph::mailbox::Mailbox;
-
 use rasl_graph::node::config::{node_config_schema, parse_node_config};
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError,
@@ -17,7 +15,9 @@ use rasl_units::Frequency;
 use serde::Deserialize;
 
 use super::client::{parse_target_list, LifxEndpoint, LifxLanClient, SetColor};
-use crate::common::{check_ge, check_range, spawn_outlet, Events, Outlet};
+use crate::common::{
+    check_ge, check_range, poll_period, spawn_outlet, Events, Outbox, Outlet, RawMatrix, SinkStats,
+};
 
 const UINT16_MAX: f32 = 65535.0;
 const MIN_KELVIN: f32 = 1500.0;
@@ -96,12 +96,11 @@ pub struct LifxSinkNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     endpoints: Vec<LifxEndpoint>,
-    /// The sending task's mailbox: one command per started target, `None` to skip it.
-    outbox: Option<Mailbox<Vec<Option<SetColor>>>>,
+    /// The sending task's mailbox: the input as it came.
+    outbox: Option<Outbox<LifxOutlet>>,
     targets: usize,
     span: tracing::Span,
-    frames_sent: u64,
-    frames_dropped: u64,
+    stats: Arc<SinkStats>,
     last_unresolved_log: f64,
     pub(crate) events: Arc<Events>,
 }
@@ -127,8 +126,7 @@ impl LifxSinkNode {
             outbox: None,
             targets: 0,
             span: tracing::Span::none(),
-            frames_sent: 0,
-            frames_dropped: 0,
+            stats: Arc::default(),
             last_unresolved_log: f64::NEG_INFINITY,
             events: Arc::default(),
         })
@@ -144,7 +142,12 @@ impl LifxSinkNode {
 
     /// Frames sent and frames dropped since the node was made.
     pub fn stats(&self) -> (u64, u64) {
-        (self.frames_sent, self.frames_dropped)
+        (self.stats.sent(), self.stats.dropped())
+    }
+
+    /// The node's counters, readable while it runs.
+    pub fn sink_stats(&self) -> Arc<SinkStats> {
+        Arc::clone(&self.stats)
     }
 
     /// One HSBK row (0..1 each) in LIFX units: clipped, scaled in float32 and rounded half
@@ -161,20 +164,6 @@ impl LifxSinkNode {
             .round_ties_even()
             .clamp(MIN_KELVIN, MAX_KELVIN) as u16;
         Some([hue, sat, bri, kelvin])
-    }
-
-    fn hsbk_of(&mut self, payload: &MatrixPayload) -> Option<MatrixPayload> {
-        match rasl_color::coerce_color(&payload.clone().into())
-            .and_then(|c| rasl_color::to_model(&c, &rasl_color::HSBK))
-        {
-            Ok(hsbk) => Some(hsbk),
-            Err(e) => {
-                tracing::error!(parent: &self.span, event = "lifx_hsbk_convert_failed",
-                    source_model = ?rasl_color::payloads::model_of(payload), payload_shape = ?payload.data().dim(), error = %e);
-                self.events.note("lifx_hsbk_convert_failed", &e);
-                None
-            }
-        }
     }
 }
 
@@ -218,8 +207,12 @@ impl Node for LifxSinkNode {
         self.outbox = (!clients.is_empty()).then(|| {
             spawn_outlet(
                 ctx,
-                vec![None; clients.len()],
+                RawMatrix::with_capacity(clients.len() * 4),
+                poll_period(self.config.fps.hz()),
+                &self.stats,
                 LifxOutlet {
+                    duration_ms: self.config.duration_ms.round_ties_even() as u32,
+                    stats: Arc::clone(&self.stats),
                     clients,
                     log_interval_s: self.config.log_unresolved_interval_s,
                     span: self.span.clone(),
@@ -230,27 +223,20 @@ impl Node for LifxSinkNode {
         Ok(())
     }
 
+    /// Copy the input's colours into the sending task's mailbox; the task converts them to
+    /// HSBK, assigns rows to targets and sends. Python's `int(round(nan))` raised and
+    /// failed the pull; a NaN anywhere in the input fails the pull here, before anything is
+    /// handed over. Allocates nothing in the steady state.
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let Some(frame) = io.read("color")?.cloned() else {
+        let Some(frame) = io.read("color")? else {
             return Ok(());
         };
         let Some(matrix) = frame.payload().as_matrix() else {
-            tracing::error!(parent: &self.span, event = "lifx_invalid_payload", reason = "unsupported_type");
-            self.frames_dropped += 1;
+            self.stats.reject();
             return Ok(());
         };
-        let Some(hsbk) = self.hsbk_of(matrix) else {
-            self.frames_dropped += 1;
-            return Ok(());
-        };
-        let data = hsbk.data();
-        if data.ncols() != 4 {
-            self.frames_dropped += 1;
-            tracing::error!(parent: &self.span, event = "lifx_channel_mismatch", shape = ?data.dim());
-            return Ok(());
-        }
         let Some(outbox) = self.outbox.as_mut() else {
-            self.frames_dropped += 1;
+            self.stats.reject();
             let now = monotonic();
             if now - self.last_unresolved_log >= self.config.log_unresolved_interval_s {
                 self.last_unresolved_log = now;
@@ -260,79 +246,20 @@ impl Node for LifxSinkNode {
             }
             return Ok(());
         };
-        let rows = data.nrows();
-        let count = self.targets;
-        // Which row each target gets: one to one, one row to all, or one target the first
-        // row
-        let row_of = |target: usize| -> Option<usize> {
-            if rows == count {
-                Some(target)
-            } else if rows == 1 || (count == 1 && target == 0) {
-                Some(0)
-            } else {
-                None
-            }
-        };
-        if rows == 0 || !(rows == count || rows == 1 || count == 1) {
-            if rows != 0 {
-                tracing::warn!(parent: &self.span, event = "lifx_payload_light_mismatch", rows, targets = count);
-                self.events
-                    .note("lifx_payload_light_mismatch", format!("{rows} {count}"));
-            }
-            self.frames_dropped += 1;
-            return Ok(());
-        }
-        let duration_ms = self.config.duration_ms.round_ties_even() as u32;
-        let mut sent_any = false;
-        let mut nan = false;
-        outbox.put(|slot| {
-            for (target, command) in slot.iter_mut().enumerate() {
-                *command = None;
-                let Some(row_index) = row_of(target).filter(|_| !nan) else {
-                    continue;
-                };
-                let row = data.row(row_index);
-                // Python's int(round(nan)) raises, failing the pull after the targets before
-                // it were sent
-                if row.iter().take(4).any(|v| v.is_nan()) {
-                    nan = true;
-                    continue;
-                }
-                let Some(row) = row.as_slice() else {
-                    continue;
-                };
-                let Some([hue, saturation, brightness, kelvin]) = Self::row_to_lifx_color(row)
-                else {
-                    continue;
-                };
-                // Python's datagram transport hands a send error to error_received (a
-                // no-op), so the frame counts as sent whatever the send does
-                sent_any = true;
-                *command = Some(SetColor {
-                    hue,
-                    saturation,
-                    brightness,
-                    kelvin,
-                    duration_ms,
-                });
-            }
-        });
-        if sent_any {
-            self.frames_sent += 1;
-        } else if !nan {
-            self.frames_dropped += 1;
-        }
-        if nan {
+        self.stats.check_task()?;
+        if matrix.data().iter().any(|v| v.is_nan()) {
             return Err(NodeError::new("cannot convert float NaN to integer"));
         }
+        outbox.put(|slot| slot.fill(matrix));
+        self.stats.handed();
         Ok(())
     }
 
     async fn stop(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         // The runtime cancels the sending task, which closes the sockets
         self.outbox = None;
-        tracing::info!(parent: &ctx.span, event = "lifx_sink_stopped", frames_sent = self.frames_sent,
-            frames_dropped = self.frames_dropped);
+        let (frames_sent, frames_dropped) = self.stats();
+        tracing::info!(parent: &ctx.span, event = "lifx_sink_stopped", frames_sent, frames_dropped);
         Ok(())
     }
 
@@ -344,30 +271,96 @@ impl Node for LifxSinkNode {
 /// The sending task's side of a [`LifxSinkNode`]: its started clients.
 struct LifxOutlet {
     clients: Vec<LifxLanClient>,
+    duration_ms: u32,
     log_interval_s: f64,
+    stats: Arc<SinkStats>,
     span: tracing::Span,
     events: Arc<Events>,
 }
 
+/// `payload` as an HSBK colour (a plain matrix is read as sRGB).
+pub(crate) fn to_hsbk(payload: &MatrixPayload) -> Result<MatrixPayload, rasl_color::ColorError> {
+    rasl_color::coerce_color(&payload.clone().into())
+        .and_then(|c| rasl_color::to_model(&c, &rasl_color::HSBK))
+}
+
+impl LifxOutlet {
+    /// The input as HSBK, or `None` (logged) when it does not convert to 4 channels.
+    fn hsbk_of(&self, raw: &RawMatrix) -> Option<MatrixPayload> {
+        let payload = raw.payload()?;
+        let hsbk = match to_hsbk(&payload) {
+            Ok(hsbk) => hsbk,
+            Err(e) => {
+                tracing::error!(parent: &self.span, event = "lifx_hsbk_convert_failed",
+                    source_model = ?rasl_color::payloads::model_of(&payload), payload_shape = ?payload.data().dim(), error = %e);
+                self.events.note("lifx_hsbk_convert_failed", &e);
+                return None;
+            }
+        };
+        if hsbk.data().ncols() != 4 {
+            tracing::error!(parent: &self.span, event = "lifx_channel_mismatch", shape = ?hsbk.data().dim());
+            return None;
+        }
+        Some(hsbk)
+    }
+}
+
 #[async_trait::async_trait]
 impl Outlet for LifxOutlet {
-    type Item = Vec<Option<SetColor>>;
+    type Item = RawMatrix;
 
-    /// Send each target its command. A send error is logged at most once per
-    /// `log_unresolved_interval_s` per target, with the count since the last log: a
+    /// Convert to HSBK and send each target its row: one row per target, one row to all,
+    /// or the first row to a single target. A send error counts the frame as sent (Python's
+    /// datagram transport hands it to `error_received`, a no-op) and is logged at most once
+    /// per `log_unresolved_interval_s` per target, with the count since the last log: a
     /// connected socket to a closed port fails every other send, so a streak flag flaps.
-    async fn send(&mut self, commands: &Vec<Option<SetColor>>) {
+    async fn send(&mut self, raw: &RawMatrix) {
+        let Some(hsbk) = self.hsbk_of(raw) else {
+            return;
+        };
+        let data = hsbk.data();
+        let rows = data.nrows();
+        let count = self.clients.len();
+        let fits = rows == count || rows == 1 || count == 1;
+        if rows == 0 || !fits {
+            if rows != 0 {
+                tracing::warn!(parent: &self.span, event = "lifx_payload_light_mismatch", rows, targets = count);
+                self.events
+                    .note("lifx_payload_light_mismatch", format!("{rows} {count}"));
+            }
+            return;
+        }
+        let mut sent_any = false;
         let Self {
             clients,
+            duration_ms,
             log_interval_s,
             span,
             events,
+            ..
         } = self;
-        for (client, command) in clients.iter_mut().zip(commands) {
-            let Some(command) = *command else {
+        for (target, client) in clients.iter_mut().enumerate() {
+            let row_index = if rows == count {
+                target
+            } else if rows == 1 || target == 0 {
+                0
+            } else {
                 continue;
             };
-            if let Err(e) = client.send_set_color(command) {
+            let row: Vec<f32> = data.row(row_index).to_vec();
+            let Some([hue, saturation, brightness, kelvin]) = LifxSinkNode::row_to_lifx_color(&row)
+            else {
+                continue;
+            };
+            sent_any = true;
+            let result = client.send_set_color(SetColor {
+                hue,
+                saturation,
+                brightness,
+                kelvin,
+                duration_ms: *duration_ms,
+            });
+            if let Err(e) = result {
                 client.errors_since_log += 1;
                 let now = monotonic();
                 let due = client
@@ -381,6 +374,9 @@ impl Outlet for LifxOutlet {
                     client.errors_since_log = 0;
                 }
             }
+        }
+        if sent_any {
+            self.stats.sent_one();
         }
     }
 }

@@ -563,6 +563,30 @@ async fn test_a_full_buffer_drops_the_packet_and_other_errors_raise() {
 }
 
 #[tokio::test]
+async fn a_reported_failure_does_not_cost_the_next_tick_its_packet_or_sync() {
+    let registry = Registry::new();
+    let (a, sock) = fake_output(&registry, 1).await;
+    let b = output(&registry, 2, None).await;
+    *sock.fail.lock().unwrap() = Some(io::ErrorKind::NetworkUnreachable);
+    a.send(&[1], 100, &name("x"), 8, 500).unwrap();
+    tick(&registry, &a).await;
+    *sock.fail.lock().unwrap() = None;
+    // The next pull reports the failure, and its packet is staged all the same
+    assert!(a.send(&[2], 100, &name("x"), 8, 500).is_err());
+    b.send(&[3], 100, &name("x"), 8, 500).unwrap();
+    tick(&registry, &a).await;
+    let data: Vec<(u16, Vec<u8>)> = sock
+        .sent()
+        .iter()
+        .filter_map(|(p, _)| protocol::decode(p))
+        .map(|f| (f.universe, f.slots))
+        .collect();
+    assert_eq!(data, vec![(1, vec![2]), (2, vec![3])]);
+    assert_eq!(syncs_sent(&sock).len(), 1, "the tick's sync goes out");
+    registry.close_all().await;
+}
+
+#[tokio::test]
 async fn a_sender_that_falls_behind_drops_whole_ticks_and_counts_them() {
     let registry = Registry::new();
     let (output, sock) = fake_output(&registry, 1).await;

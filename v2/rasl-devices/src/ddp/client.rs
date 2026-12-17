@@ -1,7 +1,9 @@
 //! [`DdpClient`]: DDP packets over UDP. A port of `rasl/devices/ddp/client.py`.
 
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::SocketAddr;
+
+use crate::net::UdpOut;
 
 /// The UDP port DDP devices listen on.
 pub const DDP_PORT: u16 = 4048;
@@ -46,7 +48,7 @@ pub fn encode_header(
 pub struct DdpClient {
     target: SocketAddr,
     destination_id: u8,
-    socket: Option<UdpSocket>,
+    socket: Option<UdpOut>,
     sequence: u8,
     packet: Vec<u8>,
 }
@@ -80,6 +82,13 @@ impl DdpClient {
     /// If the socket cannot be opened.
     pub fn connect(&mut self, blocking: bool) -> io::Result<()> {
         if self.socket.is_none() {
+            if let Some(offline) = crate::net::offline() {
+                self.socket = Some(UdpOut::Offline {
+                    offline,
+                    peer: self.target,
+                });
+                return Ok(());
+            }
             let domain = socket2::Domain::for_address(self.target);
             let sock =
                 socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
@@ -90,7 +99,7 @@ impl DdpClient {
                 "[::]:0".parse().expect("literal")
             };
             sock.bind(&any.into())?;
-            self.socket = Some(sock.into());
+            self.socket = Some(UdpOut::Socket(sock.into()));
         }
         if let Some(sock) = &self.socket {
             sock.set_nonblocking(!blocking)?;
@@ -116,7 +125,7 @@ impl DdpClient {
         self.socket()?.local_addr()
     }
 
-    fn socket(&self) -> io::Result<&UdpSocket> {
+    fn socket(&self) -> io::Result<&UdpOut> {
         self.socket.as_ref().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotConnected,

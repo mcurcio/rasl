@@ -43,7 +43,7 @@ async fn test_an_srgb_colour_is_sent_as_its_bytes() {
     // A plain matrix is read as sRGB; an srgb colour needs rasl-color's type to build
     pull_once(&mut node, rows(&[[0.0, 0.5, 1.0]])).await;
     assert_eq!(
-        device.drain(Duration::from_millis(30)),
+        device.arrived(Duration::from_millis(30)),
         vec![encode_colorwc(0, 128, 255).unwrap()]
     );
     node.stop(&ctx).await.unwrap();
@@ -60,7 +60,7 @@ async fn test_an_oklab_colour_is_converted_to_rgb() {
     pull_once(&mut node, oklab).await;
     // Python's bytes for this colour (OklabColorPayload.to_model(RgbColorPayload), +0.5 rounding)
     assert_eq!(
-        device.drain(Duration::from_millis(30)),
+        device.arrived(Duration::from_millis(30)),
         vec![encode_colorwc(255, 0, 0).unwrap()]
     );
     node.stop(&ctx).await.unwrap();
@@ -80,7 +80,7 @@ fn its_input_takes_exactly_one_colour() {
 
 #[test]
 fn test_a_frame_of_more_than_one_row_is_dropped_and_logged_once_per_count() {
-    let mut node = lamp("127.0.0.1", 4003);
+    let mut node = super::RgbRow::new(tracing::Span::none(), std::sync::Arc::default());
     let two = rows(&[[0.0; 3]; 2]);
     let three = rows(&[[0.0; 3]; 3]);
     let one = rows(&[[1.0; 3]]);

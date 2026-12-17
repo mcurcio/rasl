@@ -218,7 +218,7 @@ impl SacnUniverseConfig {
 struct Receiving {
     active: AtomicBool,
     terminated: Mutex<Option<bool>>,
-    universe: u16,
+    topic: Arc<str>,
     channels: usize,
     metadata: Metadata,
     dmx: Option<Pusher>,
@@ -261,12 +261,12 @@ impl Receiving {
                 .map(|(k, v)| (Arc::clone(k), v.clone())),
         );
         let metadata = Arc::new(metadata);
-        let topic: Arc<str> = format!("sacn.universe.{}", self.universe).into();
+        let topic = &self.topic;
         let mut emit = |pusher: &Option<Pusher>, payload: rasl_signal::Payload| {
             if let Some(p) = pusher {
                 batch.push((
                     p.clone(),
-                    Frame::with_all(Arc::clone(&topic), now, payload, Arc::clone(&metadata)),
+                    Frame::with_all(Arc::clone(topic), now, payload, Arc::clone(&metadata)),
                 ));
             }
         };
@@ -454,7 +454,7 @@ impl SacnUniverseNode {
             let receiving = Arc::new(Receiving {
                 active: AtomicBool::new(true),
                 terminated: Mutex::new(None),
-                universe: c.universe,
+                topic: format!("sacn.universe.{}", c.universe).into(),
                 channels: c.channels,
                 metadata: self.base.metadata().clone(),
                 dmx: ctx.pusher("dmx"),

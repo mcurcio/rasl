@@ -106,14 +106,10 @@ fn a_target_list_with_no_address_is_refused() {
 
 #[test]
 fn an_rgb_matrix_is_converted_to_the_lifx_units_python_sends() {
-    let mut node = LifxSinkNode::new(
-        LifxSinkConfig::parse(&json!({"id": "l", "target": "127.0.0.1"})).unwrap(),
-    )
-    .unwrap();
     let rgb = MatrixPayload::new(
         Array2::from_shape_vec((2, 3), vec![1.0, 0.0, 0.0, 0.2, 0.4, 0.9]).unwrap(),
     );
-    let hsbk = node.hsbk_of(&rgb).unwrap();
+    let hsbk = super::to_hsbk(&rgb).unwrap();
     let got: Vec<[u16; 4]> = hsbk
         .data()
         .rows()
@@ -159,7 +155,7 @@ async fn a_target_port_out_of_range_fails_only_that_target_at_start() {
     node.start(&ctx).await.unwrap();
     assert_eq!(node.targets, 1);
     pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
-    assert_eq!(device.drain(Duration::from_millis(20)).len(), 1);
+    assert_eq!(device.arrived(Duration::from_millis(20)).len(), 1);
     node.stop(&ctx).await.unwrap();
 }
 
@@ -174,9 +170,10 @@ async fn send_errors_are_logged_at_most_once_per_interval_and_the_frame_counts_a
     .unwrap();
     let ctx = crate::testutil::io_context("l");
     node.start(&ctx).await.unwrap();
+    // Pulls further apart than the task's poll, so none is merged into the next
     for _ in 0..5 {
         pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
-        tokio::time::sleep(Duration::from_millis(5)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
     // Linux reports the port unreachable on a later send of the connected socket
     assert_eq!(node.events.count("lifx_send_failed"), 1);

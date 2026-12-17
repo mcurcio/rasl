@@ -1,8 +1,8 @@
 //! LIFX LAN client: target parsing and `LightSetColor` packets over UDP. A port of
 //! `rasl/devices/lifx/client.py`.
 
+use crate::net::UdpOut;
 use std::io;
-use std::net::{SocketAddr, UdpSocket};
 
 /// The UDP port LIFX bulbs listen on.
 pub const LIFX_DEFAULT_PORT: u16 = 56700;
@@ -156,7 +156,7 @@ pub struct LifxLanClient {
     endpoint: LifxEndpoint,
     source_id: u32,
     sequence: u8,
-    socket: Option<UdpSocket>,
+    socket: Option<UdpOut>,
     /// When a send error was last logged (monotonic seconds), and the errors since.
     pub(crate) last_error_log: Option<f64>,
     pub(crate) errors_since_log: u64,
@@ -180,11 +180,14 @@ impl LifxLanClient {
     /// [`fix_source`]).
     pub fn new(endpoint: LifxEndpoint, source_id: Option<u32>) -> Self {
         let fixed = u32::try_from(FIXED_SOURCE.load(std::sync::atomic::Ordering::Relaxed)).ok();
-        let source_id = source_id.or(fixed).unwrap_or_else(|| {
-            let mut bytes = [0u8; 4];
-            getrandom::fill(&mut bytes).expect("system randomness");
-            u32::from_le_bytes(bytes)
-        });
+        let source_id = source_id
+            .or(fixed)
+            .or_else(|| crate::net::offline().map(|o| o.lifx_source))
+            .unwrap_or_else(|| {
+                let mut bytes = [0u8; 4];
+                getrandom::fill(&mut bytes).expect("system randomness");
+                u32::from_le_bytes(bytes)
+            });
         Self {
             endpoint,
             source_id,
@@ -203,17 +206,7 @@ impl LifxLanClient {
         let port = u16::try_from(self.endpoint.port)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "port must be 0-65535"))?;
         let addr = crate::common::resolve(&self.endpoint.ip, port).await?;
-        let any: SocketAddr = if addr.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        }
-        .parse()
-        .expect("literal");
-        let socket = UdpSocket::bind(any)?;
-        socket.connect(addr)?;
-        socket.set_nonblocking(true)?;
-        self.socket = Some(socket);
+        self.socket = Some(UdpOut::connect(addr)?);
         Ok(())
     }
 
