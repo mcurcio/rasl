@@ -63,9 +63,10 @@ time and no network. A Rust candidate trace must be run the same way, with the v
   packets `rasl_parity::SacnStimulus` (Python: `SacnStimulus` in `trace.py`) makes for that
   tick, delivered through the receiver as real packets are. Two sources, A and B, each with
   its own CID, name, sequence counter and slot rule `(i * a + tick * b + universe * c) % 256`.
-  The phases repeat every 300 ticks: 0-119 A at priority 100; 120-179 A at 100 and B at 150
-  (B wins); 180-182 A goes on while B sends terminated packets; 183-219 A alone; 220-299 nothing
-  (the receiver times out).
+  The phases repeat every 300 ticks: 0-59 A at priority 100; 60-99 A at 100 and B at 150
+  (B wins); 100-102 A goes on while B sends terminated packets; 103-119 A alone; 120-139 B is
+  back; 140-279 A alone while B is silent without terminating, so the receiver drops B after
+  its 2.5 s loss timeout (lazily, on A's next packet: tick 190 at 20 Hz); 280-299 nothing.
 - **Kernels.** The tracer re-runs itself with numpy on its baseline float kernels
   (`NPY_DISABLE_CPU_FEATURES` set to every dispatched feature, `PYTHONHASHSEED=0`;
   `tools/parity/baseline.py`), so numpy calls the C library's maths, as Rust does, and a golden

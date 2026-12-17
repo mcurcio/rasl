@@ -3,6 +3,8 @@
 # A reason `deferred rasl-<crate>: ...` moves a test to that crate (see coverage.py): it counts once
 # that crate has a test of the same name, and is reported as deferred until then.
 tests/test_import_layers.py::test_import_contracts_hold  Python import-linter layering; Cargo crate dependencies enforce it in Rust
+tests/test_parity_tools.py::test_the_coverage_diff_reads_the_committed_files  checks the Python parity tooling itself
+tests/test_parity_tools.py::test_an_ignored_or_commented_out_rust_test_does_not_count  checks the Python parity tooling itself
 
 # S4 Graph (PR 38): graph tests with no rasl-graph counterpart. Append to v2/parity/test-exemptions.txt.
 tests/graph/test_builder.py::TestEdge::test_edge_is_frozen  Rust ownership: a plan's edges are not mutable through it

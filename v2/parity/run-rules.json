@@ -17,11 +17,13 @@
         {"cid": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf", "name": "rasl-parity-b", "slot_rule": [5, 7, 13]}
       ],
       "phases": [
-        {"from": 0, "to": 120, "send": [{"source": 0, "priority": 100}]},
-        {"from": 120, "to": 180, "send": [{"source": 0, "priority": 100}, {"source": 1, "priority": 150}]},
-        {"from": 180, "to": 183, "send": [{"source": 0, "priority": 100}, {"source": 1, "priority": 150, "terminated": true}]},
-        {"from": 183, "to": 220, "send": [{"source": 0, "priority": 100}]},
-        {"from": 220, "to": 300, "send": []}
+        {"from": 0, "to": 60, "send": [{"source": 0, "priority": 100}]},
+        {"from": 60, "to": 100, "send": [{"source": 0, "priority": 100}, {"source": 1, "priority": 150}]},
+        {"from": 100, "to": 103, "send": [{"source": 0, "priority": 100}, {"source": 1, "priority": 150, "terminated": true}]},
+        {"from": 103, "to": 120, "send": [{"source": 0, "priority": 100}]},
+        {"from": 120, "to": 140, "send": [{"source": 0, "priority": 100}, {"source": 1, "priority": 150}]},
+        {"from": 140, "to": 280, "send": [{"source": 0, "priority": 100}], "why": "B falls silent without terminating: the receiver drops it after its loss timeout (2.5 s), on A's next packet"},
+        {"from": 280, "to": 300, "send": []}
       ]
     }
   }
