@@ -13,7 +13,7 @@ use rasl_signal::MATRIX;
 use serde::Deserialize;
 
 use crate::support::{
-    check, matrix_of, mod_f64, node_accessors, parse, schema, sum_f64, MakeFrame, NodeBase,
+    check, matrix_of, mod_f64, node_accessors, parse, schema, sum_f64, Eased, MakeFrame, NodeBase,
 };
 
 fn one() -> i64 {
@@ -78,7 +78,8 @@ pub struct BandsNode {
     topic: Arc<str>,
     count: usize,
     repeat: f64,
-    blend: f64,
+    /// Eases over a reload's transition ([`Eased`]); the other settings step.
+    blend: Eased,
     drift: f64,
     min_share: f64,
     /// Lights, 0 <= offset < count.
@@ -113,18 +114,18 @@ impl BandsNode {
             topic: format!("bands.{}", config.base.id).into(),
             count,
             repeat: 1.0,
-            blend: 0.0,
+            blend: Eased::new(config.blend),
             drift: 0.0,
             min_share: 0.0,
             offset: 0.0,
         };
-        node.apply_settings(config);
+        node.apply_settings(config, 0.0);
         node
     }
 
-    fn apply_settings(&mut self, config: &BandsConfig) {
+    fn apply_settings(&mut self, config: &BandsConfig, seconds: f64) {
         self.repeat = config.repeat as f64;
-        self.blend = config.blend;
+        self.blend.retarget(config.blend, seconds);
         self.drift = config.drift;
         self.min_share = config.min_share;
     }
@@ -179,7 +180,8 @@ impl BandsNode {
             .iter()
             .map(|&p| ends.partition_point(|&e| e <= p).min(k - 1))
             .collect();
-        if k == 1 || self.blend <= 0.0 {
+        let blend = self.blend.value();
+        if k == 1 || blend <= 0.0 {
             return Layout {
                 band,
                 prev: vec![0.0; n],
@@ -200,8 +202,8 @@ impl BandsNode {
         for (&b, &p) in band.iter().zip(&pos) {
             let before = widths[(b + k - 1) % k];
             let after = widths[(b + 1) % k];
-            let half_lo = 0.5 * self.blend * widths[b].min(before);
-            let half_hi = 0.5 * self.blend * widths[b].min(after);
+            let half_lo = 0.5 * blend * widths[b].min(before);
+            let half_hi = 0.5 * blend * widths[b].min(after);
             prev.push(weight(p - starts[b], half_lo));
             next.push(weight(ends[b] - p, half_hi));
         }
@@ -214,14 +216,19 @@ impl Node for BandsNode {
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        self.apply_update_eased(update, 0.0);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
         let c = *update
             .downcast::<BandsConfig>()
             .expect("update gives a BandsConfig");
-        self.apply_settings(&c);
+        self.apply_settings(&c, seconds);
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         self.offset = mod_f64(self.offset + self.drift * tick.dt, self.count as f64);
+        self.blend.at(tick.t);
         let (Some(colors), Some(shares)) =
             (io.read("colors")?.cloned(), io.read("shares")?.cloned())
         else {

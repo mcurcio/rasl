@@ -14,7 +14,7 @@ use rasl_units::Duration;
 use serde::Deserialize;
 
 use crate::support::{
-    clone_payload_like, matrix_of, node_accessors, parse, schema, MakeFrame, NodeBase,
+    clone_payload_like, matrix_of, node_accessors, parse, schema, Eased, MakeFrame, NodeBase,
 };
 
 /// Settings of a Propagate node.
@@ -42,7 +42,8 @@ pub struct PropagateNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     topic: Arc<str>,
-    spread: f64,
+    /// Seconds; eases over a reload's transition ([`Eased`]), so the rows' delays glide.
+    spread: Eased,
     reverse: bool,
     now: f64,
     started: bool,
@@ -65,7 +66,7 @@ impl PropagateNode {
             inputs: PortSpecs::new([("input", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX).same_as(&["input"]))]),
             topic: format!("propagate.{}", config.base.id).into(),
-            spread: config.spread.seconds(),
+            spread: Eased::new(config.spread.seconds()),
             reverse: config.reverse,
             now: 0.0,
             started: false,
@@ -88,7 +89,7 @@ impl PropagateNode {
         if self.history.is_empty() {
             return;
         }
-        let keep_from = after(&self.history, self.now - self.spread) as i64 - 1;
+        let keep_from = after(&self.history, self.now - self.spread.value()) as i64 - 1;
         if keep_from > 0 {
             self.history.drain(..keep_from as usize);
         }
@@ -100,10 +101,14 @@ impl Node for PropagateNode {
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        self.apply_update_eased(update, 0.0);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
         let c = *update
             .downcast::<PropagateConfig>()
             .expect("update gives a PropagateConfig");
-        self.spread = c.spread.seconds();
+        self.spread.retarget(c.spread.seconds(), seconds);
         self.reverse = c.reverse;
         self.trim();
     }
@@ -113,6 +118,7 @@ impl Node for PropagateNode {
             self.now += tick.dt;
         }
         self.started = true;
+        let spread = self.spread.at(tick.t);
 
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
@@ -140,7 +146,7 @@ impl Node for PropagateNode {
             } else {
                 self.weights[row]
             };
-            let target = self.now - self.spread * w;
+            let target = self.now - spread * w;
             let pick = (after(&self.history, target) as i64 - 1).max(0) as usize;
             out.row_mut(row).assign(&self.history[pick].1.row(row));
         }

@@ -401,6 +401,10 @@ pub struct PlanUpdate {
     pub changes: Vec<String>,
     /// The changes among them that have no effect until a restart.
     pub ignored: Vec<String>,
+    /// The reload's transition, in seconds (0 or more, finite; default 0): a running node
+    /// that takes new settings in place and eases them moves to them over this time
+    /// ([`rasl_graph::Node::apply_update_eased`]). 0 applies every change at once.
+    pub transition: f64,
 }
 
 impl fmt::Debug for PlanUpdate {
@@ -415,6 +419,7 @@ impl fmt::Debug for PlanUpdate {
                 &self.updated.iter().map(|u| &u.id).collect::<Vec<_>>(),
             )
             .field("rerouted", &self.rerouted)
+            .field("transition", &self.transition)
             .finish()
     }
 }

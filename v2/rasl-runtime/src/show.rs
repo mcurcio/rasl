@@ -177,6 +177,8 @@ pub(crate) struct Swap {
     pub(crate) stopping: Vec<Arc<str>>,
     /// Settings running nodes take in place.
     pub(crate) commits: Vec<Commit>,
+    /// The seconds over which they ease to them ([`PlanUpdate::transition`]).
+    pub(crate) transition: f64,
     /// Every node with new settings, running or not: each gets another chance.
     pub(crate) updated: Vec<Arc<str>>,
     pub(crate) derived: Derived,
@@ -506,6 +508,7 @@ impl Show {
             failed,
             stopping,
             commits,
+            transition,
             updated,
             derived,
             gone_slots,
@@ -548,7 +551,9 @@ impl Show {
         for (id, base, own) in commits {
             if let Some(runtime) = self.nodes.get_mut(&id) {
                 // Applying cannot fail; a panic is logged and the node runs on
-                if let Err(message) = catch(|| commit_update(runtime.node.as_mut(), &base, own)) {
+                if let Err(message) =
+                    catch(|| commit_update(runtime.node.as_mut(), &base, own, transition))
+                {
                     tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
                 }
             }

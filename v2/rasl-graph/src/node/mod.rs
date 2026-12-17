@@ -205,6 +205,18 @@ pub trait Node: Send + 'static {
         let _ = update;
     }
 
+    /// [`Node::apply_update`] with the reload's transition time, `seconds` (0 or more,
+    /// finite): a node that eases a setting moves from what it shows now to the new value
+    /// over that time, measured against [`TickContext::t`] from its next pull, instead of
+    /// stepping (fade-on-set). The runtime calls this one, through [`base::commit_update`];
+    /// the same show-thread rules as `apply_update` hold. At 0 s a node must do exactly what
+    /// `apply_update` does, so implement `apply_update` as this at 0 s. The default ignores
+    /// the time.
+    fn apply_update_eased(&mut self, update: Box<dyn Any + Send>, seconds: f64) {
+        let _ = seconds;
+        self.apply_update(update);
+    }
+
     /// Whether a change in which ports the plan connects needs a restart.
     fn restart_on_wiring_change(&self) -> bool {
         false

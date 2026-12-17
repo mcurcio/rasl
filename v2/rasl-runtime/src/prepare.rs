@@ -21,6 +21,12 @@ pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked
     // The plan and the objects travel apart: refuse an update where they disagree before
     // anything is touched
     check_objects(current, &update).map_err(|e| UpdateRefused(e.to_string()))?;
+    if !(update.transition.is_finite() && update.transition >= 0.0) {
+        return Err(UpdateRefused(format!(
+            "transition must be 0 or more seconds, got {}",
+            update.transition
+        )));
+    }
     let commits = prepare_settings(current, &mut update)?;
     carry_settings(current, &mut update);
     Ok(Checked { update, commits })

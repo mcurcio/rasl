@@ -40,7 +40,11 @@ import-linter does.
   `deny_unknown_fields`) apart. Reloads are two-phase: `prepare_update` runs the node
   type's check (`NodeType::with_update`) on the old and new settings, and builds any
   restarting node, on the control side; `commit_update` only moves the result in on the
-  show thread. A refused reload changes nothing. Shared resources are held by a
+  show thread. A refused reload changes nothing. A reload may carry a transition
+  (`PlanUpdate::transition`, seconds, default 0): `commit_update` hands it to
+  `Node::apply_update_eased`, and a node that eases a setting moves to it over that time
+  against `tick.t` (`rasl_nodes::support::{Eased, PhaseFade}`); at 0 s every node steps
+  exactly as before. Shared resources are held by a
   `Lease`. `rasl_graph::testing` runs a node without a runtime;
   `rasl-graph/tests/contract.rs` is a worked example.
 - **Real time** (owner, 2026-12-17): `pull` and end-of-tick hooks run on the show thread

@@ -72,6 +72,8 @@ pub struct Probe {
     pub start_panics: Arc<AtomicBool>,
     /// Settings it took in place, in order (see [`probe_update`]).
     pub applied: Arc<Mutex<Vec<rasl_graph::ConfigValue>>>,
+    /// The transition, in seconds, each of those came with (`Node::apply_update_eased`).
+    pub transitions: Arc<Mutex<Vec<f64>>>,
     has_pull: bool,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
@@ -98,6 +100,7 @@ impl Probe {
             rate_panics: Arc::default(),
             start_panics: Arc::default(),
             applied: Arc::default(),
+            transitions: Arc::default(),
             has_pull: true,
             inputs: PortSpecs::new([("in", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([(
@@ -309,6 +312,11 @@ impl Node for Probe {
             .downcast::<rasl_graph::ConfigValue>()
             .expect("our own");
         self.applied.lock().unwrap().push(*config);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn Any + Send>, seconds: f64) {
+        self.transitions.lock().unwrap().push(seconds);
+        self.apply_update(update);
     }
 
     fn as_any(&self) -> &dyn Any {

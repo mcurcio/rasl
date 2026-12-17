@@ -13,7 +13,7 @@ use rasl_units::Duration;
 use serde::Deserialize;
 
 use crate::support::{
-    check, matrix_of, mean_f32, node_accessors, parse, schema, MakeFrame, NodeBase,
+    check, matrix_of, mean_f32, node_accessors, parse, schema, Eased, MakeFrame, NodeBase,
 };
 
 /// Seconds without a new frame after which the energy heads for 0.
@@ -79,7 +79,8 @@ pub struct EnergyNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     topic: Arc<str>,
-    gain: f64,
+    /// Eases over a reload's transition ([`Eased`]); the other settings step.
+    gain: Eased,
     smoothing: f64,
     cut_level: f64,
     cut_hold: f64,
@@ -106,7 +107,7 @@ impl EnergyNode {
                 ("cut", OutputPortSpec::new(&BOOL).count(CountSpec::Fixed(1))),
             ]),
             topic: format!("energy.{}", config.base.id).into(),
-            gain: 0.0,
+            gain: Eased::new(config.gain),
             smoothing: 0.0,
             cut_level: 0.0,
             cut_hold: 0.0,
@@ -118,12 +119,12 @@ impl EnergyNode {
             energy: 0.0,
             cut_left: 0.0,
         };
-        node.apply_settings(config);
+        node.apply_settings(config, 0.0);
         node
     }
 
-    fn apply_settings(&mut self, config: &EnergyConfig) {
-        self.gain = config.gain;
+    fn apply_settings(&mut self, config: &EnergyConfig, seconds: f64) {
+        self.gain.retarget(config.gain, seconds);
         self.smoothing = config.smoothing.seconds();
         self.cut_level = config.cut_level;
         self.cut_hold = config.cut_hold.seconds();
@@ -164,14 +165,19 @@ impl Node for EnergyNode {
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        self.apply_update_eased(update, 0.0);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
         let c = *update
             .downcast::<EnergyConfig>()
             .expect("update gives a EnergyConfig");
-        self.apply_settings(&c);
+        self.apply_settings(&c, seconds);
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let dt = if self.started { tick.dt } else { 0.0 };
+        let gain = self.gain.at(tick.t);
         self.cut_left = (self.cut_left - dt).max(0.0);
 
         let mut cut = false;
@@ -188,7 +194,7 @@ impl Node for EnergyNode {
         let target = if self.since_frame >= STALE_S {
             0.0
         } else {
-            (self.gain * self.raw).min(1.0)
+            (gain * self.raw).min(1.0)
         };
         if self.smoothing <= 0.0 {
             self.energy = target;
