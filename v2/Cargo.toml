@@ -59,9 +59,9 @@ getrandom = "0.3"
 crc32fast = "1"
 num-traits = "0.2"
 regex = "1"
-# knobly's Rust binding: a commit of mcurcio/knobly PR 26, pinned by full SHA until that PR merges,
-# then a commit or tag on knobly main. Only rasl-config depends on it. Its build script runs python3.
-knobly = { git = "https://github.com/mcurcio/knobly", rev = "4b798cf79ad6ed6abb90e3688ec0b58322c7db2d" }
+# knobly's Rust binding: a commit on mcurcio/knobly main, pinned by full SHA.
+# Only rasl-config depends on it. Its build script runs python3.
+knobly = { git = "https://github.com/mcurcio/knobly", rev = "90ac9c2789fc31cc773f87ab0b6a1c04a561a50c" }
 
 [workspace.lints.rust]
 # deny, not forbid: ndarray's s! macro allows unsafe_code locally, which forbid refuses.
