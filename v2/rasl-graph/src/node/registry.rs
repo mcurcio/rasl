@@ -1,6 +1,6 @@
 //! Node types by name. A port of `graph/node/registry.py`.
 //!
-//! A node type registers with [`register_node!`] in the crate that defines it; the
+//! A node type registers with [`register_node!`](crate::register_node) in the crate that defines it; the
 //! registry collects every crate linked into the binary, so the server needs no list.
 
 use std::collections::BTreeMap;
@@ -24,6 +24,26 @@ pub enum NodeKind {
 
 /// Builds a node from its settings.
 pub type BuildFn = fn(&ConfigValue) -> Result<Box<dyn Node>, NodeConfigError>;
+/// A node type's reload check (Python's `restart_on_change` and `update_config`): given the
+/// settings a running node was built or last updated from and the new ones, both holding
+/// every setting, parse and check the new ones and say whether the node can take them in
+/// place. It runs on the control side, never on the show thread, and changes nothing: a
+/// reload checks every node first and applies only if all are ready, so a refused reload
+/// leaves every node as it was (as Python's does). Compare settings after parsing
+/// (`"1000ms"` and `"1s"` are equal); read the node's own with
+/// [`super::config::parse_node_config`].
+pub type UpdateFn =
+    fn(old: &ConfigValue, new: &ConfigValue) -> Result<super::UpdatePlan, NodeConfigError>;
+
+/// The default reload check: rebuild and restart the node on any change.
+pub fn restart_on_update(
+    old: &ConfigValue,
+    new: &ConfigValue,
+) -> Result<super::UpdatePlan, NodeConfigError> {
+    let _ = (old, new);
+    Ok(super::UpdatePlan::Restart)
+}
+
 /// The JSON schema of a node type's settings, as the editor shows them.
 pub type SchemaFn = fn() -> serde_json::Value;
 
@@ -73,6 +93,8 @@ pub struct NodeType {
     pub positional: Option<PositionalFn>,
     /// Warnings about this type's nodes taken together; `None` finds none.
     pub plan_warnings: Option<PlanWarningsFn>,
+    /// The reload check; by default [`restart_on_update`].
+    pub update: UpdateFn,
 }
 
 impl NodeType {
@@ -86,7 +108,14 @@ impl NodeType {
             schema,
             positional: None,
             plan_warnings: None,
+            update: restart_on_update,
         }
+    }
+
+    /// With a reload check that can take some changes in place.
+    pub const fn with_update(mut self, check: UpdateFn) -> Self {
+        self.update = check;
+        self
     }
 
     /// With other names configs may use.
