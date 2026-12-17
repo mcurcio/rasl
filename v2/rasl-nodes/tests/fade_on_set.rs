@@ -68,9 +68,17 @@ fn with_id(settings: Value) -> Value {
     v
 }
 
+/// One tick's outputs: the reloaded node's, a node built fresh from the new settings', and
+/// a node that kept the old settings'.
+struct Outputs {
+    got: Vec<u32>,
+    new: Vec<u32>,
+    old: Vec<u32>,
+}
+
 /// A node of `name` running `old` until tick 10, reloaded there with `new` over `seconds`,
-/// pulled until tick `until`; and a node built fresh from `new`, pulled from tick 10 on with
-/// the same inputs. Returns both outputs per tick from 10.
+/// pulled until tick `until`; a node built fresh from `new`, pulled from tick 10 on with the
+/// same inputs; and a node that runs `old` throughout. Returns their outputs per tick from 10.
 fn reloaded_and_fresh(
     name: &str,
     old: Value,
@@ -79,13 +87,17 @@ fn reloaded_and_fresh(
     until: u64,
     port: &str,
     inputs: &dyn Fn(&mut TestIo, u64),
-) -> Vec<(Vec<u32>, Vec<u32>)> {
+) -> Vec<Outputs> {
     let (old, new) = (with_id(old), with_id(new));
     let mut node = build(name, &old);
     let mut io = TestIo::for_node(node.as_ref());
+    let mut kept = build(name, &old);
+    let mut kept_io = TestIo::for_node(kept.as_ref());
     for n in 0..10 {
         inputs(&mut io, n);
+        inputs(&mut kept_io, n);
         pull(node.as_mut(), &mut io, n, port);
+        pull(kept.as_mut(), &mut kept_io, n, port);
     }
     assert!(
         reload(name, node.as_mut(), &old, &new, seconds),
@@ -97,16 +109,21 @@ fn reloaded_and_fresh(
         .map(|n| {
             inputs(&mut io, n);
             inputs(&mut fresh_io, n);
-            (
-                pull(node.as_mut(), &mut io, n, port),
-                pull(fresh.as_mut(), &mut fresh_io, n, port),
-            )
+            inputs(&mut kept_io, n);
+            Outputs {
+                got: pull(node.as_mut(), &mut io, n, port),
+                new: pull(fresh.as_mut(), &mut fresh_io, n, port),
+                old: pull(kept.as_mut(), &mut kept_io, n, port),
+            }
         })
         .collect()
 }
 
-/// At 0 s the reloaded node is the fresh one from the first pull on; over `seconds` it
-/// differs during the fade and is the fresh one, bit for bit, once the fade has ended.
+/// At 0 s the reloaded node is the fresh one from the first pull on. Over `seconds` its
+/// first pull shows what the old settings would have (no jump at the reload), each later
+/// pull moves no further than the inputs moved plus a share of the old-to-new gap that the
+/// curve allows, it differs from the fresh node during the fade, and it is the fresh one,
+/// bit for bit, once the fade has ended.
 fn check_steps_at_zero_and_lands_after_the_fade(
     name: &str,
     old: Value,
@@ -115,17 +132,41 @@ fn check_steps_at_zero_and_lands_after_the_fade(
     inputs: &dyn Fn(&mut TestIo, u64),
 ) {
     let at_zero = reloaded_and_fresh(name, old.clone(), new.clone(), 0.0, 30, port, inputs);
-    for (k, (got, want)) in at_zero.iter().enumerate() {
-        assert_eq!(got, want, "{name} at 0 s, tick {}", 10 + k);
+    for (k, o) in at_zero.iter().enumerate() {
+        assert_eq!(o.got, o.new, "{name} at 0 s, tick {}", 10 + k);
     }
     // 0.5 s is 20 ticks: the fade runs from tick 10 to tick 30
     let eased = reloaded_and_fresh(name, old, new, 0.5, 40, port, inputs);
+    assert_eq!(eased[0].got, eased[0].old, "{name}: jumped at the reload");
+    // No tick of the fade makes more than a third of an element's whole move (a jump makes
+    // all of it). The quintic's steepest tick is under a tenth of a linear setting's move;
+    // a third leaves room for a setting the output is not linear in (Bands' blend reaches a
+    // light only once the edge's width covers it). Ticks where the inputs moved are left to
+    // the 0 s and after-the-fade checks.
+    let f = |v: &Vec<u32>, i: usize| f32::from_bits(v[i]);
+    let fade = &eased[..21];
+    for i in 0..fade[0].got.len() {
+        let values = fade.iter().map(|o| f(&o.got, i));
+        let travel = values.clone().fold(f32::MIN, f32::max) - values.fold(f32::MAX, f32::min);
+        for (k, w) in fade.windows(2).enumerate() {
+            let (a, b) = (&w[0], &w[1]);
+            if f(&a.old, i) != f(&b.old, i) || f(&a.new, i) != f(&b.new, i) {
+                continue;
+            }
+            let step = (f(&b.got, i) - f(&a.got, i)).abs();
+            assert!(
+                step <= travel / 3.0 + 1e-6,
+                "{name}: element {i} stepped {step} of {travel} at tick {}",
+                11 + k
+            );
+        }
+    }
     assert!(
-        eased[1..19].iter().any(|(got, want)| got != want),
+        eased[1..19].iter().any(|o| o.got != o.new),
         "{name}: the fade changes nothing"
     );
-    for (k, (got, want)) in eased[20..].iter().enumerate() {
-        assert_eq!(got, want, "{name} after the fade, tick {}", 30 + k);
+    for (k, o) in eased[20..].iter().enumerate() {
+        assert_eq!(o.got, o.new, "{name} after the fade, tick {}", 30 + k);
     }
 }
 
@@ -172,8 +213,8 @@ fn a_math_constant_that_appears_steps() {
         "out",
         &a_only,
     );
-    for (got, want) in eased {
-        assert_eq!(got, want);
+    for o in eased {
+        assert_eq!(o.got, o.new);
     }
 }
 
@@ -191,7 +232,7 @@ fn bands_blend() {
     };
     check_steps_at_zero_and_lands_after_the_fade(
         "BandsNode",
-        json!({"count": 24, "blend": 0.05}),
+        json!({"count": 24, "blend": 0.5}),
         json!({"count": 24, "blend": 0.9}),
         "out",
         &inputs,
@@ -218,7 +259,7 @@ fn energy_gain_glides() {
             &alternating,
         )
         .into_iter()
-        .map(|(got, _)| floats(&got)[0])
+        .map(|o| floats(&o.got)[0])
         .collect()
     };
     let stepped = energy(0.0);
@@ -262,8 +303,8 @@ fn propagate_spread_glides() {
             &ramp,
         )
         .into_iter()
-        .map(|(got, _)| {
-            let v = floats(&got);
+        .map(|o| {
+            let v = floats(&o.got);
             v[0] - v[1]
         })
         .collect()

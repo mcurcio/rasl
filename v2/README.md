@@ -43,7 +43,7 @@ import-linter does.
   show thread. A refused reload changes nothing. A reload may carry a transition
   (`PlanUpdate::transition`, seconds, default 0): `commit_update` hands it to
   `Node::apply_update_eased`, and a node that eases a setting moves to it over that time
-  against `tick.t` (`rasl_nodes::support::{Eased, PhaseFade}`); at 0 s every node steps
+  against `tick.t` (`rasl_nodes::support::Eased`); at 0 s every node steps
   exactly as before. Shared resources are held by a
   `Lease`. `rasl_graph::testing` runs a node without a runtime;
   `rasl-graph/tests/contract.rs` is a worked example.

@@ -11,7 +11,7 @@ use rasl_signal::{Frame, MatrixPayload, Payload, MATRIX};
 pub use rasl_graph::NodeBase;
 
 pub mod fade;
-pub use fade::{Eased, PhaseFade};
+pub use fade::Eased;
 
 /// Frames a node makes: its own topic, and the metadata from its base settings.
 pub trait MakeFrame {

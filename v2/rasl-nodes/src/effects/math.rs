@@ -304,7 +304,8 @@ impl Node for MathNode {
 
 /// The reload check ([`NodeType::with_update`]): every change is taken in place.
 fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-    // Math holds no state, and its output's count and width do not depend on its settings
+    // Math keeps no state but an eased setting's fade, and its output's count and width do
+    // not depend on its settings
     Ok(UpdatePlan::InPlace(Box::new(MathConfig::parse(new)?)))
 }
 
