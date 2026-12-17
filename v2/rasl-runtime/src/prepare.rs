@@ -18,20 +18,23 @@ use crate::show::{Checked, Commit};
 /// to the other to keep running (decision 2). The cases decision 2 names (wrapping nodes in
 /// a new clock, removing a clock at rate 1 that never eased) are equal bit for bit, as both
 /// sides come from the same pieces; this only absorbs the rounding of nested rates (0.5 x 2).
-/// Absolute: a nanosecond of show time is far below anything a node can show.
+/// Absolute: a nanosecond of show time is far below anything a node can show. After very
+/// long uptimes (around 1e7 s) the rounding of a nested product can exceed it; the node is
+/// then restarted when it need not be, never kept when it should not be.
 const SAME_TIME_S: f64 = 1e-9;
 
 /// Check `update` against `current`, the running plan (every node of which is running or
 /// waiting to start), and prepare its new settings. One refusal refuses the whole update.
 /// A node that cannot take its settings in place is rebuilt and restarted, never left on its
 /// old settings. `clocks` and `now` (the wall clock, `tick.t`) judge the nodes the update
-/// moves to another show clock.
+/// moves to another show clock. Also returns whether a moved node was kept running because
+/// its two clocks agreed: then clock commands must wait for the swap.
 pub(crate) fn check(
     current: &RunPlan,
     mut update: PlanUpdate,
     clocks: &ClockControl,
     now: f64,
-) -> Result<Checked, UpdateRefused> {
+) -> Result<(Checked, bool), UpdateRefused> {
     // The plan and the objects travel apart: refuse an update where they disagree before
     // anything is touched
     check_objects(current, &update).map_err(|e| UpdateRefused(e.to_string()))?;
@@ -56,17 +59,20 @@ pub(crate) fn check(
             input.node
         )));
     }
-    restart_moved(current, &mut update, clocks, now)?;
+    let kept_moved = restart_moved(current, &mut update, clocks, now)?;
     let (commits, stepped) = prepare_settings(current, &mut update)?;
     carry_settings(current, &mut update);
     // After prepare_settings: a node rebuilt for its settings counts as restarted, and one
     // whose output steps in place as changed
     let fades = crate::fade::targets(current, &update, &stepped);
-    Ok(Checked {
-        update,
-        commits,
-        fades,
-    })
+    Ok((
+        Checked {
+            update,
+            commits,
+            fades,
+        },
+        kept_moved,
+    ))
 }
 
 /// Restart every node `update` keeps that it moves to another show clock (by clock name),
@@ -79,12 +85,13 @@ pub(crate) fn check(
 /// restarted here is built from its settings in the new plan, else its current ones (a
 /// node the update keeps without new settings keeps its current ones, as
 /// `carry_settings` does later), and its new settings, if any, are not applied in place.
+/// Returns whether any moved node was kept.
 fn restart_moved(
     current: &RunPlan,
     update: &mut PlanUpdate,
     clocks: &ClockControl,
     now: f64,
-) -> Result<(), UpdateRefused> {
+) -> Result<bool, UpdateRefused> {
     let gone = |update: &PlanUpdate, id: &str| {
         update.removed.iter().any(|r| &**r == id) || update.restarted.iter().any(|r| &**r == id)
     };
@@ -100,8 +107,9 @@ fn restart_moved(
         .cloned()
         .collect();
     if moved.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
+    let mut kept = false;
     let at = now + clocks.lead();
     let next = clocks.reconfigure(
         &update.plan.clocks,
@@ -121,6 +129,7 @@ fn restart_moved(
             && (s0 - s1).abs() <= SAME_TIME_S
             && (r0 - r1).abs() <= SAME_RATE * r0.abs().max(1.0);
         if same {
+            kept = true;
             continue;
         }
         let settings = update
@@ -147,7 +156,7 @@ fn restart_moved(
         update.restarted.push(Arc::clone(&id));
         update.nodes.push((id, node));
     }
-    Ok(())
+    Ok(kept)
 }
 
 /// An update brings exactly one object for each node it adds or restarts, and none for any

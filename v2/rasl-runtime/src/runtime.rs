@@ -538,9 +538,9 @@ impl Runtime {
     /// Apply the clock commands sent through the handle, in order, and free the clock
     /// schedules the show has let go of. Control side.
     pub fn apply_clock_commands(&mut self) {
-        if self.shared.applying.load(Ordering::SeqCst) {
-            // Held while a plan update is in flight: the update judged its moved nodes on
-            // the clocks as they were, and installs new ones before the show swaps them in
+        if self.clocks.holding() {
+            // Held while a plan update in flight keeps a moved node running because two
+            // clocks agreed: a command before the swap could make them disagree
             return;
         }
         let commands = std::mem::take(
@@ -558,7 +558,9 @@ impl Runtime {
         self.clocks.prune();
     }
 
-    /// Apply one clock command now, from the wall time `tick.t` of this moment.
+    /// Apply one clock command now, from the wall time `tick.t` of this moment. Unlike the
+    /// commands sent through [`RuntimeHandle::clock`], it does not wait for a plan update in
+    /// flight; it is for tools and tests that drive the runtime themselves.
     ///
     /// # Errors
     /// [`ClockError::NoSuchClock`] when the plan declares no clock named `name`.
@@ -966,7 +968,8 @@ impl Runtime {
                     };
                     let now = self.wall_now();
                     match crate::prepare::check(&self.plan, update, &self.clocks, now) {
-                        Ok(checked) => {
+                        Ok((checked, kept_moved)) => {
+                            self.clocks.hold_commands(kept_moved);
                             let unstarted = std::mem::take(&mut self.unstarted);
                             queued.push_back(Cmd::Prepare(Box::new(checked), unstarted));
                             flight.update = Some(in_flight);
@@ -1024,13 +1027,7 @@ impl Runtime {
                 for cmd in queued {
                     let nodes = match cmd {
                         Cmd::Attach(nodes) => nodes,
-                        Cmd::Swap(swap) => {
-                            if swap.clocks.is_some() {
-                                // The show runs the clocks it had
-                                self.clocks.rollback();
-                            }
-                            swap.started.into_iter().collect()
-                        }
+                        Cmd::Swap(swap) => swap.started.into_iter().collect(),
                         Cmd::Prepare(_, unstarted) => {
                             self.unstarted = unstarted;
                             continue;
@@ -1046,7 +1043,9 @@ impl Runtime {
                     .await;
                 }
                 self.plan = Arc::clone(&show.plan);
-                // An update the show never swapped in is over: clock commands flow again
+                // An update the show never swapped in is over: the clocks are the ones the
+                // show stopped on, and commands flow again
+                self.clocks.settle(show.executor.clocks.generation());
                 self.shared.applying.store(false, Ordering::SeqCst);
                 let mut show = show;
                 show.reports = true;
@@ -1074,6 +1073,7 @@ impl Runtime {
                 } => {
                     self.unstarted = unstarted;
                     drop(checked);
+                    self.clocks.hold_commands(false);
                     if let Some(update) = flight.update.take() {
                         self.finish_update(update, Err(why));
                     }
@@ -1081,6 +1081,7 @@ impl Runtime {
                 PrepareOutcome::Ready(prepared) if flight.stop_sent => {
                     // The run stops first: the update is dropped unapplied
                     self.unstarted = prepared.unstarted;
+                    self.clocks.hold_commands(false);
                     flight.update = None;
                 }
                 PrepareOutcome::Ready(prepared) => {
@@ -1092,8 +1093,9 @@ impl Runtime {
                 }
             },
             Ret::Retired(retired) => {
-                // The show took the swap, and its clocks
+                // The show took the swap, and its clocks: commands held for it go now
                 self.clocks.commit();
+                self.apply_clock_commands();
                 self.retire(*retired).await;
                 if let Some(update) = flight.update.take() {
                     self.finish_update(update, Ok(()));
@@ -1132,8 +1134,9 @@ impl Runtime {
             summary: None,
         };
         let now = self.wall_now();
+        // Inline, the update is applied before the next command is: nothing to hold
         let checked = match crate::prepare::check(&self.plan, update, &self.clocks, now) {
-            Ok(checked) => checked,
+            Ok((checked, _)) => checked,
             Err(why) => {
                 self.finish_update(flight, Err(why));
                 return;

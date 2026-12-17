@@ -307,6 +307,9 @@ pub(crate) struct ClockControl {
     live: Vec<bool>,
     /// The clocks an installed update replaced, until the show takes the new ones.
     saved: Option<Saved>,
+    /// Whether rate commands wait: a plan update in flight kept a moved node running
+    /// because two clocks showed the same time, which a command could undo before the swap.
+    hold: bool,
 }
 
 impl std::fmt::Debug for ClockControl {
@@ -350,6 +353,7 @@ impl ClockControl {
             generation: 0,
             live: live.clone(),
             saved: None,
+            hold: false,
         };
         let show = ShowClocks {
             reader,
@@ -554,8 +558,9 @@ impl ClockControl {
             generation: self.generation,
             set: Arc::clone(&self.current),
         };
-        // A second install before the first swap was taken goes back to the first's start
-        self.saved = Some(self.saved.take().unwrap_or(saved));
+        // Updates are serialized: each install is committed or rolled back before the next
+        debug_assert!(self.saved.is_none(), "an install waits for the last swap");
+        self.saved = Some(saved);
         self.generation = set.generation;
         self.publish(set);
         let mut swap_inputs = Vec::with_capacity(inputs.len());
@@ -575,15 +580,39 @@ impl ClockControl {
         }
     }
 
-    /// The show took the clocks last installed: forget the ones they replaced.
+    /// The show took the clocks last installed: forget the ones they replaced, and let
+    /// commands through.
     pub(crate) fn commit(&mut self) {
         self.saved = None;
+        self.hold = false;
+    }
+
+    /// Hold rate commands (`hold`) until the update in flight is swapped in or given up:
+    /// set when its check kept a moved node running on another clock.
+    pub(crate) fn hold_commands(&mut self, hold: bool) {
+        self.hold = hold;
+    }
+
+    /// Whether rate commands wait for the update in flight.
+    pub(crate) fn holding(&self) -> bool {
+        self.hold
+    }
+
+    /// At the end of a run, with the generation of the clocks the show stopped on: keep the
+    /// installed clocks if it took them, else go back to the ones they replaced. Covers every
+    /// way a swap can be lost (never sent, or sent to a show that stopped or failed first).
+    pub(crate) fn settle(&mut self, shown: u64) {
+        if self.saved.as_ref().is_some_and(|s| s.generation == shown) {
+            self.rollback();
+        }
+        self.commit();
     }
 
     /// The show will never take the clocks last installed (the run stopped with the swap
     /// unsent, or the show thread failed): go back to the ones they replaced and publish
     /// those again, so commands reach the clocks the show runs.
     pub(crate) fn rollback(&mut self) {
+        self.hold = false;
         let Some(saved) = self.saved.take() else {
             return;
         };
@@ -769,6 +798,11 @@ impl ShowClocks {
                 };
             }
         }
+    }
+
+    /// The generation of the clocks this show runs.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// The value a clock's live rate input read at the end of this tick, for the next:
@@ -1149,6 +1183,27 @@ mod tests {
         let specs = [spec("a", 0, 2.0), spec("b", 0, 1.0)];
         reload(&mut control, &mut show, &specs, &[], 0.0, 7.0);
         assert_eq!(tick(&mut show, 8.0, 1), (3.0, 0.0));
+    }
+
+    #[test]
+    fn test_at_the_end_of_a_run_the_clocks_are_the_ones_the_show_stopped_on() {
+        let specs = [spec("b", 0, 1.0), spec("a", 0, 0.5)];
+        // The show never took the swap (it failed with the swap in its queue): back
+        let (mut control, show) = ClockControl::new(&[spec("a", 0, 1.0)], &[]);
+        let next = control.reconfigure(&specs, &[], 0.0, 1.0, 1.0);
+        let _lost = control.install(next, &[]);
+        control.hold_commands(true);
+        control.settle(show.generation());
+        assert_eq!(control.id("b"), None);
+        assert!(!control.holding());
+        // It took it: kept
+        let (mut control, mut show) = ClockControl::new(&[spec("a", 0, 1.0)], &[]);
+        let next = control.reconfigure(&specs, &[], 0.0, 1.0, 1.0);
+        let mut swap = control.install(next, &[]);
+        show.swap(&mut swap);
+        control.settle(show.generation());
+        assert_eq!(control.id("b"), Some(ClockId(1)));
+        assert_eq!(control.current().generation, show.generation());
     }
 
     #[test]

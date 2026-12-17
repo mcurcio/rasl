@@ -274,7 +274,7 @@ fn clock_changes(running: &RunPlan, new: &RunPlan) -> Vec<String> {
     if removed && added {
         // Clocks are matched by name, so a rename reads as both
         changes.push(
-            "a renamed clock counts as removed and added: it starts again at its parent's time"
+            "if a clock was renamed, it counts as removed and added: it starts again at its parent's time"
                 .to_owned(),
         );
     }
