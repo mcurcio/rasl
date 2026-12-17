@@ -1,7 +1,7 @@
 //! Port of tests/color/test_hue_table.py: how a picture is summed by hue, its validity, merging,
 //! distance and readings. Python's pictures are plain sRGB matrices, as here.
-//! `test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_table` needs the
-//! graph and the HueStats node, so it lives with the colour nodes.
+//! `test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_table` is ported
+//! here for its payload half; its graph half lives with the HueStats node.
 
 mod common;
 
@@ -12,7 +12,7 @@ use rasl_color::hue_table::{
     self as ht, Col, COLUMNS, DARK_PEAK, DARK_ROW, HUE_ROWS, NEUTRAL_ROW, ROWS,
 };
 use rasl_color::payloads::type_of_model;
-use rasl_color::{convert, new_color, Model};
+use rasl_color::{convert, new_color, ColorError, Model};
 use rasl_signal::bins::SlotKind;
 use rasl_signal::{MatrixPayload, Payload};
 
@@ -274,7 +274,11 @@ fn test_measure_refuses_no_cells_and_read_cells_refuses_a_plain_matrix_that_is_n
         .unwrap_err()
         .message()
         .contains("at least one cell"));
-    assert!(ht::read_cells(&plain(Array2::<f32>::zeros((2, 4)).view())).is_err());
+    let err = ht::read_cells(&plain(Array2::<f32>::zeros((2, 4)).view())).unwrap_err();
+    assert!(
+        matches!(&err, ColorError::Coercion(e) if e.message.contains("4 columns")),
+        "{err:?}"
+    );
 }
 
 // --- read_cells ------------------------------------------------------------------------------------
@@ -393,6 +397,7 @@ fn test_the_constructor_refuses_an_invalid_table() {
     let cases: Vec<(Array2<f32>, &str)> = vec![
         (valid().slice(s![..-1, ..]).to_owned(), "362 x 7"),
         (valid().slice(s![.., ..-1]).to_owned(), "362 x 7"),
+        // Python's case is the 1-D ravel, shape (2534,); payload data here is always 2-D
         (
             valid().into_shape_with_order((1, ROWS * COLUMNS)).unwrap(),
             "362 x 7",
@@ -410,8 +415,17 @@ fn test_the_constructor_refuses_an_invalid_table() {
         ),
     ];
     for (data, needle) in cases {
-        let err = ht::new_hue_table(data).unwrap_err();
-        assert!(err.message().contains(needle), "{err} lacks {needle}");
+        // the constructor's error is a ValueError, not a coercion error
+        let err = ht::new_hue_table(data.clone()).unwrap_err();
+        assert!(
+            matches!(&err, ColorError::Value(m) if m.contains(needle)),
+            "{err:?} lacks {needle}"
+        );
+        // retyping bare data (Python's _from_data) refuses it with the same message
+        let err = MatrixPayload::new(data)
+            .retyped(&ht::HUE_TABLE)
+            .unwrap_err();
+        assert!(err.0.contains(needle), "{err} lacks {needle}");
     }
 }
 
@@ -419,7 +433,27 @@ fn test_the_constructor_refuses_an_invalid_table() {
 fn test_a_sum_within_float32_rounding_is_valid() {
     let mut data = valid();
     data[[DARK_ROW, 0]] += 5e-5;
-    assert!(ht::new_hue_table(data).is_ok());
+    assert!(ht::new_hue_table(data.clone()).is_ok());
+    let retyped = MatrixPayload::new(data).retyped(&ht::HUE_TABLE).unwrap();
+    assert!(std::ptr::eq(retyped.payload_type(), &ht::HUE_TABLE));
+}
+
+/// The payload half of Python's test: coercion of a plain matrix into the hue-table type. Python's
+/// graph half (the port's CoercionError naming "plain.out into stats.input") is ported with the
+/// HueStats node in rasl-nodes.
+#[test]
+fn test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_table() {
+    assert!(ht::HUE_TABLE.coerces_from(&rasl_signal::MATRIX));
+    let delivered = ht::HUE_TABLE
+        .coerce(&MatrixPayload::new(valid()).into())
+        .unwrap();
+    assert!(std::ptr::eq(delivered.payload_type(), &ht::HUE_TABLE));
+    let mut broken = valid();
+    broken[[0, 0]] = 0.5;
+    let err = ht::HUE_TABLE
+        .coerce(&MatrixPayload::new(broken).into())
+        .unwrap_err();
+    assert!(err.message.contains("sums to 1"), "{err}");
 }
 
 // --- merging ---------------------------------------------------------------------------------------
