@@ -113,3 +113,22 @@ fn config_json_schema_export() {
     assert_eq!(props["frequency"]["description"], "Frequency in Hz");
     assert!(props.get("id").is_some() && props.get("fps").is_some());
 }
+
+#[test]
+fn a_bad_setting_is_named_in_the_error() {
+    #[derive(Debug, serde::Deserialize)]
+    #[allow(dead_code)]
+    struct Smooth {
+        #[serde(flatten)]
+        base: rasl_graph::BaseNodeConfig,
+        smooth_period: f64,
+    }
+    let error =
+        parse_config::<Smooth>(&serde_json::json!({"id": "s", "smooth_period": "x"})).unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("smooth_period"), "{error:?}");
+    let error =
+        parse_config::<SourceNodeConfig>(&serde_json::json!({"id": "s", "fps": 5000})).unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("fps"), "{error:?}");
+    let error = parse_config::<Smooth>(&serde_json::json!({"smooth_period": 1.0})).unwrap_err();
+    assert!(error.message.contains("missing field `id`"), "{error:?}");
+}
