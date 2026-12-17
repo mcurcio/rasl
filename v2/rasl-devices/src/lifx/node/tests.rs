@@ -58,7 +58,7 @@ fn hsbk(rows: &[[f32; 4]]) -> MatrixPayload {
 async fn pull(node: &mut LifxSinkNode, payload: MatrixPayload) {
     let mut io = TestIo::for_node(node);
     io.set("color", Frame::new("src", 0.0, payload));
-    node.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(node, &TICK, &mut io).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -134,7 +134,7 @@ async fn a_nan_component_fails_the_pull_as_python_does() {
         "color",
         Frame::new("src", 0.0, hsbk(&[[f32::NAN, 0.5, 0.5, 0.5]])),
     );
-    let e = node.pull(&TICK, &mut io).unwrap_err();
+    let e = rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap_err();
     assert!(
         e.to_string()
             .contains("cannot convert float NaN to integer"),

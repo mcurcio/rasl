@@ -52,7 +52,7 @@ async fn sent(mut settings: serde_json::Value, input: Frame) -> (DdpSinkNode, Ve
     let mut io = TestIo::for_node(&node);
     let port = node.inputs().names().next().unwrap().to_string();
     io.set(&port, input);
-    node.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
     let datagrams = device.arrived(Duration::from_millis(30));
     node.stop(&ctx).await.unwrap();
     (
@@ -115,7 +115,7 @@ async fn no_frame_sends_nothing() {
     let ctx = crate::testutil::io_context("leds");
     node.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(&node);
-    node.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
     assert!(device.drain(Duration::from_millis(20)).is_empty());
 }
 

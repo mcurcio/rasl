@@ -256,7 +256,7 @@ async fn test_a_wired_input_opens_only_the_output_and_sends_encoded_slots() {
         .set_socket(Box::new(sock.clone()));
     let sender = Arc::clone(n.output().unwrap().sender());
     let mut io = TestIo::for_node(&n);
-    n.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &TICK, &mut io).unwrap();
     registry.end_tick(&TICK);
     sender.flush().await;
     assert!(
@@ -264,7 +264,7 @@ async fn test_a_wired_input_opens_only_the_output_and_sends_encoded_slots() {
         "nothing before the first frame"
     );
     feed(&mut io, 4, 2, &[1.0, 0.5, -1.0, 2.0, 0.2, 0.0, 0.9, 0.9]);
-    n.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &TICK, &mut io).unwrap();
     registry.end_tick(&TICK);
     sender.flush().await;
     let (raw, addr) = sock.sent.lock().unwrap()[0].clone();
@@ -274,7 +274,7 @@ async fn test_a_wired_input_opens_only_the_output_and_sends_encoded_slots() {
         vec![255, 127, 0, 255]
     );
     feed(&mut io, 1, 1, &[1.0]);
-    n.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &TICK, &mut io).unwrap();
     registry.end_tick(&TICK);
     sender.flush().await;
     assert_eq!(
@@ -585,8 +585,8 @@ async fn test_end_to_end_two_synchronized_universes_send_data_then_one_sync_per_
     let mut io = TestIo::for_node(&a);
     feed(&mut io, 6, 1, &[0.5; 6]);
     for _ in 0..2 {
-        a.pull(&TICK, &mut io).unwrap();
-        b.pull(&TICK, &mut io).unwrap();
+        rasl_graph::testing::pull(&mut a, &TICK, &mut io).unwrap();
+        rasl_graph::testing::pull(&mut b, &TICK, &mut io).unwrap();
         registry.end_tick(&TICK);
         // A tick lasts 50 ms; the sender's task sends long before the next one
         a.output().unwrap().sender().flush().await;

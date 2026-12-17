@@ -66,7 +66,7 @@ async fn offline_devices_record_their_packets_in_pull_order_on_the_pulling_threa
     ddp.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(ddp.as_ref());
     io.set("input", levels(&[1.0, 0.0, 0.5]));
-    ddp.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(ddp.as_mut(), &TICK, &mut io).unwrap();
     let sent = kept.take();
     assert_eq!(sent.len(), 1);
     assert_eq!(sent[0].0, "10.0.0.9:4048");
@@ -82,7 +82,7 @@ async fn offline_devices_record_their_packets_in_pull_order_on_the_pulling_threa
     u.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(u.as_ref());
     io.set("dmx", levels(&[1.0, 0.0]));
-    u.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(u.as_mut(), &TICK, &mut io).unwrap();
     assert!(kept.take().is_empty(), "staged until the end of the tick");
     resources.end_tick(&TICK).unwrap();
     let sent = kept.take();

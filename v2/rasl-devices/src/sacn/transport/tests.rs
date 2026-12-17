@@ -587,7 +587,7 @@ async fn a_reported_failure_does_not_cost_the_next_tick_its_packet_or_sync() {
 }
 
 #[tokio::test]
-async fn a_sender_that_falls_behind_drops_whole_ticks_and_counts_them() {
+async fn a_sender_that_falls_behind_merges_ticks_and_counts_them() {
     let registry = Registry::new();
     let (output, sock) = fake_output(&registry, 1).await;
     // Three ticks published while the current-thread runtime runs no task
@@ -602,7 +602,11 @@ async fn a_sender_that_falls_behind_drops_whole_ticks_and_counts_them() {
         .iter()
         .map(|(p, _)| protocol::decode(p).unwrap().slots)
         .collect();
-    assert_eq!(slots, vec![vec![4]], "only the newest tick is sent");
+    assert_eq!(
+        slots,
+        vec![vec![4]],
+        "only the newest packet of the output is sent"
+    );
     assert_eq!(
         output.sender().dropped(),
         0,
@@ -614,6 +618,64 @@ async fn a_sender_that_falls_behind_drops_whole_ticks_and_counts_them() {
     }
     output.sender().flush().await;
     assert_eq!(output.sender().dropped(), 2);
+    registry.close_all().await;
+}
+
+#[tokio::test]
+async fn a_universe_missing_from_a_newer_tick_still_gets_its_frame() {
+    let registry = Registry::new();
+    let (a, sock) = fake_output(&registry, 1).await;
+    let b = output(&registry, 2, None).await;
+    // Ticks published while the current-thread runtime runs no task: b stages only in
+    // the first
+    a.send(&[1], 100, &name("x"), 8, 7).unwrap();
+    b.send(&[10], 100, &name("x"), 8, 7).unwrap();
+    registry.end_tick(&TICK);
+    a.send(&[2], 100, &name("x"), 8, 7).unwrap();
+    tick(&registry, &a).await;
+    let sent: Vec<(u16, Vec<u8>)> = sock
+        .sent()
+        .iter()
+        .filter_map(|(p, _)| protocol::decode(p))
+        .map(|f| (f.universe, f.slots))
+        .collect();
+    assert_eq!(sent, vec![(1, vec![2]), (2, vec![10])]);
+    assert_eq!(sock.sent().len(), 3, "and one sync after both");
+    // Read once: neither is sent again
+    a.send(&[3], 100, &name("x"), 8, 7).unwrap();
+    tick(&registry, &a).await;
+    let universes: Vec<u16> = sock
+        .sent()
+        .iter()
+        .skip(3)
+        .filter_map(|(p, _)| protocol::decode(p))
+        .map(|f| f.universe)
+        .collect();
+    assert_eq!(universes, vec![1]);
+    registry.close_all().await;
+}
+
+#[tokio::test]
+async fn a_running_sender_stages_and_publishes_without_allocating() {
+    let registry = Registry::new();
+    // The runtime's relayed bell: publishing only marks the task, which never runs here
+    let (bell, _relay) = rasl_graph::mailbox::Bell::relayed();
+    let ctx = ctx(&registry).with_bell(bell);
+    let a = keep(open_output(&ctx, "127.0.0.1", 0, 1, None).await.unwrap());
+    let b = keep(open_output(&ctx, "127.0.0.1", 0, 2, None).await.unwrap());
+    let sender = Arc::clone(a.sender());
+    let source = name("x");
+    let slots = [7u8; 512];
+    let run = |n: usize| {
+        for _ in 0..n {
+            a.send(&slots, 100, &source, 8, 9).unwrap();
+            b.send(&slots, 100, &source, 8, 9).unwrap();
+            sender.end_tick(&TICK).unwrap();
+        }
+    };
+    run(4); // the first ticks size the staging and the mailbox's slots
+    let calls = rasl_graph::testing::alloc::allocations(|| run(50));
+    assert_eq!(calls, 0);
     registry.close_all().await;
 }
 

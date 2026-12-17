@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use super::client::{parse_target_list, LifxEndpoint, LifxLanClient, SetColor};
 use crate::common::{
-    check_ge, check_range, poll_period, spawn_outlet, Events, Outbox, Outlet, RawMatrix, SinkStats,
+    check_ge, check_range, spawn_outlet, Events, Outbox, Outlet, RawMatrix, SinkStats,
 };
 
 const UINT16_MAX: f32 = 65535.0;
@@ -100,6 +100,7 @@ pub struct LifxSinkNode {
     outbox: Option<Outbox<LifxOutlet>>,
     targets: usize,
     span: tracing::Span,
+    node_id: Arc<str>,
     stats: Arc<SinkStats>,
     last_unresolved_log: f64,
     pub(crate) events: Arc<Events>,
@@ -126,6 +127,7 @@ impl LifxSinkNode {
             outbox: None,
             targets: 0,
             span: tracing::Span::none(),
+            node_id: Arc::from(""),
             stats: Arc::default(),
             last_unresolved_log: f64::NEG_INFINITY,
             events: Arc::default(),
@@ -189,6 +191,7 @@ impl Node for LifxSinkNode {
     /// skipped; the node still starts.
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.span = ctx.span.clone();
+        self.node_id = Arc::clone(&ctx.node_id);
         let mut clients = Vec::new();
         let mut failures = 0;
         for endpoint in &self.endpoints {
@@ -208,7 +211,6 @@ impl Node for LifxSinkNode {
             spawn_outlet(
                 ctx,
                 RawMatrix::with_capacity(clients.len() * 4),
-                poll_period(self.config.fps.hz()),
                 &self.stats,
                 LifxOutlet {
                     duration_ms: self.config.duration_ms.round_ties_even() as u32,
@@ -240,8 +242,10 @@ impl Node for LifxSinkNode {
             let now = monotonic();
             if now - self.last_unresolved_log >= self.config.log_unresolved_interval_s {
                 self.last_unresolved_log = now;
+                // The node id as a field: the show thread's events are re-emitted elsewhere,
+                // outside the node's span
                 tracing::warn!(parent: &self.span, event = "lifx_target_unresolved",
-                    configured = self.endpoints.len(), active = 0);
+                    node = %self.node_id, configured = self.endpoints.len(), active = 0);
                 self.events.note("lifx_target_unresolved", "");
             }
             return Ok(());

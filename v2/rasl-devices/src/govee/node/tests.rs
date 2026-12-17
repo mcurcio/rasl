@@ -31,7 +31,7 @@ fn rows(values: &[[f32; 3]]) -> MatrixPayload {
 async fn pull_once(node: &mut GoveeLightNode, payload: MatrixPayload) {
     let mut io = TestIo::for_node(node);
     io.set("light", Frame::new("src", 0.0, payload));
-    node.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(node, &TICK, &mut io).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -166,7 +166,7 @@ async fn test_start_and_pulls_do_not_block_the_loop() {
                 };
                 let mut io = TestIo::for_node(&node);
                 io.set("light", Frame::new("src", 0.0, rows(&[[0.0, 1.0, 0.0]])));
-                node.pull(&tick, &mut io).unwrap();
+                rasl_graph::testing::pull(&mut node, &tick, &mut io).unwrap();
             }
         }
         assert!(began.elapsed() < Duration::from_millis(500), "{host}");

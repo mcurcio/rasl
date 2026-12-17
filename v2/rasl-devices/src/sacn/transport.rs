@@ -32,8 +32,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use rasl_graph::mailbox::{mailbox, Mailbox, MailboxReader};
-use rasl_graph::{EndOfTick, Lease, NodeContext, Pusher, ResourceError, ResourceKey, TickContext};
+use rasl_graph::mailbox::{mailbox, Bell, Mailbox, MailboxReader};
+use rasl_graph::{
+    EndOfTick, Lease, NodeContext, PushRefusal, Pusher, ResourceError, ResourceKey, TickContext,
+};
 use rasl_signal::{Frame, RollingCounter};
 use rasl_units::py_repr_str;
 use tokio::sync::Notify;
@@ -394,6 +396,8 @@ pub struct SacnReceiver {
     idle_pending: AtomicBool,
     /// Wakes the task to drop idle universes after a tick.
     tick_ended: Arc<Notify>,
+    /// Batches of pushed frames the runtime had no room for.
+    refused_batches: AtomicU64,
 }
 
 impl std::fmt::Debug for SacnReceiver {
@@ -421,6 +425,7 @@ impl SacnReceiver {
             task: Mutex::new(None),
             idle_pending: AtomicBool::new(false),
             tick_ended: Arc::new(Notify::new()),
+            refused_batches: AtomicU64::new(0),
         }
     }
 
@@ -495,6 +500,7 @@ impl SacnReceiver {
             task: Mutex::new(None),
             idle_pending: AtomicBool::new(false),
             tick_ended: Arc::new(Notify::new()),
+            refused_batches: AtomicU64::new(0),
         });
         let weak = Arc::downgrade(&receiver);
         let task = tokio::spawn(receive_loop(socket, weak, Arc::clone(&receiver.tick_ended)));
@@ -688,7 +694,30 @@ impl SacnReceiver {
         for (callback, update) in deliveries {
             callback(&update, &mut batch);
         }
-        push_batch(batch);
+        self.push_batch(batch);
+    }
+
+    /// Batches of received frames dropped because the runtime had no room for them (its
+    /// show thread was behind). The next packet's frames replace them.
+    pub fn refused_batches(&self) -> u64 {
+        self.refused_batches.load(Ordering::Relaxed)
+    }
+
+    /// Push one delivery's frames together. A runtime with no room drops the batch and the
+    /// drop is counted; pushers from different runtimes are a bug, logged.
+    fn push_batch(&self, batch: PushBatch) {
+        let Err(e) = Pusher::push_all(batch) else {
+            return;
+        };
+        match e.reason {
+            PushRefusal::Full => {
+                self.refused_batches.fetch_add(1, Ordering::Relaxed);
+                tracing::debug!(event = "sacn_push_batch_dropped", frames = e.frames.len());
+            }
+            PushRefusal::MixedRuntimes => {
+                tracing::error!(event = "sacn_push_batch_refused", error = %e.reason);
+            }
+        }
     }
 
     /// The number of updates queued for the next delivery.
@@ -817,12 +846,6 @@ impl EndOfTick for SacnReceiver {
 
 /// Push a receive batch at once. Every pusher of one receiver comes from one runtime (the
 /// registry that shares it is the runtime's), so a refused batch is a bug: logged, dropped.
-fn push_batch(batch: PushBatch) {
-    if let Err(e) = Pusher::push_all(batch) {
-        tracing::error!(event = "sacn_push_batch_refused", error = %e);
-    }
-}
-
 /// Receive datagrams until the receiver is gone or the task is aborted, delivering each
 /// packet's updates as it is handled, and drop idle universes when a tick that had some
 /// ends. A datagram that is not sACN is dropped; a receive error is logged and the loop
@@ -936,6 +959,8 @@ struct DataSend {
     source_name_len: usize,
     ttl: u32,
     sync: u16,
+    /// The tick it was staged in.
+    staged: u64,
 }
 
 impl DataSend {
@@ -955,10 +980,12 @@ struct TickBatch {
     sends: Vec<DataSend>,
 }
 
-/// The show thread's side of a sender: the packets of the tick in progress, and the
-/// mailbox the end of the tick publishes them through. Only the show thread locks it.
+/// The show thread's side of a sender: each output's newest packet the task has not read
+/// yet, whether the tick in progress staged any, and the mailbox the end of the tick
+/// publishes them through. Only the show thread locks it.
 struct Staging {
-    tick: Vec<DataSend>,
+    pending: Vec<DataSend>,
+    staged: bool,
     mailbox: Mailbox<TickBatch>,
 }
 
@@ -989,13 +1016,17 @@ enum Command {
 /// tick ([`EndOfTick`]) publishes the tick's packets through a latest-wins mailbox, and
 /// the sender's own task sends them, then one synchronization packet per synchronization
 /// universe and destination that sent data in the tick (owner, 2026-11-21). Nothing on the
-/// show thread touches the socket (owner, 2026-12-17). If the task falls behind, the
-/// ticks it never saw are dropped whole and counted in [`SacnSender::dropped`].
+/// show thread touches the socket (owner, 2026-12-17). If the task falls behind, each tick
+/// it has not read is merged into the next per output: every output's newest packet is
+/// still sent, and only older packets of the same output are dropped (the ticks merged are
+/// counted in [`SacnSender::dropped`]).
 pub struct SacnSender {
     cid: Cid,
     staging: Mutex<Staging>,
     /// Ticks published so far.
     published: AtomicU64,
+    /// The newest tick the task has read.
+    read: Arc<AtomicU64>,
     commands: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Request>>>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     /// Offline (the parity tracer): no task; the end of the tick sends the tick at once,
@@ -1015,26 +1046,45 @@ impl std::fmt::Debug for SacnSender {
 
 impl SacnSender {
     /// A sender over `socket` (tests give a fake), its task started on the current tokio
-    /// runtime.
+    /// runtime. The end of each tick publishes through a mailbox that rings `bell` (the
+    /// runtime's, from the acquiring node's context), which wakes the task.
     ///
     /// # Panics
     /// Outside a tokio runtime.
-    pub fn with_socket(cid: Cid, socket: Box<dyn SendSocket>) -> Self {
-        let (mailbox, batches) = mailbox(TickBatch::default());
+    pub fn with_socket(cid: Cid, socket: Box<dyn SendSocket>, bell: &Bell) -> Self {
+        let (mailbox, batches) = mailbox(TickBatch::default(), bell);
         let (commands, receiver) = tokio::sync::mpsc::unbounded_channel();
         let dropped = Arc::new(AtomicU64::new(0));
-        let core = SenderCore::new(cid, socket, Arc::clone(&dropped));
+        let read = Arc::new(AtomicU64::new(0));
+        let core = SenderCore::new(cid, socket, Arc::clone(&dropped), Arc::clone(&read));
         let task = tokio::spawn(send_loop(core, batches, receiver));
-        Self::assemble(cid, mailbox, Some(commands), Some(task), None, dropped)
+        Self::assemble(
+            cid,
+            mailbox,
+            Some(commands),
+            Some(task),
+            None,
+            dropped,
+            read,
+        )
     }
 
     /// A sender with no task that sends each tick from its end-of-tick hook: for an
     /// offline network ([`crate::net`]), whose socket never blocks.
     pub fn inline(cid: Cid, socket: Box<dyn SendSocket>) -> Self {
-        let (mailbox, _) = mailbox(TickBatch::default());
+        let (mailbox, _) = mailbox(TickBatch::default(), &Bell::immediate());
         let dropped = Arc::new(AtomicU64::new(0));
-        let core = SenderCore::new(cid, socket, Arc::clone(&dropped));
-        Self::assemble(cid, mailbox, None, None, Some(Mutex::new(core)), dropped)
+        let read = Arc::new(AtomicU64::new(0));
+        let core = SenderCore::new(cid, socket, Arc::clone(&dropped), Arc::clone(&read));
+        Self::assemble(
+            cid,
+            mailbox,
+            None,
+            None,
+            Some(Mutex::new(core)),
+            dropped,
+            read,
+        )
     }
 
     fn assemble(
@@ -1044,14 +1094,17 @@ impl SacnSender {
         task: Option<tokio::task::JoinHandle<()>>,
         inline: Option<Mutex<SenderCore>>,
         dropped: Arc<AtomicU64>,
+        read: Arc<AtomicU64>,
     ) -> Self {
         Self {
             cid,
             staging: Mutex::new(Staging {
-                tick: Vec::new(),
+                pending: Vec::new(),
+                staged: false,
                 mailbox,
             }),
             published: AtomicU64::new(0),
+            read,
             commands: Mutex::new(commands),
             task: Mutex::new(task),
             inline,
@@ -1073,6 +1126,7 @@ impl SacnSender {
         cid: Cid,
     ) -> Result<(Lease, Arc<SacnSender>), ResourceError> {
         let bind = bind_address.to_string();
+        let bell = ctx.bell().clone();
         let (lease, sender) = acquire_typed(
             ctx,
             sender_key(bind_address, send_port),
@@ -1082,7 +1136,11 @@ impl SacnSender {
                     return Ok(Arc::new(SacnSender::inline(cid, Box::new(socket))));
                 }
                 let socket = open_send_socket(&bind, send_port).map_err(resource_error)?;
-                Ok(Arc::new(SacnSender::with_socket(cid, Box::new(socket))))
+                Ok(Arc::new(SacnSender::with_socket(
+                    cid,
+                    Box::new(socket),
+                    &bell,
+                )))
             },
             |sender: Arc<SacnSender>| async move { sender.close().await },
         )
@@ -1096,8 +1154,9 @@ impl SacnSender {
         self.cid
     }
 
-    /// Packets dropped because the socket's buffer was full, and packets of ticks the
-    /// task fell too far behind to see.
+    /// Packets dropped because the socket's buffer was full, and ticks the task fell
+    /// behind on and merged into a later one (each output's newest packet in them is still
+    /// sent; older packets of the same output are not).
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
@@ -1135,8 +1194,16 @@ impl SacnSender {
         }
     }
 
-    fn stage(&self, send: DataSend) {
-        self.staging.lock().expect("lock").tick.push(send);
+    /// Stage `send` for the end of this tick, replacing any packet of its output the task
+    /// has not read yet.
+    fn stage(&self, mut send: DataSend) {
+        send.staged = self.published.load(Ordering::Relaxed) + 1;
+        let mut staging = self.staging.lock().expect("lock");
+        staging.staged = true;
+        match staging.pending.iter_mut().find(|p| p.output == send.output) {
+            Some(slot) => *slot = send,
+            None => staging.pending.push(send),
+        }
     }
 
     fn new_output(&self) -> u64 {
@@ -1145,39 +1212,42 @@ impl SacnSender {
 }
 
 impl EndOfTick for SacnSender {
-    /// Publish the data packets staged in the tick, if any, to the sender's task. Never
-    /// blocks; allocates only while a tick has more packets than any before it.
+    /// Publish, if the tick staged any packet, every output's newest packet the task has
+    /// not read yet (so a tick the task never reads loses only packets a later tick
+    /// replaced). Never blocks; allocates only while more outputs are waiting than ever
+    /// before.
     fn end_tick(&self, _tick: &TickContext) -> Result<(), ResourceError> {
         let mut staging = self.staging.lock().expect("lock");
-        if staging.tick.is_empty() {
+        if !staging.staged {
             return Ok(());
         }
+        staging.staged = false;
+        let read = self.read.load(Ordering::Acquire);
+        staging.pending.retain(|send| send.staged > read);
         let number = self.published.load(Ordering::Relaxed) + 1;
-        if let Some(core) = &self.inline {
-            let batch = TickBatch {
-                number,
-                sends: std::mem::take(&mut staging.tick),
-            };
-            core.lock().expect("lock").send_batch(&batch);
-            staging.tick = batch.sends;
-            staging.tick.clear();
-            self.published.store(number, Ordering::Release);
-            return Ok(());
+        let Staging {
+            pending, mailbox, ..
+        } = &mut *staging;
+        match &self.inline {
+            Some(core) => {
+                let batch = TickBatch {
+                    number,
+                    sends: std::mem::take(pending),
+                };
+                core.lock().expect("lock").send_batch(&batch);
+                *pending = batch.sends;
+                pending.clear();
+            }
+            None => mailbox.put(|slot| {
+                slot.number = number;
+                slot.sends.clear();
+                slot.sends.extend_from_slice(pending);
+            }),
         }
-        let Staging { tick, mailbox } = &mut *staging;
-        mailbox.put(|slot| {
-            slot.number = number;
-            slot.sends.clear();
-            slot.sends.append(tick);
-        });
         self.published.store(number, Ordering::Release);
         Ok(())
     }
 }
-
-/// How often a sender's task looks for a published tick. A tick's packets leave at most
-/// this long after its end.
-pub const SENDER_POLL: std::time::Duration = std::time::Duration::from_millis(2);
 
 /// Ticks a terminated output's id is remembered, so data it staged in its last ticks is
 /// not sent after its stream-terminated packets.
@@ -1207,6 +1277,8 @@ impl ErrorLog {
 #[derive(Default)]
 struct OutputIo {
     sequence: u8,
+    /// The tick its newest sent packet was staged in: an older one is never sent after it.
+    staged: u64,
     /// The last data packet it sent, for its stream-terminated packets.
     last: Option<DataSend>,
 }
@@ -1234,11 +1306,18 @@ struct SenderCore {
     failures: HashMap<u64, Arc<Failure>>,
     last_tick: u64,
     dropped: Arc<AtomicU64>,
+    /// The newest tick read, for the show side.
+    read: Arc<AtomicU64>,
     log: ErrorLog,
 }
 
 impl SenderCore {
-    fn new(cid: Cid, socket: Box<dyn SendSocket>, dropped: Arc<AtomicU64>) -> Self {
+    fn new(
+        cid: Cid,
+        socket: Box<dyn SendSocket>,
+        dropped: Arc<AtomicU64>,
+        read: Arc<AtomicU64>,
+    ) -> Self {
         Self {
             cid,
             socket: Some(socket),
@@ -1249,6 +1328,7 @@ impl SenderCore {
             failures: HashMap::new(),
             last_tick: 0,
             dropped,
+            read,
             log: ErrorLog::default(),
         }
     }
@@ -1300,6 +1380,7 @@ impl SenderCore {
             self.dropped.fetch_add(skipped, Ordering::Relaxed);
         }
         self.last_tick = batch.number;
+        self.read.store(batch.number, Ordering::Release);
         let now = self.last_tick;
         self.closed
             .retain(|_, at| now.saturating_sub(*at) <= CLOSED_TICKS_KEPT);
@@ -1309,7 +1390,13 @@ impl SenderCore {
             if self.closed.contains_key(&send.output) {
                 continue;
             }
-            let sequence = self.outputs.entry(send.output).or_default().next_sequence();
+            let io = self.outputs.entry(send.output).or_default();
+            if send.staged <= io.staged {
+                // Sent from an earlier tick, published again before the show side saw it read
+                continue;
+            }
+            io.staged = send.staged;
+            let sequence = io.next_sequence();
             let options = protocol::DataOptions {
                 sync_address: send.sync,
                 ..Default::default()
@@ -1444,10 +1531,6 @@ async fn send_loop(
     mut batches: MailboxReader<TickBatch>,
     mut commands: tokio::sync::mpsc::UnboundedReceiver<Request>,
 ) {
-    // Polled on the task's own clock: never parked on the mailbox, so the show thread's
-    // publish stays an atomic update (see `common::spawn_outlet`)
-    let mut clock = tokio::time::interval(SENDER_POLL);
-    clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         tokio::select! {
             biased;
@@ -1476,9 +1559,7 @@ async fn send_loop(
                     core.send_batch(&batch);
                 }
             }
-            _ = clock.tick() => {
-                core.send_published(&mut batches, u64::MAX);
-            }
+            batch = batches.next() => core.send_batch(batch),
         }
     }
 }
@@ -1659,6 +1740,7 @@ impl SacnOutput {
             source_name_len: source_name.len(),
             ttl,
             sync: sync_universe,
+            staged: 0,
         };
         send.slots[..slots.len()].copy_from_slice(slots);
         send.source_name[..source_name.len()].copy_from_slice(source_name.as_bytes());

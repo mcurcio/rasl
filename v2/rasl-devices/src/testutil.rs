@@ -302,8 +302,12 @@ impl rasl_graph::PushSink for Pushes {
         let batch = self.named(vec![(slot, frame)]);
         self.batches.lock().unwrap().push(batch);
     }
-    fn push_all(&self, frames: Vec<(usize, rasl_signal::Frame)>) {
+    fn push_all(
+        &self,
+        frames: Vec<(usize, rasl_signal::Frame)>,
+    ) -> Result<(), Vec<(usize, rasl_signal::Frame)>> {
         let batch = self.named(frames);
         self.batches.lock().unwrap().push(batch);
+        Ok(())
     }
 }

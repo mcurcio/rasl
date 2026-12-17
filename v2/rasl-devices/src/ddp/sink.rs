@@ -17,8 +17,7 @@ use serde::Deserialize;
 
 use super::client::{DdpClient, DDP_PORT};
 use crate::common::{
-    check_ge, level_byte, poll_period, resolve, spawn_outlet, value_error, Outbox, Outlet,
-    SinkStats,
+    check_ge, level_byte, resolve, spawn_outlet, value_error, Outbox, Outlet, SinkStats,
 };
 
 /// `DdpSink`'s own settings (Python's `DdpSinkNode.Config` less the base settings). The
@@ -213,7 +212,6 @@ impl Node for DdpSinkNode {
                 bytes: Vec::with_capacity(capacity),
                 channels: 0,
             },
-            poll_period(self.config.fps.hz()),
             &self.stats,
             DdpOutlet {
                 wait: SEND_WAIT.min(period),

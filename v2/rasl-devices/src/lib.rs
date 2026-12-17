@@ -28,3 +28,10 @@ mod common;
 pub use common::SinkStats;
 #[cfg(test)]
 mod testutil;
+
+/// Counts allocator calls, for the real-time tests (`allocations`); otherwise the system
+/// allocator.
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rasl_graph::testing::alloc::CountingAllocator =
+    rasl_graph::testing::alloc::CountingAllocator;

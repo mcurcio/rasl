@@ -131,7 +131,7 @@ impl Events {
 #[async_trait::async_trait]
 pub(crate) trait Outlet: Send + 'static {
     /// What the pull hands over: sized at start, so filling it never allocates.
-    type Item: Clone + Send + 'static;
+    type Item: Clone + Send + Sync + 'static;
     /// Send one value. The newest value waits while this runs; older ones are skipped.
     async fn send(&mut self, item: &Self::Item);
 }
@@ -207,26 +207,19 @@ impl Drop for TaskEnded {
     }
 }
 
-/// How often an outlet looks for a new value: a quarter of the node's frame period, at
-/// least 1 ms. A frame leaves at most this long after its pull.
-pub(crate) fn poll_period(fps: f64) -> std::time::Duration {
-    std::time::Duration::from_secs_f64((0.25 / fps.max(1e-3)).max(0.001))
-}
-
 /// Start `outlet` on the node's background task (the runtime cancels it when the node
 /// stops, dropping the outlet and its sockets) and return the latest-wins mailbox the
 /// pull fills. `initial` is every slot's starting value, never sent.
 ///
-/// The task looks for a new value every `period` on its own clock and never waits on the
-/// mailbox's wake: with no reader parked, the show thread's `put` stays an atomic update
-/// (tokio's `notify_one` takes a lock and wakes a worker only when a task is waiting).
+/// The mailbox rings `ctx`'s bell: on the show thread, `put` only marks it, and the
+/// runtime's relay wakes the task once per tick, after the pulls, so the task sends at most
+/// one frame per tick (the newest) and the show thread never wakes a task itself.
 ///
 /// If the task ends while the node runs (a panic in the outlet), `stats` says so, and the
 /// node's next pull fails ([`SinkStats::check_task`]).
 pub(crate) fn spawn_outlet<O: Outlet>(
     ctx: &rasl_graph::NodeContext,
     initial: O::Item,
-    period: std::time::Duration,
     stats: &std::sync::Arc<SinkStats>,
     mut outlet: O,
 ) -> Outbox<O> {
@@ -237,19 +230,14 @@ pub(crate) fn spawn_outlet<O: Outlet>(
             outlet,
         };
     }
-    let (mailbox, mut reader) = rasl_graph::mailbox::mailbox(initial);
+    let (mailbox, mut reader) = rasl_graph::mailbox::mailbox(initial, ctx.bell());
     stats.task_ended.store(false, Ordering::Release);
     let guard = TaskEnded(std::sync::Arc::clone(stats));
     ctx.start_background(async move {
         let _guard = guard;
-        let mut clock = tokio::time::interval(period);
-        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            clock.tick().await;
-            let (item, new) = reader.latest();
-            if new {
-                outlet.send(item).await;
-            }
+            let item = reader.next().await;
+            outlet.send(item).await;
         }
     });
     Outbox::Task(mailbox)
@@ -386,17 +374,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_outlet_sends_only_the_newest_of_values_put_between_its_polls() {
+    async fn an_outlet_sends_only_the_newest_of_values_put_before_it_runs() {
         let seen = std::sync::Arc::default();
         let stats = std::sync::Arc::new(SinkStats::default());
         let ctx = crate::testutil::io_context("o");
-        let mut mailbox = spawn_outlet(
-            &ctx,
-            0,
-            std::time::Duration::from_millis(5),
-            &stats,
-            Recorder(std::sync::Arc::clone(&seen)),
-        );
+        let mut mailbox = spawn_outlet(&ctx, 0, &stats, Recorder(std::sync::Arc::clone(&seen)));
         // No await between the puts: the task cannot run in between
         for v in 1..=3 {
             mailbox.put(|slot| *slot = v);
@@ -411,13 +393,7 @@ mod tests {
     async fn a_sending_task_that_ends_fails_the_next_pull() {
         let stats = std::sync::Arc::new(SinkStats::default());
         let ctx = crate::testutil::io_context("o");
-        let mut mailbox = spawn_outlet(
-            &ctx,
-            0,
-            std::time::Duration::from_millis(1),
-            &stats,
-            Recorder(std::sync::Arc::default()),
-        );
+        let mut mailbox = spawn_outlet(&ctx, 0, &stats, Recorder(std::sync::Arc::default()));
         assert!(stats.check_task().is_ok());
         mailbox.put(|slot| *slot = 99);
         until(|| stats.task_ended()).await;

@@ -16,8 +16,7 @@ use serde::Deserialize;
 
 use super::client::{GoveeLightClient, DEFAULT_GOVEE_PORT};
 use crate::common::{
-    check_range, poll_period, rounded_byte, spawn_outlet, Events, Outbox, Outlet, RawMatrix,
-    SinkStats,
+    check_range, rounded_byte, spawn_outlet, Events, Outbox, Outlet, RawMatrix, SinkStats,
 };
 
 /// `GoveeLight`'s own settings (Python's `GoveeLightNode.Config` less the base settings).
@@ -206,7 +205,6 @@ impl Node for GoveeLightNode {
         self.outbox = Some(spawn_outlet(
             ctx,
             RawMatrix::with_capacity(RAW_CAPACITY),
-            poll_period(self.config.fps.hz()),
             &self.stats,
             GoveeOutlet {
                 client,

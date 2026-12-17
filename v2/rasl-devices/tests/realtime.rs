@@ -1,0 +1,94 @@
+//! The real-time rule for device sinks: once running, a pull allocates and frees nothing on
+//! the show thread. Its own test binary, because the
+//! counting allocator is process-wide.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use ndarray::Array2;
+use rasl_devices as _; // links its node types into the registry
+use rasl_graph::mailbox::Bell;
+use rasl_graph::testing::alloc::{allocations, CountingAllocator};
+use rasl_graph::testing::{TestIo, UnsharedResources};
+use rasl_graph::{get_node_type, Node, NodeContext, TickContext, Wiring};
+use rasl_signal::{Frame, MatrixPayload};
+use serde_json::json;
+
+#[global_allocator]
+static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+const TICK: TickContext = TickContext {
+    tick: 0,
+    t: 0.0,
+    dt: 0.0,
+    wall_time: 0.0,
+};
+
+fn wiring(input: &str) -> Wiring {
+    Wiring {
+        inputs: BTreeSet::from([Arc::from(input)]),
+        outputs: BTreeSet::new(),
+    }
+}
+
+fn levels(n: usize) -> Frame {
+    Frame::new(
+        "src",
+        0.0,
+        MatrixPayload::new(Array2::from_elem((n, 3), 0.5)),
+    )
+}
+
+/// Pull `node` `n` times as the show thread does, ending each tick, and count the pulls'
+/// allocator calls. The end of the tick is not counted here: the test harness's
+/// `UnsharedResources::end_tick` allocates itself; the sACN sender's own end of tick is
+/// counted in its unit tests (`sacn::transport::tests`).
+fn run(node: &mut dyn Node, io: &mut TestIo, resources: &UnsharedResources, n: usize) -> u64 {
+    let mut calls = 0;
+    for _ in 0..n {
+        calls += allocations(|| node.pull(&TICK, io).unwrap());
+        resources.end_tick(&TICK).unwrap();
+    }
+    calls
+}
+
+// The bell is the runtime's relayed one, so a pull's mailbox put only marks it; its relay
+// never runs here, so the sending tasks stay asleep and only the show side is measured.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_running_device_sink_pull_allocates_and_frees_nothing() {
+    let (bell, _relay) = Bell::relayed();
+    for (config, input) in [
+        (
+            json!({"id": "d", "type": "DdpSink", "target": "127.0.0.1"}),
+            "input",
+        ),
+        (
+            json!({"id": "u", "type": "SacnUniverse", "universe": 1, "channels": 510,
+                   "sync": 9, "target": "127.0.0.1"}),
+            "dmx",
+        ),
+    ] {
+        let ty = get_node_type(config["type"].as_str().unwrap()).unwrap();
+        let mut config = config.clone();
+        config.as_object_mut().unwrap().remove("type");
+        let mut node = (ty.build)(&config).unwrap();
+        let resources = Arc::new(UnsharedResources::default());
+        let ctx = NodeContext::new(
+            node.id(),
+            Arc::clone(&resources) as Arc<dyn rasl_graph::Resources>,
+            wiring(input),
+            |task| {
+                tokio::spawn(task);
+            },
+            |_| None,
+        )
+        .with_bell(bell.clone());
+        node.start(&ctx).await.unwrap();
+        let mut io = TestIo::for_node(node.as_ref());
+        io.set(input, levels(170));
+        run(node.as_mut(), &mut io, &resources, 3); // the first ticks size the buffers
+        let calls = run(node.as_mut(), &mut io, &resources, 50);
+        assert_eq!(calls, 0, "{} allocated in its steady pull", node.id());
+        node.stop(&ctx).await.unwrap();
+    }
+}
