@@ -50,6 +50,10 @@ import-linter does.
 - **Random numbers** (`rasl-signal::rng`): numpy's `SeedSequence`, `PCG64` and the `Generator`
   methods rasl calls, bit for bit against `parity/fixtures/rng.json`.
 - **Parity**: Python's behavior, recorded as golden traces under `parity/`, is the reference.
+  Until cutover the reference is Python on x86_64 with glibc 2.39 and numpy on its baseline
+  kernels only (`NPY_DISABLE_CPU_FEATURES`), and Rust calls the C library's maths; after
+  cutover, deterministic pure-Rust maths compared by OKLab ΔE (owner, 2026-12-17; rasl-c3x).
+  Float32 values compare within 4 ULP or 1e-6, float64 within 1e-12, everything else exactly.
   Float32 payload data matches within 4 ULP or 1e-6, float64 within 1e-12, everything else
   exactly. Each crate ports its domain's pytest functions as Rust tests of the same name.
 
