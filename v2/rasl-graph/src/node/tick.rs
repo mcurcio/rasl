@@ -1,18 +1,38 @@
 //! [`TickContext`]: timing for one pull. A port of `graph/node/tick.py`, plus the node's show
 //! clock ([`ShowTime`]), which Python does not have.
 
-/// A show clock: the root clock, or one declared in config, by its index in the runtime's
-/// clock table.
+/// A show clock: the root clock, or one a plan declares, by its index in the runtime's clock
+/// table (a plan's `n`-th clock, from 0, is `ClockId(n + 1)`). No limit on how many: the
+/// table is sized when a plan is installed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
-pub struct ClockId(pub u16);
+pub struct ClockId(pub u32);
 
 impl ClockId {
-    /// The root show clock, always equal to the wall clock (`tick.t`).
+    /// The root show clock, always equal to the wall clock (`tick.t`). Hidden: no graph owns
+    /// it, and it takes no commands.
     pub const ROOT: Self = Self(0);
+
+    /// The show's clock (the running graph's), the root's one child: a plan's first clock,
+    /// named `""` (graph-owned clocks; until they land, a plan's first declared clock).
+    pub const SHOW: Self = Self(1);
 
     /// Whether this is the root clock.
     pub fn is_root(self) -> bool {
         self == Self::ROOT
+    }
+
+    /// Its index in a clock table (the root's is 0).
+    pub fn index(self) -> usize {
+        // A u32 always fits the usize of every target rasl builds for (32 bits or more)
+        self.0 as usize
+    }
+
+    /// The clock at table index `index`.
+    ///
+    /// # Panics
+    /// Past `u32::MAX` clocks, which no plan can hold (each clock is a graph in memory).
+    pub fn from_index(index: usize) -> Self {
+        Self(u32::try_from(index).expect("a clock table holds at most u32::MAX clocks"))
     }
 }
 
@@ -39,6 +59,17 @@ pub struct ClockSpec {
     /// Its rate relative to its parent when the plan starts: show seconds per parent
     /// second, 0 or more (0 starts it paused).
     pub rate: f64,
+}
+
+impl ClockSpec {
+    /// The show's clock at config rate `rate`: named `""`, inside the root.
+    pub fn show(rate: f64) -> Self {
+        Self {
+            name: std::sync::Arc::from(""),
+            parent: ClockId::ROOT,
+            rate,
+        }
+    }
 }
 
 /// A node's show clock at one pull: the time content (phase, motion, envelopes) follows. It

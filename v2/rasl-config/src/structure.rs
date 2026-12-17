@@ -52,6 +52,11 @@ pub const PATH_SEPARATOR: &str = "/";
 /// The lines in a node's block that describe routing, not the node's settings.
 pub const ROUTING_KEYWORDS: &[&str] = &["connect", "edge"];
 
+/// The lines in a node's block that are not its settings: routing, and a nested graph's
+/// `clock` settings block. The one list [`written_settings`] and a nested graph's settings
+/// skip (from the graph-owned clocks' first slice).
+pub const NOT_SETTINGS: &[&str] = &["connect", "edge", CLOCK];
+
 /// What a node id a new edit writes may be: what a `connect` line can name.
 pub static WRITTEN_ID: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(&format!(r"\A{ID_PATTERN}\z")).expect("valid pattern"));
@@ -183,7 +188,7 @@ pub fn node_spec(
 }
 
 /// One `node` line of a graph, as rasl reads it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NodeLine<'t> {
     /// The node's id as written (unique in its graph).
     pub id: String,
@@ -191,10 +196,32 @@ pub struct NodeLine<'t> {
     pub type_name: String,
     /// The `node` directive: its block holds the settings and `connect` lines.
     pub directive: Directive<'t>,
-    /// The clock block it is written in (that clock's id in the same graph); `None` when it
-    /// runs on its graph's own clock (the root clock, or the clock a node of a graph type
-    /// runs on).
-    pub clock: Option<String>,
+    /// The `clock` wrapper block it is written in (that clock's id in the same graph);
+    /// `None` when it runs on its graph's own clock. Deleted with the wrapper block by the
+    /// graph-owned clocks' first slice.
+    pub in_clock_block: Option<String>,
+    /// Its `clock { rate <r>; connect <node>[.<port>]; }` settings block: on a node of a
+    /// graph type (a nested graph), that graph's clock; refused on any other node
+    /// (`rasl/clock-place`). Read by the graph-owned clocks' first slice; `None` until then.
+    pub clock: Option<ClockSettings<'t>>,
+}
+
+/// A `clock { rate <r>; connect <node>[.<port>]; }` settings block, written on a running
+/// graph block (the show's clock), in a graph type's body (the default for every node of
+/// the type) or on a nested graph's node (that graph's clock). It holds settings only,
+/// never nodes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClockSettings<'t> {
+    /// Its `rate` line: show seconds per second of the outer graph's clock, 0 or more,
+    /// finite; `None` when it has none (the next in precedence applies: a nested graph's
+    /// node, then its type's default, then 1).
+    pub rate: Option<f64>,
+    /// Its `connect <node>[.<port>];` line, only on a nested graph's node: the rate follows
+    /// that output live (time model T7). The node is named in the graph the node line is
+    /// written in, as its other `connect` lines name nodes.
+    pub input: Option<ClockSource<'t>>,
+    /// The `clock` directive.
+    pub directive: Directive<'t>,
 }
 
 /// One `clock <id> { rate <r>; ... }` block of a graph: a show clock.
@@ -294,6 +321,9 @@ pub struct GraphType<'t> {
     pub outputs: Vec<OutputLine<'t>>,
     /// Its graph's clock blocks, parents before the clocks they hold.
     pub clocks: Vec<ClockLine<'t>>,
+    /// Its body's `clock { rate <r>; }` block: the default rate of every node of the type.
+    /// Read by the graph-owned clocks' first slice; `None` until then.
+    pub clock: Option<ClockSettings<'t>>,
 }
 
 impl<'t> GraphType<'t> {
@@ -317,6 +347,10 @@ pub struct GraphLines<'t> {
     pub types: Vec<GraphType<'t>>,
     /// Every clock block of the running graph, parents before the clocks they hold.
     pub clocks: Vec<ClockLine<'t>>,
+    /// The running graph's `clock { rate <r>; }` block (the show's clock), from whichever
+    /// running graph block writes it; a second is `rasl/duplicate-clock`. Read by the
+    /// graph-owned clocks' first slice; `None` until then.
+    pub clock: Option<ClockSettings<'t>>,
 }
 
 impl<'t> GraphLines<'t> {
@@ -524,6 +558,7 @@ pub fn read_graph_lines(tree: &Rendered) -> Result<GraphLines<'_>, ConfigError> 
         nodes,
         types,
         clocks,
+        clock: None,
     })
 }
 
@@ -739,7 +774,8 @@ fn read_lines<'t>(
             id: node_id,
             type_name,
             directive,
-            clock: clock.map(String::from),
+            in_clock_block: clock.map(String::from),
+            clock: None,
         });
     }
 }
@@ -1103,6 +1139,7 @@ fn read_type<'t>(
         inputs,
         outputs,
         clocks,
+        clock: None,
     }
 }
 

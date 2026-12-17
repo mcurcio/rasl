@@ -231,7 +231,7 @@ fn set_clocks(
             parent,
             rate: clock.rate,
         });
-        let id = ClockId(u16::try_from(plan.clocks.len()).expect("at most 255 clocks"));
+        let id = ClockId::from_index(plan.clocks.len());
         ids.insert(&clock.path_id, (id, depth));
     }
     for clock in &expansion.clocks {

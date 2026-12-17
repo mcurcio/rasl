@@ -69,6 +69,14 @@ pub enum ClockError {
     /// More than [`MAX_CLOCKS`].
     #[error("a plan may declare at most {MAX_CLOCKS} clocks, got {0}")]
     TooMany(usize),
+    /// The plan's first clock is not the show's (named `""`, inside the root), or another
+    /// clock sits in the root: every graph's clock sits inside its outer graph's. Checked
+    /// from the graph-owned clocks' first slice on.
+    #[error(
+        "clock '{0}': a plan's first clock is the show's, named \"\" inside the root clock, \
+         and every other clock sits inside another declared clock"
+    )]
+    Show(String),
     /// Two clocks share a name.
     #[error("clock '{0}' is declared twice")]
     Duplicate(String),
@@ -92,12 +100,12 @@ pub enum ClockError {
         /// The node.
         node: String,
         /// The clock's index.
-        clock: u16,
+        clock: u32,
     },
     /// A live rate input on a clock the plan does not declare, or the root, or one clock
     /// given two inputs.
     #[error("a live rate input names clock {0}, which is not a declared clock or already has one")]
-    InputClock(u16),
+    InputClock(u32),
     /// A live rate input read from a node the plan does not have.
     #[error("clock '{clock}' follows node '{node}', which the plan does not have")]
     InputNode {
@@ -132,7 +140,7 @@ pub fn check_clocks(
         if clocks[..i].iter().any(|c| c.name == spec.name) {
             return Err(ClockError::Duplicate(spec.name.to_string()));
         }
-        let parent = usize::from(spec.parent.0);
+        let parent = spec.parent.index();
         if parent >= id {
             return Err(ClockError::Parent(spec.name.to_string()));
         }
@@ -148,7 +156,7 @@ pub fn check_clocks(
         }
     }
     for (node, clock) in node_clocks {
-        if usize::from(clock.0) > clocks.len() {
+        if clock.index() > clocks.len() {
             return Err(ClockError::Unknown {
                 node: node.to_string(),
                 clock: clock.0,
@@ -167,12 +175,12 @@ pub fn check_clock_inputs(clocks: &[ClockSpec], inputs: &[ClockInput]) -> Result
     for (i, input) in inputs.iter().enumerate() {
         let id = input.clock;
         let twice = inputs[..i].iter().any(|other| other.clock == id);
-        if id.is_root() || usize::from(id.0) > clocks.len() || twice {
+        if id.is_root() || id.index() > clocks.len() || twice {
             return Err(ClockError::InputClock(id.0));
         }
         if clocks.iter().any(|c| c.parent == id) {
             return Err(ClockError::LiveParent(
-                clocks[usize::from(id.0) - 1].name.to_string(),
+                clocks[id.index() - 1].name.to_string(),
             ));
         }
     }
@@ -193,7 +201,7 @@ impl ClockSet {
     /// for an unknown clock.
     pub fn at(&self, clock: ClockId, w: f64) -> (f64, f64) {
         self.schedules
-            .get(usize::from(clock.0))
+            .get(clock.index())
             .map_or((w, 1.0), |s| s.at(w))
     }
 
@@ -202,7 +210,7 @@ impl ClockSet {
     /// clock.
     pub fn holds_from(&self, clock: ClockId, w: f64) -> bool {
         self.schedules
-            .get(usize::from(clock.0))
+            .get(clock.index())
             .is_none_or(|s| s.holds_from(w))
     }
 
@@ -238,10 +246,7 @@ pub(crate) struct Reconfigured {
 impl Reconfigured {
     /// Whether `clock`'s time is integrated on the show (a live rate input, or one it had).
     pub(crate) fn is_live(&self, clock: ClockId) -> bool {
-        self.live
-            .get(usize::from(clock.0))
-            .copied()
-            .unwrap_or(false)
+        self.live.get(clock.index()).copied().unwrap_or(false)
     }
 }
 
@@ -335,7 +340,7 @@ impl ClockControl {
     pub(crate) fn new(specs: &[ClockSpec], inputs: &[ClockInput]) -> (Self, ShowClocks) {
         let mut live = vec![false; specs.len() + 1];
         for input in inputs {
-            if let Some(slot) = live.get_mut(usize::from(input.clock.0)) {
+            if let Some(slot) = live.get_mut(input.clock.index()) {
                 *slot = true;
             }
         }
@@ -380,7 +385,7 @@ impl ClockControl {
     /// The id of the clock named `name`.
     pub(crate) fn id(&self, name: &str) -> Option<ClockId> {
         let i = self.specs.iter().position(|s| &*s.name == name)?;
-        u16::try_from(i + 1).ok().map(ClockId)
+        Some(ClockId::from_index(i + 1))
     }
 
     /// The schedules now published.
@@ -398,10 +403,7 @@ impl ClockControl {
 
     /// Whether `clock`'s time is integrated on the show.
     pub(crate) fn is_live(&self, clock: ClockId) -> bool {
-        self.live
-            .get(usize::from(clock.0))
-            .copied()
-            .unwrap_or(false)
+        self.live.get(clock.index()).copied().unwrap_or(false)
     }
 
     /// The wall seconds ahead of now that a change takes effect.
@@ -412,7 +414,7 @@ impl ClockControl {
     /// Apply `command` to `clock` from wall time `now + lead` and publish the new
     /// schedules. `now` is the wall clock (`tick.t`) now.
     pub(crate) fn command(&mut self, clock: ClockId, command: ClockCommand, now: f64) {
-        let id = usize::from(clock.0);
+        let id = clock.index();
         if id == 0 || id >= self.curves.len() {
             return;
         }
@@ -469,7 +471,7 @@ impl ClockControl {
                 .iter()
                 .position(|o| o.name == spec.name)
                 .map(|j| j + 1);
-            let parent = &schedules[usize::from(spec.parent.0)];
+            let parent = &schedules[spec.parent.index()];
             let (curve, run, before) = match old {
                 Some(j) => {
                     let mut curve = self.curves[j].clone();
@@ -486,10 +488,7 @@ impl ClockControl {
                     };
                     // Its rate against the wall clock at `at`, before and after: they
                     // differ when it moves under a parent running at another rate
-                    let was = self
-                        .current
-                        .at(ClockId(u16::try_from(j).unwrap_or(u16::MAX)), at)
-                        .1;
+                    let was = self.current.at(ClockId::from_index(j), at).1;
                     let parent_rate = parent.at(at).1;
                     let would = curve.rate_at(at) * parent_rate;
                     if parent_rate > 0.0 && (would - was).abs() > SAME_RATE * was.abs().max(1.0) {
@@ -506,9 +505,9 @@ impl ClockControl {
                     None,
                 ),
             };
-            let followed = inputs.iter().any(|input| usize::from(input.clock.0) == id);
+            let followed = inputs.iter().any(|input| input.clock.index() == id);
             let was_live = old.is_some_and(|j| self.live[j]);
-            let holds = specs.iter().any(|c| usize::from(c.parent.0) == id);
+            let holds = specs.iter().any(|c| c.parent.index() == id);
             if was_live && !followed && holds {
                 live_dropped.push(Arc::clone(&spec.name));
             }
@@ -663,7 +662,7 @@ fn build_all(
 ) -> ClockSet {
     let mut schedules = vec![Schedule::Root];
     for (i, spec) in specs.iter().enumerate() {
-        let parent = &schedules[usize::from(spec.parent.0)];
+        let parent = &schedules[spec.parent.index()];
         let old = before.get(i).copied().flatten();
         let s_from = match old {
             Some(old) => old.at(from).0,
@@ -737,13 +736,13 @@ impl ShowClocks {
         self.t = t;
         self.now.clear();
         for clock in 0..self.current.len().min(self.now.capacity()) {
-            let id = ClockId(u16::try_from(clock).unwrap_or(u16::MAX));
+            let id = ClockId::from_index(clock);
             let scheduled = self.current.at(id, t);
             let now = match self.live.get_mut(clock).and_then(Option::as_mut) {
                 None => scheduled,
                 Some(live) => {
                     // Parents come first, so the parent's time at this tick is known
-                    let parent = usize::from(self.parents[clock].0);
+                    let parent = self.parents[clock].index();
                     let (parent_s, parent_rate) = if parent == 0 {
                         (t, 1.0)
                     } else {
@@ -785,7 +784,7 @@ impl ShowClocks {
             let (parent_s, parent_rate) = self.current.at(parent, self.t);
             // Its last rate against the wall clock, now relative to the new parent (the old
             // parents and this tick's table are still the old plan's)
-            let old_parent = usize::from(swap.parents.get(old).map_or(0, |p| p.0));
+            let old_parent = swap.parents.get(old).map_or(0, |p| p.index());
             let old_rate = if old_parent == 0 {
                 1.0
             } else {
@@ -796,7 +795,7 @@ impl ShowClocks {
             } else {
                 was.rel
             };
-            let followed = swap.inputs.iter().any(|i| usize::from(i.clock.0) == new);
+            let followed = swap.inputs.iter().any(|i| i.clock.index() == new);
             if let Some(Some(fresh)) = self.live.get_mut(new) {
                 *fresh = Live {
                     fed: if followed { was.fed } else { None },
@@ -817,13 +816,13 @@ impl ShowClocks {
         if clock.is_root() {
             return Some(self.t);
         }
-        self.now.get(usize::from(clock.0)).map(|n| n.0)
+        self.now.get(clock.index()).map(|n| n.0)
     }
 
     /// `clock`'s show time at the last tick's wall time as the clocks taken at a swap give
     /// it: a clock integrated here that carried its time, that time; else its schedule's.
     pub(crate) fn time_after_swap(&self, clock: ClockId) -> f64 {
-        match self.live.get(usize::from(clock.0)) {
+        match self.live.get(clock.index()) {
             Some(Some(live)) if live.started => live.s,
             _ => self.current.at(clock, self.t).0,
         }
@@ -838,7 +837,7 @@ impl ShowClocks {
     /// `None` when the input has nothing (its node disabled, failed, or not yet published).
     /// A non-finite value holds the rate as it is; a negative one is 0.
     pub(crate) fn feed(&mut self, clock: ClockId, value: Option<f64>) {
-        if let Some(Some(live)) = self.live.get_mut(usize::from(clock.0)) {
+        if let Some(Some(live)) = self.live.get_mut(clock.index()) {
             live.fed = match value {
                 Some(v) if v.is_finite() => Some(v.max(0.0)),
                 Some(_) => Some(live.rel),
@@ -853,7 +852,7 @@ impl ShowClocks {
         if clock.is_root() {
             return None;
         }
-        self.now.get(usize::from(clock.0)).copied()
+        self.now.get(clock.index()).copied()
     }
 }
 
@@ -892,7 +891,7 @@ impl Live {
 mod tests {
     use super::*;
 
-    fn spec(name: &str, parent: u16, rate: f64) -> ClockSpec {
+    fn spec(name: &str, parent: u32, rate: f64) -> ClockSpec {
         ClockSpec {
             name: name.into(),
             parent: ClockId(parent),
@@ -900,7 +899,7 @@ mod tests {
         }
     }
 
-    fn input(clock: u16) -> ClockInput {
+    fn input(clock: u32) -> ClockInput {
         ClockInput {
             clock: ClockId(clock),
             node: "n".into(),
@@ -924,7 +923,7 @@ mod tests {
             check_clocks(&[spec("a", 0, -1.0)], &none),
             Err(ClockError::Rate { .. })
         ));
-        let deep: Vec<ClockSpec> = (0..=MAX_DEPTH as u16)
+        let deep: Vec<ClockSpec> = (0..=MAX_DEPTH as u32)
             .map(|i| spec(&format!("c{i}"), i, 1.0))
             .collect();
         assert!(matches!(
@@ -1084,7 +1083,7 @@ mod tests {
         dropped
     }
 
-    fn tick(show: &mut ShowClocks, t: f64, clock: u16) -> (f64, f64) {
+    fn tick(show: &mut ShowClocks, t: f64, clock: u32) -> (f64, f64) {
         show.begin_tick(t);
         show.get(ClockId(clock)).unwrap()
     }

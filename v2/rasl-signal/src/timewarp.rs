@@ -437,6 +437,206 @@ impl Schedule {
     }
 }
 
+// Graph-owned clocks (one clock per graph, no limit on nesting). The types below replace
+// [`Poly`], [`Piece`], [`Schedule`] and [`MAX_DEPTH`], which the graph-owned clocks' first
+// slice deletes; until then nothing calls them.
+
+/// A clock's show time and its rate against the wall clock at one wall instant.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClockTime {
+    /// Show seconds.
+    pub s: f64,
+    /// Show seconds per wall second, 0 or more.
+    pub rate: f64,
+}
+
+impl ClockTime {
+    /// The root clock at wall time `w`: show time `w` and rate 1, exactly.
+    pub const fn root(w: f64) -> Self {
+        Self { s: w, rate: 1.0 }
+    }
+}
+
+/// One clock's own rate easing along the quintic ([`crate::quintic`]) on the wall clock:
+/// `from_rate` at wall time `from`, `to_rate` at `from + seconds`. Its rate is a polynomial of
+/// degree 5 in wall time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ease {
+    /// Wall seconds where it starts.
+    pub from: f64,
+    /// Wall seconds it lasts, above 0.
+    pub seconds: f64,
+    /// The own rate at the start, 0 or more.
+    pub from_rate: f64,
+    /// The own rate at the end, 0 or more.
+    pub to_rate: f64,
+}
+
+impl Ease {
+    /// The own rate at wall time `w`, for `w` in `[from, from + seconds]`. Allocates nothing.
+    pub fn rate_at(&self, w: f64) -> f64 {
+        let _ = w;
+        todo!("graph-owned clocks S1")
+    }
+}
+
+/// The number of Gauss–Legendre points that integrate a product of `eases` quintic eases
+/// exactly: the product has degree `5 * eases`, and `n` points are exact up to degree
+/// `2n - 1`, so `ceil((5 * eases + 1) / 2)` (3 for one ease, 126 for 50).
+pub const fn points_for_eases(eases: usize) -> usize {
+    (5 * eases + 2) / 2
+}
+
+/// Gauss–Legendre quadrature with `n` points: exact for a polynomial of degree `2n - 1` or
+/// less. Its weights are all positive, so the error of a sum stays at rounding (about `n`
+/// times 1e-16, relative). Built on the control side (it allocates); the show only reads it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GaussRule {
+    /// The points on `[-1, 1]`, ascending.
+    nodes: Box<[f64]>,
+    /// Their weights, positive, summing to 2.
+    weights: Box<[f64]>,
+}
+
+impl GaussRule {
+    /// The rule with `n` points, `n >= 1`, its points and weights to within a few ulp
+    /// (Newton's method on the Legendre polynomial). Allocates: control side only.
+    ///
+    /// # Panics
+    /// When `n` is 0.
+    pub fn new(n: usize) -> Self {
+        let _ = n;
+        todo!("graph-owned clocks S1")
+    }
+
+    /// How many points it has.
+    pub fn points(&self) -> usize {
+        self.nodes.len()
+    }
+
+    /// The integral of `f` over `[a, b]` by this rule: exact (to rounding) when `f` is a
+    /// polynomial of degree `2 * points() - 1` or less. Allocates nothing.
+    pub fn integrate(&self, a: f64, b: f64, f: impl FnMut(f64) -> f64) -> f64 {
+        let _ = (a, b, f, &self.weights);
+        todo!("graph-owned clocks S1")
+    }
+}
+
+/// One stretch of a clock's schedule, from wall time `w0` until the next piece starts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClockPiece {
+    /// Its own rate holds at `k`: show time `s0 + k * (parent's time - parent_s0)` and rate
+    /// `k * parent's rate`, from its parent's entry at the same wall time. Exact at any
+    /// depth and under any parent, easing or not.
+    Scaled {
+        /// Wall seconds where the piece starts.
+        w0: f64,
+        /// The clock's show time at `w0`.
+        s0: f64,
+        /// Its parent's show time at `w0`.
+        parent_s0: f64,
+        /// Its own rate, 0 or more.
+        k: f64,
+    },
+    /// Its own rate eases: its rate against the wall clock is `c` times the product of
+    /// `factors` (its own ease and every ease running above it on the piece, each a
+    /// quintic, never multiplied out), and its show time `s0` plus that rate's integral from
+    /// `w0`, by `rule`, which is exact for the product's degree.
+    Easing {
+        /// Wall seconds where the piece starts.
+        w0: f64,
+        /// Wall seconds where it ends: the first end or start of an ease among its factors
+        /// or above it.
+        w1: f64,
+        /// The clock's show time at `w0`.
+        s0: f64,
+        /// The product of the held rates above it (and its own, when it does not ease).
+        c: f64,
+        /// The eases multiplied, its own first. Allocated by the control side.
+        factors: Box<[Ease]>,
+        /// The quadrature exact for `factors.len()` eases ([`points_for_eases`]).
+        rule: std::sync::Arc<GaussRule>,
+    },
+}
+
+/// A clock's show time over wall time, chosen on the control side whenever a rate changes.
+/// The closed-form kinds are read by [`ClockSchedule::at`], the one evaluator (the show's
+/// table and a preview give the same value, bit for bit).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClockSchedule {
+    /// Its own rate is 1 and has been since it started, with no live input: its parent's
+    /// time and rate, copied. Every graph nobody has slowed.
+    Inherits,
+    /// Its pieces in wall-time order (never empty). Before the first piece the first
+    /// applies; the last never ends.
+    Pieces(Box<[ClockPiece]>),
+    /// Below a clock whose time is integrated on the show (a live rate input, or one it
+    /// had), so no closed form exists: its own rate over wall time, which the show applies
+    /// tick by tick from an [`Anchor`] ([`ClockSchedule::step`]). Forward-only.
+    OnShow(RateCurve),
+}
+
+impl ClockSchedule {
+    /// The clock's (show time, rate against the wall clock) at wall time `w`, given its
+    /// parent's at `w` ([`ClockTime::root`] for the show's clock); `None` for
+    /// [`ClockSchedule::OnShow`], which has no closed form. Allocates nothing.
+    pub fn at(&self, w: f64, parent: ClockTime) -> Option<ClockTime> {
+        let _ = (w, parent);
+        todo!("graph-owned clocks S1")
+    }
+
+    /// Whether it copies its parent ([`ClockSchedule::Inherits`]).
+    pub fn inherits(&self) -> bool {
+        matches!(self, Self::Inherits)
+    }
+
+    /// On the show, at a tick at wall time `w` with its parent's time then: the clock's
+    /// time. A closed-form kind gives [`ClockSchedule::at`]'s value and leaves `anchor` at
+    /// it; [`ClockSchedule::OnShow`] goes on from `anchor` (the clock's and its parent's
+    /// time at its last tick): a held own rate `k` adds `k` times the parent's advance,
+    /// exactly, re-anchored at the first tick of each new segment; an easing one adds the
+    /// trapezoid of its own rate over the parent's advance. Never moves back. Allocates
+    /// nothing.
+    pub fn step(&self, w: f64, parent: ClockTime, anchor: &mut Anchor) -> ClockTime {
+        let _ = (w, parent, anchor);
+        todo!("graph-owned clocks S2")
+    }
+}
+
+/// What the show keeps per clock to step a [`ClockSchedule::OnShow`] clock: its time, its
+/// parent's and its own rate at its last tick, and the start of the segment it was
+/// anchored for. Lives in the show's table; never allocated on the show.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Anchor {
+    /// Wall start of the own-rate segment it was anchored for; NaN before its first tick.
+    segment: f64,
+    /// Its show time at its last tick.
+    s: f64,
+    /// Its parent's show time at its last tick.
+    parent_s: f64,
+    /// Its own rate at its last tick.
+    rel: f64,
+}
+
+impl Anchor {
+    /// A clock that starts at show time `s` while its parent shows `parent_s`, at own rate
+    /// `rel`: a graph that starts under an integrated clock, or one whose time the swap
+    /// carries over.
+    pub const fn new(s: f64, parent_s: f64, rel: f64) -> Self {
+        Self {
+            segment: f64::NAN,
+            s,
+            parent_s,
+            rel,
+        }
+    }
+
+    /// Its show time at its last tick.
+    pub const fn time(&self) -> f64 {
+        self.s
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

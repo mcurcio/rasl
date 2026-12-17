@@ -37,24 +37,24 @@ pub(crate) fn check(
 ) -> Result<(Checked, bool), UpdateRefused> {
     // The plan and the objects travel apart: refuse an update where they disagree before
     // anything is touched
-    check_objects(current, &update).map_err(|e| UpdateRefused(e.to_string()))?;
+    check_objects(current, &update).map_err(|e| UpdateRefused::Invalid(e.to_string()))?;
     if !(0.0..=MAX_TRANSITION_S).contains(&update.transition) {
-        return Err(UpdateRefused(format!(
+        return Err(UpdateRefused::Invalid(format!(
             "transition must be 0 to {MAX_TRANSITION_S} seconds, got {}",
             update.transition
         )));
     }
     crate::clocks::check_clocks(&update.plan.clocks, &update.plan.node_clocks)
-        .map_err(|e| UpdateRefused(e.to_string()))?;
+        .map_err(|e| UpdateRefused::Invalid(e.to_string()))?;
     crate::clocks::check_clock_inputs(&update.plan.clocks, &update.plan.clock_inputs)
-        .map_err(|e| UpdateRefused(e.to_string()))?;
+        .map_err(|e| UpdateRefused::Invalid(e.to_string()))?;
     if let Some(input) = update
         .plan
         .clock_inputs
         .iter()
         .find(|i| !update.plan.contains(&i.node))
     {
-        return Err(UpdateRefused(format!(
+        return Err(UpdateRefused::Invalid(format!(
             "a clock's live rate input reads node {}, which the plan does not have",
             input.node
         )));
@@ -176,13 +176,13 @@ fn restart_moved(
             .or_else(|| update.plan.settings.get(&id).cloned())
             .or_else(|| current.settings.get(&id).cloned())
             .ok_or_else(|| {
-                UpdateRefused(format!(
+                UpdateRefused::Invalid(format!(
                     "node {id} moves to another show clock but its settings are not known"
                 ))
             })?;
         let node = catch(|| (settings.node_type.build)(&settings.config))
-            .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
-            .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
+            .map_err(|m| UpdateRefused::Invalid(format!("node {id}: {}", panicked(&m))))?
+            .map_err(|e| UpdateRefused::Invalid(format!("node {id}: {}", e.message)))?;
         update.updated.retain(|u| u.id != id);
         update.rerouted.retain(|r| *r != id);
         update.plan.settings.insert(Arc::clone(&id), settings);
@@ -244,12 +244,12 @@ fn prepare_settings(
             .chain(&update.restarted)
             .any(|r| r == id);
         if replaced || !current.contains(id) {
-            return Err(UpdateRefused(format!(
+            return Err(UpdateRefused::Invalid(format!(
                 "node {id} has new settings but is not a running node the update keeps"
             )));
         }
         let Some(old) = current.settings.get(id) else {
-            return Err(UpdateRefused(format!(
+            return Err(UpdateRefused::Invalid(format!(
                 "node {id} has new settings but its current settings are not known"
             )));
         };
@@ -261,8 +261,8 @@ fn prepare_settings(
                 &settings.config,
             )
         })
-        .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
-        .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
+        .map_err(|m| UpdateRefused::Invalid(format!("node {id}: {}", panicked(&m))))?
+        .map_err(|e| UpdateRefused::Invalid(format!("node {id}: {}", e.message)))?;
         match prepared {
             PreparedUpdate::InPlace { base, own } => {
                 if settings.node_type.steps(&old.config, &settings.config) {

@@ -259,7 +259,7 @@ impl RunPlan {
             parent: parent.unwrap_or(rasl_graph::ClockId::ROOT),
             rate,
         });
-        let id = rasl_graph::ClockId(u16::try_from(self.clocks.len()).unwrap_or(u16::MAX));
+        let id = rasl_graph::ClockId::from_index(self.clocks.len());
         (self, id)
     }
 
@@ -276,7 +276,7 @@ impl RunPlan {
     /// The name of the clock `node` runs on, `None` for the root.
     pub fn clock_name(&self, node: &str) -> Option<&str> {
         let id = self.clock_of(node);
-        let i = usize::from(id.0).checked_sub(1)?;
+        let i = id.index().checked_sub(1)?;
         self.clocks.get(i).map(|c| &*c.name)
     }
 

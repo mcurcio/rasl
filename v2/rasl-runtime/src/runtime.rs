@@ -113,11 +113,56 @@ pub struct UpdatePending(
 
 /// The runtime refused a plan update; the old plan goes on running untouched.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("plan update refused: {0}")]
-pub struct UpdateRefused(
-    /// Why: node objects that do not match the plan, or a rate that is not valid.
-    pub String,
-);
+pub enum UpdateRefused {
+    /// The update does not hold together: node objects that do not match its plan, a
+    /// transition or clock that is not valid, or new settings a node refuses.
+    #[error("plan update refused: {0}")]
+    Invalid(String),
+    /// A node the update keeps (same id, neither removed nor restarted) runs on another
+    /// clock in the new plan. A node runs on its graph's clock, so config never makes such
+    /// an update; a plan built by hand restarts the node, or gives it another id.
+    #[error(
+        "plan update refused: node {node} would move from {} to {} while it keeps running; \
+         a node runs on its graph's clock, so restart it or give it another id",
+        clock_label(from),
+        clock_label(to)
+    )]
+    ClockMoved {
+        /// The node.
+        node: Arc<str>,
+        /// The clock it runs on now, by path (`""` is the show's).
+        from: Arc<str>,
+        /// The clock the update puts it on.
+        to: Arc<str>,
+    },
+    /// A clock the update keeps (same path) sits inside another clock in the new plan. A
+    /// graph's clock sits inside its outer graph's, so config never makes such an update.
+    #[error(
+        "plan update refused: {} would move from inside {} to inside {}; a graph's clock \
+         sits inside its outer graph's",
+        clock_label(clock),
+        clock_label(from),
+        clock_label(to)
+    )]
+    ClockReparented {
+        /// The clock, by path.
+        clock: Arc<str>,
+        /// The clock it sits inside now, by path (`""` is the show's; the root's is shown
+        /// as such).
+        from: Arc<str>,
+        /// The clock the update puts it inside.
+        to: Arc<str>,
+    },
+}
+
+/// A clock's path as an error shows it: `""` is the show's clock.
+fn clock_label(path: &str) -> String {
+    if path.is_empty() {
+        "the show's clock".to_owned()
+    } else {
+        format!("clock '{path}'")
+    }
+}
 
 /// Why [`Runtime::apply_update`] did not apply an update.
 #[derive(Debug, thiserror::Error)]
@@ -389,7 +434,7 @@ impl Runtime {
         crate::clocks::check_clock_inputs(&plan.clocks, &plan.clock_inputs)?;
         for input in &plan.clock_inputs {
             if !plan.node_order().contains(&input.node) {
-                let clock = &plan.clocks[usize::from(input.clock.0) - 1].name;
+                let clock = &plan.clocks[input.clock.index() - 1].name;
                 return Err(ClockError::InputNode {
                     clock: clock.to_string(),
                     node: input.node.to_string(),

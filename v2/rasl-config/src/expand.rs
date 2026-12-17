@@ -544,7 +544,7 @@ impl<'l, 't> Expander<'l, 't> {
             let line_supplied = supplied.get(&line.id).unwrap_or(&none);
             let line_given: &[ParamValue<'t>] =
                 given.get(&line.id).map(Vec::as_slice).unwrap_or(&[]);
-            let clock = match &line.clock {
+            let clock = match &line.in_clock_block {
                 Some(local) => clocks.get(local).cloned(),
                 None => outer.map(String::from),
             };

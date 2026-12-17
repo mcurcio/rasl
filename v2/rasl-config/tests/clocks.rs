@@ -9,7 +9,7 @@ use rasl_config::structure::{in_running_graph, read_graph_lines};
 use rasl_graph::{ClockId, ClockSpec};
 use std::sync::Arc;
 
-fn spec(name: &str, parent: u16, rate: f64) -> ClockSpec {
+fn spec(name: &str, parent: u32, rate: f64) -> ClockSpec {
     ClockSpec {
         name: Arc::from(name),
         parent: ClockId(parent),
@@ -115,7 +115,7 @@ fn a_node_in_a_clock_block_is_in_the_running_graph() {
     let t = tree("graph { clock c { clock d { node TestWave w; } } }");
     let lines = read_graph_lines(&t).unwrap();
     assert_eq!(lines.nodes.len(), 1);
-    assert_eq!(lines.nodes[0].clock.as_deref(), Some("d"));
+    assert_eq!(lines.nodes[0].in_clock_block.as_deref(), Some("d"));
     assert!(in_running_graph(&lines.nodes[0].directive));
     assert_eq!(lines.clocks[1].parent.as_deref(), Some("c"));
 }

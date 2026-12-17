@@ -559,7 +559,7 @@ impl Show {
                     fades,
                     rebased,
                 })),
-                why: UpdateRefused(e.to_string()),
+                why: UpdateRefused::Invalid(e.to_string()),
             },
         }
     }
@@ -572,8 +572,10 @@ impl Show {
                 continue;
             };
             let checked = catch(|| runtime.node.check_update(own.as_ref()))
-                .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))
-                .and_then(|r| r.map_err(|e| UpdateRefused(format!("node {id}: {}", e.message))));
+                .map_err(|m| UpdateRefused::Invalid(format!("node {id}: {}", panicked(&m))))
+                .and_then(|r| {
+                    r.map_err(|e| UpdateRefused::Invalid(format!("node {id}: {}", e.message)))
+                });
             if checked.is_err() {
                 runtime.record(NodeEventKind::UpdateRefused, 0);
             }
