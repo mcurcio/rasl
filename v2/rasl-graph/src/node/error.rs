@@ -1,12 +1,15 @@
 //! [`NodeError`]: a node's failure to start, pull or stop.
 
+use std::borrow::Cow;
+
 /// A node's failure to start, pull or stop. The runtime logs it on the node's line and
 /// counts failed pulls toward disabling the node.
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
 pub struct NodeError {
-    /// What went wrong, as the log shows it.
-    pub message: String,
+    /// What went wrong, as the log shows it. A `&'static str` costs nothing, so a pull that
+    /// fails the same way every tick need not allocate (the show thread's overload path).
+    pub message: Cow<'static, str>,
     /// The underlying error, if any.
     #[source]
     pub source: Option<Box<dyn std::error::Error + Send + Sync>>,
@@ -14,7 +17,7 @@ pub struct NodeError {
 
 impl NodeError {
     /// An error with a message.
-    pub fn new(message: impl Into<String>) -> Self {
+    pub fn new(message: impl Into<Cow<'static, str>>) -> Self {
         Self {
             message: message.into(),
             source: None,
@@ -23,7 +26,7 @@ impl NodeError {
 
     /// An error wrapping another.
     pub fn wrap(
-        message: impl Into<String>,
+        message: impl Into<Cow<'static, str>>,
         source: impl std::error::Error + Send + Sync + 'static,
     ) -> Self {
         Self {

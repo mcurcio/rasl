@@ -171,9 +171,9 @@ pub fn check_update(node: &dyn Node, prepared: &PreparedUpdate) -> Result<(), No
 
 /// Apply settings [`prepare_update`] accepted in place: the node's own, then the base ones
 /// (Python's `_apply_base_config` in `update_config`). Runs on the show thread between
-/// ticks and allocates nothing; the values it replaces are dropped there. That free at a
-/// reload's tick boundary is accepted (owner's rule is the steady state; a reload is not
-/// one). A node that keeps the metadata in a [`crate::FrameHeader`] refreshes it on its
+/// ticks and allocates nothing; the values it replaces are dropped there, a free at a
+/// reload's tick boundary (whether that is acceptable or the replaced values must go back
+/// to the control side is the owner's call, pending: bead rasl-v22e). A node that keeps the metadata in a [`crate::FrameHeader`] refreshes it on its
 /// next pull when [`NodeBase::metadata_arc`] changed (an `Arc::ptr_eq` check).
 pub fn commit_update(node: &mut dyn Node, base: &BaseUpdate, own: Box<dyn Any + Send>) {
     node.apply_update(own);

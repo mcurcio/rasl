@@ -12,9 +12,8 @@
 //! normalises or reshapes values, or converts colours to a device model (rasl-r4a, waiting
 //! on rasl-c9r); nodes that build a new array or header every pull, which most shipped
 //! nodes still do (rasl-r7t, rasl-c9r); a failing node's own error value (its `String`) and a
-//! panic's message; and plan updates (rasl-s7d). The failing node here fails with an empty
-//! message, which allocates nothing, so a regression in how the runtime stores the message
-//! is not caught until `NodeError` can hold a static message.
+//! panic's message; and plan updates (rasl-s7d). The failing node here fails with a static
+//! message, so a runtime that copied the message on every failure would be caught.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -78,7 +77,7 @@ static RGB: PayloadType = PayloadType {
 };
 
 /// Adds one to the sum of its inputs (or fills ones), in place; a sink when it has a rate.
-/// One that fails does so every pull, with an error that allocates nothing.
+/// One that fails does so every pull, with a static message (allocates nothing).
 struct Step {
     hz: Option<f64>,
     names: Vec<&'static str>,
@@ -133,7 +132,7 @@ impl Node for Step {
     }
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         if self.fails {
-            return Err(NodeError::new(""));
+            return Err(NodeError::new("failed on purpose"));
         }
         // Read through a borrow: an owned copy of the input would clone its Arcs only, but
         // a node need not even do that
