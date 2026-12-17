@@ -56,7 +56,16 @@ import-linter does.
   - Pushed frames (`PushSink`) are latest-wins per slot, batches atomic and bounded, and
     never freed on the show thread.
   - `rasl_graph::testing::alloc` counts a pull's allocator calls; the contract tests show
-    a pull at zero.
+    a pull at zero, and `rasl-runtime`'s `alloc_check` a builder-made plan (back edge,
+    three rates, merged and sliced inputs, a failing node, late ticks, reports) at zero
+    over 400 ticks. Frames the show would free go to control through a bounded queue;
+    overflow is counted (`frames_freed_on_show`), as are buffer fallbacks.
+  - Not yet covered (each tracked): a plan update (deriving rates and routing, rasl-s7d;
+    dropping what a commit replaces is accepted at that tick boundary); code inside a node
+    (its error value, a panic message, nodes that build a new array or header every pull:
+    rasl-r7t, rasl-c9r); coercing and device-model input ports (rasl-r4a); the first time a
+    node, sink, late sink or tracing callsite is seen; an error message longer than the
+    last.
 - **Time**: every frame is stamped on one clock, `rasl_signal::monotonic` (the runtime's, which
   `NodeContext::now` and `TickContext::wall_time` read).
 - **Errors**: a message-only error whose text is Python's is a `thiserror` newtype over
