@@ -1,6 +1,294 @@
 {
  "back_edges": [],
  "config": "hyperhdr.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "hyperhdr_u1",
+    "dmx",
+    "hyperhdr",
+    "input"
+   ],
+   [
+    "hyperhdr_u2",
+    "dmx",
+    "hyperhdr",
+    "input"
+   ],
+   [
+    "hyperhdr",
+    "output",
+    "hyperhdr_color",
+    "color"
+   ],
+   [
+    "hyperhdr_color",
+    "color",
+    "u2_raw_console",
+    "dmx"
+   ],
+   [
+    "hyperhdr_color",
+    "color",
+    "hyperhdr_console",
+    "dmx"
+   ],
+   [
+    "hyperhdr_color",
+    "color",
+    "hyperhdr_range_map",
+    "input"
+   ],
+   [
+    "hyperhdr_range_map",
+    "out",
+    "u2_range_console",
+    "dmx"
+   ],
+   [
+    "hyperhdr_range_map",
+    "out",
+    "hyperhdr_matrix",
+    "input"
+   ],
+   [
+    "hyperhdr_matrix",
+    "out",
+    "hyperhdr_smooth",
+    "input"
+   ],
+   [
+    "hyperhdr_smooth",
+    "output",
+    "rec709_to_rgb",
+    "color"
+   ],
+   [
+    "hyperhdr_smooth",
+    "output",
+    "rec709_to_srgb",
+    "color"
+   ],
+   [
+    "rec709_to_rgb",
+    "color",
+    "console",
+    "dmx"
+   ],
+   [
+    "rec709_to_rgb",
+    "color",
+    "leds_random_map",
+    "input"
+   ],
+   [
+    "rec709_to_rgb",
+    "color",
+    "lifx_rgb_dim",
+    "input"
+   ],
+   [
+    "leds_random_map",
+    "out",
+    "leds",
+    "pixels"
+   ],
+   [
+    "lifx_rgb_dim",
+    "out",
+    "lifx_dimmed_rgb",
+    "color"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "hyperhdr_u1",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "hyperhdr_u2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "hyperhdr",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "hyperhdr_color",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "u2_raw_console",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "hyperhdr_console",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "hyperhdr_range_map",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "RangeMapNode"
+   },
+   {
+    "id": "u2_range_console",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "hyperhdr_matrix",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MatrixMultiplyNode"
+   },
+   {
+    "id": "hyperhdr_smooth",
+    "inputs": [
+     "input",
+     "reset",
+     "rate"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "SmoothNode"
+   },
+   {
+    "id": "rec709_to_rgb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "rec709_to_srgb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "console",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "leds_random_map",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "RandomMapNode"
+   },
+   {
+    "id": "lifx_rgb_dim",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MatrixMultiplyNode"
+   },
+   {
+    "id": "leds",
+    "inputs": [
+     "pixels"
+    ],
+    "outputs": [],
+    "type": "DdpSinkNode"
+   },
+   {
+    "id": "lifx_dimmed_rgb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   }
+  ],
+  "topological_order": [
+   "hyperhdr_u1",
+   "hyperhdr_u2",
+   "hyperhdr",
+   "hyperhdr_color",
+   "u2_raw_console",
+   "hyperhdr_console",
+   "hyperhdr_range_map",
+   "u2_range_console",
+   "hyperhdr_matrix",
+   "hyperhdr_smooth",
+   "rec709_to_rgb",
+   "rec709_to_srgb",
+   "console",
+   "leds_random_map",
+   "lifx_rgb_dim",
+   "leds",
+   "lifx_dimmed_rgb"
+  ]
+ },
  "edges": [
   [
    "hyperhdr_u1",

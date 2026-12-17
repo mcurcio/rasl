@@ -121,6 +121,15 @@ pub(crate) struct Routing {
 }
 
 impl Routing {
+    /// Fallback allocations of its input programs.
+    fn fallbacks(&self) -> u64 {
+        self.programs
+            .values()
+            .flat_map(|programs| programs.iter())
+            .map(|(_, program)| program.fallbacks())
+            .sum()
+    }
+
     /// The tables for `plan`, whose node objects are all in `nodes`.
     pub(crate) fn new(plan: &RunPlan, nodes: &dyn NodeSet) -> Self {
         let mut incoming: HashMap<Arc<str>, Vec<(Edge, bool, bool)>> = HashMap::new();
@@ -273,7 +282,14 @@ impl Executor {
         for (_, frame) in self.previous.drain() {
             self.trash.discard(frame);
         }
+        // The new routing's input programs count afresh
+        self.retired_fallbacks += self.routing.fallbacks();
         std::mem::replace(&mut self.routing, routing)
+    }
+
+    /// Fallback allocations of the current input programs.
+    pub(crate) fn input_fallbacks(&self) -> u64 {
+        self.routing.fallbacks()
     }
 
     /// Start a tick: nothing computed in an earlier tick is this tick's, and what pushed

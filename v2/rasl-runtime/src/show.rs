@@ -38,7 +38,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rasl_graph::mailbox::{Bell, Mailbox};
-use rasl_graph::{commit_update, BaseNodeConfig, Node, TickContext};
+use rasl_graph::{commit_update, BaseUpdate, Node, TickContext};
 
 use crate::clock::Clock;
 use crate::diagnostics::{push_sample, TimingStats};
@@ -119,8 +119,8 @@ pub struct Counters {
     pub pushes_superseded: u64,
     /// Tick starts that left pushes for the next one, because a batch was being written.
     pub pushes_deferred: u64,
-    /// Output buffers allocated because a reader still held every spare one. Counts the
-    /// nodes a plan update took out too: the count never falls.
+    /// Output and input-program buffers allocated because a reader still held every spare
+    /// one. Counts what a plan update took out too: the count never falls.
     pub buffer_fallbacks: u64,
     /// Frames the show freed itself because the queue that takes them to the control side
     /// was full ([`crate::trash`]).
@@ -128,7 +128,7 @@ pub struct Counters {
 }
 
 /// Settings a running node takes in place: its id, base settings and own settings.
-pub(crate) type Commit = (Arc<str>, BaseNodeConfig, Box<dyn std::any::Any + Send>);
+pub(crate) type Commit = (Arc<str>, BaseUpdate, Box<dyn std::any::Any + Send>);
 
 /// Rates and routing worked out for a plan.
 pub(crate) struct Derived {
@@ -395,6 +395,7 @@ impl Show {
             pushes_superseded: self.executor.pushes.superseded(),
             pushes_deferred: self.executor.pushes.deferred,
             buffer_fallbacks: self.executor.retired_fallbacks
+                + self.executor.input_fallbacks()
                 + self
                     .nodes
                     .values()

@@ -1,6 +1,73 @@
 {
  "back_edges": [],
  "config": "graph_input_width",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "src",
+    "out",
+    "half/level",
+    "in"
+   ],
+   [
+    "half/level",
+    "out",
+    "half/scale",
+    "a"
+   ],
+   [
+    "half/scale",
+    "out",
+    "sink",
+    "in"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "src",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "half/level",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "GraphInputNode"
+   },
+   {
+    "id": "half/scale",
+    "inputs": [
+     "a"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   }
+  ],
+  "topological_order": [
+   "src",
+   "half/level",
+   "half/scale",
+   "sink"
+  ]
+ },
  "edges": [
   [
    "src",

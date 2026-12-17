@@ -86,6 +86,12 @@ pub trait InputProgram: Send + Sync {
 
     /// A copy with its own buffers and caches.
     fn box_clone(&self) -> Box<dyn InputProgram>;
+
+    /// How many pulls allocated a fresh buffer because a reader still held the program's
+    /// spare ones. 0 for a program that keeps no buffers.
+    fn fallbacks(&self) -> u64 {
+        0
+    }
 }
 
 /// rasl-graph's compiled input program. A device-model port converts with its device
@@ -105,6 +111,10 @@ impl InputProgram for GraphInput {
 
     fn box_clone(&self) -> Box<dyn InputProgram> {
         Box::new(self.clone())
+    }
+
+    fn fallbacks(&self) -> u64 {
+        self.program.fallbacks()
     }
 }
 
