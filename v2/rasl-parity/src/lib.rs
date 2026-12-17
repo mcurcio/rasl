@@ -16,6 +16,7 @@
 
 pub mod compare;
 pub mod trace;
+pub mod tracer;
 
 pub use compare::{compare, ulp_distance, Divergence, Report, Tolerance};
 pub use trace::{Array, FrameRow, PacketRow, Row, TickRows, Trace, TraceError};
