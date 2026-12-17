@@ -124,3 +124,32 @@ jobs:
               run: pnpm --filter @rasl/web exec playwright install --with-deps chromium
             - name: Browser tests
               run: pnpm --filter @rasl/web e2e
+
+    parity:
+        # The Rust port's parity files (v2/parity/) against the Python runtime: each --check
+        # regenerates its file in memory and fails when the committed one is stale. Ubuntu
+        # 24.04 because the goldens are made on x86_64 glibc 2.39 and the tracer refuses
+        # anything else. Non-blocking until the Rust port is the real target (owner,
+        # 2026-12-17: rasl-p7k); then remove continue-on-error.
+        name: Parity (non-blocking)
+        runs-on: ubuntu-24.04
+        continue-on-error: true
+        steps:
+            - uses: actions/checkout@v4
+            - uses: astral-sh/setup-uv@v6
+              with:
+                  version: "0.11.32"
+                  python-version: "3.11"
+                  enable-cache: true
+            - name: Install
+              run: uv sync --locked
+            - name: RNG fixture
+              run: uv run python -m tools.parity.rng_fixture --check
+            - name: sACN stimulus fixture
+              run: uv run python -m tools.parity.stimulus_fixture --check
+            - name: GraphQL schema
+              run: uv run python -m tools.parity.sdl --check
+            - name: Golden traces
+              run: uv run python -m tools.parity.goldens --check
+            - name: Test coverage (report only)
+              run: uv run python -m tools.parity.coverage

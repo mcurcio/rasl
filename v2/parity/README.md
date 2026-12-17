@@ -96,7 +96,9 @@ all, match exactly. The first divergence is printed with its tick, node, port, i
 values; the exit code is 0 for a match, 1 for a divergence, 2 for an unreadable trace. In Rust
 tests, use `rasl_parity::compare(&golden, &candidate, &Tolerance::default(), limit)`.
 
-The parity checks are not in CI yet; adding a job is the owner's call.
+CI's `parity` job (`.github/workflows/ci.yml`, ubuntu-24.04) runs every `--check` above and
+prints the coverage table. It is non-blocking until the Rust port is the real target (owner,
+2026-12-17); a stream adding a parity check adds its step there.
 
 ## Test coverage
 
