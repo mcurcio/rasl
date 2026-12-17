@@ -6,133 +6,75 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{BaseNodeConfig, ConfigValue, NodeConfigError, NodeError};
-use rasl_signal::{Frame, MatrixPayload, MetaValue, Metadata, Payload, MATRIX};
-use rasl_units::Frequency;
-use serde::Deserialize;
+use rasl_signal::{Frame, MatrixPayload, Payload, MATRIX};
 
-/// What every node keeps of its base settings (Python's `BaseNode` attributes).
-#[derive(Debug, Clone)]
-pub struct NodeBase {
-    /// The node's id.
-    pub id: String,
-    /// The metadata attached to the frames the node makes.
-    pub metadata: Arc<Metadata>,
-    /// Failed pulls in a row after which the runtime disables the node.
-    pub max_consecutive_errors: Option<u32>,
+pub use rasl_graph::NodeBase;
+
+/// Frames a node makes: its own topic, and the metadata from its base settings.
+pub trait MakeFrame {
+    /// A frame with `topic`, `timestamp` and `payload`, carrying the node's metadata.
+    fn frame(&self, topic: &Arc<str>, timestamp: f64, payload: impl Into<Payload>) -> Frame;
 }
 
-impl NodeBase {
-    /// The base of a node with these settings.
-    pub fn new(config: &BaseNodeConfig) -> Self {
-        let mut base = Self {
-            id: config.id.clone(),
-            metadata: Arc::default(),
-            max_consecutive_errors: None,
-        };
-        base.apply(config);
-        base
-    }
-
-    /// Take changed base settings (Python's `_apply_base_config`).
-    pub fn apply(&mut self, config: &BaseNodeConfig) {
-        self.metadata = Arc::new(
-            config
-                .metadata
-                .iter()
-                .map(|(k, v)| (Arc::from(k.as_str()), MetaValue::Str(Arc::from(v.as_str()))))
-                .collect(),
-        );
-        self.max_consecutive_errors = config.max_consecutive_errors;
-    }
-
-    /// A frame the node makes: its own topic and metadata.
-    pub fn frame(&self, topic: &Arc<str>, timestamp: f64, payload: impl Into<Payload>) -> Frame {
+impl MakeFrame for NodeBase {
+    fn frame(&self, topic: &Arc<str>, timestamp: f64, payload: impl Into<Payload>) -> Frame {
         Frame::with_all(
             Arc::clone(topic),
             timestamp,
             payload,
-            Arc::clone(&self.metadata),
+            Arc::clone(self.metadata_arc()),
         )
     }
 }
 
-/// Settings every source has beyond the base (Python's `SourceNodeConfig`).
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-pub struct SourceConfig {
-    /// The base settings.
-    #[serde(flatten)]
-    pub base: BaseNodeConfig,
-    /// Output frame rate, 0.1 to 1000 Hz, or `None`.
-    #[serde(default)]
-    pub fps: Option<Frequency>,
+/// A node config struct that keeps the base settings beside its own. The base is not read
+/// by serde (`#[serde(skip, default = "crate::support::unset_base")]`): [`parse`] reads it
+/// separately and puts it here, so the struct can refuse unknown settings
+/// (`#[serde(deny_unknown_fields)]`, Python's `extra="forbid"`).
+pub trait WithBase {
+    /// Where the base settings go.
+    fn base_mut(&mut self) -> &mut BaseNodeConfig;
 }
 
-/// Read a node's settings into its config struct. Unknown settings are refused by the
-/// config layer against the schema (Python's `extra="forbid"`), not here.
-///
-/// # Errors
-/// [`NodeConfigError`] for a value that does not fit `T`.
-pub fn parse<T: serde::de::DeserializeOwned>(value: &ConfigValue) -> Result<T, NodeConfigError> {
-    rasl_graph::node::config::parse_config::<T>(value)
-}
-
-/// The JSON schema of a node type's settings (Python's `Config.model_json_schema()`).
-pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(T)).expect("a schema is JSON")
-}
-
-/// `s` as Python's `float()` reads a string (numpy's `asarray(.., float32)` of a string):
-/// surrounding whitespace, a sign, `_` between digits, `inf`, `infinity` and `nan` in any
-/// case.
-///
-/// # Errors
-/// `could not convert string to float: '<s>'`.
-pub fn py_float(s: &str) -> Result<f64, String> {
-    let fail = || {
-        format!(
-            "could not convert string to float: {}",
-            rasl_units::py_repr_str(s)
-        )
-    };
-    let t = s.trim();
-    let bytes = t.as_bytes();
-    for (i, &b) in bytes.iter().enumerate() {
-        if b == b'_' {
-            let digit = |j: Option<&u8>| j.is_some_and(u8::is_ascii_digit);
-            if !(i > 0 && digit(bytes.get(i - 1)) && digit(bytes.get(i + 1))) {
-                return Err(fail());
+/// Implement [`WithBase`] for config structs whose base settings are in `base`.
+macro_rules! with_base {
+    ($($config:ty),+ $(,)?) => {
+        $(impl $crate::support::WithBase for $config {
+            fn base_mut(&mut self) -> &mut rasl_graph::BaseNodeConfig {
+                &mut self.base
             }
-        }
+        })+
+    };
+}
+pub(crate) use with_base;
+
+/// The placeholder serde puts in a config's `base` before [`parse`] fills it in.
+pub fn unset_base() -> BaseNodeConfig {
+    BaseNodeConfig {
+        id: String::new(),
+        metadata: std::collections::BTreeMap::new(),
+        max_consecutive_errors: None,
     }
-    let cleaned: String = t.chars().filter(|&c| c != '_').collect();
-    let unsigned = cleaned.trim_start_matches(['+', '-']);
-    if cleaned.len() - unsigned.len() > 1 {
-        return Err(fail());
-    }
-    let word = unsigned.to_ascii_lowercase();
-    if !matches!(word.as_str(), "inf" | "infinity" | "nan")
-        && !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.')
-    {
-        return Err(fail());
-    }
-    cleaned.parse::<f64>().map_err(|_| fail())
 }
 
-/// Check a source's `fps` (0.1 to 1000 Hz), with Python's message.
+/// Read a node's settings into its config struct: the base settings and the node's own,
+/// separately ([`rasl_graph::parse_node_config`]), so errors name the setting and unknown
+/// settings are refused.
 ///
 /// # Errors
-/// [`NodeConfigError`] on `fps` when it is outside that range.
-pub fn check_fps(config: &SourceConfig) -> Result<(), NodeConfigError> {
-    if let Some(fps) = config.fps {
-        let hz = fps.hz();
-        if !(0.1..=1000.0).contains(&hz) {
-            return Err(NodeConfigError::field(
-                "fps",
-                format!("fps must be between 0.1hz and 1000hz (got {fps})"),
-            ));
-        }
-    }
-    Ok(())
+/// [`NodeConfigError`] for a value that does not fit, or a setting `T` does not have.
+pub fn parse<T: serde::de::DeserializeOwned + WithBase>(
+    value: &ConfigValue,
+) -> Result<T, NodeConfigError> {
+    let (base, mut config) = rasl_graph::parse_node_config::<T>(value)?;
+    *config.base_mut() = base;
+    Ok(config)
+}
+
+/// The JSON schema of a node type's settings (Python's `Config.model_json_schema()`), with
+/// the base settings and no others allowed.
+pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
+    rasl_graph::node_config_schema::<T>()
 }
 
 /// pydantic's numeric bound checks, with its messages.
@@ -381,15 +323,6 @@ pub fn np_resize(values: &[f32], n: usize) -> Vec<f32> {
     values.iter().copied().cycle().take(n).collect()
 }
 
-/// Seconds on a monotonic clock (Python's `time.monotonic`), counted from the first call
-/// in this process.
-pub fn monotonic() -> f64 {
-    use std::sync::OnceLock;
-    use std::time::Instant;
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_secs_f64()
-}
-
 /// A seed for a generator with no seed set (numpy's `default_rng(None)`): fresh entropy.
 pub fn entropy_seed() -> u128 {
     use std::collections::hash_map::RandomState;
@@ -408,20 +341,17 @@ pub fn entropy_seed() -> u128 {
 /// `inputs` and `outputs` fields.
 macro_rules! node_accessors {
     () => {
-        fn id(&self) -> &str {
-            &self.base.id
+        fn base(&self) -> &rasl_graph::NodeBase {
+            &self.base
+        }
+        fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+            &mut self.base
         }
         fn inputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::InputPortSpec> {
             &self.inputs
         }
         fn outputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::OutputPortSpec> {
             &self.outputs
-        }
-        fn metadata(&self) -> &rasl_signal::Metadata {
-            &self.base.metadata
-        }
-        fn max_consecutive_errors(&self) -> Option<u32> {
-            self.base.max_consecutive_errors
         }
         fn as_any(&self) -> &dyn std::any::Any {
             self
@@ -437,6 +367,30 @@ pub mod testing {
     use ndarray::Array2;
     use rasl_graph::TickContext;
     use rasl_signal::{Frame, MatrixPayload, Payload};
+
+    /// What a reload did to a node, as the runtime does it.
+    #[derive(Debug)]
+    pub enum Reloaded {
+        /// Taken in place.
+        Applied,
+        /// The node is to be rebuilt.
+        Restart,
+        /// Refused; nothing changed.
+        Refused(rasl_graph::NodeConfigError),
+    }
+
+    /// Reload `node` with `config` the way the runtime does: prepare, then commit an
+    /// in-place update.
+    pub fn reload(node: &mut dyn rasl_graph::Node, config: &serde_json::Value) -> Reloaded {
+        match rasl_graph::prepare_update(node, config) {
+            Err(e) => Reloaded::Refused(e),
+            Ok(rasl_graph::PreparedUpdate::Restart) => Reloaded::Restart,
+            Ok(rasl_graph::PreparedUpdate::InPlace { base, own }) => {
+                rasl_graph::commit_update(node, &base, own);
+                Reloaded::Applied
+            }
+        }
+    }
 
     /// Settings `{"id": id, ..settings}`.
     pub fn with_id(id: &str, settings: serde_json::Value) -> serde_json::Value {

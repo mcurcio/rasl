@@ -13,7 +13,7 @@ use rasl_signal::bins::{slot_sums, Binning, SLOTS_LAYOUT, SLOT_COLUMNS};
 use rasl_signal::{MatrixPayload, MATRIX};
 use serde::Deserialize;
 
-use crate::support::{check, matrix_of, node_accessors, parse, schema, NodeBase};
+use crate::support::{check, matrix_of, node_accessors, parse, schema, MakeFrame, NodeBase};
 
 fn yes() -> bool {
     true
@@ -21,9 +21,10 @@ fn yes() -> bool {
 
 /// Settings of a SlotSum node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SlotSumConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Rows after the bins that are extra rows (picked one by one); 0 or more.
     #[serde(default)]
@@ -32,6 +33,8 @@ pub struct SlotSumConfig {
     #[serde(default = "yes")]
     pub circular: bool,
 }
+
+crate::support::with_base!(SlotSumConfig);
 
 impl SlotSumConfig {
     /// Read and check the settings.
@@ -108,7 +111,8 @@ impl Node for SlotSumNode {
                     port: "table".to_string(),
                     message: format!(
                         "SlotSum {}: a table of {rows} rows with extras {} leaves no bin",
-                        self.base.id, self.extras
+                        self.base.id(),
+                        self.extras
                     ),
                 });
             }
@@ -127,10 +131,10 @@ impl Node for SlotSumNode {
         else {
             return Ok(());
         };
-        let values = matrix_of(&table, &self.base.id)?.data().mapv(f64::from);
-        let slot_rows = matrix_of(&slots, &self.base.id)?.data().mapv(f64::from);
+        let values = matrix_of(&table, self.base.id())?.data().mapv(f64::from);
+        let slot_rows = matrix_of(&slots, self.base.id())?.data().mapv(f64::from);
         let fail = |e: rasl_signal::bins::BinsError| {
-            NodeError::new(format!("SlotSum {}: {}", self.base.id, e.0))
+            NodeError::new(format!("SlotSum {}: {}", self.base.id(), e.0))
         };
         let binning =
             Binning::from_rows(values.nrows() as i64, self.extras, self.circular).map_err(fail)?;

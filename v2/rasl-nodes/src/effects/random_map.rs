@@ -16,9 +16,10 @@ use crate::support::{
 
 /// Settings of a RandomMap node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RandomMapConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Number of output rows, at least 1; defaults to the input's count.
     #[serde(default)]
@@ -27,6 +28,8 @@ pub struct RandomMapConfig {
     #[serde(default)]
     pub seed: Option<u64>,
 }
+
+crate::support::with_base!(RandomMapConfig);
 
 impl RandomMapConfig {
     /// Read and check the settings.
@@ -78,9 +81,9 @@ impl RandomMapNode {
         self.mapping.as_deref()
     }
 
-    fn ensure_mapping(&mut self, input_count: usize) {
+    fn ensure_mapping(&mut self, input_count: usize) -> Result<(), NodeError> {
         if self.mapping.is_some() {
-            return;
+            return Ok(());
         }
         let output_count = self.channel_override.unwrap_or(input_count);
         self.mapping = Some(if output_count <= input_count {
@@ -93,10 +96,12 @@ impl RandomMapNode {
         } else {
             self.rng
                 .integers(0, input_count as i64, output_count)
+                .map_err(|e| NodeError::new(format!("RandomMap {}: {}", self.base.id(), e.0)))?
                 .into_iter()
                 .map(|i| i as usize)
                 .collect()
         });
+        Ok(())
     }
 }
 
@@ -108,7 +113,7 @@ impl Node for RandomMapNode {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let payload = matrix_of(&frame, &self.base.id)?;
+        let payload = matrix_of(&frame, self.base.id())?;
         let input_count = payload.count();
         if input_count == 0 {
             return Err(NodeError::new(
@@ -124,7 +129,7 @@ impl Node for RandomMapNode {
             }
             Some(_) => {}
         }
-        self.ensure_mapping(input_count);
+        self.ensure_mapping(input_count)?;
         let mapping = self.mapping.as_ref().expect("drawn above");
         let mapped = payload.data().select(Axis(0), mapping);
         io.write(
@@ -195,7 +200,7 @@ mod tests {
             *data(&out),
             input.data().select(Axis(0), n.mapping().unwrap())
         );
-        assert_eq!(n.mapping().unwrap(), [3, 1]); // numpy's draw
+        assert_eq!(n.mapping().unwrap(), [3, 1]); // numpy's draw (fixtures/recorded.py)
     }
 
     #[test]
@@ -218,7 +223,7 @@ mod tests {
         assert_eq!(
             mapping(10, json!({"seed": 7})),
             [8, 0, 7, 1, 3, 6, 2, 4, 5, 9]
-        ); // numpy's draw
+        ); // numpy's draw (fixtures/recorded.py)
     }
 
     #[test]
@@ -236,7 +241,7 @@ mod tests {
         let picked = mapping(4, json!({"channel_count": 50, "seed": 3}));
         assert_eq!(picked.len(), 50);
         assert!(picked.iter().all(|&p| p < 4));
-        assert_eq!(picked[..12], [3, 0, 0, 0, 0, 3, 3, 2, 0, 0, 1, 1]); // numpy's draw
+        assert_eq!(picked[..12], [3, 0, 0, 0, 0, 3, 3, 2, 0, 0, 1, 1]); // numpy's draw (fixtures/recorded.py)
     }
 
     #[test]

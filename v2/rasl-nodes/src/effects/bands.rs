@@ -7,12 +7,14 @@ use ndarray::Array2;
 use rasl_color::{color_rows, new_color, COLOR, OKLAB};
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdateOutcome,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{check, matrix_of, mod_f64, node_accessors, parse, schema, sum_f64, NodeBase};
+use crate::support::{
+    check, matrix_of, mod_f64, node_accessors, parse, schema, sum_f64, MakeFrame, NodeBase,
+};
 
 fn one() -> i64 {
     1
@@ -26,9 +28,10 @@ fn default_min_share() -> f64 {
 
 /// Settings of a Bands node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct BandsConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Number of lights in the output, 1 or more.
     pub count: i64,
@@ -45,6 +48,8 @@ pub struct BandsConfig {
     #[serde(default = "default_min_share")]
     pub min_share: f64,
 }
+
+crate::support::with_base!(BandsConfig);
 
 impl BandsConfig {
     /// Read and check the settings.
@@ -64,7 +69,7 @@ impl BandsConfig {
 /// Lays the input colours along the string as bands as wide as their shares, `repeat` times,
 /// edges blended in OKLab and the pattern drifting `drift` lights a second. Writes OKLab, of
 /// `count` rows, on every pull once both inputs have a frame and some share counts. A reload
-/// that changes `count` is [`UpdateOutcome::Unsupported`] (the runtime restarts the node);
+/// that changes `count` is [`UpdatePlan::Restart`](rasl_graph::UpdatePlan::Restart) (the runtime restarts the node);
 /// any other keeps the drift offset.
 pub struct BandsNode {
     base: NodeBase,
@@ -208,17 +213,20 @@ impl BandsNode {
 impl Node for BandsNode {
     node_accessors!();
 
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
-        match BandsConfig::parse(config) {
-            // The output's size is fixed when the graph is built
-            Ok(c) if c.count as usize != self.count => UpdateOutcome::Unsupported,
-            Ok(c) => {
-                self.base.apply(&c.base);
-                self.apply_settings(&c);
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
+    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+        // The output's size is fixed when the graph is built
+        let c = BandsConfig::parse(config)?;
+        if c.count as usize != self.count {
+            return Ok(UpdatePlan::Restart);
         }
+        Ok(UpdatePlan::InPlace(Box::new(c)))
+    }
+
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        let c = *update
+            .downcast::<BandsConfig>()
+            .expect("prepare_update gives a BandsConfig");
+        self.apply_settings(&c);
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
@@ -229,9 +237,9 @@ impl Node for BandsNode {
             return Ok(());
         };
         let lab = color_rows(colors.payload(), &OKLAB)
-            .map_err(|e| NodeError::new(format!("Bands {}: {e}", self.base.id)))?
+            .map_err(|e| NodeError::new(format!("Bands {}: {e}", self.base.id())))?
             .mapv(|v| if v.is_finite() { v } else { 0.0 }); // OKLab 0: black
-        let weights: Vec<f64> = matrix_of(&shares, &self.base.id)?
+        let weights: Vec<f64> = matrix_of(&shares, self.base.id())?
             .data()
             .iter()
             .map(|&v| f64::from(v))
@@ -255,7 +263,7 @@ impl Node for BandsNode {
             }
         }
         let payload = new_color(&OKLAB, mixed, None)
-            .map_err(|e| NodeError::new(format!("Bands {}: {e}", self.base.id)))?;
+            .map_err(|e| NodeError::new(format!("Bands {}: {e}", self.base.id())))?;
         io.write("out", self.base.frame(&self.topic, tick.wall_time, payload))
     }
 }
@@ -529,11 +537,11 @@ mod tests {
         d.feed(Some(&[RED, GREEN]), Some(&[1.0, 1.0]));
         d.pull(0.0);
         d.pull(0.5);
-        let outcome = d.node.update_config(&with_id(
-            "b",
-            json!({"count": 100, "blend": 0.0, "drift": 0.0}),
-        ));
-        assert!(matches!(outcome, UpdateOutcome::Applied));
+        let outcome = reload(
+            &mut d.node,
+            &with_id("b", json!({"count": 100, "blend": 0.0, "drift": 0.0})),
+        );
+        assert!(matches!(outcome, Reloaded::Applied));
         let out = d.pull(1.0).unwrap();
         assert!(is(out.row(9), GREEN) && is(out.row(10), RED));
     }
@@ -603,8 +611,8 @@ mod tests {
     #[test]
     fn test_a_new_count_takes_a_restart() {
         let mut d = Driver::new(json!({"count": 10}));
-        let outcome = d.node.update_config(&with_id("b", json!({"count": 11})));
-        assert!(matches!(outcome, UpdateOutcome::Unsupported));
+        let outcome = reload(&mut d.node, &with_id("b", json!({"count": 11})));
+        assert!(matches!(outcome, Reloaded::Restart));
     }
 
     #[test]
@@ -651,8 +659,8 @@ mod tests {
     #[test]
     #[allow(clippy::excessive_precision)] // numpy's float32 values, written as Python prints them
     fn test_bands_matches_numpy() {
-        // Recorded from the Python node (numpy 2.5.3): 37 lights, repeat 2, blend 0.3, drift 3,
-        // three pulls of 25 ms
+        // Recorded from the Python node (numpy 2.3.5) by fixtures/recorded.py: 37 lights,
+        // repeat 2, blend 0.3, drift 3, three pulls of 25 ms
         let mut d = Driver::new(json!({"count": 37, "repeat": 2, "blend": 0.3, "drift": 3.0}));
         d.feed_as(
             Some(&[[1.0, 0.1, 0.1], [0.1, 1.0, 0.1], [0.1, 0.1, 1.0]]),

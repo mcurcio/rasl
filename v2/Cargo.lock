@@ -352,6 +352,7 @@ dependencies = [
  "rasl-graph",
  "rasl-nodes",
  "rasl-runtime",
+ "serde_json",
  "tokio",
  "tracing",
 ]

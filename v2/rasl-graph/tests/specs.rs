@@ -1,7 +1,9 @@
 //! The spec builders refuse bad shapes, and the source config checks its frame rate, as
 //! Python's `InputPortSpec`, `OutputPortSpec` and `SourceNodeConfig` do.
 
-use rasl_graph::{parse_config, CountSpec, InputPortSpec, Keeps, OutputPortSpec, SourceNodeConfig};
+use rasl_graph::{
+    node_config_schema, parse_node_config, CountSpec, Fps, InputPortSpec, Keeps, OutputPortSpec,
+};
 use rasl_signal::MATRIX;
 
 #[test]
@@ -65,28 +67,39 @@ fn good_shapes_build() {
     );
 }
 
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[allow(dead_code)]
+struct Source {
+    #[serde(default)]
+    fps: Option<Fps>,
+    /// Frequency in Hz
+    #[serde(default)]
+    frequency: f64,
+}
+
 #[test]
 fn source_node_config_defaults() {
-    let config: SourceNodeConfig = parse_config(&serde_json::json!({"id": "source"})).unwrap();
-    assert_eq!(config.base.id, "source");
-    assert!(config.fps.is_none());
+    let (base, own): (_, Source) = parse_node_config(&serde_json::json!({"id": "source"})).unwrap();
+    assert_eq!(base.id, "source");
+    assert!(own.fps.is_none());
 }
 
 #[test]
 fn source_node_config_with_fps() {
-    let config: SourceNodeConfig =
-        parse_config(&serde_json::json!({"id": "source", "fps": 30.0})).unwrap();
-    assert_eq!(config.fps.unwrap().hz(), 30.0);
-    let config: SourceNodeConfig =
-        parse_config(&serde_json::json!({"id": "source", "fps": "25hz"})).unwrap();
-    assert_eq!(config.fps.unwrap().hz(), 25.0);
+    let (_, own): (_, Source) =
+        parse_node_config(&serde_json::json!({"id": "s", "fps": 30.0})).unwrap();
+    assert_eq!(own.fps.unwrap().hz(), 30.0);
+    let (_, own): (_, Source) =
+        parse_node_config(&serde_json::json!({"id": "s", "fps": "25hz"})).unwrap();
+    assert_eq!(own.fps.unwrap().hz(), 25.0);
 }
 
 #[test]
 fn source_node_config_fps_validation() {
     for fps in [serde_json::json!(0.05), serde_json::json!(1001)] {
-        let error = parse_config::<SourceNodeConfig>(&serde_json::json!({"id": "s", "fps": fps}))
-            .unwrap_err();
+        let error =
+            parse_node_config::<Source>(&serde_json::json!({"id": "s", "fps": fps})).unwrap_err();
         assert!(
             error
                 .message
@@ -94,41 +107,39 @@ fn source_node_config_fps_validation() {
             "{}",
             error.message
         );
+        assert_eq!(error.field.as_deref(), Some("fps"));
     }
 }
 
 #[test]
 fn config_json_schema_export() {
-    #[derive(serde::Deserialize, schemars::JsonSchema)]
-    #[allow(dead_code)]
-    struct SchemaConfig {
-        #[serde(flatten)]
-        base: SourceNodeConfig,
-        /// Frequency in Hz
-        #[serde(default)]
-        frequency: f64,
-    }
-    let schema = serde_json::to_value(schemars::schema_for!(SchemaConfig)).unwrap();
+    let schema = node_config_schema::<Source>();
     let props = &schema["properties"];
     assert_eq!(props["frequency"]["description"], "Frequency in Hz");
-    assert!(props.get("id").is_some() && props.get("fps").is_some());
+    assert!(
+        props.get("id").is_some() && props.get("fps").is_some() && props.get("metadata").is_some()
+    );
+    assert_eq!(schema["required"], serde_json::json!(["id"]));
+    assert_eq!(schema["additionalProperties"], false);
 }
 
 #[test]
 fn a_bad_setting_is_named_in_the_error() {
     #[derive(Debug, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     #[allow(dead_code)]
     struct Smooth {
-        #[serde(flatten)]
-        base: rasl_graph::BaseNodeConfig,
         smooth_period: f64,
     }
-    let error =
-        parse_config::<Smooth>(&serde_json::json!({"id": "s", "smooth_period": "x"})).unwrap_err();
+    let error = parse_node_config::<Smooth>(&serde_json::json!({"id": "s", "smooth_period": "x"}))
+        .unwrap_err();
     assert_eq!(error.field.as_deref(), Some("smooth_period"), "{error:?}");
     let error =
-        parse_config::<SourceNodeConfig>(&serde_json::json!({"id": "s", "fps": 5000})).unwrap_err();
-    assert_eq!(error.field.as_deref(), Some("fps"), "{error:?}");
-    let error = parse_config::<Smooth>(&serde_json::json!({"smooth_period": 1.0})).unwrap_err();
+        parse_node_config::<Smooth>(&serde_json::json!({"smooth_period": 1.0})).unwrap_err();
     assert!(error.message.contains("missing field `id`"), "{error:?}");
+    let error = parse_node_config::<Smooth>(
+        &serde_json::json!({"id": "s", "smooth_period": 1.0, "smoth": 1}),
+    )
+    .unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("smoth"), "{error:?}");
 }

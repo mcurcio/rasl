@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::rng::Generator;
 use rasl_signal::{MatrixPayload, MATRIX};
 use serde::Deserialize;
 
-use crate::support::{check, check_fps, node_accessors, parse, schema, NodeBase, SourceConfig};
+use crate::support::{check, node_accessors, parse, schema, MakeFrame, NodeBase};
 
 /// The distribution of the values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema, Default)]
@@ -31,10 +31,15 @@ pub enum OutputType {
 
 /// Settings of a SeededRandom node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SeededRandomConfig {
     /// The source settings.
-    #[serde(flatten)]
-    pub source: SourceConfig,
+    #[serde(skip, default = "crate::support::unset_base")]
+    pub base: BaseNodeConfig,
+    /// Output frame rate, or `None` to follow the engine's tick.
+    #[serde(default)]
+    #[schemars(description = "Output frame rate (e.g. '30', '30hz')")]
+    pub fps: Option<rasl_graph::Fps>,
     /// Random seed.
     #[serde(default = "SeededRandomConfig::default_seed")]
     pub seed: u64,
@@ -64,6 +69,8 @@ pub struct SeededRandomConfig {
     pub topic: Option<String>,
 }
 
+crate::support::with_base!(SeededRandomConfig);
+
 impl SeededRandomConfig {
     fn default_seed() -> u64 {
         42
@@ -87,7 +94,6 @@ impl SeededRandomConfig {
     /// [`NodeConfigError`] for a setting out of its range.
     pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
         let c: Self = parse(value)?;
-        check_fps(&c.source)?;
         check::range("output_channels", c.output_channels as f64, 1.0, 65536.0)?;
         check::range("min_value", c.min_value, 0.0, 1.0)?;
         check::range("max_value", c.max_value, 0.0, 1.0)?;
@@ -139,7 +145,7 @@ impl SeededRandomNode {
     /// A node with these settings.
     pub fn new(config: &SeededRandomConfig) -> Self {
         let n = config.output_channels as usize;
-        let base = &config.source.base;
+        let base = &config.base;
         let values = Array2::from_shape_vec((n, 1), seeded_values(config)).expect("n x 1");
         Self {
             base: NodeBase::new(base),
@@ -255,7 +261,8 @@ mod tests {
         assert!(v.iter().all(|&x| (0.2..=0.8).contains(&x)));
     }
 
-    /// The values numpy draws for these settings (recorded from Python, as float32 bits).
+    /// The values numpy draws for these settings (recorded from Python by
+    /// fixtures/recorded.py, as float32 bits).
     #[test]
     fn matches_numpy_bit_for_bit() {
         let cases = [

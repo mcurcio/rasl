@@ -7,7 +7,7 @@ use rasl_color::{difference, wrap_hues, Model};
 use rasl_graph::node::registry::PlanView;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PlanWarning, PortIo, PortSpecs, TickContext, UpdateOutcome,
+    NodeKind, NodeType, OutputPortSpec, PlanWarning, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::smoothing::share_each;
 use rasl_signal::{share, Frame, MATRIX};
@@ -40,9 +40,10 @@ fn tick_steps() -> Steps {
 
 /// Settings of a Smooth node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SmoothConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Response time (`50ms`, `1s`); `0ms` disables smoothing.
     #[serde(default = "fifty_ms")]
@@ -57,6 +58,8 @@ pub struct SmoothConfig {
     #[serde(default = "tick_steps")]
     pub steps: Steps,
 }
+
+crate::support::with_base!(SmoothConfig);
 
 impl SmoothConfig {
     /// Read and check the settings.
@@ -184,7 +187,7 @@ impl SmoothNode {
         let Some(frame) = io.read("rate")? else {
             return Ok(Rate::One(0.0));
         };
-        let raw: Vec<f32> = matrix_of(frame, &self.base.id)?
+        let raw: Vec<f32> = matrix_of(frame, self.base.id())?
             .data()
             .iter()
             .copied()
@@ -271,7 +274,7 @@ impl SmoothNode {
             // The most a value may move in this step: the share of a full-scale change that
             // dt is of the slew period, so the limit is the same however often it is pulled
             let limit = (dt / self.slew) as f32;
-            delta.mapv_inplace(|d| d.clamp(-limit, limit));
+            delta.mapv_inplace(|d| clip(d, limit));
         }
         *state += &delta;
         *state = wrap_hues(state.view(), model).map_err(fail)?;
@@ -279,20 +282,36 @@ impl SmoothNode {
     }
 }
 
+/// `np.clip(d, -limit, limit)` for one value: the lower bound first, then the upper, so a
+/// negative `limit` (a negative `dt`) gives `limit` as numpy does instead of panicking as
+/// `f32::clamp` would; NaN stays NaN.
+fn clip(d: f32, limit: f32) -> f32 {
+    if d.is_nan() {
+        return d;
+    }
+    let low = if d < -limit { -limit } else { d };
+    if low > limit {
+        limit
+    } else {
+        low
+    }
+}
+
 #[async_trait::async_trait]
 impl Node for SmoothNode {
     node_accessors!();
 
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
+    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
         // Taken in place, keeping the smoothed state
-        match SmoothConfig::parse(config) {
-            Ok(c) => {
-                self.base.apply(&c.base);
-                self.apply_settings(&c);
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
-        }
+        let c = SmoothConfig::parse(config)?;
+        Ok(UpdatePlan::InPlace(Box::new(c)))
+    }
+
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        let c = *update
+            .downcast::<SmoothConfig>()
+            .expect("prepare_update gives a SmoothConfig");
+        self.apply_settings(&c);
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
@@ -302,7 +321,7 @@ impl Node for SmoothNode {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let payload = matrix_of(&frame, &self.base.id)?;
+        let payload = matrix_of(&frame, self.base.id())?;
         let data = payload.data().clone();
         let rate = self.read_rate(&*io, data.len())?;
         let model = model_of(payload);
@@ -970,5 +989,17 @@ mod tests {
     fn test_rate_with_a_smooth_period_or_no_rate_is_not_warned() {
         assert!(rate_warnings("50ms", true).is_empty());
         assert!(rate_warnings("0ms", false).is_empty());
+    }
+
+    #[test]
+    fn clip_matches_numpy_for_a_negative_limit() {
+        // np.clip(np.float32([0.5, -0.5, 0.0]), 0.25, -0.25) == [-0.25, -0.25, -0.25]
+        for d in [0.5_f32, -0.5, 0.0] {
+            assert_eq!(clip(d, -0.25), -0.25);
+        }
+        assert_eq!(clip(0.5, 0.25), 0.25);
+        assert_eq!(clip(-0.5, 0.25), -0.25);
+        assert_eq!(clip(0.1, 0.25), 0.1);
+        assert!(clip(f32::NAN, 0.25).is_nan());
     }
 }

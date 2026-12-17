@@ -17,13 +17,16 @@ use crate::support::{check, matrix_of, node_accessors, parse, schema, NodeBase};
 
 /// Settings of a Reshape node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReshapeConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Values per output row; at least 1.
     pub components: i64,
 }
+
+crate::support::with_base!(ReshapeConfig);
 
 impl ReshapeConfig {
     /// Read and check the settings.
@@ -112,12 +115,12 @@ impl Node for ReshapeNode {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let payload = matrix_of(&frame, &self.base.id)?;
+        let payload = matrix_of(&frame, self.base.id())?;
         let values: Vec<f32> = payload.data().iter().copied().collect();
-        if values.len() % self.components != 0 {
+        if !values.len().is_multiple_of(self.components) {
             return Err(NodeError::new(format!(
                 "Reshape {}: {} values is not a multiple of {} components",
-                self.base.id,
+                self.base.id(),
                 values.len(),
                 self.components
             )));

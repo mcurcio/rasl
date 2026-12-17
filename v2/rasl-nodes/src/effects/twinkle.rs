@@ -54,9 +54,10 @@ fn three() -> f64 {
 
 /// Settings of a TwinkleEffect node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TwinkleConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Random seed for deterministic per-pixel values.
     #[serde(default = "default_seed")]
@@ -77,6 +78,8 @@ pub struct TwinkleConfig {
     #[serde(default = "three")]
     pub max_speed: f64,
 }
+
+crate::support::with_base!(TwinkleConfig);
 
 impl TwinkleConfig {
     /// Read and check the settings.
@@ -217,7 +220,7 @@ impl Node for TwinkleEffectNode {
         self.initialize_for_size(pixels);
         let envelope = self.envelope(tick.t);
         let fail = |e: rasl_color::ColorError| {
-            NodeError::new(format!("TwinkleEffect {}: {e}", self.base.id))
+            NodeError::new(format!("TwinkleEffect {}: {e}", self.base.id()))
         };
         let colours = new_generic_color(model, data, Some(&encoding)).map_err(fail)?;
         let out = match self.mode {
@@ -391,7 +394,8 @@ mod tests {
     #[test]
     #[allow(clippy::excessive_precision)] // numpy's float32 values, written as Python prints them
     fn test_per_pixel_values_and_output_match_numpy() {
-        // Recorded from the Python node (numpy 2.5.3): seed 7, three pixels, t = 0.37 s
+        // Recorded from the Python node (numpy 2.3.5) by fixtures/recorded.py: seed 7, three
+        // pixels, t = 0.37 s
         let mut node = twinkle(serde_json::from_str(SEVEN).unwrap());
         let out = run(
             &mut node,
