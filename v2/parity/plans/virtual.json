@@ -1,0 +1,165 @@
+{
+ "back_edges": [],
+ "config": "virtual.conf",
+ "edges": [
+  [
+   "hue_ramp",
+   "out",
+   "okhsl_color",
+   "hue",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "okhsl_color",
+   "out",
+   "twinkle",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "okhsl_color",
+   "out",
+   "toRgb",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "toRgb",
+   "color",
+   "console",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "console": {
+   "dmx": 512
+  },
+  "okhsl_color": {
+   "hue": 512
+  },
+  "toRgb": {
+   "color": 512
+  },
+  "twinkle": {
+   "input": 512
+  }
+ },
+ "order": [
+  "hue_ramp",
+  "static_hsl",
+  "okhsl_color",
+  "twinkle",
+  "toRgb",
+  "console"
+ ],
+ "output_counts": {
+  "hue_ramp": {
+   "out": 512
+  },
+  "okhsl_color": {
+   "out": 512
+  },
+  "static_hsl": {
+   "out": 3
+  },
+  "toRgb": {
+   "color": 512
+  },
+  "twinkle": {
+   "out": 512
+  }
+ },
+ "output_types": {
+  "hue_ramp": {
+   "out": "MatrixPayload"
+  },
+  "okhsl_color": {
+   "out": "OkhslColorPayload"
+  },
+  "static_hsl": {
+   "out": "HslColorPayload"
+  },
+  "toRgb": {
+   "color": "RgbColorPayload"
+  },
+  "twinkle": {
+   "out": "RgbColorPayload"
+  }
+ },
+ "routes": {
+  "console": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "toRgb",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 512,
+    "takes_plain": true
+   }
+  },
+  "okhsl_color": {
+   "hue": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hue_ramp",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 512,
+    "takes_plain": true
+   }
+  },
+  "toRgb": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "okhsl_color",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 512,
+    "takes_plain": true
+   }
+  },
+  "twinkle": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "okhsl_color",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 512,
+    "takes_plain": true
+   }
+  }
+ }
+}

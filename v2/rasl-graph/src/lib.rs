@@ -27,6 +27,7 @@ pub mod node;
 pub mod node_map;
 pub mod order;
 pub mod plan;
+pub mod plan_dump;
 pub mod ports;
 pub mod routing;
 mod spec_ext;
@@ -41,11 +42,15 @@ pub use graph_input::GraphInputNode;
 pub use node_map::NodeMap;
 pub use order::EdgeKey;
 pub use plan::ExecutionPlan;
+pub use plan_dump::PLAN_DUMP_FORMAT;
 pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp, ToModelFn};
 
 pub use edge::{Edge, Slice};
 pub use node::{
-    config::{BaseNodeConfig, ConfigValue, NodeConfigError},
+    config::{
+        parse_config, BaseNodeConfig, ConfigValue, NodeConfigError, SinkNodeConfig,
+        SourceNodeConfig, TransformNodeConfig,
+    },
     context::{
         BackgroundTask, EndOfTick, NodeContext, Pusher, ResourceError, ResourceKey, Resources,
     },
@@ -61,7 +66,7 @@ pub use node::{
 };
 pub use ports::{
     group::PortSpecs,
-    spec::{CountSpec, InputPortSpec, OutputPortSpec, TypeRef},
+    spec::{CountSpec, InputPortSpec, Keeps, OutputPortSpec, TypeRef},
 };
 
 #[doc(hidden)]
