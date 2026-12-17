@@ -300,8 +300,13 @@ impl Outlet for DdpOutlet {
     async fn send(&mut self, frame: &DdpFrame) {
         let lookup = self.resolver.lookup().await;
         if let Some(e) = &lookup.error {
+            // once per outage; the retries after it are quiet until it resolves again
             tracing::warn!(parent: &self.span, event = "ddp_resolve_failed", target = %self.target,
                 error = %e, have_address = lookup.addr.is_some());
+        }
+        if let Some(failures) = lookup.recovered_after {
+            tracing::info!(parent: &self.span, event = "ddp_resolve_recovered", target = %self.target,
+                failed_lookups = failures);
         }
         let Some(addr) = lookup.addr else {
             return;
@@ -309,6 +314,8 @@ impl Outlet for DdpOutlet {
         if lookup.changed || self.client.is_none() {
             let mut client = DdpClient::new(addr);
             if let Err(e) = client.connect(false) {
+                // drop the old socket too, so the next send reopens to the new address
+                self.client = None;
                 tracing::error!(parent: &self.span, event = "ddp_socket_error", target = %self.target,
                     error = %e);
                 return;
