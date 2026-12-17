@@ -85,6 +85,14 @@ struct ShippedSource {
 impl DocumentSource for ShippedSource {
     fn resolve(&self, spec: &str, context: &LoadContext) -> Result<Vec<String>, PortError> {
         let Some(name) = spec.strip_prefix(SHIPPED_PREFIX) else {
+            if is_shipped(context.parent_path()) {
+                // A shipped file has no folder to read beside it: knobly would join the spec
+                // to the working directory
+                return Err(PortError(format!(
+                    "a shipped graph file includes only other shipped files, as {SHIPPED_PREFIX}<name>; \
+                     it cannot include '{spec}'"
+                )));
+            }
             return self.inner.resolve(spec, context);
         };
         if !SHIPPED_NAME.is_match(name) {
@@ -130,8 +138,12 @@ pub fn shipped_source(
 }
 
 fn processor(source: Arc<dyn DocumentSource>) -> Processor {
+    processor_with(source, SHIPPED)
+}
+
+fn processor_with(source: Arc<dyn DocumentSource>, shipped: &[(&str, &str)]) -> Processor {
     Processor::new(
-        shipped_source(source, SHIPPED),
+        shipped_source(source, shipped),
         vec![knobly::extensions::include()],
     )
 }
@@ -162,11 +174,24 @@ pub fn load_document(path: impl AsRef<Path>) -> Result<Rendered, LoadError> {
 /// # Errors
 /// [`LoadError::Config`] for a problem in the texts, [`LoadError::Read`] if `root` is not one of them.
 pub fn load_texts(files: &[(&str, &str)], root: &str) -> Result<Rendered, LoadError> {
+    load_texts_with_shipped(files, root, SHIPPED)
+}
+
+/// [`load_texts`] with `shipped` in place of rasl's own shipped files ([`SHIPPED`]): for
+/// tests of the `rasl:` includes, which hold apart from the files rasl ships.
+///
+/// # Errors
+/// As [`load_texts`].
+pub fn load_texts_with_shipped(
+    files: &[(&str, &str)],
+    root: &str,
+    shipped: &[(&str, &str)],
+) -> Result<Rendered, LoadError> {
     let map: BTreeMap<String, String> = files
         .iter()
         .map(|(p, t)| (p.to_string(), t.to_string()))
         .collect();
-    let graph = processor(memory_source(Arc::new(RwLock::new(map))))
+    let graph = processor_with(memory_source(Arc::new(RwLock::new(map))), shipped)
         .load(root)
         .map_err(|e| LoadError::Read(e.to_string()))?;
     Ok(check_rendered(convert(
@@ -204,8 +229,12 @@ impl Columns<'_> {
         };
         let offset = at.offset().min(text.len());
         let line_start = offset.saturating_sub(at.column());
-        let chars =
-            |range: std::ops::Range<usize>| text.get(range).map_or(0, |s| s.chars().count());
+        let chars = |range: std::ops::Range<usize>| {
+            text.get(range)
+                .expect("knobly places positions on character boundaries")
+                .chars()
+                .count()
+        };
         Position {
             offset: chars(0..offset),
             line: at.line(),

@@ -45,14 +45,24 @@ fn set_color_packets_match_pythons_bytes() {
 #[test]
 fn targets_parse_as_pythons_do() {
     for case in oracle()["lifx_targets"].as_array().unwrap() {
-        let ours = parse_target_list(case["text"].as_str().unwrap()).unwrap();
+        let parsed = parse_target_list(case["text"].as_str().unwrap());
+        if let Some(error) = case.get("error") {
+            assert_eq!(
+                parsed.unwrap_err(),
+                error.as_str().unwrap(),
+                "{}",
+                case["text"]
+            );
+            continue;
+        }
+        let ours = parsed.unwrap();
         let expected: Vec<LifxEndpoint> = case["endpoints"]
             .as_array()
             .unwrap()
             .iter()
             .map(|e| LifxEndpoint {
                 ip: e["ip"].as_str().unwrap().into(),
-                port: e["port"].as_u64().unwrap() as u16,
+                port: e["port"].as_i64().unwrap(),
                 mac: e["mac"].as_str().map(unhex),
             })
             .collect();
@@ -82,7 +92,7 @@ async fn packets_go_to_the_endpoint_with_a_running_sequence() {
     let device = Device::new();
     let endpoint = LifxEndpoint {
         ip: "127.0.0.1".into(),
-        port: device.addr().port(),
+        port: device.addr().port().into(),
         mac: None,
     };
     let mut client = LifxLanClient::new(endpoint, Some(7));

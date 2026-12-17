@@ -1,15 +1,16 @@
 //! Graph-level tests of the colour nodes, through rasl-graph's builder: Python's
-//! `tests/color/test_hue_table.py` (the hue-table port coercion) and
+//! `tests/color/test_hue_table.py` (the graph half of the hue-table port coercion, bead
+//! rasl-c3t; rasl-color ports the payload half) and
 //! `tests/nodes/test_hue_table_ports.py`.
 
-use std::any::Any;
 use std::sync::Arc;
 
 use rasl_color::hue_table::{Col, COLUMNS, ROWS};
 use rasl_graph::{
-    node_registry, CountSpec, GraphBuilder, InputPortSpec, Node, OutputPortSpec, PortSpecs,
+    node_registry, BaseNodeConfig, CountSpec, GraphBuilder, InputPortSpec, Node, NodeBase,
+    OutputPortSpec, PortSpecs,
 };
-use rasl_signal::{Frame, MatrixPayload, Metadata, MATRIX};
+use rasl_signal::{Frame, MatrixPayload, MATRIX};
 
 use super::*;
 use crate::color::hue_stats::HueStatsNode;
@@ -27,7 +28,7 @@ fn valid() -> Array2<f32> {
 
 /// A source of a plain 362 x 7 matrix (Python's `_Plain`).
 struct Plain {
-    metadata: Metadata,
+    base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
 }
@@ -35,7 +36,10 @@ struct Plain {
 impl Plain {
     fn new() -> Self {
         Self {
-            metadata: Metadata::new(),
+            base: NodeBase::new(&BaseNodeConfig {
+                id: "plain".into(),
+                ..crate::support::unset_base()
+            }),
             inputs: PortSpecs::new(Vec::<(&str, InputPortSpec)>::new()),
             outputs: PortSpecs::new(vec![(
                 "out",
@@ -49,26 +53,12 @@ impl Plain {
 
 #[async_trait::async_trait]
 impl Node for Plain {
-    fn id(&self) -> &str {
-        "plain"
-    }
-    fn inputs(&self) -> &PortSpecs<InputPortSpec> {
-        &self.inputs
-    }
-    fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
-        &self.outputs
-    }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
+    crate::support::node_accessors!();
 }
 
 #[test]
-fn test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_table() {
-    let config: PlainConfig = serde_json::from_value(serde_json::json!({"id": "stats"})).unwrap();
+fn test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_table_graph_half() {
+    let config: PlainConfig = PlainConfig::parse(&serde_json::json!({"id": "stats"})).unwrap();
     let mut builder = GraphBuilder::new();
     builder.add_node(Box::new(Plain::new())).unwrap();
     builder
@@ -89,13 +79,13 @@ fn test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_
         move |_: &str, _: &str, _: bool| Some(frame.clone())
     };
 
-    let delivered = program.populate(&frames(valid()), None).unwrap().unwrap();
+    let delivered = program.populate(&frames(valid())).unwrap().unwrap();
     let payload = delivered.payload().as_matrix().unwrap();
     assert!(payload.payload_type().is_a(&api::HUE_TABLE));
 
     let mut broken = valid();
     broken[[0, Col::N as usize]] = 0.5;
-    let error = program.populate(&frames(broken), None).unwrap_err();
+    let error = program.populate(&frames(broken)).unwrap_err();
     let message = error.to_string();
     assert!(
         message.starts_with("plain.out into stats.input: ") && message.contains("sums to 1"),

@@ -276,3 +276,18 @@ mod test_color_payload_to_model {
         assert!(in_unit_range(&hsbk));
     }
 }
+
+/// The signal contract's per-type conversion: every model's type names its model and converts a
+/// colour of any other model into itself.
+#[test]
+fn every_model_type_names_its_model_and_converts_into_itself() {
+    let red = new_color(&RGB, array![[1.0, 0.0, 0.0]], None).unwrap();
+    for ty in MODEL_TYPES {
+        let model = ty.model.expect("a model's own type names its model");
+        let into = ty.to_model.expect("a colour converts into every model");
+        let out = into(ty, &red).unwrap();
+        assert!(std::ptr::eq(out.payload_type(), ty));
+        assert_eq!(out.tags().model.as_deref(), Some(model));
+    }
+    assert!(COLOR.model.is_none() && COLOR.to_model.is_none());
+}

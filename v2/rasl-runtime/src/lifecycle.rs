@@ -4,12 +4,16 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use rasl_graph::{Node, NodeContext, NodeError, Pusher, Resources};
+use rasl_graph::{Node, NodeContext, NodeError, OutputBuffers, Pusher};
 use rasl_signal::{Frame, PayloadType};
 use tokio::task::AbortHandle;
 
+use crate::clock::Clock;
 use crate::plan::{PortKey, RunPlan};
+use crate::push::PushHub;
+use crate::resources::ResourceRegistry;
 use crate::timing::NodeSet;
+use rasl_graph::mailbox::Bell;
 
 /// One output port's state.
 #[derive(Debug)]
@@ -18,14 +22,33 @@ pub(crate) struct OutSlot {
     pub(crate) key: PortKey,
     /// Published at the start of each tick, not at the end of its node's pull.
     pub(crate) pushed: bool,
-    /// What the node wrote in this pull (a pulled output).
-    pub(crate) pending: Option<Frame>,
-    /// What was written outside a pull, or to a pushed output (published next tick).
-    pub(crate) push: Arc<Mutex<Option<Frame>>>,
+    /// The push slot of a pushed output.
+    pub(crate) push_slot: Option<usize>,
     /// The type the running plan gives this output.
     pub(crate) carries: Option<&'static PayloadType>,
-    /// A published frame the node took back with `take_previous` this pull.
-    pub(crate) taken: Option<Frame>,
+    /// The type its spec produces, resolved once (`None`: not registered, takes any).
+    pub(crate) produces: Option<&'static PayloadType>,
+    /// The output's buffers, and what the node wrote or committed in this pull (published
+    /// at the end of the pull, or at the start of the next tick for a pushed output).
+    pub(crate) buffers: OutputBuffers,
+}
+
+impl OutSlot {
+    /// Columns per element of a buffer acquired on this output: its type's, else 1 (as
+    /// Python's `OutputPort.acquire`); `None` when its type is not known. The type is the
+    /// one the plan carries (Python reads the spec's and takes `components=` per call;
+    /// the Rust `acquire` has no such argument, so an output whose type follows an input
+    /// gets that input's width).
+    pub(crate) fn width(&self) -> Option<usize> {
+        self.carries.map(|t| t.components.unwrap_or(1))
+    }
+
+    /// Whether a frame of `ty` may be committed here (`OutputPortSpec::accepts_payload_type`,
+    /// with the produced type resolved beforehand).
+    pub(crate) fn accepts(&self, ty: &'static PayloadType) -> bool {
+        self.produces
+            .is_none_or(|produced| produced.is_compatible_with(ty))
+    }
 }
 
 /// One input port's state.
@@ -44,7 +67,7 @@ pub(crate) struct NodePorts {
 }
 
 impl NodePorts {
-    fn for_node(id: &Arc<str>, node: &dyn Node) -> Self {
+    fn for_node(id: &Arc<str>, node: &dyn Node, hub: &PushHub) -> Self {
         let pull_less = !node.has_pull();
         Self {
             inputs: node
@@ -59,14 +82,18 @@ impl NodePorts {
             outputs: node
                 .outputs()
                 .iter()
-                .map(|(name, spec)| OutSlot {
-                    name: name.into(),
-                    key: (Arc::clone(id), name.into()),
-                    pushed: pull_less || spec.pushed,
-                    pending: None,
-                    push: Arc::default(),
-                    carries: spec.produces.resolve(),
-                    taken: None,
+                .map(|(name, spec)| {
+                    let key: PortKey = (Arc::clone(id), name.into());
+                    let pushed = pull_less || spec.pushed;
+                    OutSlot {
+                        name: name.into(),
+                        push_slot: pushed.then(|| hub.allocate(key.clone())),
+                        key,
+                        pushed,
+                        carries: spec.produces.resolve(),
+                        produces: spec.produces.resolve(),
+                        buffers: OutputBuffers::default(),
+                    }
                 })
                 .collect(),
         }
@@ -106,9 +133,24 @@ impl std::fmt::Debug for NodeRuntime {
     }
 }
 
+/// A started node dropped without [`stop_node`] is a bug in the runtime: say so, and end its
+/// background tasks, which dropping their handles would not.
+impl Drop for NodeRuntime {
+    fn drop(&mut self) {
+        if self.started() {
+            tracing::error!(node_id = %self.node.id(), "node_dropped_unstopped");
+        }
+        if let Ok(mut handles) = self.background.lock() {
+            for handle in handles.drain(..) {
+                handle.abort();
+            }
+        }
+    }
+}
+
 impl NodeRuntime {
-    pub(crate) fn new(id: &Arc<str>, node: Box<dyn Node>) -> Self {
-        let ports = NodePorts::for_node(id, node.as_ref());
+    pub(crate) fn new(id: &Arc<str>, node: Box<dyn Node>, hub: &PushHub) -> Self {
+        let ports = NodePorts::for_node(id, node.as_ref(), hub);
         Self {
             node,
             ports,
@@ -119,9 +161,31 @@ impl NodeRuntime {
         }
     }
 
+    /// The node's push slots.
+    pub(crate) fn push_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        self.ports.outputs.iter().filter_map(|o| o.push_slot)
+    }
+
+    /// Free this node's push slots: pushes to them from now on go nowhere.
+    pub(crate) fn free_push_slots(&self, hub: &PushHub) {
+        for slot in self.push_slots() {
+            hub.free(slot);
+        }
+    }
+
     /// Whether the node was started and not stopped since.
     pub fn started(&self) -> bool {
         self.ctx.is_some() && !self.stopped
+    }
+
+    /// The frame an input port holds now: what its last good fill gave it. A fill that
+    /// fails (a source's payload the port cannot take) leaves it as it was.
+    pub fn input(&self, port: &str) -> Option<&Frame> {
+        self.ports
+            .inputs
+            .iter()
+            .find(|s| &*s.name == port)
+            .and_then(|s| s.frame.as_ref())
     }
 }
 
@@ -174,39 +238,48 @@ pub(crate) async fn start_node(
     plan: &RunPlan,
     nodes: &mut NodeMap,
     id: &Arc<str>,
-    resources: &Arc<dyn Resources>,
-    now: f64,
+    resources: &Arc<ResourceRegistry>,
+    clock: &Arc<dyn Clock>,
+    hub: &Arc<PushHub>,
+    bell: &Bell,
 ) -> Result<(), NodeError> {
     let runtime = nodes
         .get_mut(id)
         .ok_or_else(|| NodeError::new(format!("no node {id:?}")))?;
     let background = Arc::clone(&runtime.background);
-    let pushers: HashMap<Arc<str>, Arc<Mutex<Option<Frame>>>> = runtime
+    let node_id = Arc::clone(id);
+    let pushers: HashMap<Arc<str>, Pusher> = runtime
         .ports
         .outputs
         .iter()
-        .filter(|o| o.pushed)
-        .map(|o| (Arc::clone(&o.name), Arc::clone(&o.push)))
+        .filter_map(|o| Some((Arc::clone(&o.name), hub.pusher(o.push_slot?))))
         .collect();
+    let ctx_clock = Arc::clone(clock);
     let ctx = NodeContext::new(
         Arc::clone(id),
-        Arc::clone(resources),
+        Arc::clone(resources) as Arc<dyn rasl_graph::Resources>,
         plan.wiring(id),
         move |task| {
+            // A panicking background task is logged; it ends only that task
+            let node_id = Arc::clone(&node_id);
+            let task = async move {
+                if let Err(message) = crate::panic::catch_async(task).await {
+                    tracing::error!(node_id = %node_id, error = %message, "node_task_panicked");
+                }
+            };
             let handle = tokio::spawn(task).abort_handle();
             background.lock().expect("background lock").push(handle);
         },
-        move |port| {
-            pushers.get(port).map(|slot| {
-                let slot = Arc::clone(slot);
-                Pusher::new(move |frame| *slot.lock().expect("push lock") = Some(frame))
-            })
-        },
-    );
+        move |port| pushers.get(port).cloned(),
+    )
+    .with_clock(Arc::new(move || ctx_clock.now()))
+    .with_bell(bell.clone());
     runtime.ctx = Some(ctx.clone());
     runtime.stopped = false;
-    runtime.last_invoke_time = now;
-    runtime.node.start(&ctx).await?;
+    runtime.last_invoke_time = clock.now();
+    crate::panic::catch_async(runtime.node.start(&ctx))
+        .await
+        .unwrap_or_else(|m| Err(crate::executor::panicked(&m)))?;
     tracing::debug!(node_id = %id, "node_started");
     Ok(())
 }
@@ -223,7 +296,10 @@ pub(crate) async fn stop_node(nodes: &mut NodeMap, id: &str) {
         return;
     }
     runtime.stopped = true;
-    match runtime.node.stop(&ctx).await {
+    let stopped = crate::panic::catch_async(runtime.node.stop(&ctx))
+        .await
+        .unwrap_or_else(|m| Err(crate::executor::panicked(&m)));
+    match stopped {
         Ok(()) => tracing::debug!(node_id = %id, "node_stopped"),
         Err(e) => tracing::warn!(node_id = %id, error = %e, "node_stop_failed"),
     }

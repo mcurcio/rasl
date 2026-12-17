@@ -54,9 +54,10 @@ fn three() -> f64 {
 
 /// Settings of a TwinkleEffect node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct TwinkleConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Random seed for deterministic per-pixel values.
     #[serde(default = "default_seed")]
@@ -77,6 +78,8 @@ pub struct TwinkleConfig {
     #[serde(default = "three")]
     pub max_speed: f64,
 }
+
+crate::support::with_base!(TwinkleConfig);
 
 impl TwinkleConfig {
     /// Read and check the settings.
@@ -217,7 +220,7 @@ impl Node for TwinkleEffectNode {
         self.initialize_for_size(pixels);
         let envelope = self.envelope(tick.t);
         let fail = |e: rasl_color::ColorError| {
-            NodeError::new(format!("TwinkleEffect {}: {e}", self.base.id))
+            NodeError::new(format!("TwinkleEffect {}: {e}", self.base.id()))
         };
         let colours = new_generic_color(model, data, Some(&encoding)).map_err(fail)?;
         let out = match self.mode {
@@ -290,7 +293,7 @@ mod tests {
         if let Some(ty) = carries {
             io.set_carries("out", ty);
         }
-        node.pull(&tick(0, t, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick(0, t, 0.0), &mut io).unwrap();
         io.last("out")
             .unwrap()
             .payload()
@@ -380,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn test_different_seed_different_values() {
+    fn test_twinkle_different_seed_different_values() {
         let mut a = twinkle(json!({"seed": 42}));
         let mut b = twinkle(json!({"seed": 99}));
         a.initialize_for_size(100);

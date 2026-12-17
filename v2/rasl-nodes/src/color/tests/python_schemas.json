@@ -1,0 +1,240 @@
+{
+ "AccentNode": {
+  "required": [
+   "id"
+  ],
+  "properties": {
+   "min_saturation": {
+    "description": "OKLCH chroma over lightness under which a lit cell is neutral, and never the accent; beside a HueHistogram, set both from one graph-type param (as Palette does) so they agree on what has colour",
+    "default": 0.07,
+    "minimum": 0.02,
+    "maximum": 0.5
+   }
+  }
+ },
+ "ColorNode": {
+  "required": [
+   "id",
+   "model"
+  ],
+  "properties": {
+   "model": {}
+  }
+ },
+ "ComposeNode": {
+  "required": [
+   "id",
+   "ports"
+  ],
+  "properties": {
+   "ports": {
+    "description": "Input port names in interleave order",
+    "minItems": 1
+   },
+   "fill": {
+    "description": "Constant values for unconnected ports"
+   },
+   "output_type": {
+    "description": "Output payload type: 'array', 'hsl', 'rgb', 'hsbk', or any ColorPayload model",
+    "default": "array"
+   },
+   "output_channels": {
+    "description": "Number of output channels per port (required when all ports use fill)",
+    "default": null
+   }
+  }
+ },
+ "ColorCorrectionNode": {
+  "required": [
+   "id"
+  ],
+  "properties": {
+   "gamma": {
+    "description": "Output gamma curve",
+    "default": 2.2,
+    "minimum": 1.0,
+    "maximum": 4.0
+   },
+   "saturation": {
+    "description": "Saturation multiplier",
+    "default": 1.0,
+    "minimum": 0.0,
+    "maximum": 3.0
+   },
+   "brightness": {
+    "description": "Brightness multiplier",
+    "default": 1.0,
+    "minimum": 0.0,
+    "maximum": 2.0
+   },
+   "r_scale": {
+    "description": "Red channel scale",
+    "default": 1.0,
+    "minimum": 0.0,
+    "maximum": 2.0
+   },
+   "g_scale": {
+    "description": "Green channel scale",
+    "default": 1.0,
+    "minimum": 0.0,
+    "maximum": 2.0
+   },
+   "b_scale": {
+    "description": "Blue channel scale",
+    "default": 1.0,
+    "minimum": 0.0,
+    "maximum": 2.0
+   },
+   "r_offset": {
+    "description": "Red channel offset",
+    "default": 0.0,
+    "minimum": -0.5,
+    "maximum": 0.5
+   },
+   "g_offset": {
+    "description": "Green channel offset",
+    "default": 0.0,
+    "minimum": -0.5,
+    "maximum": 0.5
+   },
+   "b_offset": {
+    "description": "Blue channel offset",
+    "default": 0.0,
+    "minimum": -0.5,
+    "maximum": 0.5
+   }
+  }
+ },
+ "HueColorNode": {
+  "required": [
+   "id"
+  ],
+  "properties": {}
+ },
+ "HueDistanceNode": {
+  "required": [
+   "id"
+  ],
+  "properties": {}
+ },
+ "HueHistogramNode": {
+  "required": [
+   "id"
+  ],
+  "properties": {
+   "min_saturation": {
+    "description": "OKLCH chroma over lightness under which a lit cell counts as neutral (grey, white, a faint tint); at least 0.02, above 8-bit grey noise",
+    "default": 0.07,
+    "minimum": 0.02,
+    "maximum": 0.5
+   }
+  }
+ },
+ "HueStatsNode": {
+  "required": [
+   "id"
+  ],
+  "properties": {}
+ },
+ "LiftNode": {
+  "required": [
+   "id"
+  ],
+  "properties": {}
+ },
+ "ConsoleSinkNode": {
+  "required": [
+   "id"
+  ],
+  "properties": {
+   "input_port": {
+    "description": "Input port name",
+    "default": "dmx"
+   },
+   "max_channels": {
+    "description": "Max channels to display",
+    "default": 16,
+    "minimum": 1,
+    "maximum": 512
+   },
+   "as_bytes": {
+    "description": "Display as 0-255 bytes instead of 0.0-1.0",
+    "default": true
+   },
+   "fps": {
+    "description": "Frame rate to drive scheduler (e.g. '30', '30hz')",
+    "default": "30hz"
+   },
+   "include_metadata": {
+    "description": "Include frame metadata in log",
+    "default": true
+   },
+   "label": {
+    "description": "Optional label for log output",
+    "default": null
+   }
+  }
+ },
+ "SineSourceNode": {
+  "required": [
+   "id"
+  ],
+  "properties": {
+   "fps": {
+    "description": "Output frame rate (e.g. '30', '30hz')",
+    "default": null
+   },
+   "output_channels": {
+    "description": "Number of output channels",
+    "default": 512,
+    "minimum": 1,
+    "maximum": 65536
+   },
+   "frequency_hz": {
+    "description": "Sine frequency in Hz",
+    "default": 1.0,
+    "minimum": 0.001,
+    "maximum": 100.0
+   },
+   "amplitude": {
+    "description": "Wave amplitude",
+    "default": 0.5,
+    "minimum": 0.0,
+    "maximum": 1.0
+   },
+   "offset": {
+    "description": "DC offset",
+    "default": 0.5,
+    "minimum": 0.0,
+    "maximum": 1.0
+   },
+   "topic": {
+    "description": "Optional topic override",
+    "default": null
+   }
+  }
+ },
+ "LiteralNode": {
+  "required": [
+   "id",
+   "literal_value",
+   "payload_kind"
+  ],
+  "properties": {
+   "fps": {
+    "description": "Output frame rate (e.g. '30', '30hz')",
+    "default": null
+   },
+   "payload_kind": {
+    "description": "Payload type (color, matrix, etc.)"
+   },
+   "payload_subtype": {
+    "description": "Payload subtype (hsl, oklch, etc.)",
+    "default": null
+   },
+   "literal_value": {
+    "description": "Literal value as string"
+   }
+  }
+ }
+}

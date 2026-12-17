@@ -6,66 +6,116 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{BaseNodeConfig, ConfigValue, NodeConfigError, NodeError};
-use rasl_signal::{Frame, MatrixPayload, MetaValue, Metadata, Payload, MATRIX};
+use rasl_signal::{Frame, MatrixPayload, Payload, MATRIX};
 
-/// What every node keeps of its base settings (Python's `BaseNode` attributes).
-#[derive(Debug, Clone)]
-pub struct NodeBase {
-    /// The node's id.
-    pub id: String,
-    /// The metadata attached to the frames the node makes.
-    pub metadata: Arc<Metadata>,
-    /// Failed pulls in a row after which the runtime disables the node.
-    pub max_consecutive_errors: Option<u32>,
+pub use rasl_graph::NodeBase;
+
+/// Frames a node makes: its own topic, and the metadata from its base settings.
+pub trait MakeFrame {
+    /// A frame with `topic`, `timestamp` and `payload`, carrying the node's metadata.
+    fn frame(&self, topic: &Arc<str>, timestamp: f64, payload: impl Into<Payload>) -> Frame;
 }
 
-impl NodeBase {
-    /// The base of a node with these settings.
-    pub fn new(config: &BaseNodeConfig) -> Self {
-        let mut base = Self {
-            id: config.id.clone(),
-            metadata: Arc::default(),
-            max_consecutive_errors: None,
-        };
-        base.apply(config);
-        base
-    }
-
-    /// Take changed base settings (Python's `_apply_base_config`).
-    pub fn apply(&mut self, config: &BaseNodeConfig) {
-        self.metadata = Arc::new(
-            config
-                .metadata
-                .iter()
-                .map(|(k, v)| (Arc::from(k.as_str()), MetaValue::Str(Arc::from(v.as_str()))))
-                .collect(),
-        );
-        self.max_consecutive_errors = config.max_consecutive_errors;
-    }
-
-    /// A frame the node makes: its own topic and metadata.
-    pub fn frame(&self, topic: &Arc<str>, timestamp: f64, payload: impl Into<Payload>) -> Frame {
+impl MakeFrame for NodeBase {
+    fn frame(&self, topic: &Arc<str>, timestamp: f64, payload: impl Into<Payload>) -> Frame {
         Frame::with_all(
             Arc::clone(topic),
             timestamp,
             payload,
-            Arc::clone(&self.metadata),
+            Arc::clone(self.metadata_arc()),
         )
     }
 }
 
-/// Read a node's settings into its config struct. Unknown settings are refused by the
-/// config layer against the schema (Python's `extra="forbid"`), not here.
+/// The header of a frame a node commits from its output buffer ([`PortIo::commit`]): its own
+/// topic and metadata, untagged.
 ///
-/// # Errors
-/// [`NodeConfigError`] for a value that does not fit `T`.
-pub fn parse<T: serde::de::DeserializeOwned>(value: &ConfigValue) -> Result<T, NodeConfigError> {
-    rasl_graph::node::config::parse_config::<T>(value)
+/// [`PortIo::commit`]: rasl_graph::PortIo::commit
+pub fn header(
+    base: &NodeBase,
+    topic: &Arc<str>,
+    timestamp: f64,
+    payload_type: &'static rasl_signal::PayloadType,
+) -> rasl_graph::FrameHeader {
+    rasl_graph::FrameHeader {
+        topic: Arc::clone(topic),
+        timestamp,
+        payload_type,
+        tags: rasl_signal::Tags::default(),
+        metadata: Arc::clone(base.metadata_arc()),
+    }
 }
 
-/// The JSON schema of a node type's settings (Python's `Config.model_json_schema()`).
+/// Ready `header`, which a node keeps, for this pull's commit: the timestamp, and the
+/// node's metadata when a reload changed it (an `Arc` handle: nothing is copied or
+/// allocated).
+pub fn stamp(header: &mut rasl_graph::FrameHeader, base: &NodeBase, timestamp: f64) {
+    header.timestamp = timestamp;
+    if !Arc::ptr_eq(&header.metadata, base.metadata_arc()) {
+        header.metadata = Arc::clone(base.metadata_arc());
+    }
+}
+
+/// Element `i` of `np.resize(values.ravel()[:n], n)`: the first `n` values, repeated in
+/// order (0 when there are none), without building the array.
+pub fn resized_at(values: &Array2<f32>, i: usize, n: usize) -> f32 {
+    let len = values.len().min(n);
+    if len == 0 {
+        return 0.0;
+    }
+    let k = i % len;
+    let cols = values.ncols();
+    values[[k / cols, k % cols]]
+}
+
+/// A node config struct that keeps the base settings beside its own. The base is not read
+/// by serde (`#[serde(skip, default = "crate::support::unset_base")]`): [`parse`] reads it
+/// separately and puts it here, so the struct can refuse unknown settings
+/// (`#[serde(deny_unknown_fields)]`, Python's `extra="forbid"`).
+pub trait WithBase {
+    /// Where the base settings go.
+    fn base_mut(&mut self) -> &mut BaseNodeConfig;
+}
+
+/// Implement [`WithBase`] for config structs whose base settings are in `base`.
+macro_rules! with_base {
+    ($($config:ty),+ $(,)?) => {
+        $(impl $crate::support::WithBase for $config {
+            fn base_mut(&mut self) -> &mut rasl_graph::BaseNodeConfig {
+                &mut self.base
+            }
+        })+
+    };
+}
+pub(crate) use with_base;
+
+/// The placeholder serde puts in a config's `base` before [`parse`] fills it in.
+pub fn unset_base() -> BaseNodeConfig {
+    BaseNodeConfig {
+        id: String::new(),
+        metadata: std::collections::BTreeMap::new(),
+        max_consecutive_errors: None,
+    }
+}
+
+/// Read a node's settings into its config struct: the base settings and the node's own,
+/// separately ([`rasl_graph::parse_node_config`]), so errors name the setting and unknown
+/// settings are refused.
+///
+/// # Errors
+/// [`NodeConfigError`] for a value that does not fit, or a setting `T` does not have.
+pub fn parse<T: serde::de::DeserializeOwned + WithBase>(
+    value: &ConfigValue,
+) -> Result<T, NodeConfigError> {
+    let (base, mut config) = rasl_graph::parse_node_config::<T>(value)?;
+    *config.base_mut() = base;
+    Ok(config)
+}
+
+/// The JSON schema of a node type's settings (Python's `Config.model_json_schema()`), with
+/// the base settings and no others allowed.
 pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
-    serde_json::to_value(schemars::schema_for!(T)).expect("a schema is JSON")
+    rasl_graph::node_config_schema::<T>()
 }
 
 /// pydantic's numeric bound checks, with its messages.
@@ -314,15 +364,6 @@ pub fn np_resize(values: &[f32], n: usize) -> Vec<f32> {
     values.iter().copied().cycle().take(n).collect()
 }
 
-/// Seconds on a monotonic clock (Python's `time.monotonic`), counted from the first call
-/// in this process.
-pub fn monotonic() -> f64 {
-    use std::sync::OnceLock;
-    use std::time::Instant;
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_secs_f64()
-}
-
 /// A seed for a generator with no seed set (numpy's `default_rng(None)`): fresh entropy.
 pub fn entropy_seed() -> u128 {
     use std::collections::hash_map::RandomState;
@@ -341,20 +382,17 @@ pub fn entropy_seed() -> u128 {
 /// `inputs` and `outputs` fields.
 macro_rules! node_accessors {
     () => {
-        fn id(&self) -> &str {
-            &self.base.id
+        fn base(&self) -> &rasl_graph::NodeBase {
+            &self.base
+        }
+        fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+            &mut self.base
         }
         fn inputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::InputPortSpec> {
             &self.inputs
         }
         fn outputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::OutputPortSpec> {
             &self.outputs
-        }
-        fn metadata(&self) -> &rasl_signal::Metadata {
-            &self.base.metadata
-        }
-        fn max_consecutive_errors(&self) -> Option<u32> {
-            self.base.max_consecutive_errors
         }
         fn as_any(&self) -> &dyn std::any::Any {
             self
@@ -370,6 +408,45 @@ pub mod testing {
     use ndarray::Array2;
     use rasl_graph::TickContext;
     use rasl_signal::{Frame, MatrixPayload, Payload};
+
+    /// What a reload did to a node, as the runtime does it.
+    #[derive(Debug)]
+    pub enum Reloaded {
+        /// Taken in place.
+        Applied,
+        /// The node is to be rebuilt (its replacement built from the new settings).
+        Restart,
+        /// Refused; nothing changed.
+        Refused(rasl_graph::NodeConfigError),
+    }
+
+    /// Reload `node`, of the registered type `type_name` and running with the settings
+    /// `old`, with `new`, the way the runtime does: prepare from the old and new settings
+    /// (building the replacement of a node that restarts), let the running node check it
+    /// ([`rasl_graph::check_update`]), then commit an in-place update.
+    pub fn reload(
+        type_name: &str,
+        node: &mut dyn rasl_graph::Node,
+        old: &serde_json::Value,
+        new: &serde_json::Value,
+    ) -> Reloaded {
+        let node_type = rasl_graph::get_node_type(type_name).expect("a registered type");
+        match rasl_graph::prepare_update(node_type, old, node_type, new) {
+            Err(e) => Reloaded::Refused(e),
+            Ok(prepared) => {
+                if let Err(e) = rasl_graph::check_update(node, &prepared) {
+                    return Reloaded::Refused(e);
+                }
+                match prepared {
+                    rasl_graph::PreparedUpdate::Restart(_) => Reloaded::Restart,
+                    rasl_graph::PreparedUpdate::InPlace { base, own } => {
+                        rasl_graph::commit_update(node, &base, own);
+                        Reloaded::Applied
+                    }
+                }
+            }
+        }
+    }
 
     /// Settings `{"id": id, ..settings}`.
     pub fn with_id(id: &str, settings: serde_json::Value) -> serde_json::Value {

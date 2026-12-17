@@ -2,43 +2,53 @@
 //! `rasl/devices/ddp/sink.py`.
 
 use std::any::Any;
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use rasl_graph::node::config::parse_config;
+use rasl_graph::node::config::{node_config_schema, parse_node_config};
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeContext,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
+    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError,
+    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    Wiring,
 };
-use rasl_signal::{Metadata, MATRIX};
+use rasl_signal::MATRIX;
 use rasl_units::Frequency;
 use serde::Deserialize;
-use serde_json::json;
 
 use super::client::{DdpClient, DDP_PORT};
-use crate::color;
 use crate::common::{
-    check_ge, frame_metadata, level_byte, monotonic, node_schema, resolve, value_error,
+    check_ge, level_byte, resolve, spawn_outlet, value_error, Outbox, Outlet, SinkStats,
 };
 
-/// `DdpSink`'s settings (Python's `DdpSinkNode.Config`).
-#[derive(Debug, Clone, Deserialize)]
+/// `DdpSink`'s own settings (Python's `DdpSinkNode.Config` less the base settings). The
+/// schema's descriptions are Python's.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "Config")]
 pub struct DdpSinkConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
-    pub base: BaseNodeConfig,
     /// The input port's name.
     #[serde(default = "default_input_port")]
+    #[schemars(description = "Input port name")]
     pub input_port: String,
     /// The device's IP address or host name.
+    #[schemars(description = "Target IP address (required)")]
     pub target: String,
     /// Pulls a second (at most 1000 Hz).
     #[serde(default = "default_fps")]
+    #[schemars(description = "Pull rate (e.g. '30', '30hz', '30fps')")]
     pub fps: Frequency,
     /// Most elements (pixels) sent; the rest of a longer frame is cut.
     #[serde(default)]
+    #[schemars(
+        range(min = 1),
+        description = "Maximum number of elements to send (e.g. pixels)."
+    )]
     pub max_count: Option<u64>,
     /// Set DDP's push flag on every packet, not only a frame's last.
     #[serde(default)]
+    #[schemars(
+        description = "Send DDP_PUSH flag on every packet (instead of only the last packet)."
+    )]
     pub push_every_packet: bool,
 }
 
@@ -51,19 +61,20 @@ fn default_fps() -> Frequency {
 }
 
 impl DdpSinkConfig {
-    /// The settings from a config, checked as Python's validators check them.
+    /// The base settings and these from a config, checked as Python's validators check them.
     ///
     /// # Errors
-    /// [`NodeConfigError`] for a missing `target`, an `fps` above 1000 Hz or a `max_count` below 1.
-    pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
-        let config: Self = parse_config(value)?;
+    /// [`NodeConfigError`] for an unknown setting, a missing `target`, an `fps` above
+    /// 1000 Hz or a `max_count` below 1.
+    pub fn parse(value: &ConfigValue) -> Result<(BaseNodeConfig, Self), NodeConfigError> {
+        let (base, config): (BaseNodeConfig, Self) = parse_node_config(value)?;
         if let Some(max_count) = config.max_count {
             check_ge("max_count", max_count, 1)?;
         }
         if config.fps.hz() > 1000.0 {
             return Err(value_error("fps", "fps too high (max 1000hz)"));
         }
-        Ok(config)
+        Ok((base, config))
     }
 }
 
@@ -71,43 +82,67 @@ impl DdpSinkConfig {
 /// `v * 255` truncated. A colour of any model arrives as sRGB (the port's `device_model`);
 /// a plain matrix is sent raw at any width.
 ///
-/// Drives the scheduler at `fps`. Each pull sends the input's frame whole without blocking;
-/// a frame the socket cannot take whole is counted as dropped. A send error is logged,
-/// never raised.
+/// Drives the scheduler at `fps`. Each pull quantizes the input's frame into a
+/// latest-wins mailbox; the node's own task sends it whole, waiting for socket buffer space
+/// up to [`SEND_WAIT`] or one frame period, whichever is shorter, so a slow network never
+/// reaches the show thread (owner, 2026-12-17). A frame not sent whole (cut short,
+/// superseded by a newer one before the task got to it, or failed) is counted as dropped.
+/// A send error is logged, never raised.
 pub struct DdpSinkNode {
+    base: NodeBase,
     config: DdpSinkConfig,
-    metadata: Metadata,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    client: Option<DdpClient>,
+    outbox: Option<Outbox<DdpOutlet>>,
     port: u16,
     span: tracing::Span,
+    stats: Arc<SinkStats>,
+}
+
+/// How long the sending task waits for socket buffer space before giving up on the rest
+/// of a frame. Python sent without waiting and dropped the frame at once.
+pub const SEND_WAIT: Duration = Duration::from_millis(50);
+
+/// Bytes each mailbox slot holds before a frame outgrows it, without `max_count`: 4096
+/// RGB pixels. With `max_count`, room for that many 4-channel pixels.
+const DEFAULT_FRAME_BYTES: usize = 4096 * 3;
+
+/// One frame for the sending task: the bytes, and the channels a pixel has (for the
+/// diagnostics). Clones keep the capacity, so every mailbox slot is sized at start.
+#[derive(Debug, Default)]
+struct DdpFrame {
     bytes: Vec<u8>,
-    frames_sent: u64,
-    frames_dropped: u64,
-    diag: Diagnostics,
+    channels: usize,
+}
+
+impl Clone for DdpFrame {
+    fn clone(&self) -> Self {
+        let mut bytes = Vec::with_capacity(self.bytes.capacity());
+        bytes.extend_from_slice(&self.bytes);
+        Self {
+            bytes,
+            channels: self.channels,
+        }
+    }
 }
 
 impl DdpSinkNode {
-    /// A node from its settings.
-    pub fn new(config: DdpSinkConfig) -> Self {
+    /// A node from its base and own settings (as [`DdpSinkConfig::parse`] gives them).
+    pub fn new((base, config): (BaseNodeConfig, DdpSinkConfig)) -> Self {
         let mut port = InputPortSpec::new(&MATRIX).describe(
             "any matrix, sent as clip(0..1) x 255: a colour of any model is converted to sRGB \
              on input; a plain matrix is sent raw at any width",
         );
-        port.device_model = color::model_type(color::SRGB);
+        port.device_model = Some(&rasl_color::RGB);
         Self {
-            metadata: frame_metadata(&config.base),
+            base: NodeBase::new(&base),
             inputs: PortSpecs::new([(config.input_port.clone(), port)]),
             outputs: PortSpecs::default(),
             config,
-            client: None,
+            outbox: None,
             port: DDP_PORT,
             span: tracing::Span::none(),
-            bytes: Vec::new(),
-            frames_sent: 0,
-            frames_dropped: 0,
-            diag: Diagnostics::default(),
+            stats: Arc::default(),
         }
     }
 
@@ -123,58 +158,28 @@ impl DdpSinkNode {
     }
 
     fn schema() -> serde_json::Value {
-        node_schema(
-            "Config",
-            "sink",
-            json!({
-                "input_port": {"type": "string", "default": "input", "description": "Input port name"},
-                "target": {"type": "string", "description": "Target IP address (required)"},
-                "fps": {"default": "20hz", "description": "Pull rate (e.g. '30', '30hz', '30fps')"},
-                "max_count": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}], "default": null,
-                              "description": "Maximum number of elements to send (e.g. pixels)."},
-                "push_every_packet": {"type": "boolean", "default": false,
-                                      "description": "Send DDP_PUSH flag on every packet (instead of only the last packet)."},
-            }),
-            &["target"],
-        )
+        node_config_schema::<DdpSinkConfig>()
     }
 
-    /// Frames sent whole, and frames dropped (not sent whole), since the node was made.
+    /// Frames sent whole, and frames handed to the sending task but not (yet) sent whole,
+    /// since the node was made.
     pub fn stats(&self) -> (u64, u64) {
-        (self.frames_sent, self.frames_dropped)
+        (self.stats.sent(), self.stats.dropped())
     }
 
-    /// The bytes the last pull sent (or tried to), for tests.
-    pub fn last_bytes(&self) -> &[u8] {
-        &self.bytes
-    }
-
-    /// Fill `self.bytes` from the input's frame; `Some(channels)` when there is one to send.
-    fn quantize(&mut self, io: &dyn PortIo) -> Result<Option<usize>, NodeError> {
-        let Some(frame) = io.read(&self.config.input_port)? else {
-            return Ok(None);
-        };
-        let Some(matrix) = frame.payload().as_matrix() else {
-            return Ok(None);
-        };
-        let channels = matrix.channels();
-        self.bytes.clear();
-        self.bytes
-            .extend(matrix.data().iter().map(|&v| level_byte(v)));
-        if let Some(max_count) = self.config.max_count {
-            let max_len = max_count as usize * channels;
-            if max_len > 0 && self.bytes.len() > max_len {
-                self.bytes.truncate(max_len);
-            }
-        }
-        Ok((!self.bytes.is_empty()).then_some(channels))
+    /// The node's counters, readable while it runs.
+    pub fn sink_stats(&self) -> Arc<SinkStats> {
+        Arc::clone(&self.stats)
     }
 }
 
 #[async_trait::async_trait]
 impl Node for DdpSinkNode {
-    fn id(&self) -> &str {
-        &self.config.base.id
+    fn base(&self) -> &NodeBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut NodeBase {
+        &mut self.base
     }
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
         &self.inputs
@@ -182,72 +187,155 @@ impl Node for DdpSinkNode {
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
     }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
-    }
-    fn max_consecutive_errors(&self) -> Option<u32> {
-        self.config.base.max_consecutive_errors
-    }
     fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
         Some(self.config.fps.hz())
     }
 
-    /// Resolve the target once and open a non-blocking socket. A target that does not
-    /// resolve fails the start (the runtime retries it); Python resolved on every packet.
+    /// Resolve the target once, open a non-blocking socket and start the sending task. A
+    /// target that does not resolve fails the start (the runtime retries it); Python
+    /// resolved on every packet.
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.span = ctx.span.clone();
         let addr = resolve(&self.config.target, self.port).await?;
         let mut client = DdpClient::new(addr);
         client.connect(false)?;
-        self.client = Some(client);
+        let capacity = self.config.max_count.map_or(DEFAULT_FRAME_BYTES, |n| {
+            usize::try_from(n)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(4)
+                .min(DEFAULT_FRAME_BYTES * 16)
+        });
+        let period = Duration::from_secs_f64(1.0 / self.config.fps.hz());
+        self.outbox = Some(spawn_outlet(
+            ctx,
+            DdpFrame {
+                bytes: Vec::with_capacity(capacity),
+                channels: 0,
+            },
+            &self.stats,
+            DdpOutlet {
+                wait: SEND_WAIT.min(period),
+                client,
+                target: self.config.target.clone(),
+                push_every_packet: self.config.push_every_packet,
+                span: self.span.clone(),
+                diag: Diagnostics::default(),
+                stats: Arc::clone(&self.stats),
+            },
+        ));
         tracing::info!(parent: &self.span, event = "ddp_sink_started", target = %self.config.target,
             fps = self.config.fps.hz(), input_port = %self.config.input_port);
         Ok(())
     }
 
+    /// Quantize the input's frame into the sending task's mailbox: values row by row,
+    /// `clip(0..1) x 255`, cut to `max_count` pixels. Nothing goes for no frame or an empty
+    /// one. Allocates only when a frame is larger than any before it.
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        if self.client.is_none() {
-            return Ok(());
-        }
-        let Some(channels) = self.quantize(io)? else {
+        let Some(outbox) = self.outbox.as_mut() else {
             return Ok(());
         };
-        let send_start = Instant::now();
-        self.diag
-            .run(&self.span, &self.config.target, &self.bytes, channels);
-        let client = self.client.as_mut().expect("checked above");
-        match client.send_nonblocking(&self.bytes, 0, self.config.push_every_packet) {
-            Ok(next_offset) => {
-                let send_ms = send_start.elapsed().as_secs_f64() * 1000.0;
-                if next_offset == 0 {
-                    self.frames_sent += 1;
-                } else {
-                    self.frames_dropped += 1;
-                }
-                if send_ms > 10.0 {
-                    tracing::warn!(parent: &self.span, event = "ddp_send_slow", target = %self.config.target,
-                        send_ms, payload_bytes = self.bytes.len(), next_offset);
-                }
-            }
-            Err(e) => {
-                tracing::error!(parent: &self.span, event = "ddp_send_error", target = %self.config.target,
-                    error = %e);
+        self.stats.check_task()?;
+        let Some(frame) = io.read(&self.config.input_port)? else {
+            return Ok(());
+        };
+        let Some(matrix) = frame.payload().as_matrix() else {
+            return Ok(());
+        };
+        let channels = matrix.channels();
+        let mut len = matrix.data().len();
+        if let Some(max_count) = self.config.max_count {
+            let max_len = usize::try_from(max_count)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(channels);
+            if max_len > 0 {
+                len = len.min(max_len);
             }
         }
+        if len == 0 {
+            return Ok(());
+        }
+        outbox.put(|slot| {
+            slot.channels = channels;
+            slot.bytes.clear();
+            slot.bytes
+                .extend(matrix.data().iter().take(len).map(|&v| level_byte(v)));
+        });
+        self.stats.handed();
         Ok(())
     }
 
+    /// Drop the mailbox; the runtime cancels the sending task, which closes the socket.
     async fn stop(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
-        if let Some(mut client) = self.client.take() {
-            client.close();
-        }
+        self.outbox = None;
+        let (frames_sent, frames_dropped) = self.stats();
         tracing::info!(parent: &ctx.span, event = "ddp_sink_stopped", target = %self.config.target,
-            frames_sent = self.frames_sent, frames_dropped = self.frames_dropped);
+            frames_sent, frames_dropped);
         Ok(())
     }
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+/// The sending task's side of a [`DdpSinkNode`].
+struct DdpOutlet {
+    wait: Duration,
+    client: DdpClient,
+    target: String,
+    push_every_packet: bool,
+    span: tracing::Span,
+    diag: Diagnostics,
+    stats: Arc<SinkStats>,
+}
+
+#[async_trait::async_trait]
+impl Outlet for DdpOutlet {
+    type Item = DdpFrame;
+
+    /// Send the frame whole, packet after packet, waiting for buffer space up to the
+    /// outlet's wait; what is left after that is dropped with the frame (the push flag is on
+    /// the last packet only, so a device never shows a part).
+    async fn send(&mut self, frame: &DdpFrame) {
+        let started = Instant::now();
+        self.diag
+            .run(&self.span, &self.target, &frame.bytes, frame.channels);
+        let mut offset = 0;
+        let mut sending = Duration::ZERO;
+        let outcome = loop {
+            let attempt = Instant::now();
+            let result = self
+                .client
+                .send_nonblocking(&frame.bytes, offset, self.push_every_packet);
+            sending += attempt.elapsed();
+            match result {
+                Ok(0) => break Ok(true),
+                Ok(next) if started.elapsed() < self.wait => {
+                    offset = next;
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                Ok(_) => break Ok(false),
+                Err(e) => break Err(e),
+            }
+        };
+        match outcome {
+            Ok(true) => self.stats.sent_one(),
+            Ok(false) => {
+                tracing::warn!(parent: &self.span, event = "ddp_frame_cut", target = %self.target,
+                    payload_bytes = frame.bytes.len(), sent_bytes = offset,
+                    waited_ms = started.elapsed().as_secs_f64() * 1000.0);
+            }
+            Err(e) => {
+                tracing::error!(parent: &self.span, event = "ddp_send_error", target = %self.target,
+                    error = %e);
+            }
+        }
+        let send_ms = sending.as_secs_f64() * 1000.0;
+        if send_ms > 10.0 {
+            tracing::warn!(parent: &self.span, event = "ddp_send_slow", target = %self.target,
+                send_ms, payload_bytes = frame.bytes.len(), next_offset = offset);
+        }
     }
 }
 
@@ -266,7 +354,7 @@ impl Diagnostics {
         if bytes.is_empty() {
             return;
         }
-        let now = monotonic();
+        let now = rasl_signal::monotonic();
         let should_log = now - self.last_log >= 1.0;
         let checksum = crc32fast::hash(bytes);
         let white = bytes.iter().filter(|&&b| b == 255).count();

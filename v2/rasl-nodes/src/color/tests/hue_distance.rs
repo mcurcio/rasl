@@ -1,7 +1,6 @@
 //! `tests/nodes/test_hue_distance_node.py`.
 
 use rasl_graph::testing::TestIo;
-use rasl_graph::Node;
 
 use super::*;
 use crate::color::hue_distance::HueDistanceNode;
@@ -12,7 +11,7 @@ const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
 const BLACK: [f32; 3] = [0.0, 0.0, 0.0];
 
 fn node() -> (HueDistanceNode, TestIo) {
-    let config: PlainConfig = serde_json::from_value(serde_json::json!({"id": "change"})).unwrap();
+    let config: PlainConfig = crate::support::parse(&serde_json::json!({"id": "change"})).unwrap();
     let n = HueDistanceNode::new(&config);
     let io = TestIo::for_node(&n);
     (n, io)
@@ -20,7 +19,7 @@ fn node() -> (HueDistanceNode, TestIo) {
 
 fn run(n: &mut HueDistanceNode, io: &mut TestIo) -> Option<Frame> {
     let before = io.written("out").len();
-    n.pull(&tick_at(0, 9.0), io).unwrap();
+    rasl_graph::testing::pull(n, &tick_at(0, 9.0), io).unwrap();
     (io.written("out").len() > before).then(|| io.last("out").unwrap().clone())
 }
 

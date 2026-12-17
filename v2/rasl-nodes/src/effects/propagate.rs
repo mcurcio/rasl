@@ -7,19 +7,22 @@ use std::sync::Arc;
 use ndarray::Array2;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdateOutcome,
+    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::MATRIX;
 use rasl_units::Duration;
 use serde::Deserialize;
 
-use crate::support::{clone_payload_like, matrix_of, node_accessors, parse, schema, NodeBase};
+use crate::support::{
+    clone_payload_like, matrix_of, node_accessors, parse, schema, MakeFrame, NodeBase,
+};
 
 /// Settings of a Propagate node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PropagateConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// The delay of the last row; row i waits `spread x i / (N - 1)`.
     pub spread: Duration,
@@ -27,6 +30,8 @@ pub struct PropagateConfig {
     #[serde(default)]
     pub reverse: bool,
 }
+
+crate::support::with_base!(PropagateConfig);
 
 /// Row `i` of the output is row `i` of the input as it was `spread x i / (N - 1)` ago
 /// (reversed with `reverse`): the newest input held at or before that moment, the oldest
@@ -94,17 +99,13 @@ impl PropagateNode {
 impl Node for PropagateNode {
     node_accessors!();
 
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
-        match parse::<PropagateConfig>(config) {
-            Ok(c) => {
-                self.base.apply(&c.base);
-                self.spread = c.spread.seconds();
-                self.reverse = c.reverse;
-                self.trim();
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
-        }
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        let c = *update
+            .downcast::<PropagateConfig>()
+            .expect("update gives a PropagateConfig");
+        self.spread = c.spread.seconds();
+        self.reverse = c.reverse;
+        self.trim();
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
@@ -116,7 +117,7 @@ impl Node for PropagateNode {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let payload = matrix_of(&frame, &self.base.id)?;
+        let payload = matrix_of(&frame, self.base.id())?;
         let shape = payload.data().dim();
         if self.history.front().is_none_or(|(_, d)| d.dim() != shape) {
             self.history.clear();
@@ -148,12 +149,20 @@ impl Node for PropagateNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): every change is taken in place.
+fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    Ok(UpdatePlan::InPlace(Box::new(parse::<PropagateConfig>(
+        new,
+    )?)))
+}
+
 register_node!(NodeType::new(
     "PropagateNode",
     NodeKind::Transform,
     PropagateNode::build,
     schema::<PropagateConfig>
 )
+.with_update(update)
 .with_aliases(&["Propagate"]));
 
 #[cfg(test)]
@@ -190,17 +199,17 @@ mod tests {
                 .set("input", frame(self.pulls as f64, MatrixPayload::new(input)));
             let dt = if self.pulls > 0 { self.dt } else { 0.0 };
             let t = self.pulls as f64 * self.dt;
-            self.node
-                .pull(
-                    &TickContext {
-                        tick: self.pulls,
-                        t,
-                        dt,
-                        wall_time: 0.0,
-                    },
-                    &mut self.io,
-                )
-                .unwrap();
+            rasl_graph::testing::pull(
+                &mut self.node,
+                &TickContext {
+                    tick: self.pulls,
+                    t,
+                    dt,
+                    wall_time: 0.0,
+                },
+                &mut self.io,
+            )
+            .unwrap();
             self.pulls += 1;
             data(self.io.last("out").unwrap()).clone()
         }
@@ -289,9 +298,13 @@ mod tests {
         }
         assert_eq!(d.held(), 17);
         assert!(matches!(
-            d.node
-                .update_config(&with_id("pr", json!({"spread": "1s"}))),
-            UpdateOutcome::Applied
+            reload(
+                "PropagateNode",
+                &mut d.node,
+                &with_id("pr", json!({"spread": "4s"})),
+                &with_id("pr", json!({"spread": "1s"}))
+            ),
+            Reloaded::Applied
         ));
         assert_eq!(d.held(), 5);
         assert_eq!(column(&d.pull(level(5, 1.0))), [1.0, 0.0, 0.0, 0.0, 0.0]);
@@ -341,7 +354,7 @@ mod tests {
                 dt: if n > 0 { DT } else { 0.0 },
                 wall_time: 10.0 + n as f64,
             };
-            node.pull(&t, &mut io).unwrap();
+            rasl_graph::testing::pull(&mut node, &t, &mut io).unwrap();
             stamps.push(io.last("out").unwrap().timestamp());
         }
         assert_eq!(stamps, [10.0, 11.0, 12.0]);
@@ -367,7 +380,7 @@ mod tests {
                 dt: if n > 0 { DT } else { 0.0 },
                 wall_time: 0.0,
             };
-            node.pull(&t, &mut io).unwrap();
+            rasl_graph::testing::pull(&mut node, &t, &mut io).unwrap();
             if io.written("out").len() == before {
                 Vec::new()
             } else {
@@ -385,10 +398,10 @@ mod tests {
     }
 
     #[test]
-    fn test_no_frame_writes_nothing() {
+    fn test_propagate_no_frame_writes_nothing() {
         let mut node = PropagateNode::new(&parse(&with_id("pr", json!({"spread": "1s"}))).unwrap());
         let mut io = TestIo::for_node(&node);
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         assert!(io.last("out").is_none());
     }
 
@@ -407,6 +420,8 @@ mod tests {
             samples.push(start.elapsed().as_secs_f64());
         }
         samples.sort_by(f64::total_cmp);
-        assert!(samples[100] < 0.001, "median {}", samples[100]);
+        // Unoptimised test builds are slower than release: the budget is 1 ms in release
+        let budget = if cfg!(debug_assertions) { 0.01 } else { 0.001 };
+        assert!(samples[100] < budget, "median {}", samples[100]);
     }
 }

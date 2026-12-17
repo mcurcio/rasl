@@ -329,3 +329,20 @@ fn test_empty_args_raises() {
         "{error}"
     );
 }
+
+/// Not in Python: an integer is never rounded through a float. One that fits `u64` stays
+/// exact (a seed of 2^64 - 1); a bigger one stays a word, which a numeric setting refuses.
+#[test]
+fn scalar_keeps_large_integers_exact() {
+    let t = tree("x 18446744073709551615 -9223372036854775808 18446744073709551616 1_000;");
+    let values: Vec<ConfigValue> = first(&t).values().iter().map(scalar).collect();
+    assert_eq!(
+        values,
+        [
+            json!(18446744073709551615u64),
+            json!(-9223372036854775808i64),
+            json!("18446744073709551616"),
+            json!(1000),
+        ]
+    );
+}

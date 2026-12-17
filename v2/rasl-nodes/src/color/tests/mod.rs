@@ -9,7 +9,41 @@ use rasl_color::{convert, Model};
 use rasl_graph::TickContext;
 use rasl_signal::{Frame, MatrixPayload, Payload};
 
-use super::api;
+/// rasl-color under the names the tests use, errors as text (a test helper, not a seam).
+pub mod api {
+    use ndarray::Array2;
+    use rasl_signal::{MatrixPayload, Payload, PayloadType};
+
+    pub use crate::color::hue_stats::readings;
+    pub use rasl_color::hue_table::{distance, hues, Cells, DARK_PEAK, HUE_TABLE, TABLE_LAYOUT};
+    pub use rasl_color::{LIGHT_TYPES, LINEAR, OKLAB};
+
+    pub fn model_type(model: &str) -> Result<&'static PayloadType, String> {
+        rasl_color::model_type(model).map_err(|e| e.to_string())
+    }
+    pub fn new_color(
+        ty: &'static PayloadType,
+        data: Array2<f32>,
+        encoding: Option<&str>,
+    ) -> Result<MatrixPayload, String> {
+        rasl_color::new_color(ty, data, encoding).map_err(|e| e.to_string())
+    }
+    pub fn new_hue_table(data: Array2<f32>) -> Result<MatrixPayload, String> {
+        rasl_color::hue_table::new_hue_table(data).map_err(|e| e.to_string())
+    }
+    pub fn read_cells(payload: &Payload) -> Result<Cells, String> {
+        rasl_color::hue_table::read_cells(payload).map_err(|e| e.to_string())
+    }
+    pub fn measure(cells: &Cells, min_saturation: f64) -> Result<MatrixPayload, String> {
+        rasl_color::hue_table::measure(cells, min_saturation).map_err(|e| e.to_string())
+    }
+    pub fn as_model(
+        payload: &Payload,
+        target: &'static PayloadType,
+    ) -> Result<MatrixPayload, String> {
+        rasl_color::as_model(payload, target).map_err(|e| e.to_string())
+    }
+}
 
 mod accent;
 mod color_node;
@@ -21,6 +55,7 @@ mod hue_histogram;
 mod hue_slots;
 mod hue_stats;
 mod lift;
+mod schemas;
 
 /// A tick at `tick`, its wall time `wall`.
 pub fn tick_at(tick: u64, wall: f64) -> TickContext {

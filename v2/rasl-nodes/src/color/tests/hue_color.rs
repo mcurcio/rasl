@@ -15,7 +15,7 @@ const GREY: [f32; 3] = [0.5, 0.5, 0.5];
 const BLACK: [f32; 3] = [0.0, 0.0, 0.0];
 
 fn node() -> HueColorNode {
-    let config: PlainConfig = serde_json::from_value(serde_json::json!({"id": "color"})).unwrap();
+    let config: PlainConfig = crate::support::parse(&serde_json::json!({"id": "color"})).unwrap();
     HueColorNode::new(&config)
 }
 
@@ -24,7 +24,7 @@ fn colors(sums: Array2<f32>, slots: Array2<f32>) -> Result<Frame, rasl_graph::No
     let mut io = TestIo::for_node(&n);
     io.set("sums", Frame::new("s", 2.0, MatrixPayload::new(sums)));
     io.set("slots", Frame::new("k", 3.0, MatrixPayload::new(slots)));
-    n.pull(&tick_at(0, 0.0), &mut io)?;
+    rasl_graph::testing::pull(&mut n, &tick_at(0, 0.0), &mut io)?;
     Ok(io.last("out").unwrap().clone())
 }
 
@@ -125,7 +125,7 @@ fn test_the_count_follows_sums_and_a_mismatch_with_slots_is_a_load_error_on_slot
 }
 
 #[test]
-fn test_shapes_the_plan_could_not_check_raise_at_run_time() {
+fn test_hue_color_shapes_the_plan_could_not_check_raise_at_run_time() {
     let error = colors(Array2::ones((2, 7)), slots(&[[2.0, 0.0, 0.0]])).unwrap_err();
     assert!(
         error.message.starts_with("HueColor color: slots are k x 3"),

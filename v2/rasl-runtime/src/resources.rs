@@ -10,14 +10,24 @@
 //! A resource's `open` may itself acquire other resources (an sACN output acquires its
 //! sender). Those finish opening first, so [`ResourceRegistry::close_all`] closes in the
 //! reverse order that opens completed: a resource closes before what it depends on.
+//!
+//! The end-of-tick hooks of the open resources reach the show as a list the control side
+//! republishes through a triple buffer whenever it changes ([`EndTicks`]), so calling them
+//! takes no lock and allocates nothing. A hook runs on the list the show took at the start
+//! of its call, so one whose resource is closing may still be called once more meanwhile;
+//! before, it could too, for the length of one call.
 
 use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rasl_graph::node::context::{CloseFn, OpenFn, SharedResource};
 use rasl_graph::{EndOfTick, ResourceError, ResourceKey, Resources, TickContext};
 use tokio::sync::watch;
+use triple_buffer::{triple_buffer, Input, Output};
+
+use crate::panic::panic_message;
 
 /// Where an entry is in its life, as its waiters see it.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,8 +49,47 @@ struct Entry {
     close: Option<CloseFn>,
     holders: usize,
     open_seq: u64,
-    /// At most one: the first registered.
-    hooks: Vec<Arc<dyn EndOfTick>>,
+    /// The first end-of-tick hook registered; later ones are ignored.
+    hook: Option<Arc<Hooked>>,
+}
+
+/// An open resource's end-of-tick hook, as the show calls it.
+pub(crate) struct Hooked {
+    key: ResourceKey,
+    hook: Arc<dyn EndOfTick>,
+    /// When it last failed and was logged (`f64` bits; NaN for never). Only the show writes.
+    logged_at: AtomicU64,
+}
+
+type HookList = Arc<Vec<Arc<Hooked>>>;
+
+/// The show's end of the end-of-tick hooks: it calls them, in the order their resources
+/// opened, without a lock.
+pub(crate) struct EndTicks {
+    hooks: Output<HookList>,
+    clock: Option<Arc<dyn crate::clock::Clock>>,
+}
+
+impl EndTicks {
+    /// Call every hook. One that fails or panics is logged (at most once per
+    /// [`ResourceRegistry::END_TICK_ERROR_LOG_SECONDS`] each) and the rest still run.
+    pub(crate) fn run(&mut self, tick: &TickContext) {
+        self.hooks.update();
+        for hooked in self.hooks.output_buffer().iter() {
+            let error =
+                match std::panic::catch_unwind(AssertUnwindSafe(|| hooked.hook.end_tick(tick))) {
+                    Ok(Ok(())) => continue,
+                    Ok(Err(error)) => error.0,
+                    Err(panic) => format!("panicked: {}", panic_message(&*panic)),
+                };
+            let now = self.clock.as_ref().map_or(tick.wall_time, |c| c.now());
+            let last = f64::from_bits(hooked.logged_at.load(Ordering::Relaxed));
+            if last.is_nan() || now - last >= ResourceRegistry::END_TICK_ERROR_LOG_SECONDS {
+                hooked.logged_at.store(now.to_bits(), Ordering::Relaxed);
+                tracing::error!(resource = %hooked.key, error = %error, "resource_end_tick_failed");
+            }
+        }
+    }
 }
 
 impl Entry {
@@ -55,14 +104,38 @@ struct Inner {
     deferring: usize,
     seq: u64,
     next_id: u64,
-    end_tick_errors: HashMap<ResourceKey, f64>,
+    /// The control side's end of the hook list.
+    hooks: Option<Input<HookList>>,
+}
+
+impl Inner {
+    /// Republish the hooks of the open resources, in the order they opened.
+    fn publish_hooks(&mut self) {
+        let mut open: Vec<&Entry> = self
+            .entries
+            .values()
+            .filter(|e| e.hook.is_some() && e.phase() == Phase::Open)
+            .collect();
+        open.sort_by_key(|e| e.open_seq);
+        let list: Vec<Arc<Hooked>> = open.into_iter().filter_map(|e| e.hook.clone()).collect();
+        if let Some(input) = self.hooks.as_mut() {
+            // The list this replaces is freed here, on the control side
+            input.write(Arc::new(list));
+        }
+    }
 }
 
 /// Opens, shares and closes the resources a runtime's nodes ask for.
-#[derive(Default)]
 pub struct ResourceRegistry {
     inner: Mutex<Inner>,
-    clock: Option<Arc<dyn crate::clock::Clock>>,
+    /// The show's end of the hook list, until a show takes it.
+    end_ticks: Mutex<Option<EndTicks>>,
+}
+
+impl Default for ResourceRegistry {
+    fn default() -> Self {
+        Self::build(None)
+    }
 }
 
 impl std::fmt::Debug for ResourceRegistry {
@@ -108,10 +181,27 @@ impl ResourceRegistry {
 
     /// An empty registry timing its end-of-tick error log on `clock`.
     pub fn with_clock(clock: Arc<dyn crate::clock::Clock>) -> Self {
+        Self::build(Some(clock))
+    }
+
+    fn build(clock: Option<Arc<dyn crate::clock::Clock>>) -> Self {
+        let (input, output) = triple_buffer(&HookList::default());
         Self {
-            inner: Mutex::default(),
-            clock: Some(clock),
+            inner: Mutex::new(Inner {
+                hooks: Some(input),
+                ..Inner::default()
+            }),
+            end_ticks: Mutex::new(Some(EndTicks {
+                hooks: output,
+                clock,
+            })),
         }
+    }
+
+    /// The show's end of the end-of-tick hooks. A registry has one; after it is taken,
+    /// [`ResourceRegistry::end_tick`] does nothing.
+    pub(crate) fn take_end_ticks(&self) -> Option<EndTicks> {
+        self.end_ticks.lock().expect("end ticks lock").take()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -158,8 +248,10 @@ impl ResourceRegistry {
                 return;
             }
             entry.phase.send_replace(Phase::Closing);
-            entry.hooks.clear();
-            (entry.id, entry.close.take(), entry.value.take())
+            entry.hook = None;
+            let taken = (entry.id, entry.close.take(), entry.value.take());
+            inner.publish_hooks();
+            taken
         };
         if let (Some(close), Some(value)) = (close, value) {
             // A panicking close is logged, and the resource forgotten all the same
@@ -216,32 +308,11 @@ impl ResourceRegistry {
     }
 
     /// Call every end-of-tick hook of the open resources, in the order they opened. One that
-    /// panics is logged (at most once per [`Self::END_TICK_ERROR_LOG_SECONDS`] each) and the
-    /// rest still run.
+    /// fails or panics is logged (at most once per [`Self::END_TICK_ERROR_LOG_SECONDS`] each)
+    /// and the rest still run. Does nothing once a runtime's show calls the hooks itself.
     pub fn end_tick(&self, tick: &TickContext) {
-        let hooks: Vec<(ResourceKey, Arc<dyn EndOfTick>)> = {
-            let inner = self.lock();
-            let mut open: Vec<(&ResourceKey, &Entry)> = inner
-                .entries
-                .iter()
-                .filter(|(_, e)| e.phase() == Phase::Open && !e.hooks.is_empty())
-                .collect();
-            open.sort_by_key(|(_, e)| e.open_seq);
-            open.into_iter()
-                .flat_map(|(k, e)| e.hooks.iter().map(|h| (k.clone(), Arc::clone(h))))
-                .collect()
-        };
-        for (key, hook) in hooks {
-            let result = std::panic::catch_unwind(AssertUnwindSafe(|| hook.end_tick(tick)));
-            if let Err(panic) = result {
-                let now = self.clock.as_ref().map_or(tick.wall_time, |c| c.now());
-                let mut inner = self.lock();
-                let last = inner.end_tick_errors.get(&key).copied();
-                if last.is_none_or(|last| now - last >= Self::END_TICK_ERROR_LOG_SECONDS) {
-                    inner.end_tick_errors.insert(key.clone(), now);
-                    tracing::error!(resource = %key, error = %panic_message(&panic), "resource_end_tick_failed");
-                }
-            }
+        if let Some(end_ticks) = self.end_ticks.lock().expect("end ticks lock").as_mut() {
+            end_ticks.run(tick);
         }
     }
 
@@ -259,23 +330,13 @@ impl ResourceRegistry {
     }
 }
 
-fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = panic.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = panic.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "panic".to_string()
-    }
-}
-
 /// Run a future, turning a panic into its message.
 async fn futures_catch<F: std::future::Future<Output = ()> + Send + 'static>(
     fut: F,
 ) -> Result<(), String> {
     match tokio::spawn(fut).await {
         Ok(()) => Ok(()),
-        Err(e) if e.is_panic() => Err(panic_message(&e.into_panic())),
+        Err(e) if e.is_panic() => Err(panic_message(&*e.into_panic())),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -320,7 +381,7 @@ impl Resources for ResourceRegistry {
                                 close: None,
                                 holders: 0,
                                 open_seq: 0,
-                                hooks: Vec::new(),
+                                hook: None,
                             },
                         );
                         Next::Open(id)
@@ -373,8 +434,13 @@ impl Resources for ResourceRegistry {
         let mut inner = self.lock();
         if let Some(entry) = inner.entries.get_mut(key) {
             // One resource acts once per tick, however many of its holders register it
-            if matches!(entry.phase(), Phase::Opening | Phase::Open) && entry.hooks.is_empty() {
-                entry.hooks.push(hook);
+            if matches!(entry.phase(), Phase::Opening | Phase::Open) && entry.hook.is_none() {
+                entry.hook = Some(Arc::new(Hooked {
+                    key: key.clone(),
+                    hook,
+                    logged_at: AtomicU64::new(f64::NAN.to_bits()),
+                }));
+                inner.publish_hooks();
             }
         }
     }
@@ -414,7 +480,7 @@ impl ResourceRegistry {
                             close: None,
                             holders: 0,
                             open_seq: 0,
-                            hooks: Vec::new(),
+                            hook: None,
                         },
                     );
                 }
@@ -424,6 +490,7 @@ impl ResourceRegistry {
                 entry.holders = 1;
                 entry.open_seq = seq;
                 entry.phase.send_replace(Phase::Open);
+                inner.publish_hooks();
                 Ok(value)
             }
             Err(error) => {

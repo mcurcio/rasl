@@ -9,13 +9,54 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use rasl_graph::{ConfigValue, Edge, Node, NodeError, Wiring};
+use rasl_graph::{ConfigValue, Edge, Node, NodeError, NodeType, PlanView, Wiring};
 use rasl_signal::{Frame, Payload, PayloadType};
 
 pub use rasl_graph::{EdgeKey, PortKey};
 
 /// A node object with its id.
 pub type NamedNode = (Arc<str>, Box<dyn Node>);
+
+/// A node's settings and the registered type they are for: what a reload compares new
+/// settings with (`rasl_graph::prepare_update`'s `old`).
+#[derive(Clone)]
+pub struct NodeSettings {
+    /// The node's type.
+    pub node_type: &'static NodeType,
+    /// Every setting, base ones included.
+    pub config: ConfigValue,
+}
+
+impl fmt::Debug for NodeSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NodeSettings")
+            .field("node_type", &self.node_type.name)
+            .field("config", &self.config)
+            .finish()
+    }
+}
+
+/// New settings for a running node, with the type they name.
+#[derive(Clone)]
+pub struct NewSettings {
+    /// The node.
+    pub id: Arc<str>,
+    /// The registered type the settings are for: it builds the node anew if the running
+    /// one cannot take them in place.
+    pub node_type: &'static NodeType,
+    /// Every setting, base ones included.
+    pub config: ConfigValue,
+}
+
+impl fmt::Debug for NewSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewSettings")
+            .field("id", &self.id)
+            .field("node_type", &self.node_type.name)
+            .field("config", &self.config)
+            .finish()
+    }
+}
 
 /// The identity of `edge`.
 pub fn edge_key(edge: &Edge) -> EdgeKey {
@@ -34,7 +75,7 @@ pub type Resolve<'a> = dyn Fn(&str, &str, bool) -> Option<Frame> + 'a;
 
 /// The compiled steps that build one input port's frame each pull (Python's
 /// `InputPortProgram`): routing, slices, repeats, merges and coercion.
-pub trait InputProgram: Send {
+pub trait InputProgram: Send + Sync {
     /// The frame the port reads this pull, built from its sources' frames; `None` when no
     /// source has one.
     ///
@@ -47,20 +88,18 @@ pub trait InputProgram: Send {
     fn box_clone(&self) -> Box<dyn InputProgram>;
 }
 
-/// rasl-graph's compiled input program, with the colour converter its device-model ports use.
+/// rasl-graph's compiled input program. A device-model port converts with its device
+/// type's own `to_model`.
 #[derive(Clone)]
 pub struct GraphInput {
     /// The program.
     pub program: rasl_graph::InputPortProgram,
-    /// Converts a colour to a sink's device model (rasl-color's), or `None` before it is
-    /// available: ports without a device model never call it.
-    pub to_model: Option<rasl_graph::ToModelFn>,
 }
 
 impl InputProgram for GraphInput {
     fn populate(&mut self, resolve: &Resolve<'_>) -> Result<Option<Frame>, NodeError> {
         self.program
-            .populate(resolve, self.to_model)
+            .populate(resolve)
             .map_err(|e| NodeError::new(e.to_string()))
     }
 
@@ -71,18 +110,23 @@ impl InputProgram for GraphInput {
 
 impl RunPlan {
     /// The plan the graph builder made, as the runtime runs it, and its node objects in the
-    /// order they were added. `to_model` converts colours for sinks' device-model ports.
-    pub fn from_execution_plan(
-        mut plan: rasl_graph::ExecutionPlan,
-        to_model: Option<rasl_graph::ToModelFn>,
-    ) -> (Self, Vec<NamedNode>) {
+    /// order they were added.
+    pub fn from_execution_plan(mut plan: rasl_graph::ExecutionPlan) -> (Self, Vec<NamedNode>) {
         let nodes = plan.take_nodes();
+        let settings = nodes
+            .iter()
+            .filter_map(|(id, _)| {
+                let node_type = rasl_graph::get_node_type(plan.node_type(id)?)?;
+                let config = plan.node_config(id)?.clone();
+                Some((Arc::clone(id), NodeSettings { node_type, config }))
+            })
+            .collect();
         let input_programs = std::mem::take(&mut plan.input_programs)
             .into_iter()
             .map(|(key, program)| {
                 (
                     key,
-                    Box::new(GraphInput { program, to_model }) as Box<dyn InputProgram>,
+                    Box::new(GraphInput { program }) as Box<dyn InputProgram>,
                 )
             })
             .collect();
@@ -93,6 +137,7 @@ impl RunPlan {
             back_edges: std::mem::take(&mut plan.back_edges),
             output_types: std::mem::take(&mut plan.output_types),
             input_programs,
+            settings,
         };
         (run, nodes)
     }
@@ -122,6 +167,9 @@ pub struct RunPlan {
     pub output_types: BTreeMap<PortKey, &'static PayloadType>,
     /// What builds each connected input's frame.
     pub input_programs: BTreeMap<PortKey, Box<dyn InputProgram>>,
+    /// Each node's settings, where known (the config layer records them). A node without
+    /// any cannot take new settings: an update giving it some is refused.
+    pub settings: BTreeMap<Arc<str>, NodeSettings>,
 }
 
 impl fmt::Debug for RunPlan {
@@ -323,7 +371,8 @@ impl InputProgram for SimpleInput {
 pub struct PlanUpdate {
     /// The new plan.
     pub plan: RunPlan,
-    /// The new node objects: one for each id in `added` and `restarted`.
+    /// The new node objects: exactly one for each id in `added` and `restarted`, and none
+    /// for any other id. The runtime refuses an update that breaks this.
     pub nodes: Vec<(Arc<str>, Box<dyn Node>)>,
     /// Nodes to start.
     pub added: Vec<Arc<str>>,
@@ -331,8 +380,11 @@ pub struct PlanUpdate {
     pub removed: Vec<Arc<str>>,
     /// Nodes to stop, whose new objects (in `nodes`) are then started.
     pub restarted: Vec<Arc<str>>,
-    /// New settings for running nodes to take in place, by node id.
-    pub updated: Vec<(Arc<str>, ConfigValue)>,
+    /// New settings for running nodes. The runtime prepares each with its node first
+    /// (`rasl_graph::prepare_update`, which builds the new node when the running one cannot
+    /// take them in place); one refusal refuses the update. Otherwise the nodes that take
+    /// theirs in place do, and the rest are stopped and their new nodes started.
+    pub updated: Vec<NewSettings>,
     /// Running nodes whose connections alone changed.
     pub rerouted: Vec<Arc<str>>,
     /// Every change found, for people (`changed graph > node "leds" > max_count`).
@@ -350,7 +402,7 @@ impl fmt::Debug for PlanUpdate {
             .field("restarted", &self.restarted)
             .field(
                 "updated",
-                &self.updated.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+                &self.updated.iter().map(|u| &u.id).collect::<Vec<_>>(),
             )
             .field("rerouted", &self.rerouted)
             .finish()
@@ -373,5 +425,63 @@ impl PlanUpdate {
             && self.restarted.is_empty()
             && self.updated.is_empty()
             && self.rerouted.is_empty())
+    }
+}
+
+/// Node objects that do not match the plan they came with: a node the plan runs with no
+/// object, an object for a node it does not expect one for, or two objects for one node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, thiserror::Error)]
+#[error("{}", self.describe())]
+pub struct NodeObjectsError {
+    /// Nodes that need an object and have none, sorted.
+    pub missing: Vec<String>,
+    /// Objects for nodes that should not have one, sorted.
+    pub unexpected: Vec<String>,
+    /// Nodes given more than one object, sorted.
+    pub duplicated: Vec<String>,
+}
+
+impl NodeObjectsError {
+    fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        for (what, ids) in [
+            ("no object for", &self.missing),
+            ("an object not expected for", &self.unexpected),
+            ("more than one object for", &self.duplicated),
+        ] {
+            if !ids.is_empty() {
+                parts.push(format!("{what} {}", ids.join(", ")));
+            }
+        }
+        format!("node objects do not match the plan: {}", parts.join("; "))
+    }
+
+    /// Check that `given` names each of `expected` exactly once and nothing else.
+    ///
+    /// # Errors
+    /// Naming every id that is missing, not expected, or given twice.
+    pub fn check<'a>(
+        expected: impl IntoIterator<Item = &'a str>,
+        given: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), Self> {
+        let expected: BTreeSet<&str> = expected.into_iter().collect();
+        let mut seen = BTreeSet::new();
+        let mut error = Self::default();
+        for id in given {
+            if !seen.insert(id) {
+                error.duplicated.push(id.to_string());
+            } else if !expected.contains(id) {
+                error.unexpected.push(id.to_string());
+            }
+        }
+        error.missing = expected.difference(&seen).map(|s| s.to_string()).collect();
+        error.unexpected.sort();
+        error.duplicated.sort();
+        error.duplicated.dedup();
+        if error == Self::default() {
+            Ok(())
+        } else {
+            Err(error)
+        }
     }
 }

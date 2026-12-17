@@ -31,3 +31,4 @@ crc32fast.workspace = true
 
 [dev-dependencies]
 approx.workspace = true
+rasl-runtime.workspace = true

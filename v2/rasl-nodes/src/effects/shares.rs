@@ -13,7 +13,7 @@ use rasl_graph::{
 use rasl_signal::{MatrixPayload, MATRIX};
 use serde::Deserialize;
 
-use crate::support::{matrix_of, node_accessors, parse, schema, sum_f64, NodeBase};
+use crate::support::{matrix_of, node_accessors, parse, schema, sum_f64, MakeFrame, NodeBase};
 
 /// A sum of parts at or under this is none.
 const NONE: f64 = 1e-9;
@@ -65,14 +65,17 @@ pub enum Rest {
 
 /// Settings of a Shares node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SharesConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// The part no part counts: `spread` shares it among the parts, `off` gives it to the off row.
     #[serde(default)]
     pub rest: Rest,
 }
+
+crate::support::with_base!(SharesConfig);
 
 /// Turns k parts of a whole and its off part into k + 1 shares summing to 1, the off row
 /// last ([`shares_of`]), and reports the uncounted part. No state.
@@ -156,19 +159,19 @@ impl Node for SharesNode {
         else {
             return Ok(());
         };
-        let values = matrix_of(&parts, &self.base.id)?.data();
-        let rest = matrix_of(&off, &self.base.id)?.data();
+        let values = matrix_of(&parts, self.base.id())?.data();
+        let rest = matrix_of(&off, self.base.id())?.data();
         if values.ncols() != 1 {
             return Err(NodeError::new(format!(
                 "Shares {}: parts are k x 1, got {}",
-                self.base.id,
+                self.base.id(),
                 shape(values)
             )));
         }
         if rest.dim() != (1, 1) {
             return Err(NodeError::new(format!(
                 "Shares {}: off is 1 x 1, got {}",
-                self.base.id,
+                self.base.id(),
                 shape(rest)
             )));
         }
@@ -265,11 +268,11 @@ mod tests {
         let mut node = SharesNode::new(&parse(&with_id("shares", json!({"rest": "off"}))).unwrap());
         let mut io = TestIo::for_node(&node);
         io.set("parts", frame(4.0, col(&[0.5, 0.2])));
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         assert!(io.last("shares").is_none() && io.last("uncounted").is_none());
         io.set("off", frame(2.0, col(&[0.1])));
         for n in 1..3 {
-            node.pull(&tick(n, 0.0, 0.0), &mut io).unwrap();
+            rasl_graph::testing::pull(&mut node, &tick(n, 0.0, 0.0), &mut io).unwrap();
             let shares = io.last("shares").unwrap();
             let uncounted = io.last("uncounted").unwrap();
             assert_eq!((shares.timestamp(), uncounted.timestamp()), (4.0, 4.0));
@@ -324,14 +327,14 @@ mod tests {
             frame(0.0, MatrixPayload::new(Array2::zeros((2, 2)))),
         );
         io.set("off", frame(0.0, col(&[0.1])));
-        let e = node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap_err();
+        let e = rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap_err();
         assert!(e.message.contains("Shares shares: parts are k x 1"), "{e}");
         io.set(
             "parts",
             frame(0.0, MatrixPayload::new(Array2::zeros((2, 1)))),
         );
         io.set("off", frame(0.0, MatrixPayload::new(Array2::zeros((2, 1)))));
-        let e = node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap_err();
+        let e = rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap_err();
         assert!(e.message.contains("Shares shares: off is 1 x 1"), "{e}");
     }
 
@@ -342,8 +345,13 @@ mod tests {
         assert!(parse::<SharesConfig>(&with_id("s", json!({"rest": "all"}))).is_err());
         let mut node = SharesNode::new(&c);
         assert!(matches!(
-            node.update_config(&with_id("s", json!({}))),
-            rasl_graph::UpdateOutcome::Unsupported
+            reload(
+                "SharesNode",
+                &mut node,
+                &with_id("s", json!({})),
+                &with_id("s", json!({"rest": "off"}))
+            ),
+            Reloaded::Restart
         ));
     }
 }

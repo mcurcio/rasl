@@ -58,8 +58,7 @@ impl GoveeLightClient {
     /// The host does not resolve, or the socket cannot be opened or connected (no route).
     pub async fn start(&mut self) -> io::Result<()> {
         let addr = crate::common::resolve(&self.host, self.port).await?;
-        let socket = UdpOut::connect(addr)?;
-        self.socket = Some(socket);
+        self.socket = Some(UdpOut::connect(addr)?);
         Ok(())
     }
 

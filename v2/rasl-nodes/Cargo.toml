@@ -12,9 +12,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rasl-color.workspace = true
 rasl-graph.workspace = true
 rasl-signal.workspace = true
+rasl-color.workspace = true
 rasl-units.workspace = true
 ndarray.workspace = true
 thiserror.workspace = true
@@ -26,3 +26,5 @@ schemars.workspace = true
 tracing.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 tokio.workspace = true
+
+[dev-dependencies]

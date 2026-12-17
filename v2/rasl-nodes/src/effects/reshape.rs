@@ -17,13 +17,16 @@ use crate::support::{check, matrix_of, node_accessors, parse, schema, NodeBase};
 
 /// Settings of a Reshape node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReshapeConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Values per output row; at least 1.
     pub components: i64,
 }
+
+crate::support::with_base!(ReshapeConfig);
 
 impl ReshapeConfig {
     /// Read and check the settings.
@@ -112,12 +115,12 @@ impl Node for ReshapeNode {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let payload = matrix_of(&frame, &self.base.id)?;
+        let payload = matrix_of(&frame, self.base.id())?;
         let values: Vec<f32> = payload.data().iter().copied().collect();
-        if values.len() % self.components != 0 {
+        if !values.len().is_multiple_of(self.components) {
             return Err(NodeError::new(format!(
                 "Reshape {}: {} values is not a multiple of {} components",
-                self.base.id,
+                self.base.id(),
                 values.len(),
                 self.components
             )));
@@ -165,7 +168,7 @@ mod tests {
     fn pull(node: &mut ReshapeNode, input: MatrixPayload) -> Result<rasl_signal::Frame, NodeError> {
         let mut io = TestIo::for_node(node);
         io.set("input", frame(0.0, input));
-        node.pull(&tick(0, 0.0, 0.0), &mut io)?;
+        rasl_graph::testing::pull(&mut *node, &tick(0, 0.0, 0.0), &mut io)?;
         Ok(io.last("output").unwrap().clone())
     }
 
@@ -201,10 +204,10 @@ mod tests {
     }
 
     #[test]
-    fn test_no_frame_writes_nothing() {
+    fn test_reshape_no_frame_writes_nothing() {
         let mut node = node(3);
         let mut io = TestIo::for_node(&node);
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         assert!(io.last("output").is_none());
     }
 

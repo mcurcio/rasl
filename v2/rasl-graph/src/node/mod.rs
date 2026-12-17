@@ -1,5 +1,6 @@
 //! The [`Node`] trait and what a node is given. A port of `graph/node/`.
 
+pub mod base;
 pub mod config;
 pub mod context;
 pub mod error;
@@ -10,6 +11,7 @@ pub mod wiring;
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::fmt;
 
 use rasl_signal::Metadata;
 
@@ -17,7 +19,7 @@ use crate::edge::Edge;
 use crate::ports::group::PortSpecs;
 use crate::ports::spec::{InputPortSpec, OutputPortSpec};
 
-use self::config::{ConfigValue, NodeConfigError};
+pub use self::base::NodeBase;
 use self::context::NodeContext;
 use self::error::NodeError;
 use self::io::PortIo;
@@ -57,15 +59,25 @@ pub struct PlanWarning {
     pub message: String,
 }
 
-/// What [`Node::update_config`] did with new settings.
-#[derive(Debug)]
-pub enum UpdateOutcome {
-    /// The node cannot take settings in place: the runtime rebuilds and restarts it.
-    Unsupported,
-    /// The node took them.
-    Applied,
-    /// The settings are invalid.
-    Invalid(NodeConfigError),
+/// What a node will do with changed settings, decided before anything changes, on the
+/// control side ([`NodeType::with_update`](crate::NodeType::with_update)).
+pub enum UpdatePlan {
+    /// The node cannot take them in place: the runtime rebuilds and restarts it (also
+    /// Python's `restart_on_change`).
+    Restart,
+    /// The node takes them in place: [`Node::apply_update`] gets this value, which only the
+    /// node reads (its parsed settings, typically), built on the control side so the show
+    /// thread only moves it in.
+    InPlace(Box<dyn Any + Send>),
+}
+
+impl fmt::Debug for UpdatePlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Restart => f.write_str("Restart"),
+            Self::InPlace(_) => f.write_str("InPlace(..)"),
+        }
+    }
 }
 
 /// A processing node: reads input ports, computes, writes output ports.
@@ -83,8 +95,17 @@ pub enum UpdateOutcome {
 /// with a default, so existing nodes keep compiling.
 #[async_trait::async_trait]
 pub trait Node: Send + 'static {
+    /// The settings every node has ([`NodeBase`], built from the config's
+    /// [`config::BaseNodeConfig`]).
+    fn base(&self) -> &NodeBase;
+
+    /// The same, for [`base::commit_update`] to re-apply on a reload.
+    fn base_mut(&mut self) -> &mut NodeBase;
+
     /// The node's id, unique in its graph.
-    fn id(&self) -> &str;
+    fn id(&self) -> &str {
+        self.base().id()
+    }
 
     /// The node's input ports (empty for a source).
     fn inputs(&self) -> &PortSpecs<InputPortSpec>;
@@ -93,12 +114,14 @@ pub trait Node: Send + 'static {
     fn outputs(&self) -> &PortSpecs<OutputPortSpec>;
 
     /// Metadata the node attaches to the frames it makes (the config's `metadata`).
-    fn metadata(&self) -> &Metadata;
+    fn metadata(&self) -> &Metadata {
+        self.base().metadata()
+    }
 
     /// Failed pulls in a row after which the runtime disables the node, or `None` for the
     /// runtime's default (the config's `max_consecutive_errors`).
     fn max_consecutive_errors(&self) -> Option<u32> {
-        None
+        self.base().max_consecutive_errors()
     }
 
     /// The rate, in hertz, at which this node drives the scheduler, given which of its
@@ -121,6 +144,14 @@ pub trait Node: Send + 'static {
     }
 
     /// Compute: read inputs from `io` and write outputs to it.
+    ///
+    /// Runs on the show thread, which is real-time: in the steady state a pull does not
+    /// block, lock, make a system call (no I/O, no sleeping) or allocate or free. Fill
+    /// outputs through [`PortIo::acquire`] and [`PortIo::commit`] with a [`io::FrameHeader`]
+    /// built once, keep working memory in the node (sized in `start` or on a shape change),
+    /// and hand anything for the network to an I/O task through a [`crate::mailbox`] made
+    /// in `start`. A pull may allocate when a shape changes; [`PortIo::write`] allocates a
+    /// frame per pull. Check a node with [`crate::testing::alloc`].
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let _ = (tick, io);
         Ok(())
@@ -130,11 +161,6 @@ pub trait Node: Send + 'static {
     async fn stop(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         let _ = ctx;
         Ok(())
-    }
-
-    /// Called once at the end of every tick in which the node ran (Python's `EndOfTick`).
-    fn end_tick(&mut self, tick: &TickContext) {
-        let _ = tick;
     }
 
     /// Output sizes computed from input sizes, for outputs whose count the spec cannot say
@@ -154,11 +180,29 @@ pub trait Node: Send + 'static {
         Ok(())
     }
 
-    /// Take changed settings in place, keeping state, on a config reload. The default
-    /// cannot, so the runtime rebuilds and restarts the node.
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
-        let _ = config;
-        UpdateOutcome::Unsupported
+    /// Check settings the node type's update check accepted in place against what only the
+    /// running node knows (Python checks some reloads against node state: a SlotPicker's
+    /// width against the hue table it has seen). The runtime calls it, through
+    /// [`base::check_update`], for every node of a reload before it commits any, so a
+    /// refusal still changes nothing. It runs on the show thread between ticks: compare and
+    /// return, nothing more (no parsing, building, I/O or allocation unless refusing). The
+    /// default accepts.
+    ///
+    /// # Errors
+    /// [`NodeConfigError`] if the node refuses the settings.
+    fn check_update(&self, update: &(dyn Any + Send)) -> Result<(), config::NodeConfigError> {
+        let _ = update;
+        Ok(())
+    }
+
+    /// Take the settings the node type's update check ([`crate::NodeType::with_update`]) accepted,
+    /// keeping state. Cannot fail. Runs on the show thread between two ticks: only move the
+    /// prepared values in (no parsing, building or I/O; those belong in the check, which
+    /// runs on the control side). The runtime calls it through [`base::commit_update`],
+    /// which then applies the base
+    /// settings.
+    fn apply_update(&mut self, update: Box<dyn Any + Send>) {
+        let _ = update;
     }
 
     /// Whether a change in which ports the plan connects needs a restart.

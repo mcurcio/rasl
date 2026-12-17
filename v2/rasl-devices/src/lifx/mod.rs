@@ -7,7 +7,7 @@ mod client;
 mod node;
 
 pub use client::{
-    encode_set_color_packet, parse_target_list, LifxEndpoint, LifxLanClient, SetColor,
+    encode_set_color_packet, fix_source, parse_target_list, LifxEndpoint, LifxLanClient, SetColor,
     LIFX_DEFAULT_PORT,
 };
 pub use node::{LifxSinkConfig, LifxSinkNode};

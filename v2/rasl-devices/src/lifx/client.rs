@@ -15,7 +15,9 @@ pub struct LifxEndpoint {
     /// The IP address or host name.
     pub ip: String,
     /// The UDP port.
-    pub port: u16,
+    /// As written: Python parses any integer, and a port outside 0..65535 fails only
+    /// that target when the sink starts.
+    pub port: i64,
     /// The bulb's MAC; `None` sends to every bulb at the address (tagged).
     pub mac: Option<Vec<u8>>,
 }
@@ -62,13 +64,13 @@ fn parse_mac(value: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Python's `int(text, 10)` for a port: an error message like its `ValueError`.
-fn parse_port(text: &str) -> Result<u16, String> {
+fn parse_port(text: &str) -> Result<i64, String> {
     text.trim()
-        .parse::<u16>()
+        .parse::<i64>()
         .map_err(|_| format!("invalid literal for int() with base 10: '{text}'"))
 }
 
-fn parse_host_port(target: &str) -> Result<(String, u16), String> {
+fn parse_host_port(target: &str) -> Result<(String, i64), String> {
     if target.is_empty() {
         return Err("target host cannot be empty".into());
     }
@@ -79,7 +81,7 @@ fn parse_host_port(target: &str) -> Result<(String, u16), String> {
         let host = &rest[..end];
         let remainder = &rest[end + 1..];
         if remainder.is_empty() {
-            return Ok((host.into(), LIFX_DEFAULT_PORT));
+            return Ok((host.into(), LIFX_DEFAULT_PORT.into()));
         }
         let Some(port) = remainder.strip_prefix(':') else {
             return Err(format!("invalid IPv6 target '{target}'"));
@@ -93,7 +95,7 @@ fn parse_host_port(target: &str) -> Result<(String, u16), String> {
         }
         return Ok((host.into(), parse_port(port)?));
     }
-    Ok((target.into(), LIFX_DEFAULT_PORT))
+    Ok((target.into(), LIFX_DEFAULT_PORT.into()))
 }
 
 /// A `LightSetColor` command: HSBK in LIFX units and a fade.
@@ -155,12 +157,31 @@ pub struct LifxLanClient {
     source_id: u32,
     sequence: u8,
     socket: Option<UdpOut>,
+    /// When a send error was last logged (monotonic seconds), and the errors since.
+    pub(crate) last_error_log: Option<f64>,
+    pub(crate) errors_since_log: u64,
+}
+
+/// The source id every new client takes while set (`u64::MAX`: none, a random one each).
+static FIXED_SOURCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// Give every client made from now on `source` as its source id, or a random one again
+/// with `None`. For parity traces, which fix it as Python's tracer patches
+/// `secrets.randbits` (`v2/parity/run-rules.json`, `lifx_source`); process-wide.
+pub fn fix_source(source: Option<u32>) {
+    FIXED_SOURCE.store(
+        source.map_or(u64::MAX, u64::from),
+        std::sync::atomic::Ordering::Relaxed,
+    );
 }
 
 impl LifxLanClient {
-    /// A client for `endpoint`, with a random source id unless one is given.
+    /// A client for `endpoint`, with a random source id unless one is given (or fixed by
+    /// [`fix_source`]).
     pub fn new(endpoint: LifxEndpoint, source_id: Option<u32>) -> Self {
+        let fixed = u32::try_from(FIXED_SOURCE.load(std::sync::atomic::Ordering::Relaxed)).ok();
         let source_id = source_id
+            .or(fixed)
             .or_else(|| crate::net::offline().map(|o| o.lifx_source))
             .unwrap_or_else(|| {
                 let mut bytes = [0u8; 4];
@@ -172,6 +193,8 @@ impl LifxLanClient {
             source_id,
             sequence: 0,
             socket: None,
+            last_error_log: None,
+            errors_since_log: 0,
         }
     }
 
@@ -180,9 +203,10 @@ impl LifxLanClient {
     /// # Errors
     /// The host does not resolve, or the socket cannot be opened or connected.
     pub async fn start(&mut self) -> io::Result<()> {
-        let addr = crate::common::resolve(&self.endpoint.ip, self.endpoint.port).await?;
-        let socket = UdpOut::connect(addr)?;
-        self.socket = Some(socket);
+        let port = u16::try_from(self.endpoint.port)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "port must be 0-65535"))?;
+        let addr = crate::common::resolve(&self.endpoint.ip, port).await?;
+        self.socket = Some(UdpOut::connect(addr)?);
         Ok(())
     }
 

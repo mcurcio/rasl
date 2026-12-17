@@ -4,15 +4,16 @@
 use std::sync::Arc;
 
 use ndarray::{Array1, Array2};
+use rasl_color::light::{peak_light, scale_light, srgb_decode, Factor};
+use rasl_color::{coerce_color, ColorError, COLOR, LIGHT_TYPES};
 use rasl_graph::{
     register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
     NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, TypeRef,
 };
-use rasl_signal::{MatrixPayload, MATRIX};
+use rasl_signal::{MatrixPayload, Payload, MATRIX};
 
-use super::api;
 use super::PlainConfig;
-use crate::support::{clone_payload_like, node_accessors, parse, schema, NodeBase};
+use crate::support::{clone_payload_like, node_accessors, schema, MakeFrame, NodeBase};
 
 /// Largest linear channel at or under which a row has no light: float32 rounding of black,
 /// never a colour (Python's `_NO_LIGHT`).
@@ -28,7 +29,7 @@ pub const NO_LIGHT: f64 = 1e-7;
 ///
 /// # Errors
 /// If `color`'s model is not one whose light scales in its own space.
-pub fn lift(color: &MatrixPayload, level: f64) -> Result<Array2<f32>, String> {
+pub fn lift(color: &MatrixPayload, level: f64) -> Result<Array2<f32>, ColorError> {
     let target = if level.is_nan() {
         0.0
     } else {
@@ -50,14 +51,16 @@ pub fn lift(color: &MatrixPayload, level: f64) -> Result<Array2<f32>, String> {
     } else {
         color
     };
-    let peak = api::peak_light(color)?;
-    let decoded = api::srgb_decode(target);
+    let payload = Payload::Matrix(color.clone());
+    let peak = peak_light(&payload)?;
+    let decoded = srgb_decode(target);
     let factor: Array1<f64> = peak
         .iter()
         .zip(&dead)
         .map(|(&p, &d)| if !d && p > NO_LIGHT { decoded / p } else { 0.0 })
         .collect();
-    api::scale_light(color, &factor)
+    let factor = factor.as_slice().expect("a factor array is contiguous");
+    scale_light(&payload, Factor::PerRow(factor))
 }
 
 /// Scales each colour so its largest sRGB channel is `level`: the same colour, at a given
@@ -73,14 +76,11 @@ pub struct LiftNode {
 impl LiftNode {
     /// A node with these settings.
     pub fn new(config: &PlainConfig) -> Self {
-        let mut input = InputPortSpec::new(&api::COLOR).describe(
+        let mut input = InputPortSpec::new(&COLOR).describe(
             "Colours of rgb, linear, rec709, oklab or oklch; another model or a plain matrix is refused at load \
              (add a Color node)",
         );
-        input.accepts = api::LIGHT_TYPES
-            .iter()
-            .map(|ty| TypeRef::Type(ty))
-            .collect();
+        input.accepts = LIGHT_TYPES.iter().map(|ty| TypeRef::Type(ty)).collect();
         Self {
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([
@@ -96,14 +96,14 @@ impl LiftNode {
             .with_default("input"),
             outputs: PortSpecs::new([(
                 "out",
-                OutputPortSpec::new(&api::COLOR).same_as(&["input"]),
+                OutputPortSpec::new(&COLOR).same_as(&["input"]),
             )]),
             topic: format!("lift.{}", config.base.id).into(),
         }
     }
 
     fn build(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
-        Ok(Box::new(Self::new(&parse(config)?)))
+        Ok(Box::new(Self::new(&PlainConfig::parse(config)?)))
     }
 }
 
@@ -123,7 +123,7 @@ impl Node for LiftNode {
         let mut stamp = frame.timestamp();
         if let Some(level_frame) = io.read("level")? {
             stamp = stamp.max(level_frame.timestamp());
-            let values = crate::support::matrix_of(level_frame, &self.base.id)?;
+            let values = crate::support::matrix_of(level_frame, self.base.id())?;
             if values.size() != 1 {
                 return Err(NodeError::new(format!(
                     "Lift's level must be one value, got shape ({}, {})",
@@ -133,8 +133,8 @@ impl Node for LiftNode {
             }
             level = f64::from(values.data()[[0, 0]]);
         }
-        let color = api::coerce_color(frame.payload()).map_err(NodeError::new)?;
-        let rows = lift(&color, level).map_err(NodeError::new)?;
+        let color = coerce_color(frame.payload()).map_err(NodeError::from_error)?;
+        let rows = lift(&color, level).map_err(NodeError::from_error)?;
         let out = self
             .base
             .frame(&self.topic, stamp, clone_payload_like(&color, rows));

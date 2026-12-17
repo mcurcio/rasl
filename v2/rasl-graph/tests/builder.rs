@@ -562,12 +562,12 @@ fn test_an_unknown_width_is_checked_on_the_first_frame() {
     let mut plan = b.build(true).unwrap();
     let program = plan.input_programs.get_mut(&key("b", "in")).unwrap();
     let delivered = program
-        .populate(&resolve_to(frame(rows(2, 4, 0.0))), None)
+        .populate(&resolve_to(frame(rows(2, 4, 0.0))))
         .unwrap()
         .unwrap();
     assert_eq!(delivered.payload().payload_type(), &HSBK);
     let error = program
-        .populate(&resolve_to(frame(rows(2, 1, 0.0))), None)
+        .populate(&resolve_to(frame(rows(2, 1, 0.0))))
         .unwrap_err();
     assert!(error.to_string().contains(
         "a.out into b.in: MatrixPayload of 1 columns cannot be made a HsbkColorPayload (4 components)"
@@ -585,10 +585,10 @@ fn test_a_generic_color_of_another_model_fails_on_its_first_frame() {
     let mut plan = b.build(true).unwrap();
     let program = plan.input_programs.get_mut(&key("b", "in")).unwrap();
     let srgb = typed_frame(&COLOR, Some("srgb"), rows(2, 3, 0.0));
-    let delivered = program.populate(&resolve_to(srgb), None).unwrap().unwrap();
+    let delivered = program.populate(&resolve_to(srgb)).unwrap().unwrap();
     assert_eq!(delivered.payload().payload_type(), &RGB);
     let hsl = typed_frame(&COLOR, Some("hsl"), rows(2, 3, 0.0));
-    let error = program.populate(&resolve_to(hsl), None).unwrap_err();
+    let error = program.populate(&resolve_to(hsl)).unwrap_err();
     assert!(error
         .to_string()
         .contains("model hsl cannot be made a RgbColorPayload"));
@@ -604,10 +604,7 @@ fn test_a_matrix_feeds_a_bool_port_as_a_mask() {
     let mut plan = b.build(true).unwrap();
     let program = plan.input_programs.get_mut(&key("b", "in")).unwrap();
     let data = ndarray::Array2::from_shape_vec((2, 1), vec![0.0, 0.4]).unwrap();
-    let delivered = program
-        .populate(&resolve_to(frame(data)), None)
-        .unwrap()
-        .unwrap();
+    let delivered = program.populate(&resolve_to(frame(data))).unwrap().unwrap();
     assert_eq!(delivered.payload().payload_type(), &BOOL);
     assert_eq!(
         delivered.payload().as_matrix().unwrap().flatten(),
@@ -909,7 +906,7 @@ fn test_a_counter_passes_through_one_unsliced_edge_untouched() {
         Payload::Counter(RollingCounter::new(41, 256).unwrap()),
     );
     let delivered = program
-        .populate(&resolve_to(sent.clone()), None)
+        .populate(&resolve_to(sent.clone()))
         .unwrap()
         .unwrap();
     assert_eq!(delivered, sent);
@@ -1128,7 +1125,7 @@ fn test_the_load_total_matches_the_runtime_buffer() {
             if node == "s0" { 1 } else { 3 },
         ))))
     };
-    let delivered = program.populate(&resolve, None).unwrap().unwrap();
+    let delivered = program.populate(&resolve).unwrap().unwrap();
     assert_eq!(delivered.payload().as_matrix().unwrap().size(), 15);
 }
 

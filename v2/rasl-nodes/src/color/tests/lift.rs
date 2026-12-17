@@ -4,7 +4,6 @@
 use std::str::FromStr;
 
 use rasl_graph::testing::TestIo;
-use rasl_graph::Node;
 use serde_json::json;
 
 use super::*;
@@ -34,7 +33,7 @@ fn payload(name: &str, srgb: &Array2<f32>) -> MatrixPayload {
 }
 
 fn lift(input: Option<MatrixPayload>, level: Option<f32>, stamp: f64) -> Option<Frame> {
-    let mut node = LiftNode::new(&serde_json::from_value(json!({"id": "lift"})).unwrap());
+    let mut node = LiftNode::new(&crate::support::parse(&json!({"id": "lift"})).unwrap());
     let mut io = TestIo::for_node(&node);
     if let Some(p) = input {
         io.set("input", Frame::new("t", stamp, p));
@@ -45,7 +44,7 @@ fn lift(input: Option<MatrixPayload>, level: Option<f32>, stamp: f64) -> Option<
             Frame::new("l", stamp, MatrixPayload::new(Array2::from_elem((1, 1), l))),
         );
     }
-    node.pull(&tick_at(0, 7.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &tick_at(0, 7.0), &mut io).unwrap();
     io.last("out").cloned()
 }
 
@@ -238,14 +237,14 @@ fn test_a_row_with_every_linear_channel_at_or_under_0_comes_out_as_the_models_bl
 
 #[test]
 fn test_a_newer_level_alone_stamps_the_output_with_the_levels_timestamp() {
-    let mut node = LiftNode::new(&serde_json::from_value(json!({"id": "lift"})).unwrap());
+    let mut node = LiftNode::new(&crate::support::parse(&json!({"id": "lift"})).unwrap());
     let mut io = TestIo::for_node(&node);
     io.set("input", Frame::new("t", 2.0, color("srgb", vivid())));
     io.set(
         "level",
         Frame::new("l", 3.5, MatrixPayload::new(Array2::from_elem((1, 1), 0.5))),
     );
-    node.pull(&tick_at(0, 7.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &tick_at(0, 7.0), &mut io).unwrap();
     assert_eq!(io.last("out").unwrap().timestamp(), 3.5);
 }
 
@@ -269,14 +268,14 @@ fn test_a_level_out_of_range_is_clipped_and_nan_reads_as_0() {
 #[test]
 fn test_nothing_is_written_without_an_input_frame_and_a_level_of_two_values_is_refused() {
     assert!(lift(None, Some(0.5), 0.0).is_none());
-    let mut node = LiftNode::new(&serde_json::from_value(json!({"id": "lift"})).unwrap());
+    let mut node = LiftNode::new(&crate::support::parse(&json!({"id": "lift"})).unwrap());
     let mut io = TestIo::for_node(&node);
     io.set("input", Frame::new("t", 0.0, color("srgb", vivid())));
     io.set(
         "level",
         Frame::new("l", 0.0, MatrixPayload::new(Array2::from_elem((2, 1), 0.5))),
     );
-    let error = node.pull(&tick_at(0, 7.0), &mut io).unwrap_err();
+    let error = rasl_graph::testing::pull(&mut node, &tick_at(0, 7.0), &mut io).unwrap_err();
     assert!(error.message.contains("one value"), "{}", error.message);
 }
 

@@ -138,7 +138,7 @@ fn test_interleaves_inputs_and_fills_in_port_order() {
     }));
     let mut io = TestIo::for_node(&n);
     io.set("hue", frame(2.0, col(&[0.1, 0.2])));
-    n.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &tick(0, 0.0, 0.0), &mut io).unwrap();
     let out = io.last("out").unwrap();
     assert_eq!(out.timestamp(), 2.0);
     assert_eq!(out.topic(), "t");
@@ -154,11 +154,11 @@ fn test_length_is_kept_and_inputs_cut_or_padded() {
     let mut n = node(json!({"id": "c", "ports": ["a", "b"]}));
     let mut io = TestIo::for_node(&n);
     io.set("a", frame(1.0, col(&[1.0, 2.0])));
-    n.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &tick(0, 0.0, 0.0), &mut io).unwrap();
     // Later frames: a longer `a` is cut to 2, a shorter `b` leaves 0 below it.
     io.set("a", frame(2.0, col(&[3.0, 4.0, 5.0])));
     io.set("b", frame(3.0, col(&[9.0])));
-    n.pull(&tick(1, 0.0, 0.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &tick(1, 0.0, 0.0), &mut io).unwrap();
     let out = io.last("out").unwrap();
     assert_eq!(out.timestamp(), 3.0, "the last frame read is b's");
     assert_eq!(
@@ -179,7 +179,7 @@ fn test_all_filled_uses_output_channels_and_own_frame() {
         dt: 0.0,
         wall_time: 7.5,
     };
-    n.pull(&t, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &t, &mut io).unwrap();
     let out = io.last("out").unwrap();
     assert_eq!(out.topic(), "compose.c");
     assert_eq!(out.timestamp(), 7.5);
@@ -193,7 +193,7 @@ fn test_all_filled_uses_output_channels_and_own_frame() {
 fn test_nothing_is_written_before_a_length_is_known() {
     let mut n = node(json!({"id": "c", "ports": ["a"]}));
     let mut io = TestIo::for_node(&n);
-    n.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &tick(0, 0.0, 0.0), &mut io).unwrap();
     assert!(io.written("out").is_empty());
 }
 
@@ -233,6 +233,36 @@ fn test_output_counts_agree_or_refuse() {
     );
 }
 
+/// tests/graph/test_counts.py `TestNodeRules`: a filled port takes no count, so the out count
+/// is the one wired input's; two wired inputs of different counts are refused on the later port.
+#[test]
+fn test_compose_inputs_share_one_count() {
+    let size = |count| InputSize {
+        count: Some(count),
+        components: Some(1),
+    };
+    let n = node(json!({
+        "id": "c", "ports": ["hue", "saturation"], "output_type": "array",
+        "fill": {"saturation": 1},
+    }));
+    let counts = n
+        .output_counts(&BTreeMap::from([("hue".into(), size(5))]))
+        .unwrap();
+    assert_eq!(counts["out"].count, Some(5));
+
+    let n = node(json!({"id": "c", "ports": ["hue", "saturation"], "output_type": "array"}));
+    let error = n
+        .output_counts(&BTreeMap::from([
+            ("hue".into(), size(5)),
+            ("saturation".into(), size(3)),
+        ]))
+        .unwrap_err();
+    assert_eq!(error.port, "saturation");
+    assert!(error
+        .message
+        .contains("'saturation' has 3, but 'hue' has 5"));
+}
+
 #[test]
 fn test_output_type_resolves_names() {
     assert!(std::ptr::eq(
@@ -255,4 +285,43 @@ fn test_output_type_resolves_names() {
     .err()
     .unwrap();
     assert_eq!(error.field.as_deref(), Some("output_type"));
+}
+
+#[test]
+fn a_negative_output_channels_is_refused_when_the_config_loads() {
+    // Python takes it and fails on every pull (numpy's "negative dimensions are not allowed")
+    let error = config(json!({"id": "c", "ports": ["a"], "output_channels": -3}))
+        .err()
+        .unwrap();
+    assert!(
+        error.message.contains("greater than or equal to 0"),
+        "{}",
+        error.message
+    );
+    assert!(config(json!({"id": "c", "ports": ["a"], "output_channels": 0})).is_ok());
+}
+
+#[test]
+fn fill_keys_must_be_strings_and_values_read_as_float_does() {
+    // pydantic's dict[str, float] refuses a key that is not a string
+    for key in [json!(1), json!(true)] {
+        assert!(config(json!({"id": "c", "ports": ["a"], "fill": [[key, 0.5]]})).is_err());
+    }
+    let c = config(json!({"id": "c", "ports": ["a"], "fill": [["a", " 1_0 "]]})).unwrap();
+    assert_eq!(c.fill["a"], 10.0);
+}
+
+#[test]
+fn a_payload_the_output_type_refuses_surfaces_its_own_error() {
+    // Python wraps only a TypeError; the type's ValueError (here a width hsl does not take)
+    // surfaces as it is
+    let mut n = node(json!({"id": "c", "ports": ["a", "b"], "output_type": "hsl"}));
+    let mut io = TestIo::for_node(&n);
+    io.set("a", frame(1.0, col(&[1.0])));
+    io.set("b", frame(1.0, col(&[1.0])));
+    let error = rasl_graph::testing::pull(&mut n, &tick(0, 0.0, 0.0), &mut io).unwrap_err();
+    assert!(
+        !error.to_string().contains("Failed to instantiate"),
+        "{error}"
+    );
 }

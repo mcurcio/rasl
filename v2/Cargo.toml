@@ -1,8 +1,8 @@
 # rasl in Rust: a port of the Python runtime in src/rasl/.
 #
 # One crate per Python domain. The crate dependencies mirror the Python import layers
-# (`app` -> `config` -> `runtime` | `nodes` | `devices` -> `graph` | `color` -> `signal` -> `units`),
-# so an import against the order fails to compile. Crates joined by `|` never depend on each other.
+# (`app` -> `config` -> `runtime` | `nodes` | `devices` -> `graph` | `color` -> `signal` -> `units`);
+# crates joined by `|` never depend on each other (rasl-app/tests/layers.rs checks it).
 [workspace]
 resolver = "2"
 members = [
@@ -21,7 +21,7 @@ members = [
 [workspace.package]
 version = "0.0.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.97"
 license = "MIT"
 repository = "https://github.com/mcurcio/rasl"
 publish = false
@@ -43,6 +43,10 @@ inventory = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde_path_to_error = "0.1"
+triple_buffer = "9"
+rtrb = "0.4"
+libc = "0.2"
+atomic-waker = "1"
 schemars = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 tracing = "0.1"
@@ -55,8 +59,9 @@ getrandom = "0.3"
 crc32fast = "1"
 num-traits = "0.2"
 regex = "1"
-# knobly's Rust binding (mcurcio/knobly PR 26); only rasl-config depends on it. Its build script runs python3.
-knobly = { git = "https://github.com/mcurcio/knobly", rev = "c00bc6a" }
+# knobly's Rust binding: a commit of mcurcio/knobly PR 26, pinned by full SHA until that PR merges,
+# then a commit or tag on knobly main. Only rasl-config depends on it. Its build script runs python3.
+knobly = { git = "https://github.com/mcurcio/knobly", rev = "c00bc6a6f7ce7bb19eac43ce3d128c117b138d36" }
 
 [workspace.lints.rust]
 # deny, not forbid: ndarray's s! macro allows unsafe_code locally, which forbid refuses.

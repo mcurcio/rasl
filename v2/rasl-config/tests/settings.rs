@@ -129,3 +129,15 @@ fn test_frames_of_lists_every_prefix_once_parents_first() {
         Some("/c/b.conf|/c/c.conf")
     );
 }
+
+#[test]
+fn test_a_node_can_set_its_own_limit() {
+    let plan = rasl_config::parse_config(
+        "graph {\n    node TestDmx c { fps 1; max_consecutive_errors 3; }\n}\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(
+        plan.nodes().get("c").unwrap().max_consecutive_errors(),
+        Some(3)
+    );
+}

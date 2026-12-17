@@ -82,7 +82,7 @@ mod test_what_is_driven {
             src_log.lock().unwrap().ticks.is_empty() && out_log.lock().unwrap().ticks.is_empty()
         );
         assert_eq!(src_log.lock().unwrap().starts, 1);
-        assert_eq!(rt.scheduler.tick_count, 0);
+        assert_eq!(rt.scheduler().tick_count, 0);
     }
 }
 
@@ -109,11 +109,11 @@ mod test_ticks {
     #[tokio::test(start_paused = true)]
     async fn test_the_scheduler_records_when_it_ran_and_last_ticked() {
         let mut rt = runtime(plan(&["out"], &[]), vec![Probe::sink("out", 50.0).boxed()]);
-        assert!(rt.scheduler.run_started_at == 0.0 && rt.scheduler.last_tick_at.is_none());
+        assert!(rt.scheduler().run_started_at == 0.0 && rt.scheduler().last_tick_at.is_none());
         let before = rt.clock().now();
         run_for(&mut rt, 0.2).await;
         let now = rt.clock().now();
-        let s = &rt.scheduler;
+        let s = &rt.scheduler();
         assert!(before <= s.run_started_at && s.run_started_at <= now);
         let last = s.last_tick_at.unwrap();
         assert!(s.run_started_at <= last && last <= now);
@@ -289,6 +289,7 @@ mod test_failures {
             rasl_runtime::RuntimeOptions {
                 max_consecutive_errors: max,
                 clock: None,
+                show: rasl_runtime::ShowMode::Inline,
             },
         )
         .unwrap()
@@ -330,7 +331,7 @@ mod test_failures {
         let (mut rt, bl, ol) = bad_out(None, None);
         run_for(&mut rt, 0.2).await;
         assert!(bl.lock().unwrap().ticks.len() >= 10 && ol.lock().unwrap().ticks.is_empty());
-        assert!(rt.executor.disabled.is_empty());
+        assert!(rt.executor().disabled.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -338,7 +339,10 @@ mod test_failures {
         let (mut rt, bl, ol) = bad_out(Some(3), None);
         run_for(&mut rt, 0.2).await;
         assert_eq!(bl.lock().unwrap().ticks.len(), 3); // pulled three times, then left alone
-        assert_eq!(rt.executor.disabled.iter().collect::<Vec<_>>(), vec!["bad"]);
+        assert_eq!(
+            rt.executor().disabled.iter().collect::<Vec<_>>(),
+            vec!["bad"]
+        );
         let out = ol.lock().unwrap();
         assert!(out.ticks.len() >= 10); // the sink runs again once the node is out of the way
         assert!(out.seen.iter().all(Option::is_none)); // it never wrote a frame
@@ -349,14 +353,17 @@ mod test_failures {
         let (mut rt, bl, _) = bad_out(Some(5), Some(2));
         run_for(&mut rt, 0.2).await;
         assert_eq!(bl.lock().unwrap().ticks.len(), 2);
-        assert_eq!(rt.executor.disabled.iter().collect::<Vec<_>>(), vec!["bad"]);
+        assert_eq!(
+            rt.executor().disabled.iter().collect::<Vec<_>>(),
+            vec!["bad"]
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn test_a_nodes_own_limit_of_zero_never_disables_it() {
         let (mut rt, bl, _) = bad_out(Some(3), Some(0));
         run_for(&mut rt, 0.2).await;
-        assert!(bl.lock().unwrap().ticks.len() >= 10 && rt.executor.disabled.is_empty());
+        assert!(bl.lock().unwrap().ticks.len() >= 10 && rt.executor().disabled.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -378,7 +385,7 @@ mod test_failures {
             Some(3),
         );
         run_for(&mut rt, 0.2).await;
-        assert!(rt.executor.disabled.is_empty());
+        assert!(rt.executor().disabled.is_empty());
         assert_eq!(
             rt.monitor().get_stats("bad").unwrap().consecutive_failures,
             0
@@ -471,17 +478,18 @@ mod nodes {
     use std::any::Any;
     use std::sync::{Arc, Mutex};
 
+    use crate::common::test_base;
     use rasl_graph::{
         InputPortSpec, Node, NodeError, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
     };
-    use rasl_signal::{Frame, Metadata, Payload, RollingCounter, COUNTER, MATRIX};
+    use rasl_signal::{Frame, Payload, RollingCounter, COUNTER, MATRIX};
 
     /// Writes a counter of its pull count to `out`.
     pub struct Counter {
         pub written: Arc<Mutex<Vec<RollingCounter>>>,
         inputs: PortSpecs<InputPortSpec>,
         outputs: PortSpecs<OutputPortSpec>,
-        metadata: Metadata,
+        base: rasl_graph::NodeBase,
     }
 
     impl Counter {
@@ -490,24 +498,24 @@ mod nodes {
                 written: Arc::default(),
                 inputs: PortSpecs::empty(),
                 outputs: PortSpecs::new([("out", OutputPortSpec::new(&COUNTER))]),
-                metadata: Metadata::new(),
+                base: test_base("count"),
             }
         }
     }
 
     #[async_trait::async_trait]
     impl Node for Counter {
-        fn id(&self) -> &str {
-            "count"
-        }
         fn inputs(&self) -> &PortSpecs<InputPortSpec> {
             &self.inputs
         }
         fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
             &self.outputs
         }
-        fn metadata(&self) -> &Metadata {
-            &self.metadata
+        fn base(&self) -> &rasl_graph::NodeBase {
+            &self.base
+        }
+        fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+            &mut self.base
         }
         fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
             let mut written = self.written.lock().unwrap();
@@ -525,7 +533,7 @@ mod nodes {
         pub read: Arc<Mutex<Vec<Option<Payload>>>>,
         inputs: PortSpecs<InputPortSpec>,
         outputs: PortSpecs<OutputPortSpec>,
-        metadata: Metadata,
+        base: rasl_graph::NodeBase,
     }
 
     impl PayloadReader {
@@ -534,24 +542,24 @@ mod nodes {
                 read: Arc::default(),
                 inputs: PortSpecs::new([("in", InputPortSpec::new(accepts))]),
                 outputs: PortSpecs::empty(),
-                metadata: Metadata::new(),
+                base: test_base("reader"),
             }
         }
     }
 
     #[async_trait::async_trait]
     impl Node for PayloadReader {
-        fn id(&self) -> &str {
-            "reader"
-        }
         fn inputs(&self) -> &PortSpecs<InputPortSpec> {
             &self.inputs
         }
         fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
             &self.outputs
         }
-        fn metadata(&self) -> &Metadata {
-            &self.metadata
+        fn base(&self) -> &rasl_graph::NodeBase {
+            &self.base
+        }
+        fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+            &mut self.base
         }
         fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
             Some(50.0)
@@ -568,38 +576,36 @@ mod nodes {
 
     /// Writes one row of `value` to `out`, retyped as the type the plan gives `out`.
     pub struct Typed {
-        pub id: String,
         pub carried: Arc<Mutex<Vec<&'static str>>>,
         inputs: PortSpecs<InputPortSpec>,
         outputs: PortSpecs<OutputPortSpec>,
-        metadata: Metadata,
+        base: rasl_graph::NodeBase,
     }
 
     impl Typed {
         pub fn new(id: &str) -> Self {
             Self {
-                id: id.into(),
                 carried: Arc::default(),
                 inputs: PortSpecs::empty(),
                 outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX))]),
-                metadata: Metadata::new(),
+                base: test_base(id),
             }
         }
     }
 
     #[async_trait::async_trait]
     impl Node for Typed {
-        fn id(&self) -> &str {
-            &self.id
-        }
         fn inputs(&self) -> &PortSpecs<InputPortSpec> {
             &self.inputs
         }
         fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
             &self.outputs
         }
-        fn metadata(&self) -> &Metadata {
-            &self.metadata
+        fn base(&self) -> &rasl_graph::NodeBase {
+            &self.base
+        }
+        fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+            &mut self.base
         }
         fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
             let ty = io.carries("out").unwrap_or(&MATRIX);
@@ -645,11 +651,12 @@ mod test_end_of_tick {
 
     struct Recorder(Arc<Mutex<Vec<String>>>);
     impl EndOfTick for Recorder {
-        fn end_tick(&self, tick: &TickContext) {
+        fn end_tick(&self, tick: &TickContext) -> Result<(), rasl_graph::ResourceError> {
             self.0
                 .lock()
                 .unwrap()
                 .push(format!("end {}", (tick.t * 1e6).round() / 1e6));
+            Ok(())
         }
     }
 
@@ -657,21 +664,22 @@ mod test_end_of_tick {
     struct Holder {
         probe: Probe,
         log: Arc<Mutex<Vec<String>>>,
+        lease: Option<rasl_graph::Lease>,
     }
 
     #[async_trait::async_trait]
     impl rasl_graph::Node for Holder {
-        fn id(&self) -> &str {
-            &self.probe.id
-        }
         fn inputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::InputPortSpec> {
             self.probe.inputs()
         }
         fn outputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::OutputPortSpec> {
             self.probe.outputs()
         }
-        fn metadata(&self) -> &rasl_signal::Metadata {
-            self.probe.metadata()
+        fn base(&self) -> &rasl_graph::NodeBase {
+            self.probe.base()
+        }
+        fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+            self.probe.base_mut()
         }
         fn pull_rate(&self, w: &rasl_graph::Wiring) -> Option<f64> {
             self.probe.pull_rate(w)
@@ -682,7 +690,7 @@ mod test_end_of_tick {
                 params: vec![],
             };
             let log = Arc::clone(&self.log);
-            ctx.resources
+            let lease = ctx
                 .acquire(
                     key.clone(),
                     Box::new(move || {
@@ -694,7 +702,14 @@ mod test_end_of_tick {
                 )
                 .await
                 .map_err(|e| NodeError::new(e.0))?;
-            ctx.resources.on_end_tick(&key, Arc::new(Recorder(log)));
+            lease.on_end_tick(Arc::new(Recorder(log)));
+            self.lease = Some(lease);
+            Ok(())
+        }
+        async fn stop(&mut self, _ctx: &NodeContext) -> Result<(), NodeError> {
+            if let Some(lease) = self.lease.take() {
+                lease.release().await;
+            }
             Ok(())
         }
         fn pull(
@@ -723,6 +738,7 @@ mod test_end_of_tick {
                 Box::new(Holder {
                     probe: Probe::sink(id, 20.0),
                     log: Arc::clone(&log),
+                    lease: None,
                 }),
             )
         };
@@ -868,7 +884,7 @@ mod test_port_publishing {
     }
 
     fn latest(rt: &rasl_runtime::Runtime, node: &str, port: &str) -> Option<Vec<f32>> {
-        values(rt.executor.latest.get(&(node.into(), port.into())))
+        values(rt.executor().latest.get(&(node.into(), port.into())))
     }
 
     #[test]
@@ -1035,7 +1051,7 @@ mod test_port_publishing {
         src_pusher.push(matrix_frame(1.0, 2));
         ticker.tick(0.00).await.unwrap();
         src_pusher.push(matrix_frame(2.0, 2));
-        ticker.runtime.executor.forget(Vec::<String>::new());
+        ticker.runtime.executor_mut().forget(Vec::<String>::new());
         assert_eq!(latest(ticker.runtime, "src", "out"), Some(vec![1.0, 1.0]));
         ticker.tick(0.02).await.unwrap();
         ticker.finish().await;
@@ -1163,7 +1179,7 @@ mod test_start_retries {
         update.added = vec!["late".into()];
         let applied = handle.request_update(update).unwrap();
         let stopper = tokio::spawn(async move {
-            applied.await.unwrap();
+            applied.await.unwrap().unwrap();
             // The retry is due a second after the failed start; nothing ticks meanwhile
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             handle.stop();
@@ -1266,8 +1282,10 @@ mod test_outputs_carry_the_plans_types {
     use super::*;
     use rasl_signal::LEVELS;
 
+    /// Python's `tests/graph/test_ports.py::TestOutputPortCarries` test: in Rust the
+    /// runtime's output slots carry the type, so it is tested here.
     #[tokio::test]
-    async fn test_an_output_carries_its_produced_type_until_a_plan_is_bound() {
+    async fn test_it_is_the_produced_type_until_the_runtime_binds_one() {
         let typed = nodes::Typed::new("m");
         let carried = Arc::clone(&typed.carried);
         let mut rt = runtime(
@@ -1302,7 +1320,7 @@ mod test_outputs_carry_the_plans_types {
         ticker.tick(0.00).await.unwrap();
         let key = ("m".into(), "out".into());
         assert_eq!(
-            ticker.runtime.executor.latest[&key]
+            ticker.runtime.executor().latest[&key]
                 .payload()
                 .payload_type()
                 .class_name,
@@ -1318,7 +1336,7 @@ mod test_outputs_carry_the_plans_types {
         ticker.runtime.apply_update(update).await.unwrap();
         ticker.tick(0.05).await.unwrap();
         assert_eq!(
-            ticker.runtime.executor.latest[&key]
+            ticker.runtime.executor().latest[&key]
                 .payload()
                 .payload_type()
                 .class_name,

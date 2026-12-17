@@ -4,7 +4,9 @@
 use std::sync::{Arc, Mutex};
 
 use rasl_graph::node::context::{CloseFn, OpenFn, SharedResource};
-use rasl_graph::{EndOfTick, ResourceError, ResourceKey, Resources, TickContext};
+use rasl_graph::{
+    EndOfTick, NodeContext, ResourceError, ResourceKey, Resources, TickContext, Wiring,
+};
 use rasl_runtime::ResourceRegistry;
 use tokio::sync::Notify;
 
@@ -89,24 +91,33 @@ async fn test_holders_share_one_resource_and_the_last_release_closes_it() {
     assert_eq!(t.events(), vec!["open thing", "close thing"]);
 }
 
-/// Python's leases make a second release by one holder a no-op. Rust releases by key, one
-/// hold at a time, so what carries over is: releasing more holds than were taken does not
-/// close twice or go below zero.
+/// What a node holds: leases from its context. Releasing consumes the lease, so a second
+/// release by the same holder cannot be written (Python checks it at run time).
+fn holder(registry: &Arc<ResourceRegistry>) -> NodeContext {
+    NodeContext::new(
+        "n",
+        Arc::clone(registry) as Arc<dyn Resources>,
+        Wiring::default(),
+        |_| {},
+        |_| None,
+    )
+}
+
 #[tokio::test]
 async fn test_releasing_twice_counts_once() {
-    let (registry, t) = (ResourceRegistry::new(), Tracker::default());
-    registry
+    let (registry, t) = (Arc::new(ResourceRegistry::new()), Tracker::default());
+    let first = holder(&registry)
         .acquire(thing(), t.opener("thing"), t.close())
         .await
         .unwrap();
-    registry.release(&thing()).await;
-    registry.release(&thing()).await;
-    assert_eq!(t.events(), vec!["open thing", "close thing"]);
-    registry
+    let second = holder(&registry)
         .acquire(thing(), t.opener("thing"), t.close())
         .await
         .unwrap();
-    assert_eq!(registry.holders(&thing()), Some(1));
+    first.release().await;
+    assert_eq!(t.events(), vec!["open thing"]);
+    second.release().await;
+    assert_eq!(t.events().last().map(String::as_str), Some("close thing"));
 }
 
 #[tokio::test]
@@ -430,9 +441,12 @@ mod test_end_of_tick {
     }
 
     impl EndOfTick for Ticking {
-        fn end_tick(&self, _tick: &TickContext) {
+        fn end_tick(&self, _tick: &TickContext) -> Result<(), ResourceError> {
             self.log.lock().unwrap().push(self.name.into());
-            assert!(!self.fail, "unreachable");
+            if self.fail {
+                return Err(ResourceError("unreachable".into()));
+            }
+            Ok(())
         }
     }
 

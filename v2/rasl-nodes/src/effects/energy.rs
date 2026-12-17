@@ -6,13 +6,15 @@ use std::sync::Arc;
 use ndarray::Array2;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdateOutcome,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::{share, MatrixPayload, BOOL, MATRIX};
 use rasl_units::Duration;
 use serde::Deserialize;
 
-use crate::support::{check, matrix_of, mean_f32, node_accessors, parse, schema, NodeBase};
+use crate::support::{
+    check, matrix_of, mean_f32, node_accessors, parse, schema, MakeFrame, NodeBase,
+};
 
 /// Seconds without a new frame after which the energy heads for 0.
 const STALE_S: f64 = 0.25;
@@ -23,9 +25,10 @@ fn ms(milliseconds: f64) -> Duration {
 
 /// Settings of an Energy node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct EnergyConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Scales the raw change into 0..1 (clipped); above 0.
     #[serde(default = "EnergyConfig::default_gain")]
@@ -40,6 +43,8 @@ pub struct EnergyConfig {
     #[serde(default = "EnergyConfig::default_cut_hold")]
     pub cut_hold: Duration,
 }
+
+crate::support::with_base!(EnergyConfig);
 
 impl EnergyConfig {
     fn default_gain() -> f64 {
@@ -158,15 +163,11 @@ impl EnergyNode {
 impl Node for EnergyNode {
     node_accessors!();
 
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
-        match EnergyConfig::parse(config) {
-            Ok(c) => {
-                self.base.apply(&c.base);
-                self.apply_settings(&c);
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
-        }
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        let c = *update
+            .downcast::<EnergyConfig>()
+            .expect("update gives a EnergyConfig");
+        self.apply_settings(&c);
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
@@ -178,7 +179,7 @@ impl Node for EnergyNode {
             Some(frame) if Some(frame.timestamp()) != self.last_stamp => {
                 self.last_stamp = Some(frame.timestamp());
                 self.since_frame = 0.0;
-                let values = matrix_of(&frame, &self.base.id)?.data().clone();
+                let values = matrix_of(&frame, self.base.id())?.data().clone();
                 cut = self.observe(&values);
             }
             _ => self.since_frame += dt,
@@ -211,12 +212,18 @@ impl Node for EnergyNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): every change is taken in place.
+fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    Ok(UpdatePlan::InPlace(Box::new(EnergyConfig::parse(new)?)))
+}
+
 register_node!(NodeType::new(
     "EnergyNode",
     NodeKind::Transform,
     EnergyNode::build,
     schema::<EnergyConfig>
 )
+.with_update(update)
 .with_aliases(&["Energy"]));
 
 #[cfg(test)]
@@ -277,8 +284,7 @@ mod tests {
                 self.io.set("input", frame(self.t, MatrixPayload::new(a)));
             }
             let dt = if self.pulls > 0 { self.dt } else { 0.0 };
-            self.node
-                .pull(&tick(self.pulls, self.t, dt), &mut self.io)
+            rasl_graph::testing::pull(&mut self.node, &tick(self.pulls, self.t, dt), &mut self.io)
                 .unwrap();
             self.pulls += 1;
             let energy = self.io.last("energy").unwrap();
@@ -409,10 +415,15 @@ mod tests {
         let mut d = Driver::new(DT, json!({"smoothing": "1s", "cut_hold": "2s"}));
         d.v(0.0);
         let (before, _) = d.v(1.0);
-        let reload = json!({"id": "en", "smoothing": "1s", "cut_hold": "2s", "gain": 8.0});
+        let settings = json!({"id": "en", "smoothing": "1s", "cut_hold": "2s", "gain": 8.0});
         assert!(matches!(
-            d.node.update_config(&reload),
-            UpdateOutcome::Applied
+            reload(
+                "EnergyNode",
+                &mut d.node,
+                &json!({"id": "en", "smoothing": "1s", "cut_hold": "2s"}),
+                &settings
+            ),
+            Reloaded::Applied
         ));
         let (energy, cut) = d.v(1.0);
         assert!(cut);
@@ -443,8 +454,12 @@ mod tests {
             let t = 0.02 * n as f64;
             let values = Array2::from_elem((4, 3), (n % 2) as f32);
             io.set("input", frame(t, MatrixPayload::new(values)));
-            node.pull(&tick(n, t, if n > 0 { 0.02 } else { 0.0 }), &mut io)
-                .unwrap();
+            rasl_graph::testing::pull(
+                &mut node,
+                &tick(n, t, if n > 0 { 0.02 } else { 0.0 }),
+                &mut io,
+            )
+            .unwrap();
             seen.push((
                 data(io.last("energy").unwrap())[[0, 0]],
                 data(io.last("cut").unwrap())[[0, 0]] == 1.0,

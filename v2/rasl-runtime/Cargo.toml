@@ -20,6 +20,11 @@ tokio.workspace = true
 tracing.workspace = true
 async-trait.workspace = true
 ndarray.workspace = true
+rtrb.workspace = true
+triple_buffer.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

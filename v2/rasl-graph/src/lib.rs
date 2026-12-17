@@ -18,11 +18,13 @@
 //! - [`counts`], [`order`], [`routing`]: element counts, the node order and back edges, and
 //!   the program that builds each input port's frame.
 
+pub mod buffers;
 pub mod builder;
 pub mod counts;
 pub mod edge;
 pub mod errors;
 pub mod graph_input;
+pub mod mailbox;
 pub mod node;
 pub mod node_map;
 pub mod order;
@@ -33,6 +35,7 @@ pub mod routing;
 mod spec_ext;
 pub mod testing;
 
+pub use buffers::OutputBuffers;
 pub use builder::{GraphBuilder, OutputShape};
 pub use counts::PortKey;
 pub use errors::{
@@ -41,28 +44,30 @@ pub use errors::{
 pub use graph_input::GraphInputNode;
 pub use node_map::NodeMap;
 pub use order::EdgeKey;
-pub use plan::ExecutionPlan;
+pub use plan::{ExecutionPlan, NodeShape};
 pub use plan_dump::PLAN_DUMP_FORMAT;
-pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp, ToModelFn};
+pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp};
 
 pub use edge::{Edge, Slice};
 pub use node::{
+    base::{check_update, commit_update, prepare_update, NodeBase, PreparedUpdate},
     config::{
-        parse_config, BaseNodeConfig, ConfigValue, NodeConfigError, SinkNodeConfig,
-        SourceNodeConfig, TransformNodeConfig,
+        node_config_schema, parse_config, parse_node_config, BaseNodeConfig, ConfigValue, Fps,
+        NodeConfigError, BASE_SETTINGS,
     },
     context::{
-        BackgroundTask, EndOfTick, NodeContext, Pusher, ResourceError, ResourceKey, Resources,
+        BackgroundTask, ClockFn, EndOfTick, Lease, NodeContext, PushBatchError, PushRefusal,
+        PushSink, Pusher, ResourceError, ResourceKey, Resources,
     },
     error::NodeError,
-    io::PortIo,
+    io::{Acquired, FrameHeader, PortIo},
     registry::{
-        get_node_type, list_node_types, node_registry, NodeKind, NodeType, PlanView,
-        PlanWarningsFn, PositionalFn,
+        get_node_type, list_node_types, node_registry, restart_on_update, NodeKind, NodeType,
+        PlanView, PlanWarningsFn, PositionalFn, UpdateFn,
     },
     tick::TickContext,
     wiring::Wiring,
-    InputCountError, InputSize, Node, OutputSize, PlanWarning, UpdateOutcome,
+    InputCountError, InputSize, Node, OutputSize, PlanWarning, UpdatePlan,
 };
 pub use ports::{
     group::PortSpecs,

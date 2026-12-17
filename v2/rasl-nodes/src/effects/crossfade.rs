@@ -24,14 +24,17 @@ fn one() -> f64 {
 
 /// Settings of a Crossfade node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CrossfadeConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Fade time in seconds, 0 or more.
     #[serde(default = "one")]
     pub seconds: f64,
 }
+
+crate::support::with_base!(CrossfadeConfig);
 
 impl CrossfadeConfig {
     /// Read and check the settings.
@@ -217,7 +220,7 @@ mod tests {
     }
 
     fn pulled(node: &mut CrossfadeNode, io: &mut TestIo, dt: f64) -> Frame {
-        node.pull(&tick(0, 0.0, dt), io).unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick(0, 0.0, dt), io).unwrap();
         io.last("out").unwrap().clone()
     }
 
@@ -304,6 +307,30 @@ mod tests {
         );
     }
 
+    /// tests/graph/test_counts.py: input0 with 2 colours and input1 with 1 are refused when
+    /// the plan is built, naming both counts.
+    #[test]
+    fn test_crossfade_inputs_must_match() {
+        let node = CrossfadeNode::build(&with_id("x", json!({}))).unwrap();
+        let size = |count| rasl_graph::InputSize {
+            count: Some(count),
+            components: Some(3),
+        };
+        let e = node
+            .output_counts(&BTreeMap::from([
+                ("input0".to_string(), size(2)),
+                ("input1".to_string(), size(1)),
+                ("selector".to_string(), size(1)),
+            ]))
+            .unwrap_err();
+        assert!(
+            e.message
+                .contains("Crossfade inputs must have one element count, got input0=2, input1=1"),
+            "{}",
+            e.message
+        );
+    }
+
     #[test]
     fn test_crossfade_count_mismatch_is_error() {
         let (mut node, mut io) = start(
@@ -312,7 +339,7 @@ mod tests {
             0.0,
             true,
         );
-        let error = node.pull(&tick(0, 0.0, 0.1), &mut io).unwrap_err();
+        let error = rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.1), &mut io).unwrap_err();
         assert!(error.to_string().contains("matching count"), "{error}");
     }
 

@@ -240,7 +240,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         );
     }
 
-    let runtime = match engine.into_runtime(None) {
+    let runtime = match engine.into_runtime(None, rasl_runtime::ShowMode::default()) {
         Ok(r) => r,
         Err(e) => {
             tracing::error!(error = %e, "config_error");

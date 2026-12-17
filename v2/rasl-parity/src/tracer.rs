@@ -1,62 +1,52 @@
 //! Recording a candidate trace from the Rust runtime, run the way `tools/parity/trace.py`
-//! runs Python (the rules are in `v2/parity/README.md`):
+//! runs Python (the run rules are in `v2/parity/README.md` and [`crate::rules`]):
 //!
-//! - **Clock.** Ticks come from [`DueTimes`] with `t0 = 0`, on a [`SimClock`]: nothing
-//!   sleeps, no tick is late or dropped. The clock reads `t0` while the nodes start, so each
-//!   node's first `dt` is its first tick's `t`. Cron nodes read [`CRON_EPOCH`] plus `t`.
+//! - **Clock.** Ticks come from [`DueTimes`] from `t0`, on a [`SimClock`] with the show
+//!   inline ([`ShowMode::Inline`]): nothing sleeps, no tick is late or dropped. The clock
+//!   reads `t0` while the nodes start, so each node's first `dt` is its first tick's `t`.
+//!   tokio's own clock is paused and moved to each tick's time too, so a node task that
+//!   sleeps (a cron node's minute timer) wakes on the synthetic clock.
+//! - **Cron.** Cron nodes read `cron_epoch + t`, plus [`MINUTE_WAKE_MARGIN`]: Rust's cron
+//!   node reads its clock on a task that wakes that long after each minute begins, where
+//!   Python's reads it in the pull. With the margin added, the task wakes on the tick at
+//!   the minute, the tick at which Python's pull sees the new minute.
 //! - **Network.** [`rasl_devices::net`] is set offline: every packet is recorded, nothing is
-//!   sent, sACN's CID and LIFX's source id are the fixed ones.
-//! - **Stimulus.** Before each tick every universe an sACN receiver has a subscriber for gets
-//!   one E1.31 data packet ([`stimulus_slots`]), handed to the receiver as a real one is.
-//! - **Rows.** A [`TickObserver`] on the executor records each published frame and failed
-//!   pull; the network records each packet. Rows are written in the order they happened.
+//!   sent, sACN's CID and LIFX's source id are the run rules'. Offline, devices send in
+//!   their pull or end of tick instead of on their tasks, so each packet is recorded in its
+//!   tick and in pull order.
+//! - **Stimulus.** Before each tick, every universe an sACN receiver has a subscriber for
+//!   gets the run rules' packets ([`SacnStimulus`]), handed to the receiver as real ones
+//!   are, and delivered before the tick starts.
+//! - **Rows.** A [`TickObserver`] on the executor records each published frame (`out`),
+//!   each filled input (`in`) and each failed pull; the network records each packet. Rows
+//!   go through [`TraceWriter`].
 //!
-//! The network and cron settings are process-wide, so traces in one process must run one at
-//! a time ([`trace`] holds a lock while it runs).
+//! Error rows carry the Rust error's message: Rust errors have no Python class name, so a
+//! golden's `Type: ` prefix has no counterpart (compare with [`strip_error_type`]).
+//!
+//! The network, cron clock, CID and LIFX source are process-wide, so traces in one process
+//! run one at a time ([`trace`] holds a lock while it runs).
 
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use base64::Engine as _;
 use rasl_app::engine::Engine;
 use rasl_devices::net::{self, Offline, PacketTap};
 use rasl_devices::sacn::protocol::{self, DataOptions};
 use rasl_devices::sacn::transport::Packet;
 use rasl_graph::{NodeError, TickContext};
-use rasl_runtime::{Clock, DueTimes, SimClock, TickObserver};
+use rasl_nodes::effects::cron::{set_wall_clock, MINUTE_WAKE_MARGIN};
+use rasl_runtime::{Clock, DueTimes, ShowMode, SimClock, TickObserver};
+use rasl_signal::frame::MetaValue;
 use rasl_signal::{Frame, Payload};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
-use crate::trace::TRACE_FORMAT;
-
-/// What a cron node's clock reads at `t = 0` (naive local time), as in Python's tracer.
-pub const CRON_EPOCH: &str = "2026-01-01T00:00:00";
-/// The sACN CID every sender and receiver uses while tracing.
-pub const FIXED_SACN_CID: [u8; 16] = [
-    0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
-];
-/// The LIFX source id every client uses while tracing.
-pub const FIXED_LIFX_SOURCE: u32 = 0x5241_5346;
-/// The stimulus packets' CID.
-pub const STIMULUS_CID: [u8; 16] = [
-    0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xab, 0xac, 0xad, 0xae, 0xaf,
-];
-/// The stimulus packets' source name.
-pub const STIMULUS_SOURCE_NAME: &str = "rasl-parity";
-/// The stimulus packets' priority.
-pub const STIMULUS_PRIORITY: u8 = 100;
-/// DMX slots in each stimulus packet.
-pub const STIMULUS_SLOTS: usize = 512;
-
-/// The DMX slots the stimulus sends `universe` before tick `tick`: slot `i` is
-/// `(i * 7 + tick * 3 + universe * 11) % 256`.
-pub fn stimulus_slots(universe: u16, tick: u64) -> Vec<u8> {
-    (0..STIMULUS_SLOTS as u64)
-        .map(|i| ((i * 7 + tick * 3 + u64::from(universe) * 11) % 256) as u8)
-        .collect()
-}
+use crate::rules::{RunRules, SacnStimulus};
+use crate::writer::{Data, Frame as FrameRow, Header, TraceWriter};
 
 /// Why a trace could not be recorded.
 #[derive(Debug, thiserror::Error)]
@@ -64,268 +54,352 @@ pub enum TracerError {
     /// The config did not load.
     #[error("{0}")]
     Load(#[from] rasl_config::LoadError),
-    /// A node declares a bad rate.
+    /// A node declares a bad rate, or a node failed to start.
     #[error("{0}")]
-    Rate(#[from] rasl_runtime::RateError),
-    /// A node failed to start.
-    #[error("{0}")]
-    Start(#[from] rasl_runtime::RuntimeError),
-    /// Writing the trace failed.
+    Runtime(#[from] rasl_runtime::RuntimeError),
+    /// Writing the trace failed, or the tracer's tokio runtime did not start.
     #[error("{0}")]
     Io(#[from] std::io::Error),
 }
 
-/// Rows not yet written, and the tick they belong to.
-#[derive(Default)]
-struct Recorder {
-    rows: Vec<Value>,
-    tick: i64,
-    t: f64,
+/// What to trace.
+#[derive(Debug, Clone)]
+pub struct Run<'a> {
+    /// The config file to load.
+    pub config: &'a Path,
+    /// The config as the header names it: the path as given to Python's tracer, relative
+    /// to the repository root (`family_room.conf`, `v2/parity/graphs/ddp.conf`).
+    pub label: &'a str,
+    /// Ticks to run.
+    pub ticks: i64,
+    /// Keep every how many ticks' rows (1: all).
+    pub record_every: i64,
 }
+
+/// A row seen during a tick, kept until the tracer writes it.
+enum Event {
+    Frame {
+        node: String,
+        port: String,
+        input: bool,
+        frame: Frame,
+    },
+    Packet {
+        proto: &'static str,
+        dest: SocketAddr,
+        bytes: Vec<u8>,
+    },
+    Error {
+        node: String,
+        text: String,
+    },
+}
+
+/// Where the network and the executor report, until the tracer writes the rows.
+#[derive(Clone, Default)]
+struct Recorder(Arc<Mutex<Vec<Event>>>);
 
 impl Recorder {
-    fn new() -> Self {
-        Self {
-            tick: -1,
-            ..Self::default()
-        }
+    fn push(&self, event: Event) {
+        self.0.lock().expect("recorder lock").push(event);
+    }
+
+    fn take(&self) -> Vec<Event> {
+        std::mem::take(&mut *self.0.lock().expect("recorder lock"))
     }
 }
 
-#[derive(Clone)]
-struct Shared(Arc<Mutex<Recorder>>);
-
-impl PacketTap for Shared {
+impl PacketTap for Recorder {
     fn sent(&self, proto: &'static str, dest: SocketAddr, data: &[u8]) {
-        let mut r = self.0.lock().expect("recorder lock");
-        let row = json!({
-            "kind": "packet", "tick": r.tick, "t": r.t, "proto": proto,
-            "dest": format!("{}:{}", dest.ip(), dest.port()),
-            "data": base64::engine::general_purpose::STANDARD.encode(data),
+        self.push(Event::Packet {
+            proto,
+            dest,
+            bytes: data.to_vec(),
         });
-        r.rows.push(row);
     }
 }
 
-impl TickObserver for Shared {
+impl TickObserver for Recorder {
     fn published(&mut self, node: &str, port: &str, frame: &Frame) {
-        let mut r = self.0.lock().expect("recorder lock");
-        if r.tick < 0 {
-            return;
-        }
-        let mut row = Map::new();
-        row.insert("kind".into(), "frame".into());
-        row.insert("tick".into(), r.tick.into());
-        row.insert("t".into(), r.t.into());
-        row.insert("node".into(), node.into());
-        row.insert("port".into(), port.into());
-        row.extend(encode_payload(frame.payload()));
-        r.rows.push(Value::Object(row));
+        self.push(Event::Frame {
+            node: node.into(),
+            port: port.into(),
+            input: false,
+            frame: frame.clone(),
+        });
+    }
+
+    fn input(&mut self, node: &str, port: &str, frame: &Frame) {
+        self.push(Event::Frame {
+            node: node.into(),
+            port: port.into(),
+            input: true,
+            frame: frame.clone(),
+        });
     }
 
     fn failed(&mut self, node: &str, error: &NodeError) {
-        let mut r = self.0.lock().expect("recorder lock");
-        let row = json!({
-            "kind": "error", "tick": r.tick, "t": r.t, "node": node,
-            "error": error.to_string(),
+        self.push(Event::Error {
+            node: node.into(),
+            text: error.to_string(),
         });
-        r.rows.push(row);
     }
 }
 
 /// The descriptor attributes that only restate the array (Python's `_ARRAY_ATTRS`).
 const ARRAY_ATTRS: [&str; 6] = ["shape", "channels", "dimensions", "count", "size", "dtype"];
 
-/// The `type, domain, layout, dtype, shape, data` fields of a frame row.
-pub fn encode_payload(payload: &Payload) -> Map<String, Value> {
+/// A payload's `layout` as Python writes it: its descriptor's attributes, less the ones
+/// that restate the array, numbers as numbers.
+fn layout(payload: &Payload) -> Value {
     let desc = payload.describe();
-    let mut layout = Map::new();
+    let mut map = Map::new();
     for (k, v) in &desc.attrs {
         if ARRAY_ATTRS.contains(k) {
             continue;
         }
-        // Python writes numbers as numbers (a counter's value and modulus)
         let value = v
             .parse::<i64>()
             .map_or_else(|_| Value::from(v.as_str()), Value::from);
-        layout.insert((*k).to_string(), value);
+        map.insert((*k).to_string(), value);
     }
-    let mut row = Map::new();
-    row.insert("type".into(), desc.type_name.into());
-    row.insert("domain".into(), desc.domain.into());
-    row.insert("layout".into(), Value::Object(layout));
-    match payload.as_matrix() {
-        Some(m) => {
-            let data = m.data();
-            let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
-            row.insert("dtype".into(), "float32".into());
-            row.insert("shape".into(), json!([data.nrows(), data.ncols()]));
-            row.insert(
-                "data".into(),
-                base64::engine::general_purpose::STANDARD
-                    .encode(bytes)
-                    .into(),
-            );
-        }
-        None => {
-            row.insert("dtype".into(), Value::Null);
-            row.insert("shape".into(), Value::Null);
-            row.insert("data".into(), Value::Null);
-        }
-    }
-    row
+    Value::Object(map)
 }
 
-static ONE_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Frame metadata as JSON.
+fn metadata(frame: &Frame) -> Value {
+    let map: Map<String, Value> = frame
+        .metadata()
+        .iter()
+        .map(|(k, v)| {
+            let value = match v {
+                MetaValue::Bool(b) => Value::from(*b),
+                MetaValue::Int(i) => Value::from(*i),
+                MetaValue::Float(f) => Value::from(*f),
+                MetaValue::Str(s) => Value::from(&**s),
+            };
+            (k.to_string(), value)
+        })
+        .collect();
+    Value::Object(map)
+}
 
-/// Puts the process back on the network and the system clock when the trace ends.
+fn write_events<W: Write>(writer: &mut TraceWriter<W>, events: Vec<Event>) -> std::io::Result<()> {
+    for event in events {
+        match event {
+            Event::Frame {
+                node,
+                port,
+                input,
+                frame,
+            } => {
+                let payload = frame.payload();
+                let desc = payload.describe();
+                let matrix = payload.as_matrix().map(|m| {
+                    let data = m.data();
+                    let shape = [data.nrows(), data.ncols()];
+                    let values: Vec<f32> = data.iter().copied().collect();
+                    (shape, values)
+                });
+                writer.frame(&FrameRow {
+                    node: &node,
+                    port: &port,
+                    input,
+                    topic: frame.topic(),
+                    metadata: metadata(&frame),
+                    type_name: desc.type_name,
+                    domain: desc.domain,
+                    layout: layout(payload),
+                    data: matrix
+                        .as_ref()
+                        .map(|(shape, values)| (&shape[..], Data::F32(values))),
+                })?;
+            }
+            Event::Packet { proto, dest, bytes } => {
+                writer.packet(proto, &format!("{}:{}", dest.ip(), dest.port()), &bytes)?;
+            }
+            Event::Error { node, text } => writer.error(&node, &text)?,
+        }
+    }
+    Ok(())
+}
+
+/// A golden's error text without Python's `Type: ` prefix, to compare with a Rust trace's.
+pub fn strip_error_type(text: &str) -> &str {
+    match text.split_once(": ") {
+        Some((kind, rest))
+            if !kind.is_empty() && kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') =>
+        {
+            rest
+        }
+        _ => text,
+    }
+}
+
+static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+
+/// Puts the process back on the network, the system clock and random ids when the trace
+/// ends.
 struct Restore;
 
 impl Drop for Restore {
     fn drop(&mut self) {
         net::set_offline(None);
-        rasl_nodes::effects::cron::set_wall_clock(None);
+        set_wall_clock(None);
     }
 }
 
-/// Record `ticks` ticks of `config` as a trace, writing JSON Lines to `out`.
+/// Let the node tasks run what the tick (or the clock's move) made ready: wake the readers
+/// the tick's pulls marked ([`rasl_runtime::Runtime::wake_marked`]), then yield until they
+/// have run. On a current-thread runtime a yield lets every ready task run once; a task
+/// that is woken, reads a mailbox and parks again needs a few.
+async fn settle(runtime: &rasl_runtime::Runtime) {
+    const ROUNDS: usize = 8;
+    runtime.wake_marked();
+    for _ in 0..ROUNDS {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Record `run` as a trace, writing JSON Lines to `out`. Runs on its own current-thread
+/// tokio runtime with tokio's clock paused, so call it outside one.
 ///
 /// # Errors
 /// If the config does not load, a node fails to start, or writing fails.
-pub async fn trace(config: &Path, ticks: u64, out: &mut dyn Write) -> Result<(), TracerError> {
-    let _one = ONE_AT_A_TIME.lock().await;
-    let shared = Shared(Arc::new(Mutex::new(Recorder::new())));
+///
+/// # Panics
+/// Inside a tokio runtime.
+pub fn trace<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()?;
+    rt.block_on(trace_on(run, out))
+}
+
+async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
+    let rules = RunRules::load();
+    let recorder = Recorder::default();
     let offline = Arc::new(Offline::new(
-        Arc::new(shared.clone()),
-        FIXED_SACN_CID,
-        FIXED_LIFX_SOURCE,
+        Arc::new(recorder.clone()),
+        rules.sacn_cid,
+        rules.lifx_source,
     ));
     net::set_offline(Some(Arc::clone(&offline)));
     let _restore = Restore;
 
+    let t0 = rules.t0;
     let clock = Arc::new(SimClock::new());
-    clock.set(0.0);
-    let epoch = chrono::NaiveDateTime::parse_from_str(CRON_EPOCH, "%Y-%m-%dT%H:%M:%S")
-        .expect("CRON_EPOCH parses");
+    clock.set(t0);
+    let epoch = chrono::NaiveDateTime::parse_from_str(&rules.cron_epoch, "%Y-%m-%dT%H:%M:%S")
+        .expect("the run rules' cron_epoch parses");
+    let margin = chrono::Duration::from_std(MINUTE_WAKE_MARGIN).expect("a small margin");
     let cron_clock = Arc::clone(&clock);
-    rasl_nodes::effects::cron::set_wall_clock(Some(Arc::new(move || {
-        epoch + chrono::Duration::nanoseconds((cron_clock.now() * 1e9).round() as i64)
+    set_wall_clock(Some(Arc::new(move || {
+        let since = cron_clock.now() - t0;
+        epoch + chrono::Duration::nanoseconds((since * 1e9).round() as i64) + margin
     })));
 
-    let engine = Engine::load(config)?;
+    let engine = Engine::load(run.config)?;
     let order = engine.order();
-    let mut runtime = engine.into_runtime(Some(Arc::clone(&clock) as Arc<dyn Clock>))?;
-    runtime.executor.observer = Some(Box::new(shared.clone()));
-
-    let mut rates: Vec<(String, f64)> = runtime.rate_drivers().clone();
-    rates.sort_by(|a, b| a.0.cmp(&b.0));
-    let rates_json: Map<String, Value> = rates.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    let name = config
-        .file_name()
-        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-    let header = json!({
-        "kind": "header", "format": TRACE_FORMAT, "config": name, "ticks": ticks, "t0": 0.0,
-        "rates": rates_json, "order": order, "cron_epoch": CRON_EPOCH,
-        "sacn_cid": hex(&FIXED_SACN_CID), "lifx_source": FIXED_LIFX_SOURCE,
-        "stimulus": {"sacn": {
-            "cid": hex(&STIMULUS_CID), "source_name": STIMULUS_SOURCE_NAME,
-            "priority": STIMULUS_PRIORITY, "sequence": "tick % 256",
-            "slots": "512 slots; slot i = (i * 7 + tick * 3 + universe * 11) % 256",
-            "when": "one packet per received universe, before each tick",
-        }},
-        "engine": "rust", "libc": libc_version(),
-    });
-    emit(out, &header)?;
-
-    runtime.start_nodes().await?;
-    flush(&shared, out)?;
+    let mut runtime =
+        engine.into_runtime(Some(Arc::clone(&clock) as Arc<dyn Clock>), ShowMode::Inline)?;
+    runtime.executor_mut().observer = Some(Box::new(recorder.clone()));
 
     let drivers = runtime.rate_drivers().clone();
-    let mut due = (!drivers.is_empty()).then(|| DueTimes::new(&drivers, 0.0, None));
-    for n in 0..ticks {
+    let rates: BTreeMap<String, f64> = drivers.iter().cloned().collect();
+    let header = Header {
+        config: run.label.to_string(),
+        ticks: run.ticks,
+        record_every: run.record_every,
+        rates,
+        order,
+    };
+    let mut writer = TraceWriter::new(out, &header, &rules)?;
+    let mut stimulus = SacnStimulus::new(&rules);
+
+    // Starting the graph: tick -1
+    runtime.start_nodes().await?;
+    settle(&runtime).await;
+    write_events(&mut writer, recorder.take())?;
+
+    let mut due = (!drivers.is_empty()).then(|| DueTimes::new(&drivers, t0, None));
+    // tokio's paused clock at t0: each tick moves it to base + (target - t0), not by summed
+    // steps, which would drift below the tick in floating point
+    let base = tokio::time::Instant::now();
+    for n in 0..run.ticks {
         let Some(due) = due.as_mut() else { break };
         let Some((target, sinks)) = due.next() else {
             break;
         };
+        // Both clocks move to the tick; a node task due by then runs before it
         clock.set(target);
-        {
-            let mut r = shared.0.lock().expect("recorder lock");
-            r.tick = n as i64;
-            r.t = target;
+        let at = base + Duration::from_secs_f64((target - t0).max(0.0));
+        let now = tokio::time::Instant::now();
+        if at > now {
+            tokio::time::advance(at - now).await;
         }
-        emit(
-            out,
-            &json!({"kind": "tick", "tick": n, "t": target, "sinks": sinks}),
-        )?;
+        settle(&runtime).await;
+        let keep = {
+            let names: Vec<&str> = sinks.iter().map(String::as_str).collect();
+            writer.begin_tick(n, target - t0, &names)?
+        };
+        // What the advance woke (a cron task) is not this tick's row
+        let before = recorder.take();
+        if keep {
+            write_events(&mut writer, before)?;
+        }
 
         // The stimulus arrives between ticks, as packets from the network would
         for receiver in offline.receivers() {
-            for universe in receiver.subscribed_universes() {
+            let universes = receiver.subscribed_universes();
+            for p in stimulus.packets(&universes, n) {
                 let raw = protocol::encode_data(
-                    &STIMULUS_CID,
-                    universe,
-                    (n % 256) as u8,
-                    STIMULUS_PRIORITY,
-                    STIMULUS_SOURCE_NAME,
-                    &stimulus_slots(universe, n),
-                    DataOptions::default(),
+                    &p.cid,
+                    p.universe,
+                    p.sequence,
+                    p.priority,
+                    &p.source_name,
+                    &p.slots,
+                    DataOptions {
+                        terminated: p.terminated,
+                        ..DataOptions::default()
+                    },
                 )
                 .expect("a valid stimulus packet");
                 let packet = Packet::decode(&raw).expect("the stimulus decodes");
                 receiver.on_packet(packet, target);
             }
+            receiver.deliver();
         }
 
         let tick = TickContext {
-            tick: n,
-            t: target,
+            tick: n as u64,
+            t: target - t0,
             dt: 0.0,
             wall_time: target,
         };
         runtime.tick(&tick, &sinks).await;
-        flush(&shared, out)?;
+        settle(&runtime).await;
+        for receiver in offline.receivers() {
+            receiver.drop_idle();
+        }
+        let events = recorder.take();
+        if keep {
+            write_events(&mut writer, events)?;
+        }
         due.advance(&sinks, target);
     }
 
+    // Stopping the graph: tick == ticks
+    writer.begin_shutdown();
     runtime.stop_nodes().await;
-    shared.0.lock().expect("recorder lock").tick = ticks as i64;
-    flush(&shared, out)?;
-    Ok(())
-}
-
-fn emit(out: &mut dyn Write, row: &Value) -> std::io::Result<()> {
-    serde_json::to_writer(&mut *out, row)?;
-    out.write_all(b"\n")
-}
-
-fn flush(shared: &Shared, out: &mut dyn Write) -> std::io::Result<()> {
-    let rows = std::mem::take(&mut shared.0.lock().expect("recorder lock").rows);
-    for row in &rows {
-        emit(out, row)?;
-    }
-    Ok(())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The C library's name and version, as Python's `platform.libc_ver()` joins them.
-fn libc_version() -> String {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        // SAFETY: gnu_get_libc_version returns a static NUL-terminated string
-        #[allow(unsafe_code)]
-        unsafe {
-            extern "C" {
-                fn gnu_get_libc_version() -> *const std::ffi::c_char;
-            }
-            let v = std::ffi::CStr::from_ptr(gnu_get_libc_version());
-            return format!("glibc-{}", v.to_string_lossy());
-        }
-    }
-    #[allow(unreachable_code)]
-    String::from("unknown")
+    settle(&runtime).await;
+    write_events(&mut writer, recorder.take())?;
+    Ok(writer.finish()?)
 }
 
 #[cfg(test)]
@@ -333,10 +407,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn stimulus_slots_follow_the_python_formula() {
-        let s = stimulus_slots(3, 5);
-        assert_eq!(s.len(), 512);
-        assert_eq!(s[0], 48);
-        assert_eq!(s[100], ((100 * 7 + 5 * 3 + 3 * 11) % 256) as u8);
+    fn a_python_error_type_is_stripped() {
+        assert_eq!(strip_error_type("ValueError: bad: thing"), "bad: thing");
+        assert_eq!(strip_error_type("no type here"), "no type here");
+        assert_eq!(strip_error_type("a b: c"), "a b: c");
     }
 }

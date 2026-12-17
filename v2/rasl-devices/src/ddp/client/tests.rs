@@ -153,3 +153,50 @@ fn the_header_is_big_endian_bbbblh() {
         [0x41, 0x03, 0x00, 0x01, 1, 2, 3, 4, 5, 6]
     );
 }
+
+fn oracle() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../../tests/fixtures/oracle.json")).unwrap()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// The datagrams a fresh client sends in `run`, against Python's for the case `name`.
+fn matches_python(name: &str, blocking: bool, run: impl FnOnce(&mut DdpClient)) {
+    let ddp = &oracle()["ddp"];
+    let expected: Vec<Vec<u8>> = ddp[name]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| unhex(h.as_str().unwrap()))
+        .collect();
+    let device = Device::new();
+    let mut client = DdpClient::new(device.addr());
+    client.connect(blocking).unwrap();
+    run(&mut client);
+    assert_eq!(device.recv_n(expected.len()), expected, "{name}");
+}
+
+#[test]
+fn packets_match_pythons_byte_for_byte() {
+    let frame = unhex(oracle()["ddp"]["frame_hex"].as_str().unwrap());
+    matches_python("blocking", true, |c| c.send_bytes(&frame).unwrap());
+    matches_python("every_packet", false, |c| {
+        assert_eq!(c.send_nonblocking(&frame, 0, true).unwrap(), 0);
+    });
+    matches_python("resumed", false, |c| {
+        assert_eq!(c.send_nonblocking(&frame, 1440, false).unwrap(), 0);
+    });
+    matches_python("wrap", true, |c| {
+        for i in 0..17u8 {
+            c.send_bytes(&[i, i, i]).unwrap();
+        }
+    });
+    matches_python("floats", true, |c| {
+        c.send(&[-1.0, 0.0, 0.5, 0.999, 1.0, 2.0]).unwrap();
+    });
+}

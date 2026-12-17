@@ -70,19 +70,19 @@ jobs:
         # The Rust port in v2/ (one crate per Python domain): format, lint with warnings as
         # errors (missing docs included), and test.
         name: Rust (v2)
-        # glibc 2.39, the one rasl-color's fixtures were written with: Python's colour maths
-        # calls glibc's cbrtf, powf and atan2f, which newer glibc (2.41+, ubuntu-26.04) rounds
-        # differently, so Python's own numbers change with it (rasl-c3m).
+        # glibc 2.39, the one the parity fixtures are recorded on: Python's maths calls glibc's
+        # libm, which newer glibc (2.41+, ubuntu-26.04) rounds differently (rasl-c3m).
         runs-on: ubuntu-24.04
         defaults:
             run:
                 working-directory: v2
         steps:
             - uses: actions/checkout@v4
-            - uses: dtolnay/rust-toolchain@master
-              with:
-                  toolchain: "1.97.0"
-                  components: rustfmt, clippy
+            # the workspace's rust-version, installed by the runner's own rustup
+            - name: Toolchain
+              run: |
+                  rustup toolchain install 1.97.0 --profile minimal --component rustfmt,clippy
+                  rustup default 1.97.0
             - uses: Swatinem/rust-cache@v2
               with:
                   workspaces: v2
@@ -127,3 +127,50 @@ jobs:
               run: pnpm --filter @rasl/web exec playwright install --with-deps chromium
             - name: Browser tests
               run: pnpm --filter @rasl/web e2e
+
+    parity:
+        # The Rust port's parity files (v2/parity/) against the Python runtime: each --check
+        # regenerates its file in memory and fails when the committed one is stale. Ubuntu
+        # 24.04 because the goldens are made on x86_64 glibc 2.39 and the tracer refuses
+        # anything else. Non-blocking until the Rust port is the real target (owner,
+        # 2026-12-17: rasl-p7k); then remove continue-on-error.
+        name: Parity (non-blocking)
+        runs-on: ubuntu-24.04
+        continue-on-error: true
+        steps:
+            - uses: actions/checkout@v4
+            - uses: astral-sh/setup-uv@v6
+              with:
+                  version: "0.11.32"
+                  python-version: "3.11"
+                  enable-cache: true
+            - name: Install
+              run: uv sync --locked
+            - name: RNG fixture
+              run: uv run python -m tools.parity.rng_fixture --check
+            - name: sACN stimulus fixture
+              run: uv run python -m tools.parity.stimulus_fixture --check
+            - name: GraphQL schema
+              run: uv run python -m tools.parity.sdl --check
+            - name: Golden traces
+              run: uv run python -m tools.parity.goldens --check
+            - name: Plan dumps
+              # plans.py comes with the graph stream's PR (38). Once both PRs are in one tree,
+              # run `uv run python -m tools.parity.plans` once and commit v2/parity/plans/graphs/.
+              if: hashFiles('tools/parity/plans.py') != ''
+              run: uv run python -m tools.parity.plans --check
+            - name: Test coverage (report only)
+              run: uv run python -m tools.parity.coverage
+            - name: Rust toolchain
+              run: |
+                  rustup toolchain install 1.97.0 --profile minimal
+                  rustup default 1.97.0
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: v2
+            - name: Rust traces against the goldens
+              # The Rust runtime traced by the same rules as Python (rasl_parity::tracer) and
+              # compared with every golden: the shipped configs, their long runs and each
+              # node graph
+              working-directory: v2
+              run: cargo test --release --locked -p rasl-parity --test rust_parity -- --ignored

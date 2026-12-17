@@ -2,15 +2,19 @@
 //!
 //! What must match (shared contract 3, as amended by S0):
 //!
+//! - the header: format, config, plan order, rates, tick count, `t0`, `record_every` and the
+//!   stimulus (numbers by value); the golden must be made on numpy's baseline kernels;
 //! - the ticks: same count, same `t` (within `f64_tol`), same sinks due;
-//! - per tick, every `(node, port)` that published: same type, domain, layout, dtype and
-//!   shape; `float32` data within `f32_ulps` ULP or `f32_abs` absolute, whichever is looser;
-//!   `float64` data within `f64_tol` absolute or relative; integers and bools exactly;
+//! - per tick, every output that published and every input that was filled: same topic,
+//!   metadata, type, domain, layout, dtype and shape, and data on both sides or neither;
+//!   `float32` data within `f32_ulps` ULP or `f32_abs` absolute, whichever is looser;
+//!   `float64` data within `f64_tol` absolute; integers and bools exactly;
 //! - per tick, every destination's packets: the same bytes in the same order;
 //! - per tick, the same nodes failing with the same error text.
 //!
-//! Frames are matched by `(node, port)` within a tick, not by position, so two nodes that
-//! do not depend on each other may run in either order. NaN equals NaN of the same kind.
+//! Frames are matched by `(node, io, port)` within a tick, not by position, so two nodes
+//! that do not depend on each other may run in either order. A non-finite value matches
+//! only its own kind: NaN any NaN, an infinity the same infinity.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -26,7 +30,7 @@ pub struct Tolerance {
     pub f32_ulps: u32,
     /// ...or by this much absolutely, whichever is looser.
     pub f32_abs: f32,
-    /// `float64` values (and tick times) may differ by this much, absolutely or relatively.
+    /// `float64` values (and tick times) may differ by this much, absolutely.
     pub f64_tol: f64,
 }
 
@@ -43,8 +47,8 @@ impl Default for Tolerance {
 impl Tolerance {
     /// Whether two float32 values are close enough.
     pub fn f32_close(&self, a: f32, b: f32) -> bool {
-        if a.is_nan() || b.is_nan() {
-            return a.is_nan() && b.is_nan();
+        if !a.is_finite() || !b.is_finite() {
+            return nonfinite_match(a.is_nan(), b.is_nan(), a == b);
         }
         if a == b {
             return true;
@@ -54,14 +58,39 @@ impl Tolerance {
 
     /// Whether two float64 values are close enough.
     pub fn f64_close(&self, a: f64, b: f64) -> bool {
-        if a.is_nan() || b.is_nan() {
-            return a.is_nan() && b.is_nan();
+        if !a.is_finite() || !b.is_finite() {
+            return nonfinite_match(a.is_nan(), b.is_nan(), a == b);
         }
-        if a == b {
-            return true;
+        (a - b).abs() <= self.f64_tol
+    }
+}
+
+/// A non-finite value matches only its own kind: NaN any NaN (payloads never carry NaN
+/// payload bits that mean something), an infinity the same infinity. Never a finite value.
+fn nonfinite_match(a_nan: bool, b_nan: bool, equal: bool) -> bool {
+    if a_nan || b_nan {
+        a_nan && b_nan
+    } else {
+        equal
+    }
+}
+
+/// Whether two JSON values are equal, numbers compared by value (`1` equals `1.0`).
+pub fn json_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64()) {
+            (Some(i), Some(j)) => i == j,
+            _ => x.as_f64() == y.as_f64(),
+        },
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| json_eq(p, q))
         }
-        let diff = (a - b).abs();
-        diff <= self.f64_tol || diff <= self.f64_tol * a.abs().max(b.abs())
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(k, v)| y.get(k).is_some_and(|w| json_eq(v, w)))
+        }
+        _ => a == b,
     }
 }
 
@@ -77,7 +106,7 @@ pub fn ulp_distance(a: f32, b: f32) -> u64 {
 /// Where and how a candidate differs from the golden trace.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Divergence {
-    /// The headers disagree on something both must share (rates, tick count, t0, node order).
+    /// The headers disagree on something both must share (rates, tick count).
     Header {
         /// The header field.
         field: String,
@@ -96,7 +125,7 @@ pub enum Divergence {
     /// A tick's time or due sinks differ.
     Tick {
         /// The tick number (0 for the first tick).
-        tick: u64,
+        tick: i64,
         /// What differs.
         what: String,
         /// The golden trace's value.
@@ -107,7 +136,7 @@ pub enum Divergence {
     /// An output published in one trace and not the other.
     MissingFrame {
         /// The tick number (0 for the first tick).
-        tick: u64,
+        tick: i64,
         /// The node id.
         node: String,
         /// The output port.
@@ -118,7 +147,7 @@ pub enum Divergence {
     /// A frame's type, domain, layout, dtype or shape differ.
     FrameShape {
         /// The tick number (0 for the first tick).
-        tick: u64,
+        tick: i64,
         /// The node id.
         node: String,
         /// The output port.
@@ -133,7 +162,7 @@ pub enum Divergence {
     /// A frame's values differ at `index` (flat) / `at` (per axis).
     Value {
         /// The tick number (0 for the first tick).
-        tick: u64,
+        tick: i64,
         /// The node id.
         node: String,
         /// The output port.
@@ -152,7 +181,7 @@ pub enum Divergence {
     /// A destination's packets differ.
     Packet {
         /// The tick number (0 for the first tick).
-        tick: u64,
+        tick: i64,
         /// `proto host:port`.
         dest: String,
         /// The packet's position among this destination's packets in the tick.
@@ -163,7 +192,7 @@ pub enum Divergence {
     /// Failed pulls differ.
     Error {
         /// The tick number (0 for the first tick).
-        tick: u64,
+        tick: i64,
         /// The node id.
         node: String,
         /// The golden trace's value.
@@ -294,9 +323,32 @@ pub fn compare(golden: &Trace, candidate: &Trace, tol: &Tolerance, limit: usize)
         limit: limit.max(1),
     };
 
-    for field in ["rates", "ticks", "t0", "order"] {
+    // A golden made on dispatched numpy kernels depends on the CPU it was made on
+    let kernels = golden.header.get("numpy_kernels").and_then(Value::as_str);
+    if kernels != Some("baseline") {
+        cx.push(Divergence::Header {
+            field: "numpy_kernels".into(),
+            golden: show(golden.header.get("numpy_kernels")),
+            candidate: "(the golden must be made on numpy's baseline kernels)".into(),
+        });
+    }
+    for field in [
+        "format",
+        "config",
+        "order",
+        "rates",
+        "ticks",
+        "t0",
+        "record_every",
+        "stimulus",
+    ] {
         let (g, c) = (golden.header.get(field), candidate.header.get(field));
-        if g != c {
+        let same = match (g, c) {
+            (Some(a), Some(b)) => json_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
             cx.push(Divergence::Header {
                 field: field.into(),
                 golden: show(g),
@@ -310,6 +362,7 @@ pub fn compare(golden: &Trace, candidate: &Trace, tol: &Tolerance, limit: usize)
             candidate: candidate.ticks.len(),
         });
     }
+    compare_tick(&mut cx, &golden.startup, &candidate.startup);
     for (g, c) in golden.ticks.iter().zip(&candidate.ticks) {
         if cx.full() {
             break;
@@ -382,14 +435,12 @@ fn compare_tick(cx: &mut Ctx<'_>, g: &TickRows, c: &TickRows) {
     }
 
     // Frames, by (node, port), in the golden trace's order
-    let mut cand: BTreeMap<(&str, &str), Vec<&FrameRow>> = BTreeMap::new();
+    let mut cand: BTreeMap<(&str, &str, &str), Vec<&FrameRow>> = BTreeMap::new();
     for f in &c.frames {
-        cand.entry((f.node.as_str(), f.port.as_str()))
-            .or_default()
-            .push(f);
+        cand.entry(f.key()).or_default().push(f);
     }
     for gf in &g.frames {
-        let key = (gf.node.as_str(), gf.port.as_str());
+        let key = gf.key();
         match cand.get_mut(&key).and_then(|v| {
             if v.is_empty() {
                 None
@@ -401,20 +452,20 @@ fn compare_tick(cx: &mut Ctx<'_>, g: &TickRows, c: &TickRows) {
             None => cx.push(Divergence::MissingFrame {
                 tick,
                 node: gf.node.clone(),
-                port: gf.port.clone(),
+                port: gf.port_label(),
                 in_golden: true,
             }),
         }
     }
     // Whatever is left in `cand` published only in the candidate; each key once, in its order
     for cf in &c.frames {
-        let key = (cf.node.as_str(), cf.port.as_str());
+        let key = cf.key();
         if let Some(left) = cand.get_mut(&key).filter(|v| !v.is_empty()) {
             left.clear();
             cx.push(Divergence::MissingFrame {
                 tick,
                 node: cf.node.clone(),
-                port: cf.port.clone(),
+                port: cf.port_label(),
                 in_golden: false,
             });
         }
@@ -474,12 +525,12 @@ fn compare_tick(cx: &mut Ctx<'_>, g: &TickRows, c: &TickRows) {
     }
 }
 
-fn compare_frame(cx: &mut Ctx<'_>, tick: u64, g: &FrameRow, c: &FrameRow) {
+fn compare_frame(cx: &mut Ctx<'_>, tick: i64, g: &FrameRow, c: &FrameRow) {
     cx.report.frames += 1;
     let shape_div = |what: &str, a: String, b: String| Divergence::FrameShape {
         tick,
         node: g.node.clone(),
-        port: g.port.clone(),
+        port: g.port_label(),
         what: what.into(),
         golden: a,
         candidate: b,
@@ -490,7 +541,21 @@ fn compare_frame(cx: &mut Ctx<'_>, tick: u64, g: &FrameRow, c: &FrameRow) {
     if g.domain != c.domain {
         return cx.push(shape_div("domain", g.domain.clone(), c.domain.clone()));
     }
-    if g.layout != c.layout {
+    if g.topic != c.topic {
+        return cx.push(shape_div(
+            "topic",
+            format!("{:?}", g.topic),
+            format!("{:?}", c.topic),
+        ));
+    }
+    if !json_eq(&g.metadata, &c.metadata) {
+        return cx.push(shape_div(
+            "metadata",
+            g.metadata.to_string(),
+            c.metadata.to_string(),
+        ));
+    }
+    if !json_eq(&g.layout, &c.layout) {
         return cx.push(shape_div(
             "layout",
             g.layout.to_string(),
@@ -511,8 +576,16 @@ fn compare_frame(cx: &mut Ctx<'_>, tick: u64, g: &FrameRow, c: &FrameRow) {
             format!("{:?}", c.shape),
         ));
     }
-    let (Some(dtype), Some(gd), Some(cd)) = (&g.dtype, &g.data, &c.data) else {
-        return;
+    let (dtype, gd, cd) = match (&g.dtype, &g.data, &c.data) {
+        (Some(dtype), Some(gd), Some(cd)) => (dtype, gd, cd),
+        (_, None, None) => return,
+        (_, gd, cd) => {
+            return cx.push(shape_div(
+                "data",
+                if gd.is_some() { "an array" } else { "none" }.into(),
+                if cd.is_some() { "an array" } else { "none" }.into(),
+            ))
+        }
     };
     let decode = |d: &str| Array::decode(dtype, d);
     let (ga, ca) = match (decode(gd), decode(cd)) {
@@ -576,7 +649,7 @@ fn compare_frame(cx: &mut Ctx<'_>, tick: u64, g: &FrameRow, c: &FrameRow) {
         cx.push(Divergence::Value {
             tick,
             node: g.node.clone(),
-            port: g.port.clone(),
+            port: g.port_label(),
             index,
             at,
             golden,

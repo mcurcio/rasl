@@ -11,15 +11,15 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDateTime, Timelike};
-use ndarray::Array2;
+use rasl_graph::mailbox::{mailbox, Bell, MailboxReader};
 use rasl_graph::{
-    register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
+    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
-use rasl_signal::{MatrixPayload, BOOL};
+use rasl_signal::BOOL;
 use serde::Deserialize;
 
-use crate::support::{node_accessors, parse, schema, NodeBase};
+use crate::support::{header, node_accessors, parse, schema, stamp, NodeBase};
 
 const SUNDAY_AS_SEVEN: u32 = 7;
 
@@ -165,14 +165,21 @@ fn coerce_schedule(value: &Schedule) -> Result<Vec<String>, String> {
 
 /// Settings of a cron node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CronConfig {
     /// The source settings.
-    #[serde(flatten)]
-    pub source: rasl_graph::SourceNodeConfig,
+    #[serde(skip, default = "crate::support::unset_base")]
+    pub base: BaseNodeConfig,
+    /// Output frame rate, or `None` to follow the engine's tick.
+    #[serde(default)]
+    #[schemars(description = "Output frame rate (e.g. '30', '30hz')")]
+    pub fps: Option<rasl_graph::Fps>,
     /// Cron expression fields (1-5); missing trailing fields are `*`.
     #[serde(default)]
     pub schedule: Schedule,
 }
+
+crate::support::with_base!(CronConfig);
 
 /// `node cron <name> <field1> [field2 ... field5]`: the schedule's fields.
 fn from_positional(
@@ -195,37 +202,20 @@ fn from_positional(
 }
 
 /// The local time a cron node compares with.
-pub type Clock = Box<dyn Fn() -> NaiveDateTime + Send>;
+pub type Clock = Arc<dyn Fn() -> NaiveDateTime + Send + Sync>;
 
-/// A clock every cron node built with [`CronNode::new`] reads instead of the system's local
-/// time, while one is set.
-pub type SharedClock = std::sync::Arc<dyn Fn() -> NaiveDateTime + Send + Sync>;
+static WALL_CLOCK: std::sync::RwLock<Option<Clock>> = std::sync::RwLock::new(None);
 
-static WALL_CLOCK: std::sync::RwLock<Option<SharedClock>> = std::sync::RwLock::new(None);
-
-/// Make every cron node built with [`CronNode::new`] read `clock` instead of the system's
-/// local time (`None` goes back to it). Process-wide: the parity tracer sets it to its
-/// synthetic clock, as Python's tracer replaces each cron node's `_clock`.
-pub fn set_wall_clock(clock: Option<SharedClock>) {
+/// Make every cron node built from now on with [`CronNode::new`] read `clock` instead of
+/// the system's local time (`None` goes back to it). Process-wide: the parity tracer sets
+/// it to its synthetic clock, as Python's tracer replaces each cron node's `_clock`.
+pub fn set_wall_clock(clock: Option<Clock>) {
     *WALL_CLOCK.write().expect("cron clock lock") = clock;
 }
 
-fn wall_clock() -> NaiveDateTime {
-    let shared = WALL_CLOCK.read().expect("cron clock lock").clone();
-    match shared {
-        Some(clock) => clock(),
-        None => chrono::Local::now().naive_local(),
-    }
-}
-
-/// Minute-granularity cron matcher source: writes a 1 x 1 boolean, true while the node's
-/// clock (the system's local time unless one is given) matches the schedule.
-pub struct CronNode {
-    base: NodeBase,
-    inputs: PortSpecs<InputPortSpec>,
-    outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
-    clock: Clock,
+/// A parsed schedule: the values each of the five fields matches.
+#[derive(Debug, Clone)]
+struct Fields {
     minutes: BTreeSet<i64>,
     hours: BTreeSet<i64>,
     days_of_month: BTreeSet<i64>,
@@ -233,46 +223,7 @@ pub struct CronNode {
     days_of_week: BTreeSet<i64>,
 }
 
-impl CronNode {
-    /// A node with these settings, on the system's local time (or the clock
-    /// [`set_wall_clock`] set).
-    ///
-    /// # Errors
-    /// [`NodeConfigError`] on `schedule` for a field that is not valid.
-    pub fn new(config: &CronConfig) -> Result<Self, NodeConfigError> {
-        Self::with_clock(config, Box::new(wall_clock))
-    }
-
-    /// A node with these settings on its own clock (tests pass one).
-    ///
-    /// # Errors
-    /// [`NodeConfigError`] on `schedule` for a field that is not valid.
-    pub fn with_clock(config: &CronConfig, clock: Clock) -> Result<Self, NodeConfigError> {
-        let bad = |e: String| NodeConfigError::field("schedule", e);
-        let fields = coerce_schedule(&config.schedule).map_err(bad)?;
-        let base = &config.source.base;
-        Ok(Self {
-            base: NodeBase::new(base),
-            inputs: PortSpecs::empty(),
-            outputs: PortSpecs::new([(
-                "out",
-                OutputPortSpec::new(&BOOL).count(CountSpec::Fixed(1)),
-            )]),
-            topic: format!("cron.{}", base.id).into(),
-            clock,
-            minutes: expand_field(&fields[0], 0, 59).map_err(bad)?,
-            hours: expand_field(&fields[1], 0, 23).map_err(bad)?,
-            days_of_month: expand_field(&fields[2], 1, 31).map_err(bad)?,
-            months: expand_field(&fields[3], 1, 12).map_err(bad)?,
-            days_of_week: expand_day_of_week(&fields[4]).map_err(bad)?,
-        })
-    }
-
-    fn build(value: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
-        let config: CronConfig = parse(value)?;
-        Ok(Box::new(Self::new(&config)?))
-    }
-
+impl Fields {
     fn matches(&self, now: NaiveDateTime) -> bool {
         self.minutes.contains(&i64::from(now.minute()))
             && self.hours.contains(&i64::from(now.hour()))
@@ -284,16 +235,120 @@ impl CronNode {
     }
 }
 
+/// How long after a minute starts the clock task wakes to read the clock again: a little
+/// past the boundary, so the clock reads the new minute. A pull in that window still sees
+/// the previous minute's match.
+pub const MINUTE_WAKE_MARGIN: std::time::Duration = std::time::Duration::from_millis(5);
+
+/// How long from `now` until just after the next minute starts, when the match can change.
+fn until_next_minute(now: NaiveDateTime) -> std::time::Duration {
+    let into = std::time::Duration::new(u64::from(now.second()), now.nanosecond());
+    std::time::Duration::from_secs(60).saturating_sub(into) + MINUTE_WAKE_MARGIN
+}
+
+/// Minute-granularity cron matcher source: writes a 1 x 1 boolean, true while the node's
+/// clock (the system's local time unless one is given) matches the schedule.
+///
+/// The clock is read off the show thread: [`Node::start`] reads it once and starts a task
+/// that reads it again as each minute begins and hands the match over through a
+/// [`rasl_graph::mailbox`], which `pull` reads without blocking or allocating. Before
+/// `start` (a node pulled on its own, as in tests), `pull` reads the clock itself.
+pub struct CronNode {
+    base: NodeBase,
+    inputs: PortSpecs<InputPortSpec>,
+    outputs: PortSpecs<OutputPortSpec>,
+    /// The header of every frame it commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
+    clock: Clock,
+    fields: Fields,
+    matched: Option<MailboxReader<bool>>,
+}
+
+impl CronNode {
+    /// A node with these settings, on the system's local time (or the clock
+    /// [`set_wall_clock`] set).
+    ///
+    /// # Errors
+    /// [`NodeConfigError`] on `schedule` for a field that is not valid.
+    pub fn new(config: &CronConfig) -> Result<Self, NodeConfigError> {
+        let clock = WALL_CLOCK
+            .read()
+            .expect("cron clock lock")
+            .clone()
+            .unwrap_or_else(|| Arc::new(|| chrono::Local::now().naive_local()));
+        Self::with_clock(config, clock)
+    }
+
+    /// A node with these settings on its own clock (tests pass one).
+    ///
+    /// # Errors
+    /// [`NodeConfigError`] on `schedule` for a field that is not valid.
+    pub fn with_clock(config: &CronConfig, clock: Clock) -> Result<Self, NodeConfigError> {
+        let bad = |e: String| NodeConfigError::field("schedule", e);
+        let fields = coerce_schedule(&config.schedule).map_err(bad)?;
+        let base = &config.base;
+        Ok(Self {
+            base: NodeBase::new(base),
+            inputs: PortSpecs::empty(),
+            outputs: PortSpecs::new([(
+                "out",
+                OutputPortSpec::new(&BOOL)
+                    .count(CountSpec::Fixed(1))
+                    .components(1),
+            )]),
+            header: header(
+                &NodeBase::new(base),
+                &format!("cron.{}", base.id).into(),
+                0.0,
+                &BOOL,
+            ),
+            clock,
+            fields: Fields {
+                minutes: expand_field(&fields[0], 0, 59).map_err(bad)?,
+                hours: expand_field(&fields[1], 0, 23).map_err(bad)?,
+                days_of_month: expand_field(&fields[2], 1, 31).map_err(bad)?,
+                months: expand_field(&fields[3], 1, 12).map_err(bad)?,
+                days_of_week: expand_day_of_week(&fields[4]).map_err(bad)?,
+            },
+            matched: None,
+        })
+    }
+
+    fn build(value: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+        let config: CronConfig = parse(value)?;
+        Ok(Box::new(Self::new(&config)?))
+    }
+}
+
 #[async_trait::async_trait]
 impl Node for CronNode {
     node_accessors!();
 
+    async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
+        let (clock, fields) = (Arc::clone(&self.clock), self.fields.clone());
+        // The writer is the clock task, not the show thread: it rings at once
+        let (mut matched, reader) = mailbox(fields.matches(clock()), &Bell::immediate());
+        self.matched = Some(reader);
+        ctx.start_background(async move {
+            loop {
+                tokio::time::sleep(until_next_minute(clock())).await;
+                let now = fields.matches(clock());
+                matched.put(|slot| *slot = now);
+            }
+        });
+        Ok(())
+    }
+
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let matched = self.matches((self.clock)());
-        let value = if matched { 1.0 } else { 0.0 };
-        let payload =
-            MatrixPayload::of_type(&BOOL, Array2::from_elem((1, 1), value), Default::default())?;
-        io.write("out", self.base.frame(&self.topic, tick.wall_time, payload))
+        let matched = match &mut self.matched {
+            Some(reader) => *reader.latest().0,
+            None => self.fields.matches((self.clock)()),
+        };
+        io.acquire("out", 1)?
+            .buf
+            .fill(if matched { 1.0 } else { 0.0 });
+        stamp(&mut self.header, &self.base, tick.wall_time);
+        io.commit("out", &self.header)
     }
 }
 
@@ -322,9 +377,9 @@ mod tests {
 
     fn matches(schedule: serde_json::Value, when: NaiveDateTime) -> bool {
         let config: CronConfig = parse(&with_id("c", json!({ "schedule": schedule }))).unwrap();
-        let mut node = CronNode::with_clock(&config, Box::new(move || when)).unwrap();
+        let mut node = CronNode::with_clock(&config, Arc::new(move || when)).unwrap();
         let mut io = TestIo::for_node(&node);
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         data(io.last("out").unwrap())[[0, 0]] == 1.0
     }
 
@@ -415,7 +470,7 @@ mod tests {
             json!({"schedule": "* * * * *", "fps": "2000hz"}),
         ))
         .unwrap_err();
-        // S0's SourceNodeConfig is flattened, so serde reports no path; see bead rasl-f9p.
+        assert_eq!(e.field.as_deref(), Some("fps"));
         assert!(
             e.message.contains("fps must be between 0.1hz and 1000hz"),
             "{e}"
@@ -468,5 +523,41 @@ mod tests {
         assert!(from_positional(&six, &six)
             .unwrap_err()
             .contains("1-5 fields"));
+    }
+
+    #[tokio::test]
+    async fn once_started_the_pull_reads_the_match_the_clock_task_hands_over() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let late = Arc::new(AtomicBool::new(false));
+        let clock_late = Arc::clone(&late);
+        let config: CronConfig = parse(&with_id("c", json!({"schedule": "30 6 * * *"}))).unwrap();
+        let mut node = CronNode::with_clock(
+            &config,
+            Arc::new(move || {
+                let minute = if clock_late.load(Ordering::SeqCst) {
+                    31
+                } else {
+                    30
+                };
+                at(2026, 1, 1, 6, minute)
+            }),
+        )
+        .unwrap();
+        let ctx = rasl_graph::testing::test_context("c", Default::default());
+        node.start(&ctx).await.unwrap();
+        // The test context never runs the clock task, so the pull keeps the match read at
+        // start: the pull itself does not read the clock
+        late.store(true, Ordering::SeqCst);
+        let mut io = TestIo::for_node(&node);
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
+        assert_eq!(data(io.last("out").unwrap())[[0, 0]], 1.0);
+    }
+
+    #[test]
+    fn the_clock_task_wakes_just_after_each_minute_starts() {
+        let d = until_next_minute(at(2026, 1, 1, 6, 30) + chrono::Duration::seconds(59));
+        assert_eq!(d, std::time::Duration::from_millis(1005));
+        let d = until_next_minute(at(2026, 1, 1, 6, 30));
+        assert_eq!(d, std::time::Duration::from_millis(60_005));
     }
 }

@@ -2,10 +2,9 @@
 //! port of `tests/runtime/test_timing.py`.
 //!
 //! Not ported, because Rust's types rule them out: a rate function of the wrong shape
-//! (`test_a_rate_function_of_the_wrong_shape_names_the_node_and_the_fix`), a wiring rate
+//! (`test_a_rate_function_of_the_wrong_shape_names_the_node_and_the_fix`) and a wiring rate
 //! called without wiring (`test_a_wiring_rate_without_wiring_is_an_error`; `pull_rate`
-//! always gets it) and an error inside a rate function mistaken for a wrong shape
-//! (`test_an_error_inside_a_rate_function_is_not_reported_as_a_wrong_shape`).
+//! always gets it).
 
 mod common;
 
@@ -45,17 +44,17 @@ struct Wired(Probe);
 
 #[async_trait::async_trait]
 impl rasl_graph::Node for Wired {
-    fn id(&self) -> &str {
-        self.0.id()
-    }
     fn inputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::InputPortSpec> {
         self.0.inputs()
     }
     fn outputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::OutputPortSpec> {
         self.0.outputs()
     }
-    fn metadata(&self) -> &rasl_signal::Metadata {
-        self.0.metadata()
+    fn base(&self) -> &rasl_graph::NodeBase {
+        self.0.base()
+    }
+    fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+        self.0.base_mut()
     }
     fn pull_rate(&self, wiring: &Wiring) -> Option<f64> {
         wiring.has_input("dmx").then_some(40.0)
@@ -82,4 +81,23 @@ fn test_a_node_without_a_declared_rate_has_none() {
         pull_rate_of("n", &Probe::new("n"), &Wiring::default()),
         Ok(None)
     );
+}
+
+/// Python raises the rate function's own error, not a wrong-shape one. A Rust rate function
+/// cannot have the wrong shape, but it can panic: the error names the node and the panic,
+/// not a bad rate.
+#[test]
+fn test_an_error_inside_a_rate_function_is_not_reported_as_a_wrong_shape() {
+    let node = Probe::sink("n", 50.0);
+    node.rate_panics
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let error = pull_rate_of("n", &node, &rasl_graph::Wiring::default()).unwrap_err();
+    assert!(
+        error
+            .0
+            .starts_with("Node 'n': its pull rate function panicked: "),
+        "{error}"
+    );
+    assert!(error.0.contains("an interval"), "{error}");
+    assert!(!error.0.contains("positive and finite"), "{error}");
 }

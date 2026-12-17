@@ -321,3 +321,12 @@ fn test_edge_with_slices() {
     assert_eq!(e.source_slice, slice(0, Some(151)));
     assert_eq!(e.target_slice, slice(0, Some(151)));
 }
+
+#[test]
+fn test_a_sacn_universe_defaults_to_its_dmx_output() {
+    let p = plan(
+        "graph {\n    node TestUniverse input {\n        universe 1;\n    }\n    \
+         node TestDmx sink {\n        fps 1;\n        connect input;\n    }\n}\n",
+    );
+    assert_eq!(&*edges_from(&p, "input")[0].source_port, "dmx");
+}

@@ -15,13 +15,16 @@ use crate::support::{
 
 /// Settings of a MatrixMultiply node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MatrixMultiplyConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Square transformation matrix (rows must match columns).
     pub matrix: Vec<Vec<f64>>,
 }
+
+crate::support::with_base!(MatrixMultiplyConfig);
 
 impl MatrixMultiplyConfig {
     /// Read and check the settings.
@@ -92,7 +95,7 @@ impl Node for MatrixMultiplyNode {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let payload = matrix_of(&frame, &self.base.id)?;
+        let payload = matrix_of(&frame, self.base.id())?;
         if payload.channels() != self.matrix.nrows() {
             return Err(NodeError::new(format!(
                 "Configured matrix size {} but payload has {} channels",
@@ -129,7 +132,7 @@ mod tests {
         );
         let mut io = TestIo::for_node(&node);
         io.set("input", frame(0.0, input));
-        node.pull(&tick(0, 0.0, 0.0), &mut io)?;
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io)?;
         Ok(io.last("out").unwrap().clone())
     }
 

@@ -10,13 +10,13 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, Fps, InputPortSpec, Node,
+    NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::{MatrixPayload, Payload};
 use serde::Deserialize;
 
-use crate::support::{node_accessors, NodeBase};
+use crate::support::{node_accessors, MakeFrame, NodeBase};
 
 /// A value as Python's `ast.literal_eval` reads it, with rasl's word forms for booleans
 /// and null (`parse_literal`).
@@ -196,12 +196,51 @@ impl Parser<'_> {
     }
 }
 
+/// `s` as Python's `float()` reads a string (numpy's `asarray(.., float32)` of a string):
+/// surrounding whitespace, a sign, `_` between digits, `inf`, `infinity` and `nan` in any
+/// case.
+///
+/// # Errors
+/// `could not convert string to float: '<s>'`.
+pub fn py_float(s: &str) -> Result<f64, String> {
+    let fail = || {
+        format!(
+            "could not convert string to float: {}",
+            rasl_units::py_repr_str(s)
+        )
+    };
+    let t = s.trim();
+    let bytes = t.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'_' {
+            let digit = |j: Option<&u8>| j.is_some_and(u8::is_ascii_digit);
+            if !(i > 0 && digit(bytes.get(i - 1)) && digit(bytes.get(i + 1))) {
+                return Err(fail());
+            }
+        }
+    }
+    let cleaned: String = t.chars().filter(|&c| c != '_').collect();
+    let unsigned = cleaned.trim_start_matches(['+', '-']);
+    if cleaned.len() - unsigned.len() > 1 {
+        return Err(fail());
+    }
+    let word = unsigned.to_ascii_lowercase();
+    if !matches!(word.as_str(), "inf" | "infinity" | "nan")
+        && !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+    {
+        return Err(fail());
+    }
+    cleaned.parse::<f64>().map_err(|_| fail())
+}
+
 /// `value` as float32 data, numpy's `np.asarray(value, dtype=float32)` limited to 0, 1 and
 /// 2 dimensions: a number is shape `[]`, a list of numbers `[n]`, a list of equal-length
 /// lists `[n, m]`.
 ///
+/// `None` is NaN and a string is read as Python's `float()` reads it, as numpy does.
+///
 /// # Errors
-/// numpy's complaint for strings, None, ragged or deeper lists.
+/// numpy's complaint for a string that is not a number, ragged or deeper lists.
 fn as_f32_array(value: &LiteralValue) -> Result<(Vec<usize>, Vec<f32>), String> {
     fn scalar(value: &LiteralValue) -> Result<f32, String> {
         match value {
@@ -210,13 +249,9 @@ fn as_f32_array(value: &LiteralValue) -> Result<(Vec<usize>, Vec<f32>), String> 
             LiteralValue::Int(i) => Ok(*i as f32),
             #[allow(clippy::cast_possible_truncation)]
             LiteralValue::Float(f) => Ok(*f as f32),
-            LiteralValue::Str(s) => Err(format!(
-                "could not convert string to float: {}",
-                rasl_units::py_repr_str(s)
-            )),
-            LiteralValue::None => Err(
-                "float() argument must be a string or a real number, not 'NoneType'".to_string(),
-            ),
+            #[allow(clippy::cast_possible_truncation)]
+            LiteralValue::Str(s) => py_float(s).map(|f| f as f32),
+            LiteralValue::None => Ok(f32::NAN),
             LiteralValue::List(_) => Err("setting an array element with a sequence.".to_string()),
         }
     }
@@ -268,7 +303,9 @@ pub fn build_payload(
                 _ => unreachable!("as_f32_array makes at most 2 dimensions"),
             }
             .map_err(|e| e.to_string())?;
-            crate::color::model_payload(subtype.unwrap_or("srgb"), data).map(Payload::Matrix)
+            crate::color::model_payload(subtype.unwrap_or("srgb"), data)
+                .map(Payload::Matrix)
+                .map_err(|e| e.to_string())
         }
         "matrix" => {
             let (shape, flat) = as_f32_array(value)?;
@@ -290,18 +327,28 @@ pub fn build_payload(
 
 /// A `Literal` node's settings (Python's `LiteralNode.Config`).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct LiteralConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
+    /// The settings every node has (read by [`crate::support::parse`]).
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
+    /// Output frame rate, range-checked and not used (Python's `SourceNodeConfig.fps`).
+    #[serde(default)]
+    #[schemars(description = "Output frame rate (e.g. '30', '30hz')")]
+    pub fps: Option<Fps>,
     /// The payload family: `color` or `matrix`.
+    #[schemars(description = "Payload type (color, matrix, etc.)")]
     pub payload_kind: String,
     /// The color model, for `color`.
     #[serde(default)]
+    #[schemars(description = "Payload subtype (hsl, oklch, etc.)")]
     pub payload_subtype: Option<String>,
     /// The value as the config wrote it.
+    #[schemars(description = "Literal value as string")]
     pub literal_value: String,
 }
+
+crate::support::with_base!(LiteralConfig);
 
 /// `node literal <name> <kind>[:<subtype>] <value>`: the payload type, then the value as
 /// written (Python's `LiteralNode.Config.from_positional`).
@@ -385,7 +432,7 @@ impl LiteralNode {
     }
 
     fn build(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
-        let config: LiteralConfig = rasl_graph::node::config::parse_config(config)?;
+        let config: LiteralConfig = crate::support::parse(config)?;
         Ok(Box::new(Self::new(&config)?))
     }
 }

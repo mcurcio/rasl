@@ -10,7 +10,7 @@ use rasl_graph::ports::spec::Keeps;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputCountError, InputPortSpec, InputSize, Node,
     NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, OutputSize, PortIo, PortSpecs,
-    TickContext, UpdateOutcome,
+    TickContext, UpdatePlan,
 };
 use rasl_signal::{MatrixPayload, Payload, PayloadType, MATRIX};
 use serde::Deserialize;
@@ -51,9 +51,10 @@ fn yes() -> bool {
 
 /// Settings of a Math node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MathConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Math operation to perform.
     #[serde(default = "multiply")]
@@ -72,6 +73,8 @@ pub struct MathConfig {
     #[serde(default = "yes")]
     pub clamp: bool,
 }
+
+crate::support::with_base!(MathConfig);
 
 impl MathConfig {
     /// Read and check the settings.
@@ -190,16 +193,11 @@ fn align(a: Array2<f32>, b: Array2<f32>) -> (Array2<f32>, Array2<f32>) {
 impl Node for MathNode {
     node_accessors!();
 
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
-        // Math holds no state, and its output's count and width do not depend on its settings
-        match MathConfig::parse(config) {
-            Ok(c) => {
-                self.base.apply(&c.base);
-                self.config = c;
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
-        }
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        let c = *update
+            .downcast::<MathConfig>()
+            .expect("update gives a MathConfig");
+        self.config = c;
     }
 
     fn output_counts(
@@ -237,7 +235,7 @@ impl Node for MathNode {
         let frame_b = io.read("b")?.cloned();
         let model_type = io.carries("out").filter(|ty| model_of_type(ty).is_some());
         let fail =
-            |e: rasl_color::ColorError| NodeError::new(format!("Math {}: {e}", self.base.id));
+            |e: rasl_color::ColorError| NodeError::new(format!("Math {}: {e}", self.base.id()));
         let mut a = match &frame_a {
             Some(f) => numbers(f.payload(), model_type).map_err(fail)?,
             None => None,
@@ -278,12 +276,19 @@ impl Node for MathNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): every change is taken in place.
+fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    // Math holds no state, and its output's count and width do not depend on its settings
+    Ok(UpdatePlan::InPlace(Box::new(MathConfig::parse(new)?)))
+}
+
 register_node!(NodeType::new(
     "MathNode",
     NodeKind::Transform,
     MathNode::build,
     schema::<MathConfig>
 )
+.with_update(update)
 .with_aliases(&["Math"]));
 
 #[cfg(test)]
@@ -322,7 +327,7 @@ mod tests {
         if let Some(ty) = carries {
             io.set_carries("out", ty);
         }
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         io.last("out")
             .map(|f| f.payload().as_matrix().unwrap().clone())
     }
@@ -512,6 +517,22 @@ mod tests {
         );
     }
 
+    /// tests/graph/test_counts.py: a 6-row `a` against a one-element `b` gives 6 rows.
+    #[test]
+    fn test_math_takes_equal_counts_or_one_element_against_many() {
+        let size = |count| InputSize {
+            count: Some(count),
+            components: Some(1),
+        };
+        let sizes = math(json!({"operation": "multiply"}))
+            .output_counts(&BTreeMap::from([
+                ("a".to_string(), size(6)),
+                ("b".to_string(), size(1)),
+            ]))
+            .unwrap();
+        assert_eq!(sizes["out"].count, Some(6));
+    }
+
     #[test]
     fn test_a_shorter_input_repeats_to_fill_the_longer() {
         let out = run(
@@ -544,11 +565,24 @@ mod tests {
     #[test]
     fn test_a_reload_takes_every_setting_in_place() {
         let mut node = math(json!({"operation": "multiply", "constant_b": 1.0, "clamp": false}));
-        let outcome = node.update_config(&with_id(
+        let first = with_id(
+            "m",
+            json!({"operation": "multiply", "constant_b": 1.0, "clamp": false}),
+        );
+        let second = with_id(
             "m",
             json!({"operation": "lerp", "constant_b": 2.0, "mix": 0.25, "clamp": true, "metadata": {"k": "v"}}),
-        ));
-        assert!(matches!(outcome, UpdateOutcome::Applied));
+        );
+        let outcome = reload(
+            "MathNode",
+            &mut node,
+            &first,
+            &with_id(
+                "m",
+                json!({"operation": "lerp", "constant_b": 2.0, "mix": 0.25, "clamp": true, "metadata": {"k": "v"}}),
+            ),
+        );
+        assert!(matches!(outcome, Reloaded::Applied));
         let out = pulled(
             &mut node,
             Some(MatrixPayload::new(array![[0.4], [0.8]])),
@@ -558,10 +592,15 @@ mod tests {
         .unwrap();
         assert_eq!(node.metadata().len(), 1);
         close(out.data(), &array![[0.8], [1.0]], 1e-6); // 0.4 + 1.6 x 0.25; clamped
-        node.update_config(&with_id(
-            "m",
-            json!({"operation": "subtract", "constant_a": 0.9, "clamp": false}),
-        ));
+        reload(
+            "MathNode",
+            &mut node,
+            &second,
+            &with_id(
+                "m",
+                json!({"operation": "subtract", "constant_a": 0.9, "clamp": false}),
+            ),
+        );
         let out = pulled(
             &mut node,
             None,

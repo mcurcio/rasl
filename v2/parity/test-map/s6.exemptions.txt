@@ -1,0 +1,3 @@
+# S6 Devices (PR 40): device tests with no rasl-devices counterpart. Format: <pytest id>  <reason>.
+tests/devices/sacn/test_transport.py::test_a_closed_loop_does_not_raise_on_the_receive_thread  no library receive thread in Rust: the receive task ends with its socket
+tests/devices/sacn/test_protocol.py::test_decode_tolerates_non_bytes  decode takes &[u8]; non-bytes cannot reach it

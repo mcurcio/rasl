@@ -17,14 +17,14 @@ use std::time::Duration;
 
 use ndarray::Array2;
 use rasl_graph::testing::TestIo;
-use rasl_graph::{ConfigValue, Edge, Node, NodeContext, PlanView, Pusher, Wiring};
+use rasl_graph::{ConfigValue, Edge, Node, NodeContext, PlanView, Wiring};
 use rasl_signal::{Frame, MatrixPayload, MetaValue, Payload};
 use serde_json::json;
 
 use super::{plan_warnings, SacnUniverseConfig, SacnUniverseNode};
 use crate::sacn::protocol::{self, Cid, DataOptions};
 use crate::sacn::transport::{Packet, SendSocket};
-use crate::testutil::{Registry, TICK};
+use crate::testutil::{Pushes, Registry, TICK};
 
 const OTHER_CID: Cid = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
@@ -60,13 +60,13 @@ fn receiving_node() -> SacnUniverseNode {
 /// A context whose pushers record what the node writes to each output.
 struct Context {
     ctx: NodeContext,
-    frames: Arc<Mutex<Vec<(String, Frame)>>>,
+    pushes: Arc<Pushes>,
 }
 
 impl Context {
     fn new(registry: &Arc<Registry>, inputs: &[&str], outputs: &[&str]) -> Self {
-        let frames: Arc<Mutex<Vec<(String, Frame)>>> = Arc::default();
-        let record = Arc::clone(&frames);
+        let pushes = Pushes::new();
+        let make = Arc::clone(&pushes);
         let wiring = Wiring {
             inputs: inputs
                 .iter()
@@ -82,21 +82,14 @@ impl Context {
             registry.as_resources(),
             wiring,
             |_| {},
-            move |port: &str| {
-                let record = Arc::clone(&record);
-                let name = port.to_string();
-                Some(Pusher::new(move |frame| {
-                    record.lock().unwrap().push((name.clone(), frame))
-                }))
-            },
+            move |port: &str| Some(make.pusher(port)),
         );
-        Self { ctx, frames }
+        Self { ctx, pushes }
     }
 
     fn on(&self, port: &str) -> Vec<Payload> {
-        self.frames
-            .lock()
-            .unwrap()
+        self.pushes
+            .frames()
             .iter()
             .filter(|(n, _)| n == port)
             .map(|(_, f)| f.payload().clone())
@@ -123,6 +116,7 @@ async fn test_a_wired_output_opens_the_receiver_and_writes_raw_channels() {
     n.receiver()
         .unwrap()
         .on_packet(packet(0, &[255, 0, 51], false), 0.0);
+    n.receiver().unwrap().deliver();
     let dmx = c.on("dmx");
     let values = dmx[0].as_matrix().unwrap().data().clone();
     assert_eq!(values.dim(), (6, 1));
@@ -141,7 +135,7 @@ async fn test_a_wired_output_opens_the_receiver_and_writes_raw_channels() {
         c.on("terminated")[0].as_matrix().unwrap().flatten(),
         vec![0.0]
     );
-    let frames = c.frames.lock().unwrap().clone();
+    let frames = c.pushes.frames();
     let (_, frame) = frames.iter().find(|(n, _)| n == "dmx").unwrap();
     assert_eq!(frame.topic(), "sacn.universe.1");
     let hex: String = OTHER_CID.iter().map(|b| format!("{b:02x}")).collect();
@@ -165,9 +159,13 @@ async fn test_identical_packets_advance_count_and_terminated_flips_and_resumes()
     n.start(&c.ctx).await.unwrap();
     let receiver = Arc::clone(n.receiver().unwrap());
     receiver.on_packet(packet(0, &[1], false), 0.0);
+    receiver.deliver();
     receiver.on_packet(packet(1, &[1], false), 0.0);
+    receiver.deliver();
     receiver.on_packet(packet(2, &[1], true), 0.0);
+    receiver.deliver();
     receiver.on_packet(packet(10, &[2], false), 0.0);
+    receiver.deliver();
     assert_eq!(
         c.on("count")
             .iter()
@@ -202,6 +200,7 @@ async fn test_a_stopped_node_writes_nothing() {
     let receiver = Arc::clone(stopped.receiver().unwrap());
     stopped.stop(&c.ctx).await.unwrap();
     receiver.on_packet(packet(0, &[1], false), 0.0);
+    receiver.deliver();
     assert_eq!(other.on("dmx").len(), 1);
     assert!(c.on("dmx").is_empty());
     keeper.stop(&other.ctx).await.unwrap();
@@ -255,14 +254,19 @@ async fn test_a_wired_input_opens_only_the_output_and_sends_encoded_slots() {
         .unwrap()
         .sender()
         .set_socket(Box::new(sock.clone()));
+    let sender = Arc::clone(n.output().unwrap().sender());
     let mut io = TestIo::for_node(&n);
-    n.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &TICK, &mut io).unwrap();
+    registry.end_tick(&TICK);
+    sender.flush().await;
     assert!(
         sock.sent.lock().unwrap().is_empty(),
         "nothing before the first frame"
     );
     feed(&mut io, 4, 2, &[1.0, 0.5, -1.0, 2.0, 0.2, 0.0, 0.9, 0.9]);
-    n.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &TICK, &mut io).unwrap();
+    registry.end_tick(&TICK);
+    sender.flush().await;
     let (raw, addr) = sock.sent.lock().unwrap()[0].clone();
     assert_eq!(addr.to_string(), "239.255.0.3:5568");
     assert_eq!(
@@ -270,7 +274,9 @@ async fn test_a_wired_input_opens_only_the_output_and_sends_encoded_slots() {
         vec![255, 127, 0, 255]
     );
     feed(&mut io, 1, 1, &[1.0]);
-    n.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &TICK, &mut io).unwrap();
+    registry.end_tick(&TICK);
+    sender.flush().await;
     assert_eq!(
         protocol::decode(&sock.sent.lock().unwrap()[1].0)
             .unwrap()
@@ -579,9 +585,11 @@ async fn test_end_to_end_two_synchronized_universes_send_data_then_one_sync_per_
     let mut io = TestIo::for_node(&a);
     feed(&mut io, 6, 1, &[0.5; 6]);
     for _ in 0..2 {
-        a.pull(&TICK, &mut io).unwrap();
-        b.pull(&TICK, &mut io).unwrap();
+        rasl_graph::testing::pull(&mut a, &TICK, &mut io).unwrap();
+        rasl_graph::testing::pull(&mut b, &TICK, &mut io).unwrap();
         registry.end_tick(&TICK);
+        // A tick lasts 50 ms; the sender's task sends long before the next one
+        a.output().unwrap().sender().flush().await;
     }
     a.stop(&ca.ctx).await.unwrap();
     b.stop(&cb.ctx).await.unwrap();
@@ -605,4 +613,12 @@ async fn test_end_to_end_two_synchronized_universes_send_data_then_one_sync_per_
     );
     assert_eq!(kinds.iter().filter(|k| *k == "end 1").count(), 3);
     assert_eq!(kinds.iter().filter(|k| *k == "end 2").count(), 3);
+}
+
+#[test]
+fn a_setting_written_as_null_is_refused_except_target() {
+    assert!(
+        SacnUniverseConfig::parse(&json!({"id": "u", "universe": 1, "channels": null})).is_err()
+    );
+    assert!(SacnUniverseConfig::parse(&json!({"id": "u", "universe": 1, "target": null})).is_ok());
 }

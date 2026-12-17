@@ -12,10 +12,10 @@ use std::collections::BTreeMap;
 use rasl_config::load::load_texts;
 use rasl_config::{parse_document, ConfigError, ConfigValue, LoadError, Rendered};
 use rasl_graph::{
-    register_node, CountSpec, InputCountError, InputPortSpec, InputSize, Node, NodeConfigError,
-    NodeKind, NodeType, OutputPortSpec, OutputSize, PortSpecs, Wiring,
+    parse_node_config, register_node, CountSpec, InputCountError, InputPortSpec, InputSize, Node,
+    NodeBase, NodeConfigError, NodeKind, NodeType, OutputPortSpec, OutputSize, PortSpecs, Wiring,
 };
-use rasl_signal::{Metadata, COUNTER, FRAME_PAYLOAD, MATRIX};
+use rasl_signal::{BOOL, COUNTER, FRAME_PAYLOAD, MATRIX};
 use serde_json::json;
 
 /// Config text as Python's `parse_document` reads it (named `config`).
@@ -60,9 +60,8 @@ pub fn codes(error: &ConfigError) -> Vec<String> {
 /// A node for tests: its ports and settings come from its type, it computes nothing. Every
 /// output has 8 elements.
 pub struct TestNode {
-    id: String,
+    base: NodeBase,
     pub config: ConfigValue,
-    metadata: Metadata,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     /// The rate it is pulled at, from its `hz` setting (as a plugin's might be).
@@ -72,17 +71,17 @@ pub struct TestNode {
 }
 
 impl Node for TestNode {
-    fn id(&self) -> &str {
-        &self.id
+    fn base(&self) -> &NodeBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut NodeBase {
+        &mut self.base
     }
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
         &self.inputs
     }
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
-    }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
     }
     fn as_any(&self) -> &dyn Any {
         self
@@ -121,6 +120,12 @@ impl TestNode {
     }
 }
 
+/// The base settings of a test node's config (its own settings are kept as given).
+fn base_of(config: &ConfigValue) -> Result<NodeBase, NodeConfigError> {
+    let (base, _own) = parse_node_config::<serde_json::Map<String, ConfigValue>>(config)?;
+    Ok(NodeBase::new(&base))
+}
+
 fn number_field(config: &ConfigValue, name: &str) -> Result<(), NodeConfigError> {
     match config.get(name) {
         None => Ok(()),
@@ -137,15 +142,12 @@ fn node(
     inputs: &[&'static str],
     outputs: &[&'static str],
 ) -> Result<Box<dyn Node>, NodeConfigError> {
-    let id = config
-        .get("id")
-        .and_then(ConfigValue::as_str)
-        .ok_or_else(|| NodeConfigError::field("id", "Field required"))?
-        .to_string();
+    if config.get("id").and_then(ConfigValue::as_str).is_none() {
+        return Err(NodeConfigError::field("id", "Field required"));
+    }
     Ok(Box::new(TestNode {
-        id,
+        base: base_of(config)?,
         config: config.clone(),
-        metadata: Metadata::new(),
         rate: None,
         same_rows: None,
         inputs: PortSpecs::new(inputs.iter().map(|n| (*n, InputPortSpec::new(&MATRIX)))),
@@ -303,15 +305,12 @@ fn test_node(
     inputs: Vec<(&'static str, InputPortSpec)>,
     outputs: Vec<(&'static str, OutputPortSpec)>,
 ) -> Result<TestNode, NodeConfigError> {
-    let id = config
-        .get("id")
-        .and_then(ConfigValue::as_str)
-        .ok_or_else(|| NodeConfigError::field("id", "Field required"))?
-        .to_string();
+    if config.get("id").and_then(ConfigValue::as_str).is_none() {
+        return Err(NodeConfigError::field("id", "Field required"));
+    }
     Ok(TestNode {
-        id,
+        base: base_of(config)?,
         config: config.clone(),
-        metadata: Metadata::new(),
         inputs: PortSpecs::new(inputs),
         outputs: PortSpecs::new(outputs),
         rate: None,
@@ -329,6 +328,12 @@ fn channels(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
             NodeConfigError::field("output_channels", "Input should be a valid integer")
         })? as usize,
     };
+    if count > 4096 {
+        return Err(NodeConfigError::field(
+            "output_channels",
+            "Input should be less than or equal to 4096",
+        ));
+    }
     node_with(
         config,
         vec![],
@@ -464,4 +469,130 @@ register_node!(NodeType::new(
     NodeKind::Transform,
     blend,
     blend_schema
+));
+
+fn usize_field(config: &ConfigValue, name: &str, default: usize) -> Result<usize, NodeConfigError> {
+    match config.get(name) {
+        None => Ok(default),
+        Some(v) => v
+            .as_u64()
+            .map(|n| n as usize)
+            .ok_or_else(|| NodeConfigError::field(name, "Input should be a valid integer")),
+    }
+}
+
+/// `TestMatrix`: a source whose output `out` has `rows` rows of `columns` values (as a
+/// `literal` matrix does).
+fn matrix(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    let rows = usize_field(config, "rows", 1)?;
+    let columns = usize_field(config, "columns", 1)?;
+    node_with(
+        config,
+        vec![],
+        vec![(
+            "out",
+            OutputPortSpec::new(&MATRIX)
+                .count(CountSpec::Fixed(rows))
+                .components(columns),
+        )],
+    )
+}
+fn matrix_schema() -> ConfigValue {
+    schema(
+        json!({"rows": {"type": "integer"}, "columns": {"type": "integer"}}),
+        &[],
+    )
+}
+register_node!(NodeType::new(
+    "TestMatrix",
+    NodeKind::Source,
+    matrix,
+    matrix_schema
+));
+
+/// `TestSlotSum`: inputs `table` and `slots`, `slots` taking rows of 3 values (as Python's
+/// `SlotSum`); output `out` as long as `table`.
+fn slot_sum(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    node_with(
+        config,
+        vec![
+            ("table", InputPortSpec::new(&MATRIX)),
+            ("slots", InputPortSpec::new(&MATRIX).components(3)),
+        ],
+        vec![("out", OutputPortSpec::new(&MATRIX).count_of("table"))],
+    )
+}
+register_node!(NodeType::new(
+    "TestSlotSum",
+    NodeKind::Transform,
+    slot_sum,
+    follow_schema
+));
+
+/// `TestUniverse`: outputs `dmx`, `count` and `terminated`, `dmx` the default (as Python's
+/// `SacnUniverse`).
+fn universe(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    let channels = usize_field(config, "channels", 3)?;
+    let mut built = test_node(config, vec![], vec![])?;
+    built.outputs = PortSpecs::new(vec![
+        (
+            "dmx",
+            OutputPortSpec::new(&MATRIX).count(CountSpec::Fixed(channels)),
+        ),
+        ("count", OutputPortSpec::new(&COUNTER)),
+        (
+            "terminated",
+            OutputPortSpec::new(&BOOL).count(CountSpec::Fixed(1)),
+        ),
+    ])
+    .with_default("dmx");
+    Ok(Box::new(built))
+}
+fn universe_schema() -> ConfigValue {
+    schema(
+        json!({"universe": {"type": "integer"}, "channels": {"type": "integer"}}),
+        &["universe"],
+    )
+}
+register_node!(NodeType::new(
+    "TestUniverse",
+    NodeKind::Source,
+    universe,
+    universe_schema
+));
+
+/// `TestFade`: inputs `input0`, `input1` (matrices) and `selector` (a bool), output `out`
+/// (as Python's `Crossfade`).
+fn fade(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    node_with(
+        config,
+        vec![
+            ("input0", InputPortSpec::new(&MATRIX)),
+            ("input1", InputPortSpec::new(&MATRIX)),
+            ("selector", InputPortSpec::new(&BOOL)),
+        ],
+        vec![("out", OutputPortSpec::new(&MATRIX).same_as(&["input0"]))],
+    )
+}
+register_node!(NodeType::new(
+    "TestFade",
+    NodeKind::Transform,
+    fade,
+    follow_schema
+));
+
+/// `TestPass`: output `output` passes on input `input`'s payload (`same_as`, as Python's
+/// `Smooth` declares it).
+fn pass(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+    node_with(
+        config,
+        vec![("input", InputPortSpec::new(&MATRIX))],
+        vec![("output", OutputPortSpec::new(&MATRIX).same_as(&["input"]))],
+    )
+}
+register_node!(NodeType::new(
+    "TestPass",
+    NodeKind::Transform,
+    pass,
+    follow_schema
 ));

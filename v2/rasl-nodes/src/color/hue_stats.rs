@@ -10,9 +10,9 @@ use rasl_graph::{
 };
 use rasl_signal::{MatrixPayload, MATRIX};
 
-use super::api;
 use super::PlainConfig;
-use crate::support::{node_accessors, parse, schema, NodeBase};
+use crate::support::{node_accessors, parse, schema, MakeFrame, NodeBase};
+use rasl_color::hue_table::{self as ht, DARK_PEAK, HUE_ROWS, HUE_TABLE, ROWS, TABLE_LAYOUT};
 
 /// A 1 x 1 output of `MATRIX`.
 fn scalar(description: &'static str) -> OutputPortSpec {
@@ -40,6 +40,19 @@ fn column(values: &[f64], top: Option<f64>) -> MatrixPayload {
     )
 }
 
+/// A hue table's 1 x 1 readings, in this node's output order, each with the top of its
+/// range (`None`: no top).
+pub fn readings(table: &MatrixPayload) -> [(&'static str, f64, Option<f64>); 6] {
+    [
+        ("brightness", ht::brightness(table), Some(1.0)),
+        ("dark", ht::dark(table), Some(1.0)),
+        ("neutral", ht::neutral(table), Some(1.0)),
+        ("coloured", ht::coloured(table), Some(1.0)),
+        ("dark_depth", ht::dark_depth(table), Some(DARK_PEAK)),
+        ("saturation", ht::saturation(table), None),
+    ]
+}
+
 /// Reads a hue table's measurements (`rasl_color::hue_table`): no formula of its own.
 /// Every output is written on every pull once a table has come, stamped with its timestamp.
 pub struct HueStatsNode {
@@ -56,11 +69,11 @@ impl HueStatsNode {
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([(
                 "input",
-                InputPortSpec::new(&api::HUE_TABLE)
-                    .count(CountSpec::Fixed(api::ROWS))
+                InputPortSpec::new(&HUE_TABLE)
+                    .count(CountSpec::Fixed(ROWS))
                     .describe(format!(
                         "Hue table ({}). Reads n of every row, peak of rows 0-361, chroma and satw of rows 0-359",
-                        api::TABLE_LAYOUT
+                        TABLE_LAYOUT
                     )),
             )]),
             outputs: PortSpecs::new([
@@ -77,7 +90,7 @@ impl HueStatsNode {
                     "hues",
                     OutputPortSpec::new(&MATRIX)
                         .components(1)
-                        .count(CountSpec::Fixed(api::HUE_ROWS))
+                        .count(CountSpec::Fixed(HUE_ROWS))
                         .describe("360 x 1, each 0..1: the coloured cells' chroma share per 1/360 turn of hue, summing to coloured"),
                 ),
             ]),
@@ -99,15 +112,15 @@ impl Node for HueStatsNode {
         let Some(frame) = io.read("input")? else {
             return Ok(());
         };
-        let table = crate::support::matrix_of(frame, &self.base.id)?.clone();
+        let table = crate::support::matrix_of(frame, self.base.id())?.clone();
         let stamp = frame.timestamp();
-        for (port, value, top) in api::readings(&table) {
+        for (port, value, top) in readings(&table) {
             io.write(
                 port,
                 self.base.frame(&self.topic, stamp, column(&[value], top)),
             )?;
         }
-        let hues = api::hues(&table);
+        let hues = ht::hues(&table);
         io.write(
             "hues",
             self.base.frame(

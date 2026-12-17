@@ -64,9 +64,38 @@ impl NodeMonitor {
     }
 
     fn entry(&mut self, node_id: &str) -> &mut NodeStats {
-        self.stats
-            .entry(node_id.to_string())
-            .or_insert_with(|| NodeStats::new(node_id))
+        // Looked up first: only a node's first record allocates its key
+        if !self.stats.contains_key(node_id) {
+            self.stats
+                .insert(node_id.to_string(), NodeStats::new(node_id));
+        }
+        self.stats.get_mut(node_id).expect("inserted above")
+    }
+
+    /// Make this a copy of `other`, reusing this one's entries (a statistics snapshot taken
+    /// on the show thread allocates nothing once its nodes are settled, unless an error
+    /// message grows).
+    pub fn copy_from(&mut self, other: &Self) {
+        self.stats.retain(|k, _| other.stats.contains_key(k));
+        for (k, v) in &other.stats {
+            match self.stats.get_mut(k) {
+                Some(d) => {
+                    d.handle_count = v.handle_count;
+                    d.success_count = v.success_count;
+                    d.failure_count = v.failure_count;
+                    d.consecutive_failures = v.consecutive_failures;
+                    d.total_execution_time_ms = v.total_execution_time_ms;
+                    match (&mut d.last_error, &v.last_error) {
+                        (Some(d), Some(s)) => d.clone_from(s),
+                        (d, s) => d.clone_from(s),
+                    }
+                    d.last_error_time = v.last_error_time;
+                }
+                None => {
+                    self.stats.insert(k.clone(), v.clone());
+                }
+            }
+        }
     }
 
     /// Record a pull that succeeded, taking `execution_time_ms`.

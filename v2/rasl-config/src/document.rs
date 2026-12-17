@@ -51,19 +51,15 @@ pub fn arg_texts(directive: &Directive<'_>) -> Vec<String> {
     directive.values().iter().map(arg_text).collect()
 }
 
-/// Python's `int(text)` for a word: an optional sign, then digits with single `_` between
-/// them. `None` when the text is not spelled as one, or does not fit in an `i64`.
-fn python_int(text: &str) -> Option<i64> {
+/// Whether `text` is spelled as Python's `int(text)` reads it: an optional sign, then digits
+/// with single `_` between them.
+fn is_python_int(text: &str) -> bool {
     let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
-    if digits.is_empty()
+    !(digits.is_empty()
         || digits.starts_with('_')
         || digits.ends_with('_')
         || digits.contains("__")
-        || !digits.chars().all(|c| c.is_ascii_digit() || c == '_')
-    {
-        return None;
-    }
-    text.replace('_', "").parse().ok()
+        || !digits.chars().all(|c| c.is_ascii_digit() || c == '_'))
 }
 
 /// Python's `float(text)` for a word: Rust's own float grammar (which already takes `inf`,
@@ -85,16 +81,25 @@ fn python_float(text: &str) -> Option<f64> {
 
 /// A bare word as a boolean or a number when it is spelled as one, else the word.
 ///
-/// Differs from Python only where JSON cannot follow: an integer beyond `i64` becomes a
-/// float, and `inf` and `nan` stay words (a [`ConfigValue`] holds no non-finite number).
+/// Differs from Python only where JSON cannot follow: an integer outside `i64` and `u64`
+/// stays a word (so a numeric setting refuses it, where Python would take an arbitrary-size
+/// int), and `inf` and `nan` stay words (a [`ConfigValue`] holds no non-finite number).
 fn coerce_word(word: &str) -> ConfigValue {
     match word.to_lowercase().as_str() {
         "true" | "on" | "yes" => return ConfigValue::Bool(true),
         "false" | "off" | "no" => return ConfigValue::Bool(false),
         _ => {}
     }
-    if let Some(int) = python_int(word) {
-        return ConfigValue::from(int);
+    if is_python_int(word) {
+        let digits = word.replace('_', "");
+        if let Ok(int) = digits.parse::<i64>() {
+            return ConfigValue::from(int);
+        }
+        if let Ok(int) = digits.trim_start_matches('+').parse::<u64>() {
+            return ConfigValue::from(int);
+        }
+        // Never a float: a seed of 2^64 must not round silently
+        return ConfigValue::String(word.to_string());
     }
     if let Some(float) = python_float(word) {
         if let Some(number) = serde_json::Number::from_f64(float) {

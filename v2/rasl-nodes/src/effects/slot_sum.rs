@@ -13,7 +13,7 @@ use rasl_signal::bins::{slot_sums, Binning, SLOTS_LAYOUT, SLOT_COLUMNS};
 use rasl_signal::{MatrixPayload, MATRIX};
 use serde::Deserialize;
 
-use crate::support::{check, matrix_of, node_accessors, parse, schema, NodeBase};
+use crate::support::{check, matrix_of, node_accessors, parse, schema, MakeFrame, NodeBase};
 
 fn yes() -> bool {
     true
@@ -21,9 +21,10 @@ fn yes() -> bool {
 
 /// Settings of a SlotSum node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SlotSumConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Rows after the bins that are extra rows (picked one by one); 0 or more.
     #[serde(default)]
@@ -32,6 +33,8 @@ pub struct SlotSumConfig {
     #[serde(default = "yes")]
     pub circular: bool,
 }
+
+crate::support::with_base!(SlotSumConfig);
 
 impl SlotSumConfig {
     /// Read and check the settings.
@@ -108,7 +111,8 @@ impl Node for SlotSumNode {
                     port: "table".to_string(),
                     message: format!(
                         "SlotSum {}: a table of {rows} rows with extras {} leaves no bin",
-                        self.base.id, self.extras
+                        self.base.id(),
+                        self.extras
                     ),
                 });
             }
@@ -127,10 +131,10 @@ impl Node for SlotSumNode {
         else {
             return Ok(());
         };
-        let values = matrix_of(&table, &self.base.id)?.data().mapv(f64::from);
-        let slot_rows = matrix_of(&slots, &self.base.id)?.data().mapv(f64::from);
+        let values = matrix_of(&table, self.base.id())?.data().mapv(f64::from);
+        let slot_rows = matrix_of(&slots, self.base.id())?.data().mapv(f64::from);
         let fail = |e: rasl_signal::bins::BinsError| {
-            NodeError::new(format!("SlotSum {}: {}", self.base.id, e.0))
+            NodeError::new(format!("SlotSum {}: {}", self.base.id(), e.0))
         };
         let binning =
             Binning::from_rows(values.nrows() as i64, self.extras, self.circular).map_err(fail)?;
@@ -175,7 +179,7 @@ mod tests {
         let mut io = TestIo::for_node(&node);
         io.set("table", frame(1.0, MatrixPayload::new(table)));
         io.set("slots", frame(0.5, m(slots)));
-        node.pull(&tick(0, 0.0, 0.025), &mut io)?;
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.025), &mut io)?;
         Ok(io.last("sums").unwrap().clone())
     }
 
@@ -279,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn test_shapes_the_plan_could_not_check_raise_at_run_time() {
+    fn test_slot_sum_shapes_the_plan_could_not_check_raise_at_run_time() {
         let e = sum(Array2::ones((10, 1)), &[&[1.0], &[1.0], &[1.0]], json!({})).unwrap_err();
         assert!(e.message.contains("SlotSum sums: slots are k x 3"), "{e}");
         let e = sum(Array2::ones((2, 1)), &[&[2.0, 0.0, NAN]], json!({})).unwrap_err();
@@ -367,7 +371,7 @@ mod tests {
                 ]),
             ),
         );
-        node.pull(&tick(0, 0.0, 0.025), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.025), &mut io).unwrap();
         let out = io.last("sums").unwrap();
         let p = out.payload().as_matrix().unwrap();
         assert!(std::ptr::eq(p.payload_type(), &MATRIX)); // a plain matrix: sums are no table
@@ -400,14 +404,14 @@ mod tests {
         );
         let mut io = TestIo::for_node(&node);
         io.set("table", frame(2.0, measure(&cells(&[(RED, 10)]))));
-        node.pull(&tick(0, 0.0, 0.025), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.025), &mut io).unwrap();
         assert!(io.last("sums").is_none()); // no slots yet
         io.set(
             "slots",
             frame(5.0, m(&[&[1.0, 29.5 / 360.0, 22.0 / 360.0]])),
         );
         for n in 1..4 {
-            node.pull(&tick(n, n as f64, 0.025), &mut io).unwrap();
+            rasl_graph::testing::pull(&mut node, &tick(n, n as f64, 0.025), &mut io).unwrap();
             assert_eq!(io.last("sums").unwrap().timestamp(), 5.0); // the newer of the two
         }
         assert_eq!(io.written("sums").len(), 3); // written on every pull
@@ -415,7 +419,7 @@ mod tests {
             "table",
             frame(7.0, measure(&cells(&[(RED, 5), ([0.0, 0.0, 0.0], 5)]))),
         );
-        node.pull(&tick(4, 4.0, 0.025), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(4, 4.0, 0.025), &mut io).unwrap();
         let out = io.last("sums").unwrap();
         assert_eq!(out.timestamp(), 7.0);
         assert!((data(out)[[0, 0]] - 0.5).abs() <= 1e-6);

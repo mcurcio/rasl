@@ -15,17 +15,29 @@ pub trait Clock: Send + Sync + 'static {
 
     /// A future that finishes at `deadline` (at once if it has passed).
     fn sleep_until(&self, deadline: f64) -> Sleep;
+
+    /// Whether this is the system's monotonic clock, read the same from any thread: the
+    /// clock a show thread ([`crate::ShowMode::Thread`]) can time ticks on.
+    fn realtime(&self) -> bool {
+        false
+    }
 }
 
-/// The system's monotonic clock through tokio, so `tokio::time::pause` also pauses it.
+/// The system's monotonic clock: [`rasl_signal::monotonic`], the clock frames are stamped
+/// on (Python's `time.monotonic()`), read through tokio so `tokio::time::pause` also pauses
+/// it in tests.
 ///
 /// tokio's timer fires on whole milliseconds, late by up to one. So a sleep ends
-/// [`SystemClock::spin`] early on the timer and waits out the rest yielding to other tasks:
-/// ticks then start within microseconds of their due time, for about a tenth of a core at
-/// 60 Hz. A spin of zero sleeps on the timer alone.
+/// [`SystemClock::spin`] early on the timer and waits out the rest yielding to other tasks.
+/// With the default spin a 60 Hz sink's ticks start about 0.05 ms late on average instead of
+/// about 1.25 ms, for about 3% of a core instead of under 1% (`examples/jitter.rs`, one
+/// shared 4-core container). The cost is per distinct tick time, so sinks at several rates
+/// spin for each (bead rasl-t9q). A spin of zero sleeps on the timer alone.
 #[derive(Debug, Clone, Copy)]
 pub struct SystemClock {
     base: tokio::time::Instant,
+    /// [`rasl_signal::monotonic`] at `base`.
+    base_reading: f64,
     spin: std::time::Duration,
 }
 
@@ -33,7 +45,7 @@ impl SystemClock {
     /// How long before a deadline the timer hands over to yielding, by default.
     pub const DEFAULT_SPIN: std::time::Duration = std::time::Duration::from_micros(1500);
 
-    /// A clock reading 0 now. Call inside a tokio runtime.
+    /// The clock. Call inside a tokio runtime.
     pub fn new() -> Self {
         Self::with_spin(Self::DEFAULT_SPIN)
     }
@@ -42,6 +54,7 @@ impl SystemClock {
     pub fn with_spin(spin: std::time::Duration) -> Self {
         Self {
             base: tokio::time::Instant::now(),
+            base_reading: rasl_signal::monotonic(),
             spin,
         }
     }
@@ -55,11 +68,16 @@ impl Default for SystemClock {
 
 impl Clock for SystemClock {
     fn now(&self) -> f64 {
-        self.base.elapsed().as_secs_f64()
+        self.base_reading + self.base.elapsed().as_secs_f64()
+    }
+
+    fn realtime(&self) -> bool {
+        true
     }
 
     fn sleep_until(&self, deadline: f64) -> Sleep {
-        let at = self.base + std::time::Duration::from_secs_f64(deadline.max(0.0));
+        let at =
+            self.base + std::time::Duration::from_secs_f64((deadline - self.base_reading).max(0.0));
         let spin = self.spin;
         Box::pin(async move {
             if spin.is_zero() {

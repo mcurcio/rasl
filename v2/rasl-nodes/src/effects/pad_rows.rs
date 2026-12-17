@@ -17,9 +17,10 @@ use crate::support::{
 
 /// Settings of a PadRows node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PadRowsConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Rows appended after the input's last row, 1 to 4096.
     #[serde(default = "one")]
@@ -28,6 +29,8 @@ pub struct PadRowsConfig {
     #[serde(default)]
     pub value: f64,
 }
+
+crate::support::with_base!(PadRowsConfig);
 
 fn one() -> i64 {
     1
@@ -106,7 +109,7 @@ impl Node for PadRowsNode {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let payload = matrix_of(&frame, &self.base.id)?;
+        let payload = matrix_of(&frame, self.base.id())?;
         let data = payload.data();
         let extra = Array2::from_elem((self.rows, data.ncols()), self.value);
         let padded = concatenate(Axis(0), &[data.view(), extra.view()]).expect("same widths");
@@ -141,7 +144,7 @@ mod tests {
         let mut node = PadRowsNode::new(&PadRowsConfig::parse(&config).unwrap());
         let mut io = TestIo::for_node(&node);
         io.set("input", frame(6.0, payload));
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         io.last("out").unwrap().clone()
     }
 

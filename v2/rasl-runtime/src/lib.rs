@@ -13,15 +13,27 @@
 //! Python's `IdleCollector` has no counterpart: Rust has no garbage collector to keep out
 //! of a tick.
 
+#[cfg(test)]
+mod alloc_check;
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rasl_graph::testing::alloc::CountingAllocator =
+    rasl_graph::testing::alloc::CountingAllocator;
 pub mod clock;
 pub mod diagnostics;
+mod events;
 pub mod executor;
 pub mod lifecycle;
 pub mod monitor;
+mod panic;
 pub mod plan;
+mod prepare;
+mod push;
+mod realtime;
 pub mod resources;
 pub mod runtime;
 pub mod scheduler;
+pub mod show;
 pub mod ticking;
 pub mod timing;
 
@@ -31,16 +43,17 @@ pub use executor::{Executor, TickObserver};
 pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{
-    edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, PlanUpdate, PortKey, RunPlan,
-    SimpleInput,
+    edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, NewSettings, NodeObjectsError,
+    NodeSettings, PlanUpdate, PortKey, RunPlan, SimpleInput,
 };
 pub use resources::ResourceRegistry;
 pub use runtime::{
     start_retry_delay, Runtime, RuntimeError, RuntimeHandle, RuntimeOptions, StartRetry,
-    UpdatePending, START_RETRY_FIRST_SECONDS, START_RETRY_MAX_SECONDS,
+    UpdateError, UpdatePending, UpdateRefused, START_RETRY_FIRST_SECONDS, START_RETRY_MAX_SECONDS,
 };
 pub use scheduler::Scheduler;
+pub use show::{Counters, ShowMode, ShowThreadOptions, Stats};
 pub use ticking::{TickOrderError, Ticker};
 pub use timing::{
-    find_rate_drivers, find_undriven, pull_rate_of, DueTimes, NodeSet, RateError, Rates,
+    find_rate_drivers, find_undriven, pull_rate_of, DueSinks, DueTimes, NodeSet, RateError, Rates,
 };

@@ -133,12 +133,15 @@ pub fn build_plan(tree: &Rendered) -> Result<ExecutionPlan, ConfigError> {
         // A type known only once every edge is: placed on the connect line that made the edge
         GraphError::Connect(connect) if connect.edge.is_some() => {
             let edge = connect.edge.as_ref().expect("checked");
-            let index = edges.iter().position(|e| e == edge).unwrap_or(usize::MAX);
-            match edge_lines
-                .iter()
-                .rev()
-                .find(|(first, _, _)| *first <= index)
-            {
+            // Every edge the graph names is one the connect lines made; one that is not is
+            // reported unplaced rather than on a wrong line
+            let line = edges.iter().position(|e| e == edge).and_then(|index| {
+                edge_lines
+                    .iter()
+                    .rev()
+                    .find(|(first, _, _)| *first <= index)
+            });
+            match line {
                 Some((_, line, block)) => connect_error(line, block, connect, tree),
                 None => ConfigError::new(connect.message.clone(), 0, None),
             }
@@ -192,7 +195,16 @@ fn log_plan_warnings(
             continue;
         };
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        for warning in check(plan, &ids) {
+        // A warning hook must never stop a valid config from loading (as in Python)
+        let warnings =
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(plan, &ids))) {
+                Ok(warnings) => warnings,
+                Err(_) => {
+                    tracing::error!(node_type = %type_name, "plan_warnings_failed");
+                    continue;
+                }
+            };
+        for warning in warnings {
             match places.get(&warning.node_id) {
                 Some(place) => {
                     config_warning(place, &warning.message, &warning.code, tree);

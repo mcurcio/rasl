@@ -1,11 +1,12 @@
 """Tick jitter of the Python runtime: the twin of examples/jitter.rs (a 10-node chain of
-9 transforms and a 60 Hz sink, 300 RGB rows), reporting how late each sink pull started.
+9 transforms and a 60 Hz sink, 300 RGB rows), reporting how late each sink pull started and the CPU the process used.
 
     uv run python v2/rasl-runtime/examples/jitter.py [seconds]
 """
 
 from __future__ import annotations
 
+import resource
 import sys
 import time
 
@@ -56,12 +57,16 @@ async def main(seconds: float) -> None:
         if i:
             builder.connect(ids[i - 1], "out", node_id, "in")
     runtime = Runtime(builder.build())
+    usage, wall = resource.getrusage(resource.RUSAGE_SELF), time.monotonic()
     with anyio.move_on_after(seconds):
         await runtime.run()
+    after = resource.getrusage(resource.RUSAGE_SELF)
+    cpu = (after.ru_utime + after.ru_stime - usage.ru_utime - usage.ru_stime) / (time.monotonic() - wall)
     late = np.sort(np.array(lateness))
     print(
         f"python: {len(late)} ticks in {seconds} s at 60 Hz, lateness ms: mean {late.mean():.3f}, "
-        f"p50 {np.percentile(late, 50):.3f}, p99 {np.percentile(late, 99):.3f}, max {late.max():.3f}"
+        f"p50 {np.percentile(late, 50):.3f}, p99 {np.percentile(late, 99):.3f}, max {late.max():.3f}, "
+        f"cpu {100 * cpu:.1f}%"
     )
 
 

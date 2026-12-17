@@ -77,6 +77,7 @@ impl MatrixPayload {
                 ty.class_name
             )));
         }
+        data = color_shape(ty, data)?;
         if let Some(validate) = ty.validate {
             validate(ty, &mut data)?;
         }
@@ -87,12 +88,71 @@ impl MatrixPayload {
         })
     }
 
+    /// A payload of type `ty` over shared `data`, checked by the type, without copying it
+    /// unless the type normalises values or reshapes it.
+    ///
+    /// # Errors
+    /// As [`MatrixPayload::of_type`].
+    pub fn shared(
+        ty: &'static PayloadType,
+        data: Arc<Array2<f32>>,
+        tags: Tags,
+    ) -> Result<Self, PayloadError> {
+        if ty.validate.is_some() || needs_shape(ty, &data) {
+            return Self::of_type(ty, Arc::unwrap_or_clone(data), tags);
+        }
+        if ty.kind != PayloadKind::Matrix {
+            return Err(PayloadError(format!(
+                "{} is not a matrix type",
+                ty.class_name
+            )));
+        }
+        Ok(Self { ty, data, tags })
+    }
+
+    /// A payload of type `ty` over shared `data` that the caller has already normalised in
+    /// place with `ty`'s validator ([`MatrixPayload::normalize_in_place`]), so nothing is
+    /// copied whatever the type. A double buffer uses it to publish a normalising type
+    /// (`BoolPayload`) without allocating.
+    ///
+    /// # Errors
+    /// If `ty` is not a matrix type or would reshape `data`.
+    pub fn shared_normalized(
+        ty: &'static PayloadType,
+        data: Arc<Array2<f32>>,
+        tags: Tags,
+    ) -> Result<Self, PayloadError> {
+        if ty.kind != PayloadKind::Matrix || needs_shape(ty, &data) {
+            return Self::shared(ty, data, tags);
+        }
+        Ok(Self { ty, data, tags })
+    }
+
+    /// Normalise `data` for type `ty` in place (its validator; `BoolPayload` maps non-zero
+    /// to 1), when `ty` keeps the data's shape. Returns whether it did: `false` for a type
+    /// that would reshape it, which only [`MatrixPayload::of_type`] can do.
+    ///
+    /// # Errors
+    /// The validator's.
+    pub fn normalize_in_place(
+        ty: &'static PayloadType,
+        data: &mut Array2<f32>,
+    ) -> Result<bool, PayloadError> {
+        if needs_shape(ty, data) {
+            return Ok(false);
+        }
+        if let Some(validate) = ty.validate {
+            validate(ty, data)?;
+        }
+        Ok(true)
+    }
+
     /// This payload's data and tags as type `ty` (no copy unless `ty` normalises values).
     ///
     /// # Errors
     /// As [`MatrixPayload::of_type`].
     pub fn retyped(&self, ty: &'static PayloadType) -> Result<Self, PayloadError> {
-        if ty.validate.is_some() {
+        if ty.validate.is_some() || needs_shape(ty, &self.data) {
             return Self::of_type(ty, (*self.data).clone(), self.tags.clone());
         }
         if ty.kind != PayloadKind::Matrix {
@@ -289,4 +349,37 @@ pub fn matrix(rows: &[&[f32]]) -> Payload {
     Payload::Matrix(MatrixPayload::new(
         Array2::from_shape_vec((rows.len(), width), flat).expect("rows of one width"),
     ))
+}
+
+/// Whether `data` is not yet the width a colour type of one model `ty` fixes (the generic
+/// colour type takes its width from the model its payload names, as Python's does).
+fn needs_shape(ty: &PayloadType, data: &Array2<f32>) -> bool {
+    ty.domain == "color"
+        && ty.model.is_some()
+        && ty.components.is_some_and(|width| data.ncols() != width)
+}
+
+/// Data for a colour type of a fixed width, as Python's `ColorPayload._normalize_shape`: data
+/// of that width as is, a single column read as flat values and reshaped, anything else
+/// refused with Python's message.
+fn color_shape(ty: &PayloadType, data: Array2<f32>) -> Result<Array2<f32>, PayloadError> {
+    if !needs_shape(ty, &data) {
+        return Ok(data);
+    }
+    let width = ty.components.expect("needs_shape checked it");
+    let class = ty.class_name;
+    if data.ncols() != 1 {
+        return Err(PayloadError(format!(
+            "{class} expects data with {width} components per element, got {}",
+            data.ncols()
+        )));
+    }
+    let rows = data.nrows();
+    if !rows.is_multiple_of(width) {
+        return Err(PayloadError(format!(
+            "{class} cannot reshape data with {rows} rows into {width}-component elements"
+        )));
+    }
+    let flat: Vec<f32> = data.into_iter().collect();
+    Ok(Array2::from_shape_vec((rows / width, width), flat).expect("rows divide by the width"))
 }

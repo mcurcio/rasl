@@ -5,14 +5,14 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::rng::Generator;
-use rasl_signal::{MatrixPayload, MATRIX};
+use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{check, node_accessors, parse, schema, NodeBase};
+use crate::support::{check, header, node_accessors, parse, schema, stamp, NodeBase};
 
 /// The distribution of the values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema, Default)]
@@ -31,10 +31,15 @@ pub enum OutputType {
 
 /// Settings of a SeededRandom node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SeededRandomConfig {
     /// The source settings.
-    #[serde(flatten)]
-    pub source: rasl_graph::SourceNodeConfig,
+    #[serde(skip, default = "crate::support::unset_base")]
+    pub base: BaseNodeConfig,
+    /// Output frame rate, or `None` to follow the engine's tick.
+    #[serde(default)]
+    #[schemars(description = "Output frame rate (e.g. '30', '30hz')")]
+    pub fps: Option<rasl_graph::Fps>,
     /// Random seed.
     #[serde(default = "SeededRandomConfig::default_seed")]
     pub seed: u64,
@@ -63,6 +68,8 @@ pub struct SeededRandomConfig {
     #[serde(default)]
     pub topic: Option<String>,
 }
+
+crate::support::with_base!(SeededRandomConfig);
 
 impl SeededRandomConfig {
     fn default_seed() -> u64 {
@@ -130,7 +137,8 @@ pub struct SeededRandomNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
+    /// The header of every frame it commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
     values: Arc<Array2<f32>>,
 }
 
@@ -138,7 +146,7 @@ impl SeededRandomNode {
     /// A node with these settings.
     pub fn new(config: &SeededRandomConfig) -> Self {
         let n = config.output_channels as usize;
-        let base = &config.source.base;
+        let base = &config.base;
         let values = Array2::from_shape_vec((n, 1), seeded_values(config)).expect("n x 1");
         Self {
             base: NodeBase::new(base),
@@ -149,11 +157,16 @@ impl SeededRandomNode {
                     .count(CountSpec::Fixed(n))
                     .components(1),
             )]),
-            topic: config
-                .topic
-                .clone()
-                .unwrap_or_else(|| format!("seeded_random.{}", base.id))
-                .into(),
+            header: header(
+                &NodeBase::new(base),
+                &config
+                    .topic
+                    .clone()
+                    .unwrap_or_else(|| format!("seeded_random.{}", base.id))
+                    .into(),
+                0.0,
+                &MATRIX,
+            ),
             values: Arc::new(values),
         }
     }
@@ -172,9 +185,12 @@ impl SeededRandomNode {
 impl Node for SeededRandomNode {
     node_accessors!();
 
+    /// Copies the drawn values into the output's buffer (Python's `acquire`/`commit`).
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let payload = MatrixPayload::new((*self.values).clone());
-        io.write("out", self.base.frame(&self.topic, tick.wall_time, payload))
+        let mut out = io.acquire("out", self.values.nrows())?.buf;
+        out.assign(&*self.values);
+        stamp(&mut self.header, &self.base, tick.wall_time);
+        io.commit("out", &self.header)
     }
 }
 
@@ -207,7 +223,7 @@ mod tests {
     }
 
     #[test]
-    fn test_different_seed_different_values() {
+    fn test_seeded_random_different_seed_different_values() {
         let a = values(json!({"seed": 12345, "output_channels": 100, "output_type": "phase"}));
         let b = values(json!({"seed": 54321, "output_channels": 100, "output_type": "phase"}));
         assert_ne!(a, b);
@@ -304,7 +320,7 @@ mod tests {
     fn writes_the_values_every_pull() {
         let mut n = node(json!({"output_channels": 3}));
         let mut io = rasl_graph::testing::TestIo::for_node(&n);
-        n.pull(&tick(0, 1.5, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut n, &tick(0, 1.5, 0.0), &mut io).unwrap();
         let out = io.last("out").unwrap();
         assert_eq!(data(out).dim(), (3, 1));
         assert_eq!(out.topic(), "seeded_random.rand");

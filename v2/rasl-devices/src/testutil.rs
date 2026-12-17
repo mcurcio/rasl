@@ -38,6 +38,14 @@ impl Device {
         (0..n).map(|_| self.recv()).collect()
     }
 
+    /// The first datagram, waiting for it up to a second (a sending task sends on its own
+    /// clock), then every other that arrives within `wait`.
+    pub fn arrived(&self, wait: Duration) -> Vec<Vec<u8>> {
+        let mut out = vec![self.recv()];
+        out.extend(self.drain(wait));
+        out
+    }
+
     /// Every datagram that arrives within `wait`.
     pub fn drain(&self, wait: Duration) -> Vec<Vec<u8>> {
         std::thread::sleep(wait);
@@ -50,6 +58,21 @@ impl Device {
         self.sock.set_nonblocking(false).expect("blocking");
         out
     }
+}
+
+/// A node context whose background tasks run on the test's tokio runtime (until it shuts
+/// down; the runtime would cancel them at stop). Use a multi-threaded test runtime when the
+/// test waits on a blocking socket while a task sends.
+pub(crate) fn io_context(node_id: &str) -> rasl_graph::NodeContext {
+    rasl_graph::NodeContext::new(
+        node_id,
+        std::sync::Arc::new(rasl_graph::testing::UnsharedResources::default()),
+        rasl_graph::Wiring::default(),
+        |task| {
+            tokio::spawn(task);
+        },
+        |_| None,
+    )
 }
 
 /// A UDP port on 127.0.0.1 that nothing listens on.
@@ -80,6 +103,8 @@ pub(crate) struct Registry {
     /// Keys opened, in order, for end-of-tick hooks.
     order: Mutex<Vec<ResourceKey>>,
     deferring: Mutex<bool>,
+    /// Hooks registered by an opener before its key is open.
+    opening_hooks: Mutex<HashMap<ResourceKey, Arc<dyn EndOfTick>>>,
 }
 
 impl Registry {
@@ -113,7 +138,7 @@ impl Registry {
                 .collect()
         };
         for hook in hooks {
-            hook.end_tick(tick);
+            hook.end_tick(tick).expect("end of tick");
         }
     }
 
@@ -176,7 +201,13 @@ impl Resources for Registry {
                 value: Arc::clone(&value),
                 holds: 1,
                 close: Some(close),
-                hooks: Vec::new(),
+                hooks: self
+                    .opening_hooks
+                    .lock()
+                    .unwrap()
+                    .remove(&key)
+                    .into_iter()
+                    .collect(),
             },
         );
         self.order.lock().unwrap().push(key);
@@ -198,9 +229,16 @@ impl Resources for Registry {
     }
 
     fn on_end_tick(&self, key: &ResourceKey, hook: Arc<dyn EndOfTick>) {
-        if let Some(entry) = self.entries.lock().unwrap().get_mut(key) {
-            if !entry.hooks.iter().any(|h| Arc::ptr_eq(h, &hook)) {
-                entry.hooks.push(hook);
+        // As the runtime: one hook per key, the first registered
+        match self.entries.lock().unwrap().get_mut(key) {
+            Some(entry) if entry.hooks.is_empty() => entry.hooks.push(hook),
+            Some(_) => {}
+            None => {
+                self.opening_hooks
+                    .lock()
+                    .unwrap()
+                    .entry(key.clone())
+                    .or_insert(hook);
             }
         }
     }
@@ -213,3 +251,63 @@ pub(crate) const TICK: TickContext = TickContext {
     dt: 0.0,
     wall_time: 0.0,
 };
+
+/// A runtime's push slots for tests: every push and batch, by port name.
+#[derive(Default)]
+pub(crate) struct Pushes {
+    ports: Mutex<Vec<String>>,
+    /// Each push or batch, in order: (port, frame) pairs.
+    batches: Mutex<Vec<Vec<(String, rasl_signal::Frame)>>>,
+}
+
+impl Pushes {
+    pub fn new() -> Arc<Self> {
+        Arc::default()
+    }
+
+    /// A pusher writing to `port`.
+    pub fn pusher(self: &Arc<Self>, port: &str) -> rasl_graph::Pusher {
+        let mut ports = self.ports.lock().unwrap();
+        let slot = match ports.iter().position(|p| p == port) {
+            Some(slot) => slot,
+            None => {
+                ports.push(port.to_string());
+                ports.len() - 1
+            }
+        };
+        rasl_graph::Pusher::new(Arc::clone(self) as Arc<dyn rasl_graph::PushSink>, slot)
+    }
+
+    /// Every push and batch so far.
+    pub fn batches(&self) -> Vec<Vec<(String, rasl_signal::Frame)>> {
+        self.batches.lock().unwrap().clone()
+    }
+
+    /// Every frame pushed so far, in order.
+    pub fn frames(&self) -> Vec<(String, rasl_signal::Frame)> {
+        self.batches().into_iter().flatten().collect()
+    }
+
+    fn named(&self, frames: Vec<(usize, rasl_signal::Frame)>) -> Vec<(String, rasl_signal::Frame)> {
+        let ports = self.ports.lock().unwrap();
+        frames
+            .into_iter()
+            .map(|(slot, f)| (ports[slot].clone(), f))
+            .collect()
+    }
+}
+
+impl rasl_graph::PushSink for Pushes {
+    fn push(&self, slot: usize, frame: rasl_signal::Frame) {
+        let batch = self.named(vec![(slot, frame)]);
+        self.batches.lock().unwrap().push(batch);
+    }
+    fn push_all(
+        &self,
+        frames: Vec<(usize, rasl_signal::Frame)>,
+    ) -> Result<(), Vec<(usize, rasl_signal::Frame)>> {
+        let batch = self.named(frames);
+        self.batches.lock().unwrap().push(batch);
+        Ok(())
+    }
+}

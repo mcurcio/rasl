@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use rasl_graph::{
     register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdateOutcome,
+    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::MatrixPayload;
 
 use super::accent::MinSaturationConfig;
-use super::api;
-use crate::support::{node_accessors, schema, NodeBase};
+use crate::support::{node_accessors, schema, MakeFrame, NodeBase};
+use rasl_color::hue_table::{measure, read_cells, HUE_TABLE, ROWS, TABLE_LAYOUT};
+use rasl_color::COLOR;
 
 /// Sums a picture's cells by hue into a hue table (`hue_table.measure`).
 ///
@@ -37,15 +38,15 @@ impl HueHistogramNode {
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([(
                 "input",
-                InputPortSpec::new(&api::COLOR).describe(
+                InputPortSpec::new(&COLOR).describe(
                     "The picture's cells, N x 3 of any model; a plain N x 3 matrix is taken as sRGB",
                 ),
             )]),
             outputs: PortSpecs::new([(
                 "out",
-                OutputPortSpec::new(&api::HUE_TABLE)
-                    .count(CountSpec::Fixed(api::ROWS))
-                    .describe(format!("The picture's hue table ({})", api::TABLE_LAYOUT)),
+                OutputPortSpec::new(&HUE_TABLE)
+                    .count(CountSpec::Fixed(ROWS))
+                    .describe(format!("The picture's hue table ({})", TABLE_LAYOUT)),
             )]),
             min_saturation: config.min_saturation,
             topic: format!("hue_histogram.{}", config.base.id).into(),
@@ -64,15 +65,11 @@ impl HueHistogramNode {
 impl Node for HueHistogramNode {
     node_accessors!();
 
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
-        match MinSaturationConfig::parse(config) {
-            Ok(c) => {
-                self.base.apply(&c.base);
-                self.min_saturation = c.min_saturation;
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
-        }
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        let c = update
+            .downcast::<MinSaturationConfig>()
+            .expect("the reload check gives a MinSaturationConfig");
+        self.min_saturation = c.min_saturation;
     }
 
     /// On a new picture, measure it; then write its table.
@@ -83,10 +80,10 @@ impl Node for HueHistogramNode {
         if let Some(frame) = io.read("input")? {
             if Some(frame.timestamp()) != self.last_stamp {
                 self.last_stamp = Some(frame.timestamp());
-                let cells = api::read_cells(frame.payload()).map_err(NodeError::new)?;
+                let cells = read_cells(frame.payload()).map_err(NodeError::from_error)?;
                 if !cells.peak.is_empty() {
                     self.table =
-                        Some(api::measure(&cells, self.min_saturation).map_err(NodeError::new)?);
+                        Some(measure(&cells, self.min_saturation).map_err(NodeError::from_error)?);
                     self.stamp = frame.timestamp();
                 }
             }
@@ -101,10 +98,19 @@ impl Node for HueHistogramNode {
     }
 }
 
+/// Its settings' schema: Accent's, with HueHistogram's own description of `min_saturation`
+/// (Python gives each node its own text).
+fn settings_schema() -> serde_json::Value {
+    let mut out = schema::<MinSaturationConfig>();
+    out["properties"]["min_saturation"]["description"] = "OKLCH chroma over lightness under which a lit cell counts as neutral (grey, white, a faint tint); at least 0.02, above 8-bit grey noise".into();
+    out
+}
+
 register_node!(NodeType::new(
     "HueHistogramNode",
     NodeKind::Transform,
     HueHistogramNode::build,
-    schema::<MinSaturationConfig>
+    settings_schema
 )
-.with_aliases(&["HueHistogram"]));
+.with_aliases(&["HueHistogram"])
+.with_update(crate::color::accent::update));

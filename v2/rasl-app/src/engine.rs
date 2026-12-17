@@ -1,6 +1,6 @@
-//! A config file as a runtime ready to run: load and build it (`rasl-config`), turn the plan
-//! into the runtime's (`rasl-runtime`), with colour conversion for device ports
-//! (`rasl-color`) and every node type linked (`rasl-nodes`, `rasl-devices`).
+//! A config file as a runtime ready to run: load and build it (`rasl-config`) and turn the
+//! plan into the runtime's (`rasl-runtime`), with every node type linked (`rasl-nodes`,
+//! `rasl-devices`).
 //!
 //! Python's `ConfigSession(path)` followed by `Runtime(plan, ...)` in `rasl.app.cli`.
 
@@ -12,9 +12,8 @@ use rasl_config::LoadError;
 use rasl_graph::Node;
 use rasl_runtime::{
     find_rate_drivers, find_undriven, Clock, NamedNode, NodeSet, RateError, RunPlan, Runtime,
-    RuntimeOptions,
+    RuntimeError, RuntimeOptions, ShowMode,
 };
-use rasl_signal::{MatrixPayload, PayloadCoercionError, PayloadType};
 
 // The node crates register their types through `inventory`, which only links a crate that is
 // named; without these the registry is empty.
@@ -48,18 +47,6 @@ impl std::fmt::Debug for Engine {
     }
 }
 
-/// Converts a colour to a device port's model: rasl-color's `to_model`, as rasl-graph's
-/// routing asks for it.
-///
-/// # Errors
-/// If the payload is not a colour, or `target` names no model.
-pub fn to_model(
-    color: &MatrixPayload,
-    target: &'static PayloadType,
-) -> Result<MatrixPayload, PayloadCoercionError> {
-    rasl_color::to_model(color, target).map_err(|e| PayloadCoercionError::new(e.to_string()))
-}
-
 impl Engine {
     /// Load `path`: read it through knobly, build its graph, read its settings.
     ///
@@ -72,7 +59,7 @@ impl Engine {
         let runtime = runtime_settings(&tree)?;
         let plan = rasl_config::build_plan(&tree)?;
         let description = plan.describe();
-        let (plan, nodes) = RunPlan::from_execution_plan(plan, Some(to_model));
+        let (plan, nodes) = RunPlan::from_execution_plan(plan);
         Ok(Self {
             path: path.to_path_buf(),
             plan,
@@ -103,12 +90,17 @@ impl Engine {
         Ok(find_undriven(&self.plan, &nodes, &drivers))
     }
 
-    /// A runtime for this config, on `clock` (the system's when `None`), with the config's
-    /// `max_consecutive_errors` (0 never disables a node).
+    /// A runtime for this config, on `clock` (the system's when `None`), its show run as
+    /// `show` says, with the config's `max_consecutive_errors` (0 never disables a node).
     ///
     /// # Errors
-    /// If a node declares a rate that is not a positive, finite number.
-    pub fn into_runtime(self, clock: Option<Arc<dyn Clock>>) -> Result<Runtime, RateError> {
+    /// [`RuntimeError`] if a node declares a rate that is not a positive, finite number, or a
+    /// show thread is asked for on a clock that is not real time.
+    pub fn into_runtime(
+        self,
+        clock: Option<Arc<dyn Clock>>,
+        show: ShowMode,
+    ) -> Result<Runtime, RuntimeError> {
         let max = u32::try_from(self.runtime.max_consecutive_errors).unwrap_or(u32::MAX);
         if self.runtime.debug_frames {
             tracing::warn!(
@@ -118,6 +110,7 @@ impl Engine {
         let options = RuntimeOptions {
             max_consecutive_errors: (max > 0).then_some(max),
             clock,
+            show,
         };
         Runtime::new(self.plan, self.nodes, options)
     }

@@ -11,8 +11,8 @@ use rasl_graph::{
     CountSpec, Edge, InputPortSpec, Node, NodeContext, NodeError, OutputPortSpec, PortIo,
     PortSpecs, Pusher, TickContext, Wiring,
 };
-use rasl_runtime::{RunPlan, Runtime, RuntimeOptions, SimClock};
-use rasl_signal::{Frame, MatrixPayload, Metadata, MATRIX};
+use rasl_runtime::{RunPlan, Runtime, RuntimeOptions, ShowMode, SimClock};
+use rasl_signal::{Frame, MatrixPayload, MATRIX};
 
 /// What a probe saw, shared with the test.
 #[derive(Debug, Default)]
@@ -26,7 +26,6 @@ pub struct Log {
     pub read: Vec<Option<Vec<f32>>>,
     pub starts: usize,
     pub stops: usize,
-    pub end_ticks: Vec<u64>,
 }
 
 pub type SharedLog = Arc<Mutex<Log>>;
@@ -65,10 +64,18 @@ pub struct Probe {
     pub pusher: Arc<Mutex<Option<Pusher>>>,
     /// Called inside pull, after reading.
     pub during: During,
+    /// Called at the start of `start`, before it can fail.
+    pub on_start: During,
+    /// Panics in `pull`, `pull_rate` or `start` while set.
+    pub pull_panics: Arc<AtomicBool>,
+    pub rate_panics: Arc<AtomicBool>,
+    pub start_panics: Arc<AtomicBool>,
+    /// Settings it took in place, in order (see [`probe_update`]).
+    pub applied: Arc<Mutex<Vec<rasl_graph::ConfigValue>>>,
     has_pull: bool,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    metadata: Metadata,
+    base: rasl_graph::NodeBase,
 }
 
 impl Probe {
@@ -86,13 +93,18 @@ impl Probe {
             pushes: Arc::default(),
             pusher: Arc::default(),
             during: Arc::default(),
+            on_start: Arc::default(),
+            pull_panics: Arc::default(),
+            rate_panics: Arc::default(),
+            start_panics: Arc::default(),
+            applied: Arc::default(),
             has_pull: true,
             inputs: PortSpecs::new([("in", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([(
                 "out",
                 OutputPortSpec::new(&MATRIX).count(CountSpec::Fixed(1)),
             )]),
-            metadata: Metadata::new(),
+            base: test_base(id),
         }
     }
 
@@ -154,6 +166,12 @@ impl Probe {
         self.inputs = PortSpecs::empty();
     }
 
+    /// Panic inside every pull.
+    pub fn panicking(self) -> Self {
+        self.pull_panics.store(true, Ordering::SeqCst);
+        self
+    }
+
     pub fn broken(self) -> Self {
         self.broken.store(true, Ordering::SeqCst);
         self
@@ -182,22 +200,25 @@ pub fn matrix_frame(value: f32, rows: usize) -> Frame {
 
 #[async_trait::async_trait]
 impl Node for Probe {
-    fn id(&self) -> &str {
-        &self.id
-    }
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
         &self.inputs
     }
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
     }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
+    fn base(&self) -> &rasl_graph::NodeBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+        &mut self.base
     }
     fn max_consecutive_errors(&self) -> Option<u32> {
         self.max_errors
     }
     fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
+        if self.rate_panics.load(Ordering::SeqCst) {
+            panic!("1000 / an interval that is None");
+        }
         self.hz
     }
     fn has_pull(&self) -> bool {
@@ -205,6 +226,12 @@ impl Node for Probe {
     }
 
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
+        if let Some(on_start) = self.on_start.lock().unwrap().as_mut() {
+            on_start();
+        }
+        if self.start_panics.load(Ordering::SeqCst) {
+            panic!("start exploded");
+        }
         let starts = {
             let mut log = self.log.lock().unwrap();
             log.starts += 1;
@@ -250,6 +277,9 @@ impl Node for Probe {
         if let Some(during) = self.during.lock().unwrap().as_mut() {
             during();
         }
+        if self.pull_panics.load(Ordering::SeqCst) {
+            panic!("index out of bounds");
+        }
         if self.broken.load(Ordering::SeqCst) {
             return Err(NodeError::new("boom"));
         }
@@ -264,13 +294,51 @@ impl Node for Probe {
         Ok(())
     }
 
-    fn end_tick(&mut self, tick: &TickContext) {
-        self.log.lock().unwrap().end_ticks.push(tick.tick);
+    fn check_update(&self, update: &(dyn Any + Send)) -> Result<(), rasl_graph::NodeConfigError> {
+        let config = update
+            .downcast_ref::<rasl_graph::ConfigValue>()
+            .expect("our own");
+        if config.get("mode").and_then(|m| m.as_str()) == Some("busy") {
+            return Err(rasl_graph::NodeConfigError::field("mode", "not now"));
+        }
+        Ok(())
+    }
+
+    fn apply_update(&mut self, update: Box<dyn Any + Send>) {
+        let config = update
+            .downcast::<rasl_graph::ConfigValue>()
+            .expect("our own");
+        self.applied.lock().unwrap().push(*config);
     }
 
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+/// The probe type's reload check (`NodeType::with_update`): the new settings' `"mode"`
+/// says what to do. `"refuse"` refuses them, `"restart"` asks for a restart, `"panic"`
+/// panics; anything else is taken in place, where the running probe refuses `"busy"`
+/// (`Node::check_update`).
+pub fn probe_update(
+    _old: &rasl_graph::ConfigValue,
+    new: &rasl_graph::ConfigValue,
+) -> Result<rasl_graph::UpdatePlan, rasl_graph::NodeConfigError> {
+    match new.get("mode").and_then(|m| m.as_str()) {
+        Some("refuse") => Err(rasl_graph::NodeConfigError::field("mode", "refused")),
+        Some("restart") => Ok(rasl_graph::UpdatePlan::Restart),
+        Some("panic") => panic!("prepare exploded"),
+        _ => Ok(rasl_graph::UpdatePlan::InPlace(Box::new(new.clone()))),
+    }
+}
+
+/// A node base with only an id.
+pub fn test_base(id: &str) -> rasl_graph::NodeBase {
+    rasl_graph::NodeBase::new(&rasl_graph::BaseNodeConfig {
+        id: id.into(),
+        metadata: Default::default(),
+        max_consecutive_errors: None,
+    })
 }
 
 /// A plan of `nodes` in order, with `out -> in` edges.
@@ -283,7 +351,12 @@ pub fn plan(nodes: &[&str], edges: &[(&str, &str)]) -> RunPlan {
 }
 
 pub fn runtime(plan: RunPlan, nodes: Vec<(String, Box<dyn Node>)>) -> Runtime {
-    Runtime::new(plan, nodes, RuntimeOptions::default()).unwrap()
+    // Inline: the tests run on tokio's paused clock, which a show thread cannot see
+    let options = RuntimeOptions {
+        show: ShowMode::Inline,
+        ..RuntimeOptions::default()
+    };
+    Runtime::new(plan, nodes, options).unwrap()
 }
 
 pub fn sim_runtime(
@@ -298,6 +371,7 @@ pub fn sim_runtime(
         RuntimeOptions {
             max_consecutive_errors: max_errors,
             clock: Some(Arc::new(clock.clone())),
+            show: ShowMode::Inline,
         },
     )
     .unwrap()

@@ -10,7 +10,7 @@ use rasl_signal::MATRIX;
 
 fn built(builder: GraphBuilder, allow_cycles: bool) -> rasl_runtime::Runtime {
     let plan = builder.build(allow_cycles).expect("builds");
-    let (plan, nodes) = RunPlan::from_execution_plan(plan, None);
+    let (plan, nodes) = RunPlan::from_execution_plan(plan);
     rasl_runtime::Runtime::new(plan, nodes, rasl_runtime::RuntimeOptions::default()).unwrap()
 }
 

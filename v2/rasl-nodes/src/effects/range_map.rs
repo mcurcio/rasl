@@ -20,9 +20,10 @@ fn yes() -> bool {
 
 /// Settings of a RangeMap node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RangeMapConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Per-channel `[min, max]` source ranges.
     pub ranges: Vec<Vec<f64>>,
@@ -30,6 +31,8 @@ pub struct RangeMapConfig {
     #[serde(default = "yes")]
     pub clamp: bool,
 }
+
+crate::support::with_base!(RangeMapConfig);
 
 impl RangeMapConfig {
     /// Read and check the settings.
@@ -102,7 +105,7 @@ impl Node for RangeMapNode {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let payload = matrix_of(&frame, &self.base.id)?;
+        let payload = matrix_of(&frame, self.base.id())?;
         let k = self.mins.len();
         let data = payload.data();
         let mut arr: Array2<f32> = if data.ncols() == k {
@@ -156,7 +159,7 @@ mod tests {
         );
         let mut io = TestIo::for_node(&node);
         io.set("input", frame(0.0, input));
-        node.pull(&tick(0, 0.0, 0.0), &mut io)?;
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io)?;
         Ok(io.last("out").unwrap().clone())
     }
 

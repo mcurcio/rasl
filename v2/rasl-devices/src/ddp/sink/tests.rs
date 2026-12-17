@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use ndarray::Array2;
-use rasl_graph::testing::{test_context, TestIo};
+use rasl_graph::testing::TestIo;
 use rasl_graph::{get_node_type, Node, TickContext, Wiring};
 use rasl_signal::{Frame, MatrixPayload};
 use serde_json::json;
@@ -47,13 +47,13 @@ async fn sent(mut settings: serde_json::Value, input: Frame) -> (DdpSinkNode, Ve
     settings["target"] = json!("127.0.0.1");
     let mut node =
         DdpSinkNode::new(DdpSinkConfig::parse(&settings).unwrap()).with_port(device.addr().port());
-    let ctx = test_context("leds", Wiring::default());
+    let ctx = crate::testutil::io_context("leds");
     node.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(&node);
     let port = node.inputs().names().next().unwrap().to_string();
     io.set(&port, input);
-    node.pull(&TICK, &mut io).unwrap();
-    let datagrams = device.drain(Duration::from_millis(30));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    let datagrams = device.arrived(Duration::from_millis(30));
     node.stop(&ctx).await.unwrap();
     (
         node,
@@ -61,7 +61,7 @@ async fn sent(mut settings: serde_json::Value, input: Frame) -> (DdpSinkNode, Ve
     )
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_a_plain_matrix_is_sent_raw() {
     // 4-wide
     let levels = [1.2, 0.5, -0.1, 0.3, 0.25, 0.75, 1.0, 0.0];
@@ -73,7 +73,7 @@ async fn test_a_plain_matrix_is_sent_raw() {
     assert_eq!(datagrams, vec![bytes(&levels)]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_rgb_and_plain_rows_pass_through_unchanged() {
     // plain; the color-rgb and literal-rgb cases need rasl-color and the literal node
     let levels = [1.2, 0.5, -0.1, 0.25, 0.75, 1.0];
@@ -82,14 +82,21 @@ async fn test_rgb_and_plain_rows_pass_through_unchanged() {
     assert_eq!(node.stats(), (1, 0));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn max_count_cuts_the_frame_to_that_many_elements() {
     let levels = [0.5; 12];
     let (_, datagrams) = sent(json!({"max_count": 2}), frame(4, 3, &levels)).await;
     assert_eq!(datagrams, vec![vec![127u8; 6]]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_max_count_too_large_to_multiply_sends_the_whole_frame() {
+    let levels = [0.5; 12];
+    let (_, datagrams) = sent(json!({"max_count": u64::MAX}), frame(4, 3, &levels)).await;
+    assert_eq!(datagrams, vec![vec![127u8; 12]]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_named_input_port_is_the_one_read() {
     let (node, datagrams) = sent(
         json!({"input_port": "pixels"}),
@@ -100,15 +107,15 @@ async fn a_named_input_port_is_the_one_read() {
     assert_eq!(datagrams, vec![vec![255, 0, 255]]);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_frame_sends_nothing() {
     let device = Device::new();
     let config = DdpSinkConfig::parse(&json!({"id": "leds", "target": "127.0.0.1"})).unwrap();
     let mut node = DdpSinkNode::new(config).with_port(device.addr().port());
-    let ctx = test_context("leds", Wiring::default());
+    let ctx = crate::testutil::io_context("leds");
     node.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(&node);
-    node.pull(&TICK, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
     assert!(device.drain(Duration::from_millis(20)).is_empty());
 }
 
@@ -141,30 +148,53 @@ fn bad_settings_are_refused_with_pythons_words() {
 #[test]
 fn the_schema_lists_every_setting() {
     let schema = (get_node_type("DdpSink").unwrap().schema)();
-    let props: Vec<&str> = schema["properties"]
+    let mut props: Vec<&str> = schema["properties"]
         .as_object()
         .unwrap()
         .keys()
         .map(String::as_str)
         .collect();
+    props.sort_unstable();
     assert_eq!(
         props,
         vec![
-            "id",
-            "metadata",
-            "max_consecutive_errors",
-            "kind",
-            "input_port",
-            "target",
             "fps",
+            "id",
+            "input_port",
+            "max_consecutive_errors",
             "max_count",
-            "push_every_packet"
+            "metadata",
+            "push_every_packet",
+            "target",
         ]
     );
-    assert_eq!(schema["required"], json!(["id", "target"]));
-    assert_eq!(schema["properties"]["fps"]["default"], json!("20hz"));
+    let mut required: Vec<&str> = schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    required.sort_unstable();
+    assert_eq!(required, vec!["id", "target"]);
+    assert_eq!(schema["additionalProperties"], json!(false));
+    let fps = &schema["properties"]["fps"];
     assert_eq!(
-        schema["properties"]["fps"]["anyOf"][1]["format"],
-        json!("rasl-frequency")
+        fps["description"],
+        json!("Pull rate (e.g. '30', '30hz', '30fps')")
     );
+    assert_eq!(fps["anyOf"][1]["format"], json!("rasl-frequency"), "{fps}");
+    assert_eq!(schema["properties"]["max_count"]["minimum"], json!(1.0));
+    assert_eq!(
+        schema["properties"]["input_port"]["default"],
+        json!("input")
+    );
+}
+
+#[test]
+fn an_unknown_setting_is_refused_by_name() {
+    let ty = get_node_type("DdpSink").unwrap();
+    let error = (ty.build)(&json!({"id": "leds", "target": "x", "fsp": 30}))
+        .err()
+        .unwrap();
+    assert_eq!(error.field.as_deref(), Some("fsp"), "{error:?}");
 }

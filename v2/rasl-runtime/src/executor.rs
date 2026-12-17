@@ -2,26 +2,24 @@
 //! `runtime/executor.py`.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Instant;
 
-use rasl_graph::{Edge, NodeError, PortIo, TickContext};
+use ndarray::ArrayView2;
+use rasl_graph::{Acquired, Edge, FrameHeader, NodeError, PortIo, TickContext};
 use rasl_signal::{Frame, PayloadType};
 
 use crate::diagnostics::{push_sample, TickTrace, TimingStats};
-use crate::lifecycle::{NodeMap, NodePorts};
+use crate::lifecycle::{NodeMap, NodePorts, OutSlot};
 use crate::monitor::NodeMonitor;
+use crate::panic::catch;
 use crate::plan::{InputProgram, PortKey, RunPlan};
+use crate::push::PushIntake;
 use crate::timing::{is_pushed, NodeSet};
 
-/// Sees what a tick does as it happens: each frame an output publishes and each failed
-/// pull. For tools such as the parity tracer; the runtime itself needs none.
-pub trait TickObserver: Send {
-    /// `node`'s output `port` published `frame` (a pulled output at the end of its node's
-    /// pull, a pushed output at the start of the tick).
-    fn published(&mut self, node: &str, port: &str, frame: &Frame);
-    /// `node`'s pull, or the filling of its inputs, failed with `error`.
-    fn failed(&mut self, node: &str, error: &NodeError);
+/// The error a node's panic counts as.
+pub(crate) fn panicked(message: &str) -> NodeError {
+    NodeError::new(format!("panicked: {message}"))
 }
 
 /// A node's pull failed. Already recorded against that node; it only ends the pull of the
@@ -35,7 +33,14 @@ type Programs = Vec<(Arc<str>, Box<dyn InputProgram>)>;
 /// A node's ports during one pull.
 struct NodeIo<'a> {
     ports: &'a mut NodePorts,
-    latest: &'a mut HashMap<PortKey, Frame>,
+}
+
+impl NodeIo<'_> {
+    fn output(&mut self, port: &str) -> Result<&mut OutSlot, NodeError> {
+        self.ports
+            .output_mut(port)
+            .ok_or_else(|| NodeError::new(format!("no output port {port:?}")))
+    }
 }
 
 impl PortIo for NodeIo<'_> {
@@ -49,31 +54,42 @@ impl PortIo for NodeIo<'_> {
     }
 
     fn write(&mut self, port: &str, frame: Frame) -> Result<(), NodeError> {
-        let slot = self
-            .ports
-            .output_mut(port)
-            .ok_or_else(|| NodeError::new(format!("no output port {port:?}")))?;
-        if slot.pushed {
-            *slot.push.lock().expect("push lock") = Some(frame);
-        } else {
-            slot.pending = Some(frame);
-        }
+        self.output(port)?.buffers.write(frame);
         Ok(())
     }
 
-    fn take_previous(&mut self, port: &str) -> Option<Frame> {
-        let slot = self.ports.output_mut(port)?;
-        if slot.pushed {
-            return self.latest.get(&slot.key).cloned();
+    fn acquire_with(
+        &mut self,
+        port: &str,
+        rows: usize,
+        components: Option<usize>,
+    ) -> Result<Acquired<'_>, NodeError> {
+        let slot = self.output(port)?;
+        let width = components.or_else(|| slot.width()).ok_or_else(|| {
+            NodeError::new(format!(
+                "output {port:?} cannot acquire a buffer: its payload type is not known"
+            ))
+        })?;
+        Ok(slot.buffers.acquire((rows, width)))
+    }
+
+    fn commit(&mut self, port: &str, header: &FrameHeader) -> Result<(), NodeError> {
+        let slot = self.output(port)?;
+        if !slot.accepts(header.payload_type) {
+            return Err(NodeError::new(format!(
+                "OutputPort '{port}' does not accept payload type {}",
+                header.payload_type.class_name
+            )));
         }
-        if let Some(frame) = slot.taken.take() {
-            return Some(frame);
-        }
-        // Readers later in this tick see what the pull writes; if it writes nothing, the
-        // frame goes back (see `Executor::settle_outputs`)
-        let frame = self.latest.remove(&slot.key)?;
-        slot.taken = Some(frame.clone());
-        Some(frame)
+        slot.buffers.commit(header)
+    }
+
+    fn previous(&self, port: &str) -> Option<ArrayView2<'_, f32>> {
+        self.ports
+            .outputs
+            .iter()
+            .find(|s| &*s.name == port)
+            .and_then(|s| s.buffers.previous())
     }
 
     fn connected(&self, port: &str) -> bool {
@@ -92,6 +108,95 @@ impl PortIo for NodeIo<'_> {
     }
 }
 
+/// The routing tables of one plan: what feeds each node, and which outputs are pushed.
+#[derive(Default)]
+pub(crate) struct Routing {
+    incoming: HashMap<Arc<str>, Vec<(Edge, bool, bool)>>,
+    back_sources: HashMap<Arc<str>, Vec<Arc<str>>>,
+    back_ports: Vec<PortKey>,
+    back_edges: usize,
+    programs: HashMap<Arc<str>, Programs>,
+    pushed_nodes: Vec<Arc<str>>,
+}
+
+impl Routing {
+    /// The tables for `plan`, whose node objects are all in `nodes`.
+    pub(crate) fn new(plan: &RunPlan, nodes: &dyn NodeSet) -> Self {
+        let mut incoming: HashMap<Arc<str>, Vec<(Edge, bool, bool)>> = HashMap::new();
+        let mut back_sources: HashMap<Arc<str>, Vec<Arc<str>>> = HashMap::new();
+        for edge in plan.edges() {
+            let pushed = is_pushed(nodes, edge);
+            let back = plan.is_back_edge(edge);
+            incoming.entry(Arc::clone(&edge.target)).or_default().push((
+                edge.clone(),
+                back,
+                pushed,
+            ));
+            // A pushed output is read as last written: its node is not pulled for it
+            if !pushed && back {
+                let sources = back_sources.entry(Arc::clone(&edge.target)).or_default();
+                if !sources.contains(&edge.source) {
+                    sources.push(Arc::clone(&edge.source));
+                }
+            }
+        }
+        let ports: BTreeSet<PortKey> = plan
+            .back_edges
+            .iter()
+            .map(|(s, p, _, _)| (Arc::clone(s), Arc::clone(p)))
+            .collect();
+        let mut programs: HashMap<Arc<str>, Programs> = HashMap::new();
+        for ((node, port), program) in &plan.input_programs {
+            programs
+                .entry(Arc::clone(node))
+                .or_default()
+                .push((Arc::clone(port), program.clone()));
+        }
+        let pushed_nodes = plan
+            .topological_order
+            .iter()
+            .filter(|id| {
+                nodes.node(id).is_some_and(|node| {
+                    !node.has_pull() || node.outputs().iter().any(|(_, spec)| spec.pushed)
+                })
+            })
+            .cloned()
+            .collect();
+        Self {
+            incoming,
+            back_sources,
+            back_ports: ports.into_iter().collect(),
+            back_edges: plan.back_edges.len(),
+            programs,
+            pushed_nodes,
+        }
+    }
+}
+
+/// Set `name`'s value, allocating its key only the first time.
+fn set_by_name<V>(map: &mut std::collections::BTreeMap<String, V>, name: &str, value: V) {
+    match map.get_mut(name) {
+        Some(slot) => *slot = value,
+        None => {
+            map.insert(name.to_string(), value);
+        }
+    }
+}
+
+/// Told what each tick does, as it happens, for tools that record a run (the parity
+/// tracer, as Python's `tools/parity/trace.py` patches the same places). The calls run on
+/// whatever thread ticks, inside the tick: an observer must be quick, and is meant for
+/// runs on a simulated clock ([`crate::ShowMode::Inline`]), not for a live show.
+pub trait TickObserver: Send {
+    /// `node` published `frame` on output `port`: a pulled output at the end of its node's
+    /// pull, a pushed output at the start of the tick.
+    fn published(&mut self, node: &str, port: &str, frame: &Frame);
+    /// `node`'s input `port` was filled with `frame`, before its pull.
+    fn input(&mut self, node: &str, port: &str, frame: &Frame);
+    /// `node`'s pull failed with `error` (or filling its inputs did).
+    fn failed(&mut self, node: &str, error: &NodeError);
+}
+
 /// Pulls sinks, and holds the frames that flow between nodes.
 ///
 /// For one tick: each due sink is pulled, which first pulls what feeds it (each node at most
@@ -105,8 +210,10 @@ impl PortIo for NodeIo<'_> {
 /// node's pull, a pushed output at the start of each tick, so every reader in a tick sees the
 /// same pushed frame.
 pub struct Executor {
-    monitor: Arc<Mutex<NodeMonitor>>,
-    timing: Arc<Mutex<TimingStats>>,
+    /// Per-node pull counts and errors.
+    pub monitor: NodeMonitor,
+    /// Tick latency, pull durations and dropped ticks.
+    pub timing: TimingStats,
     max_consecutive_errors: Option<u32>,
     /// Nodes no longer pulled because they kept failing.
     pub disabled: BTreeSet<String>,
@@ -120,13 +227,13 @@ pub struct Executor {
     pulled_this_tick: HashSet<Arc<str>>,
     /// Nodes whose pull ran this tick, in the order they ran.
     pub(crate) ran_this_tick: Vec<Arc<str>>,
-    incoming: HashMap<Arc<str>, Vec<(Edge, bool, bool)>>,
-    back_sources: HashMap<Arc<str>, Vec<Arc<str>>>,
-    back_ports: Vec<PortKey>,
-    programs: HashMap<Arc<str>, Programs>,
-    pushed_nodes: Vec<Arc<str>>,
-    current_trace: Option<TickTrace>,
-    /// Told of every publish and failed pull, if set.
+    routing: Routing,
+    /// The show's ends of the push slots.
+    pub(crate) pushes: PushIntake,
+    /// The sink pull being traced, reused from pull to pull.
+    trace: TickTrace,
+    /// Told of every frame published or read and every failed pull ([`TickObserver`]).
+    /// `None` (the default) costs nothing.
     pub observer: Option<Box<dyn TickObserver>>,
 }
 
@@ -141,17 +248,13 @@ impl std::fmt::Debug for Executor {
 }
 
 impl Executor {
-    /// An executor recording into `monitor` and `timing`. A node whose pull fails
+    /// An executor. A node whose pull fails
     /// `max_consecutive_errors` times in a row is disabled, unless it sets its own limit;
     /// `None` or 0 never disables.
-    pub fn new(
-        monitor: Arc<Mutex<NodeMonitor>>,
-        timing: Arc<Mutex<TimingStats>>,
-        max_consecutive_errors: Option<u32>,
-    ) -> Self {
+    pub(crate) fn new(max_consecutive_errors: Option<u32>, pushes: PushIntake) -> Self {
         Self {
-            monitor,
-            timing,
+            monitor: NodeMonitor::new(),
+            timing: TimingStats::default(),
             max_consecutive_errors,
             disabled: BTreeSet::new(),
             unstarted: BTreeSet::new(),
@@ -160,83 +263,67 @@ impl Executor {
             late: VecDeque::new(),
             pulled_this_tick: HashSet::new(),
             ran_this_tick: Vec::new(),
-            incoming: HashMap::new(),
-            back_sources: HashMap::new(),
-            back_ports: Vec::new(),
-            programs: HashMap::new(),
-            pushed_nodes: Vec::new(),
-            current_trace: None,
+            routing: Routing::default(),
+            pushes,
+            trace: TickTrace::new(0, "", 0.0),
             observer: None,
         }
     }
 
-    /// Work out the routing tables for a plan, whose node objects are all in `nodes`.
-    pub(crate) fn set_plan(&mut self, plan: &RunPlan, nodes: &dyn NodeSet) {
-        if !plan.back_edges.is_empty() {
-            tracing::info!(count = plan.back_edges.len(), "back_edges_found");
+    /// Take routing tables worked out beforehand ([`Routing::new`]).
+    /// Returns the tables it replaces, to free off the show thread.
+    pub(crate) fn install(&mut self, routing: Routing) -> Routing {
+        if routing.back_edges > 0 {
+            tracing::info!(count = routing.back_edges, "back_edges_found");
         }
-        self.incoming.clear();
-        let mut back_sources: HashMap<Arc<str>, Vec<Arc<str>>> = HashMap::new();
-        for edge in plan.edges() {
-            let pushed = is_pushed(nodes, edge);
-            let back = plan.is_back_edge(edge);
-            self.incoming
-                .entry(Arc::clone(&edge.target))
-                .or_default()
-                .push((edge.clone(), back, pushed));
-            // A pushed output is read as last written: its node is not pulled for it
-            if !pushed && back {
-                let sources = back_sources.entry(Arc::clone(&edge.target)).or_default();
-                if !sources.contains(&edge.source) {
-                    sources.push(Arc::clone(&edge.source));
-                }
-            }
-        }
-        self.back_sources = back_sources;
-        let ports: BTreeSet<PortKey> = plan
-            .back_edges
-            .iter()
-            .map(|(s, p, _, _)| (Arc::clone(s), Arc::clone(p)))
-            .collect();
-        self.back_ports = ports.into_iter().collect();
-
-        self.programs.clear();
-        for ((node, port), program) in &plan.input_programs {
-            self.programs
-                .entry(Arc::clone(node))
-                .or_default()
-                .push((Arc::clone(port), program.clone()));
-        }
-        self.pushed_nodes = plan
-            .topological_order
-            .iter()
-            .filter(|id| {
-                nodes.node(id).is_some_and(|node| {
-                    !node.has_pull() || node.outputs().iter().any(|(_, spec)| spec.pushed)
-                })
-            })
-            .cloned()
-            .collect();
+        std::mem::replace(&mut self.routing, routing)
     }
 
     /// Start a tick: nothing computed in an earlier tick is this tick's, and what pushed
     /// outputs produced since the last tick is published.
     pub fn begin_tick(&mut self, nodes: &mut NodeMap) {
         self.clear_tick();
-        for id in &self.pushed_nodes {
+        // Outputs published at this tick start, for the observer (only kept when one is set)
+        let mut published: Vec<PortKey> = Vec::new();
+        // Frames pushed outputs were given in a pull, then those pushed since: later wins
+        for id in &self.routing.pushed_nodes {
             let Some(runtime) = nodes.get_mut(id) else {
                 continue;
             };
-            for slot in runtime.ports.outputs.iter().filter(|o| o.pushed) {
-                if let Some(frame) = slot.push.lock().expect("push lock").take() {
-                    if let Some(observer) = &mut self.observer {
-                        observer.published(&slot.key.0, &slot.key.1, &frame);
+            for slot in runtime.ports.outputs.iter_mut().filter(|o| o.pushed) {
+                if let Some(frame) = slot.buffers.publish() {
+                    if self.observer.is_some() {
+                        published.push(slot.key.clone());
                     }
                     self.latest.insert(slot.key.clone(), frame);
                 }
             }
         }
+        // The frame a push replaces goes back to its slot, to be freed off this thread
+        let latest = &mut self.latest;
+        let observing = self.observer.is_some();
+        self.pushes.take(|key, frame| {
+            if observing {
+                published.push(key.clone());
+            }
+            match latest.get_mut(key) {
+                Some(held) => Some(std::mem::replace(held, frame)),
+                None => latest.insert(key.clone(), frame),
+            }
+        });
+        // The observer sees what each output publishes: the last frame given to it
+        if let Some(observer) = self.observer.as_deref_mut() {
+            let mut seen = HashSet::new();
+            for key in published.iter().rev() {
+                if seen.insert(key) {
+                    if let Some(frame) = self.latest.get(key) {
+                        observer.published(&key.0, &key.1, frame);
+                    }
+                }
+            }
+        }
         self.previous = self
+            .routing
             .back_ports
             .iter()
             .filter_map(|key| self.latest.get(key).map(|f| (key.clone(), f.clone())))
@@ -254,17 +341,25 @@ impl Executor {
     /// next tick starts.
     pub fn forget<S: AsRef<str>>(&mut self, node_ids: impl IntoIterator<Item = S> + Clone) {
         self.clear_tick();
-        let ids: HashSet<String> = node_ids
-            .into_iter()
-            .map(|s| s.as_ref().to_string())
-            .collect();
-        self.latest.retain(|(node, _), _| !ids.contains(&**node));
-        self.disabled.retain(|id| !ids.contains(id));
-        self.unstarted.retain(|id| !ids.contains(id));
+        // No set is built: this runs on the show thread at a swap
+        let gone = |id: &str| node_ids.clone().into_iter().any(|s| s.as_ref() == id);
+        self.latest.retain(|(node, _), _| !gone(node));
+        self.disabled.retain(|id| !gone(id));
+        self.unstarted.retain(|id| !gone(id));
     }
 
-    fn resolve(&self, node: &str, port: &str, back: bool) -> Option<Frame> {
-        let key = (Arc::<str>::from(node), Arc::<str>::from(port));
+    /// The frame `target`'s input reads from `node`'s `port`. The key is built from the
+    /// edge's own ids (reference counts only); a port no edge names is looked up the slow way.
+    fn resolve(&self, target: &str, node: &str, port: &str, back: bool) -> Option<Frame> {
+        let edge = self.routing.incoming.get(target).and_then(|edges| {
+            edges
+                .iter()
+                .find(|(e, _, _)| &*e.source == node && &*e.source_port == port)
+        });
+        let key = match edge {
+            Some((e, _, _)) => (Arc::clone(&e.source), Arc::clone(&e.source_port)),
+            None => (Arc::<str>::from(node), Arc::<str>::from(port)),
+        };
         if back {
             self.previous.get(&key).cloned()
         } else {
@@ -276,30 +371,30 @@ impl Executor {
     pub fn pull_sink(&mut self, nodes: &mut NodeMap, sink_id: &str, tick: &TickContext, now: f64) {
         self.note_interval(sink_id, tick, now);
         let started = Instant::now();
-        self.current_trace = Some(TickTrace::new(tick.tick, sink_id, 0.0));
-        let sink: Arc<str> = sink_id.into();
+        let sink: Arc<str> = nodes
+            .get_key_value(sink_id)
+            .map_or_else(|| sink_id.into(), |(id, _)| Arc::clone(id));
+        self.trace.restart(tick.tick, &sink, 0.0);
         let result = self.pull_node(nodes, &sink, tick);
         // Back-edge sources of the nodes that ran, even if the sink's pull failed
         self.pull_late(nodes, tick);
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        let trace = self.current_trace.take();
         match result {
             Ok(()) => {
-                let mut timing = self.timing.lock().expect("timing lock");
+                let timing = &mut self.timing;
                 if let Some(samples) = timing.pull_duration_samples.get_mut(sink_id) {
                     push_sample(samples, elapsed_ms);
                 }
-                if let Some(mut trace) = trace {
-                    trace.finalize(elapsed_ms / 1000.0);
-                    if trace.total_ms > timing.slow_tick_threshold_ms {
-                        tracing::warn!(
-                            tick = trace.tick,
-                            sink = %trace.sink_id,
-                            total_ms = trace.total_ms,
-                            nodes = ?trace.node_timings,
-                            "slow_tick_trace"
-                        );
-                    }
+                let trace = &mut self.trace;
+                trace.finalize(elapsed_ms / 1000.0);
+                if trace.total_ms > timing.slow_tick_threshold_ms {
+                    tracing::warn!(
+                        tick = trace.tick,
+                        sink = %trace.sink_id,
+                        total_ms = trace.total_ms,
+                        nodes = ?trace.node_timings,
+                        "slow_tick_trace"
+                    );
                 }
             }
             Err(NodeFailed(failed)) => {
@@ -309,7 +404,7 @@ impl Executor {
     }
 
     fn note_interval(&mut self, sink_id: &str, tick: &TickContext, now: f64) {
-        let mut timing = self.timing.lock().expect("timing lock");
+        let timing = &mut self.timing;
         let target_time = tick.wall_time;
         if let Some(last_pull) = timing.sink_last_pull.get(sink_id).copied() {
             let actual = now - last_pull;
@@ -334,10 +429,8 @@ impl Executor {
                 }
             }
         }
-        timing.sink_last_pull.insert(sink_id.to_string(), now);
-        timing
-            .sink_last_target_time
-            .insert(sink_id.to_string(), target_time);
+        set_by_name(&mut timing.sink_last_pull, sink_id, now);
+        set_by_name(&mut timing.sink_last_target_time, sink_id, target_time);
     }
 
     /// Pull the back-edge sources of every node run so far this tick that are not yet
@@ -354,16 +447,18 @@ impl Executor {
         }
     }
 
-    fn node_failed(&mut self, nodes: &NodeMap, id: &Arc<str>, error: &NodeError, elapsed_ms: f64) {
-        if let Some(observer) = &mut self.observer {
+    pub(crate) fn node_failed(
+        &mut self,
+        nodes: &NodeMap,
+        id: &Arc<str>,
+        error: &NodeError,
+        elapsed_ms: f64,
+    ) {
+        if let Some(observer) = self.observer.as_deref_mut() {
             observer.failed(id, error);
         }
         let message = error.to_string();
-        let consecutive = self
-            .monitor
-            .lock()
-            .expect("monitor lock")
-            .record_failure(id, &message, elapsed_ms);
+        let consecutive = self.monitor.record_failure(id, &message, elapsed_ms);
         if consecutive == 1 {
             tracing::error!(node_id = %id, error = %message, "pull_failed");
         }
@@ -395,27 +490,33 @@ impl Executor {
         }
 
         // Upstream first (not over back edges, nor pushed outputs: read as last written)
-        let upstream: Vec<Arc<str>> = self
-            .incoming
-            .get(id)
-            .into_iter()
-            .flatten()
-            .filter(|(_, back, pushed)| !back && !pushed)
-            .map(|(edge, _, _)| Arc::clone(&edge.source))
-            .collect();
-        for source in upstream {
+        let upstream = self.routing.incoming.get(id).map_or(0, Vec::len);
+        for i in 0..upstream {
+            let (edge, back, pushed) = &self.routing.incoming[id][i];
+            if *back || *pushed {
+                continue;
+            }
+            let source = Arc::clone(&edge.source);
             self.pull_node(nodes, &source, tick)?;
         }
 
         let started = Instant::now();
         // Fill each input port; a frame the port cannot take fails the node
-        if let Some(mut programs) = self.programs.remove(id) {
+        if let Some(mut programs) = self.routing.programs.remove(id) {
             let mut failure = None;
             {
                 let runtime = nodes.get_mut(id).expect("checked");
                 for (port, program) in programs.iter_mut() {
-                    match program.populate(&|n, p, b| self.resolve(n, p, b)) {
+                    let populated =
+                        catch(|| program.populate(&|n, p, b| self.resolve(id, n, p, b)))
+                            .unwrap_or_else(|m| Err(panicked(&m)));
+                    match populated {
                         Ok(frame) => {
+                            if let (Some(observer), Some(f)) =
+                                (self.observer.as_deref_mut(), frame.as_ref())
+                            {
+                                observer.input(id, port, f);
+                            }
                             if let Some(slot) = runtime.ports.input_mut(port) {
                                 slot.frame = frame;
                             }
@@ -427,7 +528,7 @@ impl Executor {
                     }
                 }
             }
-            self.programs.insert(Arc::clone(id), programs);
+            self.routing.programs.insert(Arc::clone(id), programs);
             if let Some(error) = failure {
                 let elapsed = started.elapsed().as_secs_f64() * 1000.0;
                 self.node_failed(nodes, id, &error, elapsed);
@@ -444,17 +545,13 @@ impl Executor {
             let node_tick = TickContext { dt, ..*tick };
             let mut io = NodeIo {
                 ports: &mut runtime.ports,
-                latest: &mut self.latest,
             };
-            let result = runtime.node.pull(&node_tick, &mut io);
+            // A panic is the node failing, as an exception is in Python
+            let result = catch(|| runtime.node.pull(&node_tick, &mut io))
+                .unwrap_or_else(|m| Err(panicked(&m)));
             if let Err(error) = result {
                 // What the failed pull produced is never published (rasl-v1e)
-                Self::settle_outputs(
-                    &mut runtime.ports,
-                    &mut self.latest,
-                    false,
-                    &mut self.observer,
-                );
+                Self::settle_outputs(&mut runtime.ports, &mut self.latest, false, None);
                 let elapsed = started.elapsed().as_secs_f64() * 1000.0;
                 self.node_failed(nodes, id, &error, elapsed);
                 return Err(NodeFailed(Arc::clone(id)));
@@ -462,20 +559,14 @@ impl Executor {
         }
 
         let pull_ms = started.elapsed().as_secs_f64() * 1000.0;
-        self.monitor
-            .lock()
-            .expect("monitor lock")
-            .record_success(id, pull_ms);
-        if let Some(trace) = &mut self.current_trace {
-            trace.add_node(id, pull_ms);
-        }
+        self.monitor.record_success(id, pull_ms);
+        self.trace.add_node(id, pull_ms);
         {
-            let mut timing = self.timing.lock().expect("timing lock");
-            let samples = timing
-                .node_duration_samples
-                .entry(id.to_string())
-                .or_default();
-            push_sample(samples, pull_ms);
+            let samples = &mut self.timing.node_duration_samples;
+            if !samples.contains_key(&**id) {
+                samples.insert(id.to_string(), VecDeque::new());
+            }
+            push_sample(samples.get_mut(&**id).expect("inserted above"), pull_ms);
         }
 
         let runtime = nodes.get_mut(id).expect("checked");
@@ -483,39 +574,37 @@ impl Executor {
             &mut runtime.ports,
             &mut self.latest,
             true,
-            &mut self.observer,
+            self.observer.as_deref_mut(),
         );
         self.ran_this_tick.push(Arc::clone(id));
-        if let Some(sources) = self.back_sources.get(id) {
+        if let Some(sources) = self.routing.back_sources.get(id) {
             self.late.extend(sources.iter().cloned());
         }
         Ok(())
     }
 
-    /// After a pull: publish what it wrote (or drop it, if the pull failed), and give back
-    /// any frame it took with `take_previous` and did not replace.
+    /// After a pull: publish what it wrote or committed (a pushed output's at the start of
+    /// the next tick), or drop it if the pull failed. What was committed before a buffer was
+    /// acquired again and not committed is incomplete, and dropped too. A dropped frame is
+    /// no output's previous one: the next pull's previous is the last published frame.
     fn settle_outputs(
         ports: &mut NodePorts,
         latest: &mut HashMap<PortKey, Frame>,
         publish: bool,
-        observer: &mut Option<Box<dyn TickObserver>>,
+        mut observer: Option<&mut (dyn TickObserver + 'static)>,
     ) {
         for slot in &mut ports.outputs {
-            let written = slot.pending.take();
-            let taken = slot.taken.take();
-            match (publish, written) {
-                (true, Some(frame)) => {
-                    if let Some(observer) = observer {
+            if !publish {
+                slot.buffers.clear();
+            } else if !slot.pushed {
+                if let Some(frame) = slot.buffers.publish() {
+                    if let Some(observer) = observer.as_deref_mut() {
                         observer.published(&slot.key.0, &slot.key.1, &frame);
                     }
                     latest.insert(slot.key.clone(), frame);
                 }
-                _ => {
-                    if let Some(frame) = taken {
-                        latest.insert(slot.key.clone(), frame);
-                    }
-                }
             }
+            // A pushed output's pending frame waits for the next tick start
         }
     }
 }

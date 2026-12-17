@@ -2,44 +2,65 @@
 //! `nodes/effects/waveform.py`.
 
 use std::f64::consts::PI;
-use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
-use rasl_signal::{MatrixPayload, MATRIX};
+use rasl_signal::MATRIX;
 use serde::Deserialize;
 
 use crate::support::{
-    check, matrix_of, mod_f32, mod_f64, node_accessors, np_resize, parse, schema, NodeBase,
+    check, header, matrix_of, mod_f32, mod_f64, node_accessors, parse, resized_at, schema, stamp,
+    NodeBase,
 };
+
+/// The attack-decay value of one phase in [0, 1]: a fast rise over `attack_ratio`, then a
+/// slow fall, in float32 as numpy computes it (`1 - ratio` is Python arithmetic first).
+pub fn attack_decay(phase: f32, attack_ratio: f64) -> f32 {
+    let ratio = attack_ratio as f32;
+    if phase < ratio {
+        phase / ratio
+    } else {
+        1.0 - (phase - ratio) / (1.0 - attack_ratio) as f32
+    }
+}
+
+/// The symmetric triangle value of one phase.
+pub fn triangle(phase: f32) -> f32 {
+    if phase < 0.5 {
+        phase * 2.0
+    } else {
+        2.0 - phase * 2.0
+    }
+}
+
+/// The square value of one phase: 1 while it is under `duty`.
+pub fn square(phase: f32, duty: f64) -> f32 {
+    if phase < duty as f32 {
+        1.0
+    } else {
+        0.0
+    }
+}
+
+/// The sine value of one phase, normalised to [0, 1], in float32 as numpy computes it.
+pub fn sine(phase: f32) -> f32 {
+    ((phase * 2.0f32 * PI as f32).sin() + 1.0) / 2.0
+}
 
 /// Asymmetric triangle wave with fast attack, slow decay (TwinkleFOX), on phases in [0, 1].
 pub fn attack_decay_wave(phase: &[f32], attack_ratio: f64) -> Vec<f32> {
-    // numpy casts the Python float to float32 against a float32 array; `1 - ratio` is
-    // Python arithmetic first
-    let ratio = attack_ratio as f32;
-    let decay_span = (1.0 - attack_ratio) as f32;
     phase
         .iter()
-        .map(|&p| {
-            if p < ratio {
-                p / ratio
-            } else {
-                1.0 - (p - ratio) / decay_span
-            }
-        })
+        .map(|&p| attack_decay(p, attack_ratio))
         .collect()
 }
 
 /// Symmetric triangle wave.
 pub fn triangle_wave(phase: &[f32]) -> Vec<f32> {
-    phase
-        .iter()
-        .map(|&p| if p < 0.5 { p * 2.0 } else { 2.0 - p * 2.0 })
-        .collect()
+    phase.iter().map(|&p| triangle(p)).collect()
 }
 
 /// Sawtooth wave (linear rise, instant fall): the phase.
@@ -49,21 +70,12 @@ pub fn sawtooth_wave(phase: &[f32]) -> Vec<f32> {
 
 /// Square wave with a duty cycle.
 pub fn square_wave(phase: &[f32], duty: f64) -> Vec<f32> {
-    let duty = duty as f32;
-    phase
-        .iter()
-        .map(|&p| if p < duty { 1.0 } else { 0.0 })
-        .collect()
+    phase.iter().map(|&p| square(p, duty)).collect()
 }
 
 /// Sine wave normalised to [0, 1], in float32 as numpy computes it.
 pub fn sine_wave(phase: &[f32]) -> Vec<f32> {
-    let two = 2.0f32;
-    let pi = PI as f32;
-    phase
-        .iter()
-        .map(|&p| ((p * two * pi).sin() + 1.0) / 2.0)
-        .collect()
+    phase.iter().map(|&p| sine(p)).collect()
 }
 
 /// Waveform shapes.
@@ -85,10 +97,15 @@ pub enum WaveShape {
 
 /// Settings of a Waveform node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WaveformConfig {
     /// The source settings.
-    #[serde(flatten)]
-    pub source: rasl_graph::SourceNodeConfig,
+    #[serde(skip, default = "crate::support::unset_base")]
+    pub base: BaseNodeConfig,
+    /// Output frame rate, or `None` to follow the engine's tick.
+    #[serde(default)]
+    #[schemars(description = "Output frame rate (e.g. '30', '30hz')")]
+    pub fps: Option<rasl_graph::Fps>,
     /// Number of output channels, 1 to 65536.
     #[serde(default = "WaveformConfig::default_channels")]
     pub output_channels: i64,
@@ -108,6 +125,8 @@ pub struct WaveformConfig {
     #[serde(default)]
     pub topic: Option<String>,
 }
+
+crate::support::with_base!(WaveformConfig);
 
 impl WaveformConfig {
     fn default_channels() -> i64 {
@@ -143,7 +162,8 @@ pub struct WaveformNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
+    /// The header of every frame it commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
     channels: usize,
     shape: WaveShape,
     frequency_hz: f64,
@@ -155,7 +175,7 @@ impl WaveformNode {
     /// A node with these settings.
     pub fn new(config: &WaveformConfig) -> Self {
         let channels = config.output_channels as usize;
-        let base = &config.source.base;
+        let base = &config.base;
         Self {
             base: NodeBase::new(base),
             inputs: PortSpecs::new([
@@ -168,11 +188,16 @@ impl WaveformNode {
                     .components(1)
                     .count(CountSpec::Fixed(channels)),
             )]),
-            topic: config
-                .topic
-                .clone()
-                .unwrap_or_else(|| format!("waveform.{}", base.id))
-                .into(),
+            header: header(
+                &NodeBase::new(base),
+                &config
+                    .topic
+                    .clone()
+                    .unwrap_or_else(|| format!("waveform.{}", base.id))
+                    .into(),
+                0.0,
+                &MATRIX,
+            ),
             channels,
             shape: config.shape,
             frequency_hz: config.frequency_hz,
@@ -185,47 +210,34 @@ impl WaveformNode {
         Ok(Box::new(Self::new(&WaveformConfig::parse(value)?)))
     }
 
-    fn modulation(&self, io: &dyn PortIo, port: &str) -> Result<Option<Vec<f32>>, NodeError> {
-        let Some(frame) = io.read(port)? else {
-            return Ok(None);
-        };
-        let values: Vec<f32> = matrix_of(frame, &self.base.id)?
-            .data()
-            .iter()
-            .copied()
-            .collect();
-        let mut values: Vec<f32> = values.into_iter().take(self.channels).collect();
-        if values.len() < self.channels {
-            values = np_resize(&values, self.channels);
-        }
-        Ok(Some(values))
-    }
-
-    /// The values at time `t` seconds.
-    fn values(&self, t: f64, io: &dyn PortIo) -> Result<Vec<f32>, NodeError> {
-        let cycles = self.frequency_hz * t;
-        let offsets = self.modulation(io, "phase")?;
-        let speeds = self.modulation(io, "speed")?;
-        // The speed scales the cycles before the phase wraps, in float64
-        let mut phase: Vec<f32> = match speeds {
-            Some(speeds) => speeds
-                .iter()
-                .map(|&s| mod_f64(cycles * f64::from(s), 1.0) as f32)
-                .collect(),
-            None => vec![mod_f64(cycles, 1.0) as f32; self.channels],
-        };
-        if let Some(offsets) = offsets {
-            for (p, o) in phase.iter_mut().zip(&offsets) {
-                *p = mod_f32(*p + o, 1.0);
+    /// The value of channel `i` at `cycles` (frequency times time), as Python computes it:
+    /// the speed scales the cycles before the phase wraps, in float64, then the offset is
+    /// added and wrapped in float32. `speeds` and `offsets` repeat as `np.resize` does.
+    fn value(
+        &self,
+        i: usize,
+        cycles: f64,
+        speeds: Option<&Array2<f32>>,
+        offsets: Option<&Array2<f32>>,
+    ) -> f32 {
+        let wrapped = match speeds {
+            Some(speeds) => {
+                let s = resized_at(speeds, i, self.channels);
+                mod_f64(cycles * f64::from(s), 1.0) as f32
             }
+            None => mod_f64(cycles, 1.0) as f32,
+        };
+        let phase = match offsets {
+            Some(offsets) => mod_f32(wrapped + resized_at(offsets, i, self.channels), 1.0),
+            None => wrapped,
+        };
+        match self.shape {
+            WaveShape::Sine => sine(phase),
+            WaveShape::Triangle => triangle(phase),
+            WaveShape::Sawtooth => phase,
+            WaveShape::AttackDecay => attack_decay(phase, self.attack_ratio),
+            WaveShape::Square => square(phase, self.duty),
         }
-        Ok(match self.shape {
-            WaveShape::Sine => sine_wave(&phase),
-            WaveShape::Triangle => triangle_wave(&phase),
-            WaveShape::Sawtooth => sawtooth_wave(&phase),
-            WaveShape::AttackDecay => attack_decay_wave(&phase, self.attack_ratio),
-            WaveShape::Square => square_wave(&phase, self.duty),
-        })
     }
 }
 
@@ -233,13 +245,27 @@ impl WaveformNode {
 impl Node for WaveformNode {
     node_accessors!();
 
+    /// Fills the output's buffer in place (Python's `acquire`/`commit`): nothing allocates.
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let values = self.values(tick.t, io)?;
-        let data = Array2::from_shape_vec((self.channels, 1), values).expect("channels x 1");
-        let out = self
-            .base
-            .frame(&self.topic, tick.wall_time, MatrixPayload::new(data));
-        io.write("out", out)
+        let cycles = self.frequency_hz * tick.t;
+        // The input frames are held by handle (no copy) so `io` can lend the output buffer
+        let speed = io.read("speed")?.cloned();
+        let phase = io.read("phase")?.cloned();
+        let speeds = speed
+            .as_ref()
+            .map(|f| matrix_of(f, self.base.id()))
+            .transpose()?;
+        let offsets = phase
+            .as_ref()
+            .map(|f| matrix_of(f, self.base.id()))
+            .transpose()?;
+        let (speeds, offsets) = (speeds.map(|m| m.data()), offsets.map(|m| m.data()));
+        let mut out = io.acquire("out", self.channels)?.buf;
+        for (i, v) in out.iter_mut().enumerate() {
+            *v = self.value(i, cycles, speeds, offsets);
+        }
+        stamp(&mut self.header, &self.base, tick.wall_time);
+        io.commit("out", &self.header)
     }
 }
 
@@ -275,7 +301,7 @@ mod tests {
     }
 
     fn pull(node: &mut WaveformNode, io: &mut TestIo, t: f64) -> Vec<f32> {
-        node.pull(&tick(0, t, 0.0), io).unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick(0, t, 0.0), io).unwrap();
         flat(io.last("out").unwrap())
     }
 
