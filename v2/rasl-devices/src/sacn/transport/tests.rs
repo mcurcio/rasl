@@ -969,6 +969,41 @@ fn test_a_universe_nobody_resubscribes_is_left_at_the_end_of_the_tick() {
 }
 
 #[tokio::test]
+async fn an_idle_universe_marks_the_receive_task_without_allocating_or_waking_it() {
+    let registry = Registry::new();
+    // The runtime's relayed bell: the end of the tick only marks the task
+    let (bell, relay) = rasl_graph::mailbox::Bell::relayed();
+    let ctx = ctx(&registry).with_bell(bell);
+    let receiver = keep(open_receiver(&ctx, "127.0.0.1", 0).await.unwrap());
+    let calls = with_calls(&receiver);
+    let s = receiver.subscribe(1, Arc::new(|_, _| {}));
+    receiver.unsubscribe(s);
+    // Let the receive task park on its mailbox first
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let allocations = rasl_graph::testing::alloc::allocations(|| receiver.end_tick(&TICK).unwrap());
+    assert_eq!(allocations, 0);
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    assert_eq!(
+        calls.log(),
+        vec!["join 239.255.0.1"],
+        "not woken by the end of the tick"
+    );
+    relay.wake_marked();
+    for _ in 0..100 {
+        if calls.log().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(
+        calls.log(),
+        vec!["join 239.255.0.1", "leave 239.255.0.1"],
+        "woken by the bell, the task left the group"
+    );
+    registry.close_all().await;
+}
+
+#[tokio::test]
 async fn test_a_target_is_resolved_once_when_the_output_opens() {
     let registry = Registry::new();
     let output = output(&registry, 1, Some("localhost")).await;
