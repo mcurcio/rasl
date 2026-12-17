@@ -44,6 +44,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 serde_path_to_error = "0.1"
 triple_buffer = "9"
 rtrb = "0.4"
+libc = "0.2"
 atomic-waker = "1"
 schemars = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
