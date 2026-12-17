@@ -12,13 +12,14 @@ use rasl_signal::{Frame, MatrixPayload, MATRIX};
 use rasl_units::Frequency;
 use serde::Deserialize;
 
-use crate::support::{check, monotonic, node_accessors, schema, NodeBase};
+use crate::support::{check, node_accessors, schema, NodeBase};
 
 /// A `SineSource` node's settings (Python's `SineSourceNode.Config`).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SineSourceConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
+    /// The settings every node has (read by [`crate::support::parse`]).
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Frames per second, 0.1hz..1000hz; 30 when not given. Python truncates it to whole hertz.
     #[serde(default)]
@@ -45,6 +46,8 @@ pub struct SineSourceConfig {
     #[schemars(description = "Optional topic override")]
     pub topic: Option<String>,
 }
+
+crate::support::with_base!(SineSourceConfig);
 
 fn default_channels() -> i64 {
     512
@@ -152,7 +155,7 @@ impl SineSourceNode {
     }
 
     fn build(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
-        let config: SineSourceConfig = rasl_graph::node::config::parse_config(config)?;
+        let config: SineSourceConfig = crate::support::parse(config)?;
         Ok(Box::new(Self::new(&config)?))
     }
 }
@@ -177,12 +180,14 @@ impl Node for SineSourceNode {
             return Err(NodeError::new("float division by zero"));
         }
         let wave = self.wave.clone();
-        let metadata = Arc::clone(&self.base.metadata);
+        let metadata = Arc::clone(self.base.metadata_arc());
         ctx.start_background(async move {
             let interval = std::time::Duration::from_secs_f64(1.0 / f64::from(wave.fps));
-            let t0 = monotonic();
+            // The runtime's clock, as every frame stamp (contract: push sources stamp with
+            // rasl_signal::monotonic(), the clock ctx.now() defaults to)
+            let t0 = rasl_signal::monotonic();
             loop {
-                let now = monotonic();
+                let now = rasl_signal::monotonic();
                 pusher.push(wave.frame(now - t0, now, &metadata));
                 tokio::time::sleep(interval).await;
             }
@@ -205,8 +210,8 @@ mod tests {
 
     #[test]
     fn the_wave_is_offset_plus_amplitude_sine_clipped() {
-        let config: SineSourceConfig = serde_json::from_value(
-            serde_json::json!({"id": "s", "output_channels": 4, "amplitude": 1.0}),
+        let config: SineSourceConfig = crate::support::parse(
+            &serde_json::json!({"id": "s", "output_channels": 4, "amplitude": 1.0}),
         )
         .unwrap();
         let node = SineSourceNode::new(&config).unwrap();
@@ -240,7 +245,7 @@ mod tests {
     #[test]
     fn settings_out_of_range_are_refused() {
         let config: SineSourceConfig =
-            serde_json::from_value(serde_json::json!({"id": "s", "amplitude": 2.0})).unwrap();
+            crate::support::parse(&serde_json::json!({"id": "s", "amplitude": 2.0})).unwrap();
         let error = SineSourceNode::new(&config).unwrap_err();
         assert_eq!(error.field.as_deref(), Some("amplitude"));
     }

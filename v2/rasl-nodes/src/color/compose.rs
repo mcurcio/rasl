@@ -27,9 +27,10 @@ use crate::support::{check, node_accessors, parse, schema, NodeBase};
 
 /// A `Compose` node's settings (Python's `ComposeNode.Config`).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ComposeConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
+    /// The settings every node has (read by [`crate::support::parse`]).
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Input port names in interleave order; a `ports { a; b; }` block gives them as a map
     /// whose keys are taken in order.
@@ -56,6 +57,8 @@ pub struct ComposeConfig {
     pub output_channels: Option<i64>,
 }
 
+crate::support::with_base!(ComposeConfig);
+
 fn default_output_type() -> String {
     "array".to_string()
 }
@@ -73,7 +76,7 @@ fn float_of(value: &ConfigValue) -> Result<f64, String> {
     match value {
         ConfigValue::Number(n) => n.as_f64().ok_or_else(|| format!("{n} is not a float")),
         ConfigValue::Bool(b) => Ok(f64::from(u8::from(*b))),
-        ConfigValue::String(s) => crate::support::py_float(s),
+        ConfigValue::String(s) => crate::literal::py_float(s),
         other => Err(format!(
             "float() argument must be a string or a real number, not {other}"
         )),
@@ -317,8 +320,7 @@ impl Node for ComposeNode {
         let data = self.compose(count, &buffers);
         // The type's own complaint, as Python's ValueError surfaces (it wraps only a
         // TypeError, which no Rust payload constructor has)
-        let payload =
-            crate::color::typed_payload(self.output_type, data).map_err(NodeError::new)?;
+        let payload = crate::color::typed_payload(self.output_type, data)?;
         let frame = match &self.last_frame {
             Some(last) => last.with_payload(payload),
             None => Frame::new(Arc::clone(&self.topic), tick.wall_time, payload),

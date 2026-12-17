@@ -6,18 +6,22 @@ use std::sync::Arc;
 use ndarray::Array2;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdateOutcome,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use serde::Deserialize;
 
-use super::api::{self, Cells};
-use crate::support::{check, node_accessors, parse, schema, NodeBase};
+use crate::support::{check, node_accessors, parse, schema, MakeFrame, NodeBase};
+use rasl_color::hue_table::{
+    is_coloured, read_cells, Cells, MIN_SATURATION, MIN_SATURATION_CEILING, MIN_SATURATION_FLOOR,
+};
+use rasl_color::{new_color, COLOR, OKLAB};
 
 /// Settings of an `Accent` or `HueHistogram` node: the one threshold of what has colour.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct MinSaturationConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
+    /// The settings every node has (read by [`crate::support::parse`]).
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// OKLCH chroma over lightness under which a lit cell is neutral, 0.02..0.5.
     #[serde(default = "min_saturation")]
@@ -28,8 +32,10 @@ pub struct MinSaturationConfig {
     pub min_saturation: f64,
 }
 
+crate::support::with_base!(MinSaturationConfig);
+
 fn min_saturation() -> f64 {
-    api::MIN_SATURATION
+    MIN_SATURATION
 }
 
 impl MinSaturationConfig {
@@ -42,8 +48,8 @@ impl MinSaturationConfig {
         check::range(
             "min_saturation",
             c.min_saturation,
-            api::MIN_SATURATION_FLOOR,
-            api::MIN_SATURATION_CEILING,
+            MIN_SATURATION_FLOOR,
+            MIN_SATURATION_CEILING,
         )?;
         Ok(c)
     }
@@ -53,7 +59,7 @@ impl MinSaturationConfig {
 /// `[[0, 0, 0]]` when none is coloured (Python's `accent`).
 #[allow(clippy::cast_possible_truncation)]
 pub fn accent(cells: &Cells, min_saturation: f64) -> Array2<f32> {
-    let pool = api::is_coloured(cells, min_saturation);
+    let pool = is_coloured(cells, min_saturation);
     let mut best: Option<(usize, f64)> = None;
     for (i, &coloured) in pool.iter().enumerate() {
         let chroma = if coloured {
@@ -102,13 +108,13 @@ impl AccentNode {
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([(
                 "input",
-                InputPortSpec::new(&api::COLOR).describe(
+                InputPortSpec::new(&COLOR).describe(
                     "The picture's cells, N x 3 of any model; a plain N x 3 matrix is taken as sRGB",
                 ),
             )]),
             outputs: PortSpecs::new([(
                 "out",
-                OutputPortSpec::new(&api::OKLAB)
+                OutputPortSpec::new(&OKLAB)
                     .count(CountSpec::Fixed(1))
                     .describe("1 x 3 OKLab: the most colourful coloured cell; black when none is coloured"),
             )]),
@@ -129,15 +135,18 @@ impl AccentNode {
 impl Node for AccentNode {
     node_accessors!();
 
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
-        match MinSaturationConfig::parse(config) {
-            Ok(c) => {
-                self.base.apply(&c.base);
-                self.min_saturation = c.min_saturation;
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
-        }
+    /// Taken in place: the accent found so far is kept.
+    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+        Ok(UpdatePlan::InPlace(Box::new(MinSaturationConfig::parse(
+            config,
+        )?)))
+    }
+
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        let c = update
+            .downcast::<MinSaturationConfig>()
+            .expect("prepare_update gives a MinSaturationConfig");
+        self.min_saturation = c.min_saturation;
     }
 
     /// On a new picture, find its accent; then write it.
@@ -148,7 +157,7 @@ impl Node for AccentNode {
         if let Some(frame) = io.read("input")? {
             if Some(frame.timestamp()) != self.last_stamp {
                 self.last_stamp = Some(frame.timestamp());
-                let cells = api::read_cells(frame.payload()).map_err(NodeError::new)?;
+                let cells = read_cells(frame.payload()).map_err(NodeError::from_error)?;
                 if !cells.peak.is_empty() {
                     self.accent = Some(accent(&cells, self.min_saturation));
                     self.stamp = frame.timestamp();
@@ -156,8 +165,7 @@ impl Node for AccentNode {
             }
         }
         if let Some(accent) = &self.accent {
-            let payload =
-                api::new_color(&api::OKLAB, accent.clone(), None).map_err(NodeError::new)?;
+            let payload = new_color(&OKLAB, accent.clone(), None).map_err(NodeError::from_error)?;
             io.write("out", self.base.frame(&self.topic, self.stamp, payload))?;
         }
         Ok(())

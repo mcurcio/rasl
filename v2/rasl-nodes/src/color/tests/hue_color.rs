@@ -15,7 +15,7 @@ const GREY: [f32; 3] = [0.5, 0.5, 0.5];
 const BLACK: [f32; 3] = [0.0, 0.0, 0.0];
 
 fn node() -> HueColorNode {
-    let config: PlainConfig = serde_json::from_value(serde_json::json!({"id": "color"})).unwrap();
+    let config: PlainConfig = crate::support::parse(&serde_json::json!({"id": "color"})).unwrap();
     HueColorNode::new(&config)
 }
 

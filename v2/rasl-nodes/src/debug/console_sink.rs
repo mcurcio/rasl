@@ -12,9 +12,10 @@ use crate::support::{check, node_accessors, schema, NodeBase};
 
 /// A `ConsoleSink` node's settings (Python's `ConsoleSinkNode.Config`).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ConsoleSinkConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
+    /// The settings every node has (read by [`crate::support::parse`]).
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// The input port's name.
     #[serde(default = "default_input_port")]
@@ -41,6 +42,8 @@ pub struct ConsoleSinkConfig {
     #[schemars(description = "Optional label for log output")]
     pub label: Option<String>,
 }
+
+crate::support::with_base!(ConsoleSinkConfig);
 
 fn default_input_port() -> String {
     "dmx".to_string()
@@ -115,7 +118,7 @@ impl ConsoleSinkNode {
     }
 
     fn build(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
-        let config: ConsoleSinkConfig = rasl_graph::node::config::parse_config(config)?;
+        let config: ConsoleSinkConfig = crate::support::parse(config)?;
         Ok(Box::new(Self::new(&config)?))
     }
 }

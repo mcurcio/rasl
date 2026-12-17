@@ -11,9 +11,10 @@ use rasl_graph::{
 use rasl_signal::bins::{slot_kind, SLOTS_LAYOUT, SLOT_COLUMNS};
 use rasl_signal::MATRIX;
 
-use super::api;
 use super::PlainConfig;
-use crate::support::{matrix_of, node_accessors, parse, schema, NodeBase};
+use crate::support::{matrix_of, node_accessors, parse, schema, MakeFrame, NodeBase};
+use rasl_color::hue_table::{slot_colors, COLUMNS};
+use rasl_color::{new_color, OKLAB};
 
 /// Turns k summed hue-table rows into k OKLab colours, each by its slot's kind
 /// (`hue_table.slot_colors`). No state, no settings of its own. Written on every pull once
@@ -33,9 +34,7 @@ impl HueColorNode {
             inputs: PortSpecs::new([
                 (
                     "sums",
-                    InputPortSpec::new(&MATRIX)
-                        .components(api::COLUMNS)
-                        .describe(
+                    InputPortSpec::new(&MATRIX).components(COLUMNS).describe(
                         "k x 7: each slot's hue-table rows summed (n, peak, L, a, b, chroma, satw)",
                     ),
                 ),
@@ -48,7 +47,7 @@ impl HueColorNode {
             ]),
             outputs: PortSpecs::new([(
                 "out",
-                OutputPortSpec::new(&api::OKLAB)
+                OutputPortSpec::new(&OKLAB)
                     .count_of("sums")
                     .describe("k x 3 OKLab: each slot's colour"),
             )]),
@@ -77,7 +76,7 @@ impl Node for HueColorNode {
                     port: "slots".to_string(),
                     message: format!(
                         "HueColor {}: sums has {count} rows and slots {slots}; they are one row per slot",
-                        self.base.id
+                        self.base.id()
                     ),
                 });
             }
@@ -100,13 +99,13 @@ impl Node for HueColorNode {
         let (Some(sums), Some(slots)) = (io.read("sums")?, io.read("slots")?) else {
             return Ok(());
         };
-        let id = &self.base.id;
+        let id = self.base.id();
         let values = matrix_of(sums, id)?.data();
         let kinds = matrix_of(slots, id)?.data();
         if kinds.ncols() != SLOT_COLUMNS || kinds.nrows() != values.nrows() {
             return Err(NodeError::new(format!(
                 "HueColor {id}: slots are k x {SLOT_COLUMNS} for k x {} sums, got ({}, {}) for ({}, {})",
-                api::COLUMNS,
+                COLUMNS,
                 kinds.nrows(),
                 kinds.ncols(),
                 values.nrows(),
@@ -118,10 +117,10 @@ impl Node for HueColorNode {
             .into_iter()
             .map(|row| slot_kind(&row.iter().map(|&v| f64::from(v)).collect::<Vec<_>>()))
             .collect();
-        let colors = api::slot_colors(values.mapv(f64::from).view(), &kinds)
-            .map_err(|e| NodeError::new(format!("HueColor {id}: {e}")))?;
+        let colors = slot_colors(values.mapv(f64::from).view(), &kinds)
+            .map_err(|e| NodeError::wrap(format!("HueColor {id}: {e}"), e))?;
         let payload =
-            api::new_color(&api::OKLAB, colors.mapv(|v| v as f32), None).map_err(NodeError::new)?;
+            new_color(&OKLAB, colors.mapv(|v| v as f32), None).map_err(NodeError::from_error)?;
         let stamp = sums.timestamp().max(slots.timestamp());
         let frame = self.base.frame(&self.topic, stamp, payload);
         io.write("out", frame)

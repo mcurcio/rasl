@@ -21,7 +21,7 @@ const SINGLES: [&str; 6] = [
 ];
 
 fn node() -> (HueStatsNode, TestIo) {
-    let config: PlainConfig = serde_json::from_value(serde_json::json!({"id": "stats"})).unwrap();
+    let config: PlainConfig = crate::support::parse(&serde_json::json!({"id": "stats"})).unwrap();
     let n = HueStatsNode::new(&config);
     let io = TestIo::for_node(&n);
     (n, io)

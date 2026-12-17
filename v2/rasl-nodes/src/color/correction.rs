@@ -9,14 +9,15 @@ use rasl_graph::{
 use rasl_signal::{MatrixPayload, LEVELS};
 use serde::Deserialize;
 
-use super::api;
 use crate::support::{check, node_accessors, parse, schema, NodeBase};
+use rasl_color::{as_model, COLOR, LINEAR};
 
 /// A `ColorCorrection` node's settings (Python's `ColorCorrectionNode.Config`).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ColorCorrectionConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
+    /// The settings every node has (read by [`crate::support::parse`]).
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Output gamma curve, 1..4.
     #[serde(default = "gamma")]
@@ -55,6 +56,8 @@ pub struct ColorCorrectionConfig {
     #[schemars(description = "Blue channel offset", range(min = -0.5, max = 0.5))]
     pub b_offset: f64,
 }
+
+crate::support::with_base!(ColorCorrectionConfig);
 
 fn gamma() -> f64 {
     2.2
@@ -109,7 +112,7 @@ impl ColorCorrectionNode {
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([(
                 "input",
-                InputPortSpec::new(&api::COLOR)
+                InputPortSpec::new(&COLOR)
                     .describe("Colours of any model; a plain k x 3 matrix is taken as sRGB"),
             )]),
             outputs: PortSpecs::new([(
@@ -191,7 +194,7 @@ impl Node for ColorCorrectionNode {
         let Some(frame) = io.read("input")? else {
             return Ok(());
         };
-        let linear = api::as_model(frame.payload(), &api::LINEAR).map_err(NodeError::new)?;
+        let linear = as_model(frame.payload(), &LINEAR).map_err(NodeError::from_error)?;
         let levels = self.correct(linear.data());
         debug_assert_eq!(levels.len_of(Axis(1)), 3);
         let payload = MatrixPayload::of_type(&LEVELS, levels, Default::default())?;

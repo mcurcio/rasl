@@ -15,8 +15,8 @@ use rasl_graph::{
 use rasl_signal::{PayloadType, LEVELS, MATRIX};
 use serde::Deserialize;
 
-use super::api;
 use crate::support::{matrix_of, node_accessors, parse, schema, NodeBase};
+use rasl_color::{model_type, new_color, to_model, COLOR};
 
 /// The model names a Color node takes (Python's `ColorModel`).
 pub const MODELS: [&str; 12] = [
@@ -36,13 +36,16 @@ pub const MODELS: [&str; 12] = [
 
 /// A `Color` node's settings (Python's `ColorNode.Config`).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ColorConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
+    /// The settings every node has (read by [`crate::support::parse`]).
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// The output's color model: one of [`MODELS`].
     pub model: String,
 }
+
+crate::support::with_base!(ColorConfig);
 
 impl ColorConfig {
     /// Read and check the settings.
@@ -104,7 +107,7 @@ impl ColorNode {
     /// # Errors
     /// `Unsupported color model '<model>'` for a model no type is registered for.
     pub fn new(config: &ColorConfig) -> Result<Self, NodeConfigError> {
-        let target = api::model_type(&config.model).map_err(|_| {
+        let target = model_type(&config.model).map_err(|_| {
             NodeConfigError::field(
                 "model",
                 format!("Unsupported color model '{}'", config.model),
@@ -161,16 +164,16 @@ impl Node for ColorNode {
         let Some(frame) = io.read("color")? else {
             return Ok(());
         };
-        let payload = matrix_of(frame, &self.base.id)?;
-        let out = if api::is_color(payload.payload_type()) {
+        let payload = matrix_of(frame, self.base.id())?;
+        let out = if payload.payload_type().is_a(&COLOR) {
             if payload.payload_type().is_a(self.target) {
                 payload.clone()
             } else {
-                api::to_model(payload, self.target).map_err(NodeError::new)?
+                to_model(payload, self.target).map_err(NodeError::from_error)?
             }
         } else {
-            api::new_color(self.target, payload.data().clone(), Some(&self.model))
-                .map_err(NodeError::new)?
+            new_color(self.target, payload.data().clone(), Some(&self.model))
+                .map_err(NodeError::from_error)?
         };
         let out = frame.with_payload(out);
         io.write("color", out)

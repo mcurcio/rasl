@@ -14,7 +14,7 @@ use std::time::Instant;
 use ndarray::{s, Array1, Array2, ArrayView2};
 use rasl_color::hue_table::{DARK_ROW, NEUTRAL_ROW};
 use rasl_graph::testing::TestIo;
-use rasl_graph::{Node, NodeError, PortIo, TickContext, UpdateOutcome};
+use rasl_graph::{Node, NodeError, PortIo, TickContext};
 use rasl_signal::bins::SlotKind;
 use rasl_signal::rng::Generator;
 use rasl_signal::{Frame, MatrixPayload};
@@ -32,6 +32,7 @@ use crate::effects::select_columns::{SelectColumnsConfig, SelectColumnsNode};
 use crate::effects::shares::{SharesConfig, SharesNode};
 use crate::effects::slot_picker::{SlotPickerConfig, SlotPickerNode, DEFAULT_WIDTH};
 use crate::effects::slot_sum::{SlotSumConfig, SlotSumNode};
+use crate::support::testing::{reload, Reloaded};
 
 const DT: f64 = 0.025;
 
@@ -231,7 +232,7 @@ fn math(id: &str, operation: &str, constant_b: Option<f64>) -> Stage<MathNode> {
 }
 
 fn plain(id: &str) -> PlainConfig {
-    serde_json::from_value(json!({"id": id})).unwrap()
+    crate::support::parse(&json!({"id": id})).unwrap()
 }
 
 /// HueSlots' settings, HueSlice's `uncounted` and the pictures' smoothing (Python's `Pair`
@@ -348,7 +349,7 @@ impl Slice {
         let sums = SlotSumConfig::parse(&json!({"id": "sums", "extras": 2})).unwrap();
         let colors = PadRowsConfig::parse(&json!({"id": "colors", "rows": 1})).unwrap();
         let shares: SharesConfig =
-            serde_json::from_value(json!({"id": "shares", "rest": uncounted})).unwrap();
+            crate::support::parse(&json!({"id": "shares", "rest": uncounted})).unwrap();
         Self {
             sums: Stage::new(SlotSumNode::new(&sums)),
             color: Stage::new(HueColorNode::new(&plain("color"))),
@@ -1241,7 +1242,7 @@ fn test_a_reload_takes_new_settings_at_once_and_keeps_the_slots() {
         v.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        assert!(matches!(d.node().update_config(&v), UpdateOutcome::Applied));
+        assert!(matches!(reload(d.node(), &v), Reloaded::Applied));
     };
     reload(&mut d, json!({"stickiness": 2.0}));
     assert_eq!(d.node().held(), held); // same slots, the new stickiness
@@ -1273,7 +1274,7 @@ fn test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogra
         .collect();
     let run = |count: i64| {
         let hist_config: MinSaturationConfig =
-            serde_json::from_value(json!({"id": "hist"})).unwrap();
+            crate::support::parse(&json!({"id": "hist"})).unwrap();
         let mut histogram = Stage::new(HueHistogramNode::new(&hist_config));
         let mut slots = Decide::new(&Settings {
             count,

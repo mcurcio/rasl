@@ -12,7 +12,7 @@ const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
 const BLACK: [f32; 3] = [0.0, 0.0, 0.0];
 
 fn node() -> (HueDistanceNode, TestIo) {
-    let config: PlainConfig = serde_json::from_value(serde_json::json!({"id": "change"})).unwrap();
+    let config: PlainConfig = crate::support::parse(&serde_json::json!({"id": "change"})).unwrap();
     let n = HueDistanceNode::new(&config);
     let io = TestIo::for_node(&n);
     (n, io)

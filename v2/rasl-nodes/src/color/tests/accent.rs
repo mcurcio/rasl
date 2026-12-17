@@ -3,11 +3,12 @@
 //! for any picture.
 
 use rasl_graph::testing::TestIo;
-use rasl_graph::{Node, UpdateOutcome};
+use rasl_graph::Node;
 use serde_json::json;
 
 use super::*;
 use crate::color::accent::{accent, AccentNode, MinSaturationConfig};
+use crate::support::testing::{reload, Reloaded};
 
 const GREY: [f32; 3] = [0.5, 0.5, 0.5];
 const MAGENTA: [f32; 3] = [1.0, 0.0, 1.0];
@@ -107,8 +108,8 @@ fn test_min_saturation_sets_which_faint_tint_may_be_the_accent() {
     )
     .unwrap();
     assert!(matches!(
-        n.update_config(&json!({"id": "accent", "min_saturation": 0.3})),
-        UpdateOutcome::Applied
+        reload(&mut n, &json!({"id": "accent", "min_saturation": 0.3})),
+        Reloaded::Applied
     ));
     let held = pull(&mut n, &mut io, None, 0.0, 1).unwrap();
     let later = pull(&mut n, &mut io, Some(color("srgb", picture)), 2.0, 2).unwrap();

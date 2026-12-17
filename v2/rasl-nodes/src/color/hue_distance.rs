@@ -9,9 +9,9 @@ use rasl_graph::{
 };
 use rasl_signal::{MatrixPayload, MATRIX};
 
-use super::api;
 use super::PlainConfig;
-use crate::support::{matrix_of, node_accessors, parse, schema, NodeBase};
+use crate::support::{matrix_of, node_accessors, parse, schema, MakeFrame, NodeBase};
+use rasl_color::hue_table::{distance, HUE_TABLE, ROWS, TABLE_LAYOUT};
 
 /// The distance between hue tables `a` and `b` (`hue_table.distance`), 1 x 1 and >= 0,
 /// written on every pull once `a` has a frame, stamped with the newer of the two; 0 while
@@ -27,8 +27,8 @@ impl HueDistanceNode {
     /// A node with these settings.
     pub fn new(config: &PlainConfig) -> Self {
         let table = |description: String| {
-            InputPortSpec::new(&api::HUE_TABLE)
-                .count(CountSpec::Fixed(api::ROWS))
+            InputPortSpec::new(&HUE_TABLE)
+                .count(CountSpec::Fixed(ROWS))
                 .describe(description)
         };
         Self {
@@ -38,14 +38,14 @@ impl HueDistanceNode {
                     "a",
                     table(format!(
                         "A hue table ({}). Reads n of every row and peak of rows 0-360",
-                        api::TABLE_LAYOUT
+                        TABLE_LAYOUT
                     )),
                 ),
                 (
                     "b",
                     table(format!(
                         "The other hue table, read as a is; 0 out while it has no frame ({})",
-                        api::TABLE_LAYOUT
+                        TABLE_LAYOUT
                     )),
                 ),
             ]),
@@ -78,9 +78,9 @@ impl Node for HueDistanceNode {
         let mut stamp = frame.timestamp();
         if let Some(other) = io.read("b")? {
             stamp = stamp.max(other.timestamp());
-            value = api::distance(
-                matrix_of(frame, &self.base.id)?,
-                matrix_of(other, &self.base.id)?,
+            value = distance(
+                matrix_of(frame, self.base.id())?,
+                matrix_of(other, self.base.id())?,
             );
         }
         let payload = MatrixPayload::new(Array2::from_elem((1, 1), value as f32));
