@@ -9,6 +9,7 @@ use rasl_signal::{Frame, PayloadType};
 use tokio::task::AbortHandle;
 
 use crate::clock::Clock;
+use crate::ledger::{Ledger, NodeCell, NodeEventKind};
 use crate::plan::{PortKey, RunPlan};
 use crate::push::PushHub;
 use crate::resources::ResourceRegistry;
@@ -121,6 +122,8 @@ pub struct NodeRuntime {
     background: Arc<Mutex<Vec<AbortHandle>>>,
     /// Set once the node is stopped, so stopping it again does nothing.
     pub stopped: bool,
+    /// Its account in the runtime's ledger: its latest event and live background tasks.
+    pub(crate) cell: Arc<NodeCell>,
 }
 
 impl std::fmt::Debug for NodeRuntime {
@@ -149,7 +152,7 @@ impl Drop for NodeRuntime {
 }
 
 impl NodeRuntime {
-    pub(crate) fn new(id: &Arc<str>, node: Box<dyn Node>, hub: &PushHub) -> Self {
+    pub(crate) fn new(id: &Arc<str>, node: Box<dyn Node>, hub: &PushHub, ledger: &Ledger) -> Self {
         let ports = NodePorts::for_node(id, node.as_ref(), hub);
         Self {
             node,
@@ -158,7 +161,19 @@ impl NodeRuntime {
             last_invoke_time: 0.0,
             background: Arc::default(),
             stopped: false,
+            cell: ledger.enter(id),
         }
+    }
+
+    /// Which object of its id this is: a restart makes a new object with a higher instance
+    /// ([`crate::NodeEvent::instance`]).
+    pub fn instance(&self) -> u64 {
+        self.cell.instance()
+    }
+
+    /// Record that `kind` happened to the node, for the runtime's event subscribers.
+    pub(crate) fn record(&self, kind: NodeEventKind, consecutive_failures: u32) {
+        self.cell.record(kind, consecutive_failures);
     }
 
     /// The node's push slots.
@@ -247,6 +262,7 @@ pub(crate) async fn start_node(
         .get_mut(id)
         .ok_or_else(|| NodeError::new(format!("no node {id:?}")))?;
     let background = Arc::clone(&runtime.background);
+    let cell = Arc::clone(&runtime.cell);
     let node_id = Arc::clone(id);
     let pushers: HashMap<Arc<str>, Pusher> = runtime
         .ports
@@ -260,9 +276,12 @@ pub(crate) async fn start_node(
         Arc::clone(resources) as Arc<dyn rasl_graph::Resources>,
         plan.wiring(id),
         move |task| {
-            // A panicking background task is logged; it ends only that task
+            // A panicking background task is logged; it ends only that task. The task is
+            // counted until its future is dropped (finished, or aborted at stop)
             let node_id = Arc::clone(&node_id);
+            let counted = cell.task_started();
             let task = async move {
+                let _counted = counted;
                 if let Err(message) = crate::panic::catch_async(task).await {
                     tracing::error!(node_id = %node_id, error = %message, "node_task_panicked");
                 }
@@ -280,6 +299,7 @@ pub(crate) async fn start_node(
     crate::panic::catch_async(runtime.node.start(&ctx))
         .await
         .unwrap_or_else(|m| Err(crate::executor::panicked(&m)))?;
+    runtime.record(NodeEventKind::Started, 0);
     tracing::debug!(node_id = %id, "node_started");
     Ok(())
 }
@@ -299,6 +319,7 @@ pub(crate) async fn stop_node(nodes: &mut NodeMap, id: &str) {
     let stopped = crate::panic::catch_async(runtime.node.stop(&ctx))
         .await
         .unwrap_or_else(|m| Err(crate::executor::panicked(&m)));
+    runtime.record(NodeEventKind::Stopped, 0);
     match stopped {
         Ok(()) => tracing::debug!(node_id = %id, "node_stopped"),
         Err(e) => tracing::warn!(node_id = %id, error = %e, "node_stop_failed"),

@@ -21,6 +21,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::diagnostics::TimingStats;
 use crate::events::event_rings;
 use crate::executor::{panicked, Executor};
+use crate::ledger::{Ledger, NodeEvent, NodeEventKind};
 use crate::lifecycle::{bind_ports, start_node, stop_all, stop_node, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
@@ -172,6 +173,7 @@ impl Shared {
 pub struct RuntimeHandle {
     shared: Arc<Shared>,
     stats: Arc<Mutex<MailboxReader<Stats>>>,
+    events: tokio::sync::broadcast::Sender<NodeEvent>,
 }
 
 impl std::fmt::Debug for RuntimeHandle {
@@ -230,6 +232,16 @@ impl RuntimeHandle {
     pub fn stats(&self) -> Stats {
         self.stats.lock().expect("stats lock").latest().0.clone()
     }
+
+    /// Subscribe to what happens to the nodes from now on: started, failed, recovered,
+    /// disabled, updated, stopped ([`NodeEvent`]). Coalesced: every
+    /// [`Runtime::EVENT_INTERVAL`] the control side sends the latest event of each node that
+    /// changed, so a node failing every tick costs one message per interval. A receiver that
+    /// falls more than 1024 events behind loses the oldest, and is told how many
+    /// (`RecvError::Lagged`).
+    pub fn events(&self) -> tokio::sync::broadcast::Receiver<NodeEvent> {
+        self.events.subscribe()
+    }
 }
 
 /// Runs a plan until stopped.
@@ -241,18 +253,18 @@ impl RuntimeHandle {
 pub struct Runtime {
     /// The show, here whenever it is not running on its own thread (always, outside
     /// [`Runtime::run`]).
-    show: Option<Box<Show>>,
+    pub(crate) show: Option<Box<Show>>,
     /// The running plan, as the control side knows it (the show holds the same).
     plan: Arc<RunPlan>,
     /// Nodes a plan update added or restarted whose start failed: kept here, not pulled,
     /// and retried ([`Runtime::unstarted`]).
-    unstarted: NodeMap,
+    pub(crate) unstarted: NodeMap,
     /// Nodes a plan update could not start, and when to try each again.
     pub start_retries: BTreeMap<String, StartRetry>,
-    resources: Arc<ResourceRegistry>,
+    pub(crate) resources: Arc<ResourceRegistry>,
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
-    hub: Arc<PushHub>,
+    pub(crate) hub: Arc<PushHub>,
     /// The show's bell, which nodes' mailboxes and queues mark ([`rasl_graph::mailbox`]).
     bell: Bell,
     /// Its relay, while no relay thread runs it: inline, it is called after each tick.
@@ -265,6 +277,14 @@ pub struct Runtime {
     mode: ShowMode,
     stop_after: Option<f64>,
     stop_at: Option<f64>,
+    /// Every node object made for this runtime, with its latest event and live tasks.
+    pub(crate) ledger: Arc<Ledger>,
+    /// When the ledger's events were last sent, on the runtime's clock.
+    events_at: f64,
+    /// Every bell this runtime gave its nodes, one per run (a run on the show thread closes
+    /// its bell and makes the next), for the leak check to count the mailboxes left on them.
+    /// The first also carries the trash's mailbox, which lives as long as the runtime.
+    pub(crate) bells: Vec<Bell>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -326,9 +346,10 @@ impl Runtime {
             nodes.iter().map(|(id, _)| &**id),
         )?;
         let hub = PushHub::new();
+        let ledger = Ledger::new();
         let mut map = NodeMap::new();
         for (id, node) in nodes {
-            let runtime = NodeRuntime::new(&id, node, &hub);
+            let runtime = NodeRuntime::new(&id, node, &hub, &ledger);
             map.insert(id, runtime);
         }
         let empty = NodeMap::new();
@@ -369,7 +390,7 @@ impl Runtime {
             clock,
             shared: Arc::default(),
             hub,
-            bell,
+            bell: bell.clone(),
             relay: Some(Arc::new(relay)),
             relay_thread: None,
             stats: Arc::new(Mutex::new(stats_rx)),
@@ -377,6 +398,9 @@ impl Runtime {
             mode: options.show,
             stop_after: None,
             stop_at: None,
+            ledger,
+            events_at: f64::NEG_INFINITY,
+            bells: vec![bell],
         })
     }
 
@@ -413,6 +437,31 @@ impl Runtime {
         RuntimeHandle {
             shared: Arc::clone(&self.shared),
             stats: Arc::clone(&self.stats),
+            events: self.ledger.sender(),
+        }
+    }
+
+    /// How often, in clock seconds, the nodes' latest events go out to subscribers
+    /// ([`RuntimeHandle::events`]).
+    pub const EVENT_INTERVAL: f64 = 0.1;
+
+    /// Subscribe to the nodes' events, as [`RuntimeHandle::events`].
+    pub fn events(&self) -> tokio::sync::broadcast::Receiver<NodeEvent> {
+        self.ledger.sender().subscribe()
+    }
+
+    /// Send every node's latest event since the last time, now, without waiting for
+    /// [`Runtime::EVENT_INTERVAL`]. A run does it by itself; this is for tests and tools
+    /// that drive ticks themselves. Returns how many events went out.
+    pub fn publish_events(&mut self) -> usize {
+        self.events_at = self.clock.now();
+        self.ledger.drain()
+    }
+
+    /// Send the nodes' latest events if [`Runtime::EVENT_INTERVAL`] has passed.
+    fn publish_events_due(&mut self) {
+        if self.clock.now() - self.events_at >= Self::EVENT_INTERVAL {
+            self.publish_events();
         }
     }
 
@@ -519,6 +568,9 @@ impl Runtime {
                 start_node(&plan, &mut show.nodes, id, &resources, &clock, &hub, &bell).await
             {
                 self.stop_nodes().await;
+                if let Some(runtime) = self.show().nodes.get(id) {
+                    runtime.record(NodeEventKind::StartFailed, 0);
+                }
                 return Err(RuntimeError::Start {
                     node: id.to_string(),
                     source,
@@ -537,6 +589,8 @@ impl Runtime {
         let ringer = BellRinger::start(self.bell.clone(), self.relay.clone());
         stop_all(&plan, &mut self.show_mut().nodes).await;
         self.resources.close_all().await;
+        let resources = Arc::clone(&self.resources);
+        self.show_mut().release_end_ticks(&resources);
         ringer.stop();
     }
 
@@ -557,6 +611,7 @@ impl Runtime {
         if let Some(show) = self.show.as_mut() {
             show.bell = bell.clone();
         }
+        self.bells.push(bell.clone());
         self.bell = bell;
         self.relay = Some(Arc::new(relay));
     }
@@ -599,6 +654,8 @@ impl Runtime {
             self.resources.close_all().await;
         }
         self.end_relay_thread().await;
+        // The nodes' last events (their stops) go out before the run returns
+        self.publish_events();
         // A run stops once; a later run starts afresh
         self.shared.stop.store(false, Ordering::SeqCst);
         ran
@@ -660,6 +717,7 @@ impl Runtime {
             self.show_mut().tick_due(target, &sinks, &mut due);
             self.wake_marked();
             self.empty_trash();
+            self.publish_events_due();
         }
     }
 
@@ -692,6 +750,7 @@ impl Runtime {
             if !self.start_retries.is_empty() {
                 self.retry_starts().await;
             }
+            self.publish_events_due();
         }
     }
 
@@ -743,6 +802,7 @@ impl Runtime {
         let mut flight = Flight::default();
         while !thread.is_finished() {
             events.drain();
+            self.publish_events_due();
             self.trash.empty();
             reported_at = self.report_timing(reported_at);
             while let Ok(ret) = rets.pop() {
@@ -995,6 +1055,7 @@ impl Runtime {
                     {
                         tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
                     }
+                    runtime.record(NodeEventKind::UpdateApplied, 0);
                     if let Some(retry) = self.start_retries.get_mut(&*id) {
                         retry.due_at = 0.0; // new settings: try again at the next tick
                     }
@@ -1006,7 +1067,7 @@ impl Runtime {
         // Make before break: the new nodes start while the old ones still run
         let mut incoming = NodeMap::new();
         for (id, node) in std::mem::take(&mut update.nodes) {
-            let runtime = NodeRuntime::new(&id, node, &self.hub);
+            let runtime = NodeRuntime::new(&id, node, &self.hub, &self.ledger);
             incoming.insert(id, runtime);
         }
         bind_ports(&plan, &mut incoming);
@@ -1088,6 +1149,9 @@ impl Runtime {
             Err(e) => {
                 // Release what the half-started node acquired before the next attempt
                 stop_node(nodes, id).await;
+                if let Some(runtime) = nodes.get(&**id) {
+                    runtime.record(NodeEventKind::StartFailed, 0);
+                }
                 if first {
                     tracing::error!(node_id = %id, error = %e, retry_in_seconds = start_retry_delay(1), "node_start_failed");
                 } else {
@@ -1155,6 +1219,7 @@ impl Runtime {
         }
         self.show_mut().tick(tick, sinks);
         self.wake_marked();
+        self.publish_events_due();
     }
 
     /// Apply a plan update now, as the run loop does between ticks. For tests and tools

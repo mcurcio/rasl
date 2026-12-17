@@ -98,13 +98,14 @@ impl NodeMonitor {
         }
     }
 
-    /// Record a pull that succeeded, taking `execution_time_ms`.
-    pub fn record_success(&mut self, node_id: &str, execution_time_ms: f64) {
+    /// Record a pull that succeeded, taking `execution_time_ms`. Returns the run of failures
+    /// it ended (0 if the last pull succeeded too).
+    pub fn record_success(&mut self, node_id: &str, execution_time_ms: f64) -> u32 {
         let stats = self.entry(node_id);
         stats.handle_count += 1;
         stats.success_count += 1;
-        stats.consecutive_failures = 0;
         stats.total_execution_time_ms += execution_time_ms;
+        std::mem::take(&mut stats.consecutive_failures)
     }
 
     /// Record a pull that failed with `error`; returns the node's failures in a row.

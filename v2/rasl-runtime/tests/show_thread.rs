@@ -34,6 +34,7 @@ async fn test_ticks_run_on_the_show_thread_at_the_sinks_rate() {
     let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
     rt.stop_after(0.3);
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     let ticks = log.lock().unwrap().ticks.len();
     assert!(
         (28..=31).contains(&ticks),
@@ -85,6 +86,7 @@ async fn test_an_update_starts_the_new_node_before_it_stops_the_old_one() {
         handle.stop();
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     driver.await.unwrap();
 
     assert_eq!(
@@ -118,6 +120,7 @@ async fn test_a_refused_update_leaves_the_running_plan() {
         refused
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     assert!(driver.await.unwrap());
     assert!(!rt.plan().contains("ghost"));
     assert!(log.lock().unwrap().ticks.len() >= 5);
@@ -144,6 +147,7 @@ async fn test_pushes_and_statistics_cross_between_the_sides() {
         stats
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     let stats = driver.await.unwrap();
     assert!(log.lock().unwrap().seen.contains(&Some(7.0)));
     let seen = stats
@@ -181,6 +185,7 @@ async fn test_a_push_source_an_update_adds_reaches_the_show() {
         handle.stop();
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     driver.await.unwrap();
     assert!(log.lock().unwrap().seen.contains(&Some(9.0)));
 }
@@ -208,6 +213,7 @@ async fn test_a_node_whose_start_failed_joins_the_show_when_a_retry_starts_it() 
         handle.stop();
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     driver.await.unwrap();
     let log = late_log.lock().unwrap();
     assert_eq!(log.starts, 2);
@@ -236,6 +242,7 @@ async fn test_real_time_settings_are_tried_and_logged_and_the_show_runs_either_w
     let mut rt = Runtime::new(plan(&["sink"], &[]), [sink.boxed()], options).unwrap();
     rt.stop_after(0.05);
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     assert!(log.lock().unwrap().ticks.len() >= 4);
     let seen = seen.lock().unwrap();
     for setting in [
@@ -330,6 +337,7 @@ async fn test_the_show_threads_log_events_reach_the_applications_subscriber() {
     let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
     rt.stop_after(0.05);
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     assert!(
         seen.lock()
             .unwrap()
@@ -364,6 +372,7 @@ async fn test_a_stop_during_an_update_still_stops_the_nodes_it_replaced() {
         handle.request_update(update).unwrap().await.unwrap()
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     assert!(driver.await.unwrap().is_ok(), "the update was applied");
     assert_eq!(
         old_log.lock().unwrap().stops,
@@ -408,6 +417,7 @@ async fn test_more_retried_starts_than_the_queue_holds_all_join_the_show() {
         handle.stop();
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     driver.await.unwrap();
     for (id, log) in ids.iter().zip(&logs) {
         let log = log.lock().unwrap();

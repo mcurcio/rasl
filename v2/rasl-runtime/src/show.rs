@@ -43,6 +43,7 @@ use rasl_graph::{commit_update, BaseUpdate, Node, TickContext};
 use crate::clock::Clock;
 use crate::diagnostics::{push_sample, TimingStats};
 use crate::executor::{panicked, Executor, Routing};
+use crate::ledger::NodeEventKind;
 use crate::lifecycle::{bind_ports, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
@@ -310,6 +311,13 @@ impl Show {
         show
     }
 
+    /// After the resources closed, with nothing ticking: let go of the closed ones' hooks.
+    pub(crate) fn release_end_ticks(&mut self, resources: &ResourceRegistry) {
+        if let Some(end_ticks) = self.end_ticks.as_mut() {
+            end_ticks.release_stale(resources);
+        }
+    }
+
     /// Install `derived`, returning what it replaces, to free off the show thread.
     fn install(&mut self, derived: Derived) -> Derived {
         let routing = self.executor.install(derived.routing);
@@ -490,9 +498,13 @@ impl Show {
             let Some(runtime) = self.nodes.get(id).or_else(|| unstarted.get(id)) else {
                 continue;
             };
-            catch(|| runtime.node.check_update(own.as_ref()))
-                .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
-                .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
+            let checked = catch(|| runtime.node.check_update(own.as_ref()))
+                .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))
+                .and_then(|r| r.map_err(|e| UpdateRefused(format!("node {id}: {}", e.message))));
+            if checked.is_err() {
+                runtime.record(NodeEventKind::UpdateRefused, 0);
+            }
+            checked?;
         }
         Ok(())
     }
@@ -548,8 +560,12 @@ impl Show {
         for (id, base, own) in commits {
             if let Some(runtime) = self.nodes.get_mut(&id) {
                 // Applying cannot fail; a panic is logged and the node runs on
-                if let Err(message) = catch(|| commit_update(runtime.node.as_mut(), &base, own)) {
-                    tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
+                match catch(|| commit_update(runtime.node.as_mut(), &base, own)) {
+                    Ok(()) => runtime.record(NodeEventKind::UpdateApplied, 0),
+                    Err(message) => {
+                        runtime.record(NodeEventKind::UpdateFailed, 0);
+                        tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
+                    }
                 }
             }
         }

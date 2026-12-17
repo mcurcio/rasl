@@ -56,6 +56,7 @@ async fn sliced_edges_from_three_nodes_assemble_in_order() {
         ticker.tick(f64::from(n) * 0.02).await.unwrap();
     }
     ticker.finish().await;
+    rasl_runtime::testing::assert_released(&rt).await;
     let read = log.lock().unwrap().read.clone();
     assert_eq!(read.last().unwrap().as_ref().unwrap(), &vec![2.0; 6]);
 }
@@ -87,6 +88,7 @@ async fn a_sliced_back_edge_reads_the_previous_ticks_frame() {
         ticker.tick(f64::from(n) * 0.02).await.unwrap();
     }
     ticker.finish().await;
+    rasl_runtime::testing::assert_released(&rt).await;
     let seen = al.lock().unwrap().seen.clone();
     assert_eq!(seen, vec![None, Some(1.0), Some(2.0), Some(3.0), Some(4.0)]);
 }
@@ -124,6 +126,7 @@ async fn a_loop_through_a_feedback_port_runs_every_node_every_tick() {
         ticker.tick(f64::from(n) * 0.02).await.unwrap();
     }
     ticker.finish().await;
+    rasl_runtime::testing::assert_released(&rt).await;
     let f = |v: &[f32]| v.iter().map(|x| Some(*x)).collect::<Vec<_>>();
     assert_eq!(cl.lock().unwrap().seen, f(&[0.0, 1.0, 2.0, 3.0, 4.0]));
     let mut want = vec![None];

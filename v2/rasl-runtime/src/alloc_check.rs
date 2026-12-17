@@ -14,6 +14,10 @@
 //! nodes still do (rasl-r7t, rasl-c9r); a failing node's own error value (its `String`) and a
 //! panic's message; and plan updates (rasl-s7d). The failing node here fails with a static
 //! message, so a runtime that copied the message on every failure would be caught.
+//!
+//! The third check runs nodes that fail and recover in turn: the events they write for the
+//! control side (`crate::ledger`) cost the tick no allocation either; draining them does,
+//! on the control side, between the measured ticks.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,6 +86,8 @@ struct Step {
     hz: Option<f64>,
     names: Vec<&'static str>,
     fails: bool,
+    /// Fails on five ticks, then succeeds on five, in turn.
+    flaky: bool,
     header: FrameHeader,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
@@ -99,6 +105,7 @@ impl Step {
             hz,
             names: vec!["in"],
             fails: false,
+            flaky: false,
             header: FrameHeader {
                 topic: "x".into(),
                 timestamp: 0.0,
@@ -131,7 +138,7 @@ impl Node for Step {
         self.hz
     }
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        if self.fails {
+        if self.fails || (self.flaky && (tick.tick / 5).is_multiple_of(2)) {
             return Err(NodeError::new("failed on purpose"));
         }
         // Read through a borrow: an owned copy of the input would clone its Arcs only, but
@@ -479,5 +486,63 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     stop.store(true, Ordering::Relaxed);
     pushing.join().unwrap();
     assert_eq!(calls, 0, "allocator calls in 300 steady ticks");
+    tokio.block_on(rt.stop_nodes());
+}
+
+#[test]
+fn test_events_of_nodes_failing_and_recovering_allocate_nothing_on_the_tick() {
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let clock = SimClock::new();
+    // a feeds the sink (which goes unpulled while a fails); b is a sink itself
+    let ids = ["a", "b", "sink"];
+    let plan = RunPlan::new(ids).connect(Edge::new("a", "out", "sink", "in"));
+    let mut nodes: Vec<(String, Box<dyn Node>)> = Vec::new();
+    for id in ids {
+        let mut step = Step::new(id, (id != "a").then_some(100.0));
+        step.flaky = id != "sink";
+        nodes.push((id.into(), Box::new(step)));
+    }
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(clock.clone()) as Arc<dyn Clock>),
+        show: ShowMode::Inline,
+        ..RuntimeOptions::default()
+    };
+    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    let mut rx = rt.events();
+    tokio.block_on(rt.start_nodes()).unwrap();
+    let show = rt.show_mut();
+    let mut due = show.due_times(false);
+    let mut sinks = crate::timing::DueSinks::default();
+    let mut run = |rt: &mut Runtime, ticks: usize| {
+        let show = rt.show_mut();
+        for _ in 0..ticks {
+            let target = due.next_into(&mut sinks).expect("a driver");
+            clock.advance(target - clock.now());
+            show.tick_due(target, sinks.as_slice(), &mut due);
+        }
+    };
+    // Warm up: statistics reach their size, every node has failed and recovered
+    run(&mut rt, 50);
+    rt.publish_events();
+    let mut calls = 0;
+    let mut sent = 0;
+    // Drained every 7 ticks, so some drains end in a run of failures and some after it
+    for _ in 0..43 {
+        calls += allocations(|| run(&mut rt, 7));
+        sent += rt.publish_events();
+    }
+    assert_eq!(
+        calls, 0,
+        "allocator calls in 301 ticks of failures and recoveries"
+    );
+    assert!(sent >= 43, "{sent} events sent");
+    let kinds: std::collections::HashSet<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.contains(&crate::NodeEventKind::Failed));
+    assert!(kinds.contains(&crate::NodeEventKind::Recovered));
     tokio.block_on(rt.stop_nodes());
 }

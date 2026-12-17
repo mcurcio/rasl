@@ -149,6 +149,8 @@ async fn received_sacn_leaves_as_sacn_and_ddp_through_the_show_thread_and_a_relo
     stimulus.abort();
     let applied = driver.await.unwrap();
     ran.expect("the runtime stopped in time").unwrap();
+    // The universe's receiver, the sACN sender, the DDP sink's task and every mailbox are gone
+    rasl_runtime::testing::assert_released(&rt).await;
     applied
         .expect("the update was applied in time")
         .unwrap()
