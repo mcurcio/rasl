@@ -6,13 +6,15 @@ use std::sync::Arc;
 use ndarray::Array2;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdateOutcome,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::{Frame, MatrixPayload, BOOL, MATRIX};
 use rasl_units::Duration;
 use serde::Deserialize;
 
-use crate::support::{check, matrix_of, mean_f32, node_accessors, parse, schema, NodeBase};
+use crate::support::{
+    check, matrix_of, mean_f32, node_accessors, parse, schema, MakeFrame, NodeBase,
+};
 
 /// How the matrix becomes one number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Default, schemars::JsonSchema)]
@@ -31,9 +33,10 @@ fn zero() -> Duration {
 
 /// Settings of a Threshold node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ThresholdConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Values strictly below this count as below; 0 to 1.
     pub level: f64,
@@ -47,6 +50,8 @@ pub struct ThresholdConfig {
     #[serde(default = "zero")]
     pub above_for: Duration,
 }
+
+crate::support::with_base!(ThresholdConfig);
 
 impl ThresholdConfig {
     /// Read and check the settings.
@@ -154,15 +159,16 @@ impl ThresholdNode {
 impl Node for ThresholdNode {
     node_accessors!();
 
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
-        match ThresholdConfig::parse(config) {
-            Ok(c) => {
-                self.base.apply(&c.base);
-                self.apply_settings(&c);
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
-        }
+    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+        let c = ThresholdConfig::parse(config)?;
+        Ok(UpdatePlan::InPlace(Box::new(c)))
+    }
+
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        let c = *update
+            .downcast::<ThresholdConfig>()
+            .expect("prepare_update gives a ThresholdConfig");
+        self.apply_settings(&c);
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
@@ -172,7 +178,7 @@ impl Node for ThresholdNode {
             Some(frame) if Some(frame.timestamp()) != self.last_stamp => {
                 self.last_stamp = Some(frame.timestamp());
                 self.since_frame = 0.0;
-                self.held = Some(Self::reduce(matrix_of(&frame, &self.base.id)?));
+                self.held = Some(Self::reduce(matrix_of(&frame, self.base.id())?));
                 false
             }
             _ => {
@@ -295,10 +301,7 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(settings.as_object().unwrap().clone());
-            assert!(matches!(
-                self.node.update_config(&config),
-                UpdateOutcome::Applied
-            ));
+            assert!(matches!(reload(&mut self.node, &config), Reloaded::Applied));
         }
     }
 

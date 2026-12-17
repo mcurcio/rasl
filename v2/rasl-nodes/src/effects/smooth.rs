@@ -7,7 +7,7 @@ use rasl_color::{difference, wrap_hues, Model};
 use rasl_graph::node::registry::PlanView;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PlanWarning, PortIo, PortSpecs, TickContext, UpdateOutcome,
+    NodeKind, NodeType, OutputPortSpec, PlanWarning, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::smoothing::share_each;
 use rasl_signal::{share, Frame, MATRIX};
@@ -40,9 +40,10 @@ fn tick_steps() -> Steps {
 
 /// Settings of a Smooth node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SmoothConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Response time (`50ms`, `1s`); `0ms` disables smoothing.
     #[serde(default = "fifty_ms")]
@@ -57,6 +58,8 @@ pub struct SmoothConfig {
     #[serde(default = "tick_steps")]
     pub steps: Steps,
 }
+
+crate::support::with_base!(SmoothConfig);
 
 impl SmoothConfig {
     /// Read and check the settings.
@@ -184,7 +187,7 @@ impl SmoothNode {
         let Some(frame) = io.read("rate")? else {
             return Ok(Rate::One(0.0));
         };
-        let raw: Vec<f32> = matrix_of(frame, &self.base.id)?
+        let raw: Vec<f32> = matrix_of(frame, self.base.id())?
             .data()
             .iter()
             .copied()
@@ -298,16 +301,17 @@ fn clip(d: f32, limit: f32) -> f32 {
 impl Node for SmoothNode {
     node_accessors!();
 
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
+    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
         // Taken in place, keeping the smoothed state
-        match SmoothConfig::parse(config) {
-            Ok(c) => {
-                self.base.apply(&c.base);
-                self.apply_settings(&c);
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
-        }
+        let c = SmoothConfig::parse(config)?;
+        Ok(UpdatePlan::InPlace(Box::new(c)))
+    }
+
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        let c = *update
+            .downcast::<SmoothConfig>()
+            .expect("prepare_update gives a SmoothConfig");
+        self.apply_settings(&c);
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
@@ -317,7 +321,7 @@ impl Node for SmoothNode {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let payload = matrix_of(&frame, &self.base.id)?;
+        let payload = matrix_of(&frame, self.base.id())?;
         let data = payload.data().clone();
         let rate = self.read_rate(&*io, data.len())?;
         let model = model_of(payload);

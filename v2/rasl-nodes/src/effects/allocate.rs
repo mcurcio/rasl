@@ -7,7 +7,7 @@ use std::sync::Arc;
 use ndarray::Array2;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdateOutcome,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::rng::Generator;
 use rasl_signal::MATRIX;
@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::support::{
     check, clone_payload_like, entropy_seed, matrix_of, node_accessors, parse, schema, sum_f64,
-    NodeBase,
+    MakeFrame, NodeBase,
 };
 
 /// A light that belongs to no row.
@@ -70,9 +70,10 @@ pub fn apportion(quotas: &[f64], current: &[i64]) -> Vec<i64> {
 
 /// Settings of an Allocate node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct AllocateConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Number of lights in the output, at least 1.
     pub count: i64,
@@ -80,6 +81,8 @@ pub struct AllocateConfig {
     #[serde(default)]
     pub seed: Option<u64>,
 }
+
+crate::support::with_base!(AllocateConfig);
 
 impl AllocateConfig {
     /// Read and check the settings.
@@ -185,7 +188,12 @@ impl AllocateNode {
                 let mine: Vec<i64> = (0..self.count as i64)
                     .filter(|&i| self.row[i as usize] == r as i64)
                     .collect();
-                free.extend(self.rng.choice(&mine, (current[r] - target[r]) as usize));
+                // never more than the row holds: current[r] counts these lights
+                let dropped = self
+                    .rng
+                    .choice(&mine, (current[r] - target[r]) as usize)
+                    .expect("a row gives up at most the lights it has");
+                free.extend(dropped);
             }
         }
         let pool = self.rng.permutation_of(&free);
@@ -209,17 +217,17 @@ impl AllocateNode {
 impl Node for AllocateNode {
     node_accessors!();
 
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
-        match AllocateConfig::parse(config) {
-            Ok(c) if c.count as usize != self.count || c.seed != self.seed => {
-                UpdateOutcome::Unsupported
-            }
-            Ok(c) => {
-                self.base.apply(&c.base);
-                UpdateOutcome::Applied
-            }
-            Err(e) => UpdateOutcome::Invalid(e),
+    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+        // Python's restart_on_change: count and seed fix the draw
+        let c = AllocateConfig::parse(config)?;
+        if c.count as usize != self.count || c.seed != self.seed {
+            return Ok(UpdatePlan::Restart);
         }
+        Ok(UpdatePlan::InPlace(Box::new(c)))
+    }
+
+    fn apply_update(&mut self, _update: Box<dyn std::any::Any + Send>) {
+        // Only the base settings change in place; commit_update applies them
     }
 
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
@@ -228,14 +236,14 @@ impl Node for AllocateNode {
         else {
             return Ok(());
         };
-        let payload = matrix_of(&colors, &self.base.id)?;
+        let payload = matrix_of(&colors, self.base.id())?;
         let mut rows = payload.data().clone();
         for mut row in rows.rows_mut() {
             if !row.iter().all(|v| v.is_finite()) {
                 row.fill(0.0);
             }
         }
-        let weights: Vec<f64> = matrix_of(&shares, &self.base.id)?
+        let weights: Vec<f64> = matrix_of(&shares, self.base.id())?
             .data()
             .iter()
             .map(|&v| f64::from(v))
@@ -594,14 +602,11 @@ mod tests {
         let mut d = Driver::new(530, Some(3));
         d.pull(&[RED, BLUE], &[0.5, 0.5]);
         let rows = d.rows();
-        let reload = with_id(
+        let settings = with_id(
             "lights",
             json!({"count": 530, "seed": 3, "metadata": {"room": "den"}}),
         );
-        assert!(matches!(
-            d.node.update_config(&reload),
-            UpdateOutcome::Applied
-        ));
+        assert!(matches!(reload(&mut d.node, &settings), Reloaded::Applied));
         assert_eq!(d.node.metadata().len(), 1);
         d.pull(&[RED, BLUE], &[0.5, 0.5]);
         assert_eq!(d.rows(), rows);
@@ -610,8 +615,8 @@ mod tests {
             json!({"count": 530, "seed": 4}),
         ] {
             assert!(matches!(
-                d.node.update_config(&with_id("lights", changed)),
-                UpdateOutcome::Unsupported
+                reload(&mut d.node, &with_id("lights", changed)),
+                Reloaded::Restart
             ));
         }
     }

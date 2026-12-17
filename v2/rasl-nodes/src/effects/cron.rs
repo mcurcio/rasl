@@ -13,13 +13,13 @@ use std::sync::Arc;
 use chrono::{Datelike, NaiveDateTime, Timelike};
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::{MatrixPayload, BOOL};
 use serde::Deserialize;
 
-use crate::support::{node_accessors, parse, schema, NodeBase};
+use crate::support::{node_accessors, parse, schema, MakeFrame, NodeBase};
 
 const SUNDAY_AS_SEVEN: u32 = 7;
 
@@ -165,14 +165,21 @@ fn coerce_schedule(value: &Schedule) -> Result<Vec<String>, String> {
 
 /// Settings of a cron node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CronConfig {
     /// The source settings.
-    #[serde(flatten)]
-    pub source: rasl_graph::SourceNodeConfig,
+    #[serde(skip, default = "crate::support::unset_base")]
+    pub base: BaseNodeConfig,
+    /// Output frame rate, or `None` to follow the engine's tick.
+    #[serde(default)]
+    #[schemars(description = "Output frame rate (e.g. '30', '30hz')")]
+    pub fps: Option<rasl_graph::Fps>,
     /// Cron expression fields (1-5); missing trailing fields are `*`.
     #[serde(default)]
     pub schedule: Schedule,
 }
+
+crate::support::with_base!(CronConfig);
 
 /// `node cron <name> <field1> [field2 ... field5]`: the schedule's fields.
 fn from_positional(
@@ -228,7 +235,7 @@ impl CronNode {
     pub fn with_clock(config: &CronConfig, clock: Clock) -> Result<Self, NodeConfigError> {
         let bad = |e: String| NodeConfigError::field("schedule", e);
         let fields = coerce_schedule(&config.schedule).map_err(bad)?;
-        let base = &config.source.base;
+        let base = &config.base;
         Ok(Self {
             base: NodeBase::new(base),
             inputs: PortSpecs::empty(),
@@ -393,7 +400,7 @@ mod tests {
             json!({"schedule": "* * * * *", "fps": "2000hz"}),
         ))
         .unwrap_err();
-        // S0's SourceNodeConfig is flattened, so serde reports no path; see bead rasl-f9p.
+        assert_eq!(e.field.as_deref(), Some("fps"));
         assert!(
             e.message.contains("fps must be between 0.1hz and 1000hz"),
             "{e}"

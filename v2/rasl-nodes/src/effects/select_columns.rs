@@ -18,13 +18,16 @@ const OUT: &str = "R x len(columns): the chosen columns";
 
 /// Settings of a SelectColumns node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SelectColumnsConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Column indices to take, in output order (0 is the first); at least one, each >= 0.
     pub columns: Vec<i64>,
 }
+
+crate::support::with_base!(SelectColumnsConfig);
 
 impl SelectColumnsConfig {
     /// Read and check the settings.
@@ -102,7 +105,7 @@ impl Node for SelectColumnsNode {
             if self.max_column() >= width {
                 return Err(InputCountError {
                     port: "input".to_string(),
-                    message: format!("SelectColumns {}: {}", self.base.id, self.why(width)),
+                    message: format!("SelectColumns {}: {}", self.base.id(), self.why(width)),
                 });
             }
         }
@@ -119,11 +122,11 @@ impl Node for SelectColumnsNode {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let data = matrix_of(&frame, &self.base.id)?.data();
+        let data = matrix_of(&frame, self.base.id())?.data();
         if self.max_column() >= data.ncols() {
             return Err(NodeError::new(format!(
                 "SelectColumns {}: {}",
-                self.base.id,
+                self.base.id(),
                 self.why(data.ncols())
             )));
         }
@@ -241,8 +244,8 @@ mod tests {
             assert!(SelectColumnsConfig::parse(&with_id("pick", bad)).is_err());
         }
         assert!(matches!(
-            node(&[0]).update_config(&with_id("pick", json!({"columns": [1]}))),
-            rasl_graph::UpdateOutcome::Unsupported
+            reload(&mut node(&[0]), &with_id("pick", json!({"columns": [1]}))),
+            Reloaded::Restart
         ));
     }
 }

@@ -6,14 +6,15 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::{MatrixPayload, MATRIX};
 use serde::Deserialize;
 
 use crate::support::{
-    check, matrix_of, mod_f32, mod_f64, node_accessors, np_resize, parse, schema, NodeBase,
+    check, matrix_of, mod_f32, mod_f64, node_accessors, np_resize, parse, schema, MakeFrame,
+    NodeBase,
 };
 
 /// Asymmetric triangle wave with fast attack, slow decay (TwinkleFOX), on phases in [0, 1].
@@ -85,10 +86,15 @@ pub enum WaveShape {
 
 /// Settings of a Waveform node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct WaveformConfig {
     /// The source settings.
-    #[serde(flatten)]
-    pub source: rasl_graph::SourceNodeConfig,
+    #[serde(skip, default = "crate::support::unset_base")]
+    pub base: BaseNodeConfig,
+    /// Output frame rate, or `None` to follow the engine's tick.
+    #[serde(default)]
+    #[schemars(description = "Output frame rate (e.g. '30', '30hz')")]
+    pub fps: Option<rasl_graph::Fps>,
     /// Number of output channels, 1 to 65536.
     #[serde(default = "WaveformConfig::default_channels")]
     pub output_channels: i64,
@@ -108,6 +114,8 @@ pub struct WaveformConfig {
     #[serde(default)]
     pub topic: Option<String>,
 }
+
+crate::support::with_base!(WaveformConfig);
 
 impl WaveformConfig {
     fn default_channels() -> i64 {
@@ -155,7 +163,7 @@ impl WaveformNode {
     /// A node with these settings.
     pub fn new(config: &WaveformConfig) -> Self {
         let channels = config.output_channels as usize;
-        let base = &config.source.base;
+        let base = &config.base;
         Self {
             base: NodeBase::new(base),
             inputs: PortSpecs::new([
@@ -189,7 +197,7 @@ impl WaveformNode {
         let Some(frame) = io.read(port)? else {
             return Ok(None);
         };
-        let values: Vec<f32> = matrix_of(frame, &self.base.id)?
+        let values: Vec<f32> = matrix_of(frame, self.base.id())?
             .data()
             .iter()
             .copied()

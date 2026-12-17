@@ -24,14 +24,17 @@ fn one() -> f64 {
 
 /// Settings of a Crossfade node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CrossfadeConfig {
     /// The base settings.
-    #[serde(flatten)]
+    #[serde(skip, default = "crate::support::unset_base")]
     pub base: BaseNodeConfig,
     /// Fade time in seconds, 0 or more.
     #[serde(default = "one")]
     pub seconds: f64,
 }
+
+crate::support::with_base!(CrossfadeConfig);
 
 impl CrossfadeConfig {
     /// Read and check the settings.
