@@ -220,3 +220,70 @@ fn a_twinkle_frequency_reload_is_in_place_and_a_new_seed_restarts_it() {
         PreparedUpdate::Restart(_)
     ));
 }
+
+#[test]
+fn waveforms_fed_by_one_cycle_keep_in_step_at_their_harmonics() {
+    let mut cycle = build(
+        "CycleNode",
+        &json!({"id": "c", "frequency_hz": 0.25, "output_channels": 1}),
+    );
+    let mut cycle_io = TestIo::for_node(cycle.as_ref());
+    cycle_io.clear("speed");
+    let shape = |harmonic: i64| json!({"id": "w", "shape": "sawtooth", "frequency_hz": 9, "output_channels": 1, "harmonic": harmonic});
+    let (mut one, mut three) = (
+        build("WaveformNode", &shape(1)),
+        build("WaveformNode", &shape(3)),
+    );
+    let (mut a, mut b) = (
+        TestIo::for_node(one.as_ref()),
+        TestIo::for_node(three.as_ref()),
+    );
+    for io in [&mut a, &mut b] {
+        io.clear("phase").clear("speed");
+    }
+    for n in 0..300 {
+        let tick = on_clock(n, 0.5);
+        let c = out(cycle.as_mut(), &mut cycle_io, &tick)[0];
+        let fed = || Frame::new("c", 0.0, column(c));
+        a.set("cycle", fed());
+        b.set("cycle", fed());
+        let (x, y) = (
+            out(one.as_mut(), &mut a, &tick)[0],
+            out(three.as_mut(), &mut b, &tick)[0],
+        );
+        // The node's own 9 Hz is set aside: the cycle, and three times it
+        assert_eq!(x, c, "tick {n}");
+        assert!(
+            (f64::from(y) - (3.0 * f64::from(c)).rem_euclid(1.0)).abs() < 1e-6,
+            "tick {n}"
+        );
+    }
+}
+
+#[test]
+fn a_twinkle_fed_by_a_cycle_sets_its_own_frequency_aside() {
+    let settings = |f: f64| json!({"id": "tw", "seed": 3, "frequency_hz": f});
+    let (mut slow, mut fast) = (
+        build("TwinkleEffectNode", &settings(0.1)),
+        build("TwinkleEffectNode", &settings(5.0)),
+    );
+    let picture = Frame::new(
+        "in",
+        0.0,
+        MatrixPayload::new(Array2::from_elem((6, 3), 0.5)),
+    );
+    let (mut a, mut b) = (
+        TestIo::for_node(slow.as_ref()),
+        TestIo::for_node(fast.as_ref()),
+    );
+    for io in [&mut a, &mut b] {
+        io.set("input", picture.clone());
+        io.set("cycle", Frame::new("c", 0.0, column(0.3)));
+    }
+    for n in 0..20 {
+        assert_eq!(
+            out(slow.as_mut(), &mut a, &root(n)),
+            out(fast.as_mut(), &mut b, &root(n))
+        );
+    }
+}

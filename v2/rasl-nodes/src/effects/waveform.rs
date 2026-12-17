@@ -121,6 +121,10 @@ pub struct WaveformConfig {
     /// Duty cycle for `square`, 0 to 1.
     #[serde(default = "WaveformConfig::half")]
     pub duty: f64,
+    /// Cycles of the shape per cycle of the `cycle` input, when it is connected: a whole
+    /// number, 1 to 1000, so the output stays continuous when the cycle wraps.
+    #[serde(default = "WaveformConfig::one_harmonic")]
+    pub harmonic: i64,
     /// Topic override.
     #[serde(default)]
     pub topic: Option<String>,
@@ -141,6 +145,9 @@ impl WaveformConfig {
     fn half() -> f64 {
         0.5
     }
+    fn one_harmonic() -> i64 {
+        1
+    }
 
     /// Read and check the settings.
     ///
@@ -152,6 +159,7 @@ impl WaveformConfig {
         check::range("frequency_hz", c.frequency_hz, 0.001, 100.0)?;
         check::range("attack_ratio", c.attack_ratio, 0.01, 0.99)?;
         check::range("duty", c.duty, 0.0, 1.0)?;
+        check::range("harmonic", c.harmonic as f64, 1.0, 1000.0)?;
         Ok(c)
     }
 }
@@ -163,7 +171,11 @@ impl WaveformConfig {
 /// over show time, so a speed change never jumps the phase. With constant speeds and no
 /// reload the output is Python's `frac(frequency · t · speed)` bit for bit on the root clock.
 ///
-/// A reload takes `shape`, `frequency_hz`, `attack_ratio` and `duty` in place (a change of
+/// With the `cycle` input connected (a Cycle's phases), the node's own frequency and speeds
+/// are set aside: channel `i`'s phase is `frac(harmonic · cycle_i)`, plus its offset, so
+/// shapes fed by one Cycle stay in step.
+///
+/// A reload takes `shape`, `frequency_hz`, `attack_ratio`, `duty` and `harmonic` in place (a change of
 /// `output_channels`, `fps` or `topic` restarts it). Over the reload's transition the
 /// frequency eases and integrates, keeping every channel's phase; `attack_ratio` and `duty`
 /// ease ([`Eased`]); the shape steps.
@@ -175,6 +187,7 @@ pub struct WaveformNode {
     header: rasl_graph::FrameHeader,
     channels: usize,
     shape: WaveShape,
+    harmonic: f64,
     phase: Phase,
     attack_ratio: Eased,
     duty: Eased,
@@ -202,6 +215,7 @@ impl WaveformNode {
             inputs: PortSpecs::new([
                 ("phase", InputPortSpec::new(&MATRIX)),
                 ("speed", InputPortSpec::new(&MATRIX)),
+                ("cycle", InputPortSpec::new(&MATRIX)),
             ]),
             outputs: PortSpecs::new([(
                 "out",
@@ -212,6 +226,7 @@ impl WaveformNode {
             header,
             channels,
             shape: config.shape,
+            harmonic: config.harmonic as f64,
             phase: Phase::new(config.frequency_hz, channels),
             attack_ratio: Eased::new(config.attack_ratio),
             duty: Eased::new(config.duty),
@@ -236,10 +251,16 @@ impl WaveformNode {
         s: f64,
         speeds: Option<&Array2<f32>>,
         offsets: Option<&Array2<f32>>,
+        cycle: Option<&Array2<f32>>,
         (attack_ratio, duty): (f64, f64),
     ) -> f32 {
-        let speed = Self::speed(i, self.channels, speeds);
-        let wrapped = mod_f64(self.phase.cycles(i, s, speed), 1.0) as f32;
+        let cycles = match cycle {
+            Some(cycle) => self.harmonic * f64::from(resized_at(cycle, i, self.channels)),
+            None => self
+                .phase
+                .cycles(i, s, Self::speed(i, self.channels, speeds)),
+        };
+        let wrapped = mod_f64(cycles, 1.0) as f32;
         let phase = match offsets {
             Some(offsets) => mod_f32(wrapped + resized_at(offsets, i, self.channels), 1.0),
             None => wrapped,
@@ -267,6 +288,7 @@ impl Node for WaveformNode {
             .downcast::<WaveformConfig>()
             .expect("the reload check gives a WaveformConfig");
         self.shape = c.shape;
+        self.harmonic = c.harmonic as f64;
         self.phase.retarget(c.frequency_hz, seconds);
         self.attack_ratio.retarget(c.attack_ratio, seconds);
         self.duty.retarget(c.duty, seconds);
@@ -280,6 +302,12 @@ impl Node for WaveformNode {
         // The input frames are held by handle (no copy) so `io` can lend the output buffer
         let speed = io.read("speed")?.cloned();
         let phase = io.read("phase")?.cloned();
+        let cycle = io.read("cycle")?.cloned();
+        let cycle = cycle
+            .as_ref()
+            .map(|f| matrix_of(f, self.base.id()))
+            .transpose()?
+            .map(|m| m.data());
         let speeds = speed
             .as_ref()
             .map(|f| matrix_of(f, self.base.id()))
@@ -294,7 +322,7 @@ impl Node for WaveformNode {
             .advance(s, tick.t, |i| Self::speed(i, channels, speeds));
         let mut out = io.acquire("out", self.channels)?.buf;
         for (i, v) in out.iter_mut().enumerate() {
-            *v = self.value(i, s, speeds, offsets, shape);
+            *v = self.value(i, s, speeds, offsets, cycle, shape);
         }
         stamp(&mut self.header, &self.base, tick.wall_time);
         io.commit("out", &self.header)

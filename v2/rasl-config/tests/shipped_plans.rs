@@ -11,11 +11,34 @@ use std::path::Path;
 use rasl_devices as _;
 use rasl_nodes as _;
 
+/// Input ports the Rust runtime adds that Python's node types lack (time model T5: phase
+/// from a Cycle), by node type. The comparison leaves them out of Rust's description; every
+/// other port must match.
+const RUST_ONLY_INPUTS: &[(&str, &str)] =
+    &[("WaveformNode", "cycle"), ("TwinkleEffectNode", "cycle")];
+
+/// `dump` without the [`RUST_ONLY_INPUTS`].
+fn python_comparable(mut dump: serde_json::Value) -> serde_json::Value {
+    if let Some(nodes) = dump["describe"]["nodes"].as_array_mut() {
+        for node in nodes {
+            let ty = node["type"].as_str().unwrap_or_default().to_string();
+            if let Some(inputs) = node["inputs"].as_array_mut() {
+                inputs.retain(|port| {
+                    !RUST_ONLY_INPUTS
+                        .iter()
+                        .any(|(t, p)| *t == ty && port.as_str() == Some(p))
+                });
+            }
+        }
+    }
+    dump
+}
+
 fn check(name: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = root.join(format!("{name}.conf"));
     let plan = rasl_config::load_config(&config).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let got = plan.plan_dump(&format!("{name}.conf"));
+    let got = python_comparable(plan.plan_dump(&format!("{name}.conf")));
     let expected_path = root.join(format!("v2/parity/plans/{name}.json"));
     let text = std::fs::read_to_string(&expected_path)
         .unwrap_or_else(|e| panic!("{}: {e}", expected_path.display()));

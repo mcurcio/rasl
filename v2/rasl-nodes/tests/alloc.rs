@@ -214,3 +214,19 @@ fn a_waveform_pull_allocates_nothing_while_its_frequency_eases() {
     }
     assert_eq!(steady_pull_calls(node.as_mut(), &mut io), 0);
 }
+
+#[test]
+fn cycle_and_cycle_blend_pulls_allocate_nothing() {
+    let mut cycle = build("CycleNode", json!({"id": "c", "output_channels": 64}));
+    let mut io = TestIo::for_node(cycle.as_ref());
+    let column = |v: f32| MatrixPayload::new(Array2::from_elem((64, 1), v));
+    io.set("speed", Frame::new("s", 0.0, column(1.5)));
+    assert_eq!(steady_pull_calls(cycle.as_mut(), &mut io), 0);
+
+    let mut blend = build("CycleBlendNode", json!({"id": "b", "mix": 0.3}));
+    let mut io = TestIo::for_node(blend.as_ref());
+    io.set("a", Frame::new("a", 0.0, column(0.2)));
+    io.set("b", Frame::new("b", 0.0, column(0.7)));
+    io.clear("mix");
+    assert_eq!(steady_pull_calls(blend.as_mut(), &mut io), 0);
+}
