@@ -385,10 +385,12 @@ pub fn sim_runtime(
     .unwrap()
 }
 
-/// Run for `seconds` of (paused or simulated) time.
+/// Run for `seconds` of (paused or simulated) time, then check the run released everything
+/// its nodes took.
 pub async fn run_for(runtime: &mut Runtime, seconds: f64) {
     runtime.stop_after(seconds);
     runtime.run().await.unwrap();
+    rasl_runtime::testing::assert_released(runtime).await;
 }
 
 pub fn approx(a: f64, b: f64) -> bool {

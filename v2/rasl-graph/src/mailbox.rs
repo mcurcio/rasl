@@ -110,6 +110,14 @@ impl Bell {
         }
     }
 
+    /// How many mailboxes and queues made on this bell still have a writer or a reader
+    /// alive. Counts only a relayed bell's: an immediate bell keeps no list. For leak checks
+    /// (a stopped node should have dropped its own).
+    pub fn live_mailboxes(&self) -> usize {
+        let signals = self.inner.signals.lock().unwrap_or_else(|e| e.into_inner());
+        signals.iter().filter(|s| s.strong_count() > 0).count()
+    }
+
     fn register(&self) -> Arc<Signal> {
         let signal = Arc::new(Signal::default());
         if self.inner.relayed {

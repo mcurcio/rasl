@@ -98,6 +98,12 @@ impl PushHub {
             .retain(|(s, _, _)| *s != slot);
     }
 
+    /// The slots allocated and not freed, in order.
+    pub(crate) fn allocated(&self) -> Vec<usize> {
+        let inputs = self.inputs.lock().expect("push slots lock");
+        (0..inputs.len()).filter(|&i| inputs[i].is_some()).collect()
+    }
+
     /// The show ends made since the last call, for the show to take at a swap.
     pub(crate) fn take_new(&self) -> Vec<NewSlot> {
         std::mem::take(&mut *self.new.lock().expect("new slots lock"))

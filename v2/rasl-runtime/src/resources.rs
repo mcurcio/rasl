@@ -92,6 +92,24 @@ impl EndTicks {
     }
 }
 
+impl EndTicks {
+    /// With nothing ticking (after a run's resources closed), let go of the hook lists the
+    /// triple buffer still holds, so a closed resource (its socket, its task's mailbox) is
+    /// freed now, on the control side, and not at the next run's first tick: the show's end
+    /// keeps the list it last took until it updates, and the buffer's other slots keep older
+    /// ones. Both ends are replaced by a new pair holding only the current list; the old
+    /// pair is dropped here, after the registry's lock is let go.
+    pub(crate) fn release_stale(&mut self, registry: &ResourceRegistry) {
+        let stale = {
+            let mut inner = registry.lock();
+            let (input, output) = triple_buffer(&inner.hook_list());
+            let input = inner.hooks.replace(input);
+            (input, std::mem::replace(&mut self.hooks, output))
+        };
+        drop(stale);
+    }
+}
+
 impl Entry {
     fn phase(&self) -> Phase {
         self.phase.borrow().clone()
@@ -106,21 +124,28 @@ struct Inner {
     next_id: u64,
     /// The control side's end of the hook list.
     hooks: Option<Input<HookList>>,
+    /// Resources [`ResourceRegistry::close_all`] closed while still held, with their holders.
+    leaked: Vec<(ResourceKey, usize)>,
 }
 
 impl Inner {
-    /// Republish the hooks of the open resources, in the order they opened.
-    fn publish_hooks(&mut self) {
+    /// The hooks of the open resources, in the order they opened.
+    fn hook_list(&self) -> HookList {
         let mut open: Vec<&Entry> = self
             .entries
             .values()
             .filter(|e| e.hook.is_some() && e.phase() == Phase::Open)
             .collect();
         open.sort_by_key(|e| e.open_seq);
-        let list: Vec<Arc<Hooked>> = open.into_iter().filter_map(|e| e.hook.clone()).collect();
+        Arc::new(open.into_iter().filter_map(|e| e.hook.clone()).collect())
+    }
+
+    /// Republish the hooks of the open resources, in the order they opened.
+    fn publish_hooks(&mut self) {
+        let list = self.hook_list();
         if let Some(input) = self.hooks.as_mut() {
             // The list this replaces is freed here, on the control side
-            input.write(Arc::new(list));
+            input.write(list);
         }
     }
 }
@@ -297,13 +322,16 @@ impl ResourceRegistry {
             open
         };
         for (_, key) in order {
+            let mut held = 0;
             self.close_if(&key, |e| {
-                if e.holders > 0 {
-                    tracing::warn!(resource = %key, holders = e.holders, "resource_leaked");
-                }
+                held = e.holders;
                 true
             })
             .await;
+            if held > 0 {
+                tracing::warn!(resource = %key, holders = held, "resource_leaked");
+                self.lock().leaked.push((key, held));
+            }
         }
     }
 
@@ -314,6 +342,17 @@ impl ResourceRegistry {
         if let Some(end_ticks) = self.end_ticks.lock().expect("end ticks lock").as_mut() {
             end_ticks.run(tick);
         }
+    }
+
+    /// Resources [`ResourceRegistry::close_all`] had to close while something still held
+    /// them (each with its holders then), since the registry was made, then every resource
+    /// still registered (opening, open or closing; holders now). Empty when every holder
+    /// released what it acquired and nothing is open.
+    pub fn leases(&self) -> Vec<(ResourceKey, usize)> {
+        let inner = self.lock();
+        let mut leases = inner.leaked.clone();
+        leases.extend(inner.entries.iter().map(|(k, e)| (k.clone(), e.holders)));
+        leases
     }
 
     /// A resource whose end-of-tick hook keeps failing is logged at most once per this many seconds.

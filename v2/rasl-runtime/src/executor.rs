@@ -11,6 +11,7 @@ use rasl_signal::{Frame, PayloadType};
 
 use crate::diagnostics::{push_sample, TickTrace, TimingStats};
 use crate::fade::FadeSet;
+use crate::ledger::NodeEventKind;
 use crate::lifecycle::{NodeMap, NodePorts, OutSlot};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
@@ -505,9 +506,19 @@ impl Executor {
         if consecutive == 1 {
             tracing::error!(node_id = %id, error = %error, "pull_failed");
         }
-        let own = nodes.get(id).and_then(|r| r.node.max_consecutive_errors());
+        let runtime = nodes.get(id);
+        let own = runtime.and_then(|r| r.node.max_consecutive_errors());
         let limit = own.or(self.max_consecutive_errors).unwrap_or(0);
-        if limit > 0 && consecutive >= limit {
+        let disabled = limit > 0 && consecutive >= limit;
+        if let Some(runtime) = runtime {
+            let kind = if disabled {
+                NodeEventKind::Disabled
+            } else {
+                NodeEventKind::Failed
+            };
+            runtime.record(kind, consecutive);
+        }
+        if disabled {
             self.disabled.insert(id.to_string());
             tracing::error!(node_id = %id, consecutive_failures = consecutive, threshold = limit, "node_disabled_due_to_errors");
         }
@@ -618,7 +629,12 @@ impl Executor {
         }
 
         let pull_ms = started.elapsed().as_secs_f64() * 1000.0;
-        self.monitor.record_success(id, pull_ms);
+        let ended = self.monitor.record_success(id, pull_ms);
+        if ended > 0 {
+            if let Some(runtime) = nodes.get(id) {
+                runtime.record(NodeEventKind::Recovered, ended);
+            }
+        }
         self.trace.add_node(id, pull_ms);
         {
             let samples = &mut self.timing.node_duration_samples;

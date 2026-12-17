@@ -73,6 +73,21 @@ import-linter does.
     - coercing and device-model input ports, and colour sources on a sliced, merged or
       repeated port (five ports in the shipped hyperhdr and family_room plans; rasl-r4a);
     - the first time a node, sink, late sink or tracing callsite is seen.
+- **Node events** (`RuntimeHandle::events`, a tokio broadcast of `NodeEvent`; a snapshot
+  with `RuntimeHandle::node_states`): each node object has a latest-value cell in the
+  runtime's ledger (`rasl-runtime/src/ledger.rs`), written with atomic operations by
+  whoever acts on it (the show thread for failed, recovered, disabled and in-place updates;
+  the control side for started, start failed and stopped). An event is self-contained: the
+  node's state (`NodeState`), its latest transition, its counts by kind, and a per-object
+  sequence number. The control side sends each changed node's event every
+  `Runtime::EVENT_INTERVAL` (0.1 s), with how many transitions it folded together, so a
+  node failing every tick costs one message per interval.
+- **Leak check**: `rasl_runtime::testing::assert_released(&runtime)`, after a run, fails if
+  a node is still started or left unfreed, a background task started through its context
+  is alive, a resource is still held, a push slot has no node, or a mailbox is left on the
+  runtime's bells; `assert_released_since(&runtime, alive_tasks())` also counts tokio tasks
+  against a baseline, for tasks a node or resource spawned itself. Every runtime and device
+  integration test that runs a runtime calls one of them.
 - **Time**: every frame is stamped on one clock, `rasl_signal::monotonic` (the runtime's, which
   `NodeContext::now` and `TickContext::wall_time` read).
 - **Errors**: a message-only error whose text is Python's is a `thiserror` newtype over
