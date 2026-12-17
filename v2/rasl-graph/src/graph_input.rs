@@ -8,8 +8,10 @@
 
 use std::any::Any;
 
-use rasl_signal::{Metadata, FRAME_PAYLOAD, MATRIX};
+use rasl_signal::{FRAME_PAYLOAD, MATRIX};
 
+use crate::node::base::NodeBase;
+use crate::node::config::BaseNodeConfig;
 use crate::node::error::NodeError;
 use crate::node::io::PortIo;
 use crate::node::tick::TickContext;
@@ -21,8 +23,7 @@ use crate::ports::spec::{InputPortSpec, OutputPortSpec};
 /// `out` that passes on what `in` receives (`same_as` `in`), typed as what feeds it and as
 /// many elements long; a matrix when nothing feeds it.
 pub struct GraphInputNode {
-    id: String,
-    metadata: Metadata,
+    base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
 }
@@ -31,8 +32,11 @@ impl GraphInputNode {
     /// The node `id`.
     pub fn new(id: impl Into<String>) -> Self {
         Self {
-            id: id.into(),
-            metadata: Metadata::new(),
+            base: NodeBase::new(&BaseNodeConfig {
+                id: id.into(),
+                metadata: Default::default(),
+                max_consecutive_errors: None,
+            }),
             inputs: PortSpecs::new([("in", InputPortSpec::new(&FRAME_PAYLOAD))]),
             outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX).same_as(&["in"]))]),
         }
@@ -41,8 +45,12 @@ impl GraphInputNode {
 
 #[async_trait::async_trait]
 impl Node for GraphInputNode {
-    fn id(&self) -> &str {
-        &self.id
+    fn base(&self) -> &NodeBase {
+        &self.base
+    }
+
+    fn base_mut(&mut self) -> &mut NodeBase {
+        &mut self.base
     }
 
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
@@ -51,10 +59,6 @@ impl Node for GraphInputNode {
 
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
-    }
-
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
     }
 
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {

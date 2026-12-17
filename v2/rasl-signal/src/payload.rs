@@ -65,6 +65,10 @@ pub type ValidateFn =
     fn(&'static PayloadType, &mut ndarray::Array2<f32>) -> Result<(), PayloadError>;
 /// Whether ports of a type accept another as it is (Python's `is_compatible_with`).
 pub type CompatibleFn = fn(&'static PayloadType, &'static PayloadType) -> bool;
+/// Converts a payload of another type of the family into `target` (a colour into another
+/// model): [`PayloadType::to_model`].
+pub type ToModelFn =
+    fn(target: &'static PayloadType, &MatrixPayload) -> Result<MatrixPayload, PayloadError>;
 
 /// A payload type: Python's payload class, as data.
 ///
@@ -93,6 +97,13 @@ pub struct PayloadType {
     pub validate: Option<ValidateFn>,
     /// Overrides [`PayloadType::is_compatible_with`]'s default (a descendant or itself).
     pub is_compatible_with: Option<CompatibleFn>,
+    /// The model this type holds its values in (Python's `model_name`: `srgb`, `hsv`), or
+    /// `None` for a type that is not tied to one.
+    pub model: Option<&'static str>,
+    /// How a payload of another type of the family converts into this one (a colour into
+    /// this model), or `None` if none does. Set by the crate that declares the type, so a
+    /// port that needs a conversion is checked when the graph is built.
+    pub to_model: Option<ToModelFn>,
 }
 
 impl PayloadType {
@@ -115,6 +126,8 @@ impl PayloadType {
             from_data: None,
             validate: None,
             is_compatible_with: None,
+            model: None,
+            to_model: None,
         }
     }
 

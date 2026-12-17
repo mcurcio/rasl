@@ -1,67 +1,54 @@
-//! Rules of `graph/ports/spec.py` the builder needs that the port specs do not carry yet:
-//! an output's resolved type, count, width and `carried_type`, and whether a payload type
-//! names a colour model. Kept here, beside their one user, so the specs' contract is
-//! unchanged; they can move onto [`OutputPortSpec`] through the contracts thread.
+//! Rules of `graph/ports/spec.py` on [`OutputPortSpec`]: an output's resolved type, count,
+//! width and `carried_type` (public, for the config layer and the devices), and whether a
+//! payload type names a colour model. In their own module so the spec module stays the
+//! contracts thread's.
 
 use std::collections::BTreeMap;
 
-use rasl_signal::{payload_registry, PayloadType, MATRIX};
+use rasl_signal::{PayloadType, MATRIX};
 
 use crate::ports::spec::{Keeps, OutputPortSpec};
 
-/// What the builder reads off an output spec.
-pub(crate) trait OutputSpecExt {
+/// Rules of Python's `OutputPortSpec` the builder, the config layer and the devices read.
+impl OutputPortSpec {
     /// The produced type, if it resolves (Python's `resolve_payload_types()[0]`).
-    fn primary_type(&self) -> Option<&'static PayloadType>;
-    /// The produced type's name when nothing registers it.
-    fn unknown_type_names(&self) -> Vec<&str>;
-    /// Whether the output passes on what an input receives (`same_as` given).
-    fn is_pass_through(&self) -> bool;
-    /// The inputs whose type it passes on, in order.
-    fn follows_types(&self) -> Vec<&str>;
-    /// The input whose element count it has: `count_of`, else the first of `same_as`.
-    fn count_follows(&self) -> Option<&str>;
-    /// Columns per element known before the graph runs: declared, or the type's.
-    fn known_components(&self) -> Option<usize>;
-    /// The type it carries given what feeds the inputs it follows (Python's `carried_type`).
-    fn carried_type(
-        &self,
-        feeds: &BTreeMap<String, Option<&'static PayloadType>>,
-    ) -> Option<&'static PayloadType>;
-}
-
-impl OutputSpecExt for OutputPortSpec {
-    fn primary_type(&self) -> Option<&'static PayloadType> {
+    pub fn primary_type(&self) -> Option<&'static PayloadType> {
         self.produces.resolve()
     }
 
-    fn unknown_type_names(&self) -> Vec<&str> {
+    /// The produced type's name when nothing registers it.
+    pub fn unknown_type_names(&self) -> Vec<&str> {
         match &self.produces {
             crate::TypeRef::Name(name) if self.produces.resolve().is_none() => vec![name.as_ref()],
             _ => Vec::new(),
         }
     }
 
-    fn is_pass_through(&self) -> bool {
+    /// Whether the output passes on what an input receives (`same_as` given).
+    pub fn is_pass_through(&self) -> bool {
         !self.same_as.is_empty()
     }
 
-    fn follows_types(&self) -> Vec<&str> {
+    /// The inputs whose type it passes on, in order.
+    pub fn follows_types(&self) -> Vec<&str> {
         self.same_as.iter().map(AsRef::as_ref).collect()
     }
 
-    fn count_follows(&self) -> Option<&str> {
+    /// The input whose element count it has: `count_of`, else the first of `same_as`.
+    pub fn count_follows(&self) -> Option<&str> {
         self.count_of
             .as_deref()
             .or_else(|| self.same_as.first().map(AsRef::as_ref))
     }
 
-    fn known_components(&self) -> Option<usize> {
+    /// Columns per element known before the graph runs: declared, or the type's.
+    pub fn known_components(&self) -> Option<usize> {
         self.components
             .or_else(|| self.primary_type().and_then(|t| t.components))
     }
 
-    fn carried_type(
+    /// The type it carries given what feeds the inputs it follows (Python's `carried_type`).
+    pub fn carried_type(
         &self,
         feeds: &BTreeMap<String, Option<&'static PayloadType>>,
     ) -> Option<&'static PayloadType> {
@@ -101,16 +88,9 @@ pub(crate) fn is_matrix(ty: &'static PayloadType) -> bool {
     ty.is_a(&MATRIX)
 }
 
-/// Whether a payload type names a colour model (Python's class attribute `model_name`): it
-/// is registered under `<domain>:<model>`, as each colour model's type is (`color:srgb`);
-/// the generic colour type, registered as `color`, has none.
+/// Whether a payload type names a colour model (Python's class attribute `model_name`).
 pub(crate) fn has_model(ty: &'static PayloadType) -> bool {
-    payload_registry().iter().any(|(name, t)| {
-        std::ptr::eq(*t, ty)
-            && name
-                .strip_prefix(ty.domain)
-                .is_some_and(|rest| rest.starts_with(':'))
-    })
+    ty.model.is_some()
 }
 
 #[cfg(test)]
@@ -127,27 +107,36 @@ mod tests {
         Some(3),
         PayloadKind::Matrix,
     );
-    static RGB: PayloadType = PayloadType::plain(
-        "RgbColorPayload",
-        "color",
-        Some(&COLOR),
-        Some(3),
-        PayloadKind::Matrix,
-    );
-    static HSL: PayloadType = PayloadType::plain(
-        "HslColorPayload",
-        "color",
-        Some(&COLOR),
-        Some(3),
-        PayloadKind::Matrix,
-    );
-    static RGBW: PayloadType = PayloadType::plain(
-        "RgbwColorPayload",
-        "color",
-        Some(&COLOR),
-        Some(4),
-        PayloadKind::Matrix,
-    );
+    static RGB: PayloadType = PayloadType {
+        model: Some("srgb"),
+        ..PayloadType::plain(
+            "RgbColorPayload",
+            "color",
+            Some(&COLOR),
+            Some(3),
+            PayloadKind::Matrix,
+        )
+    };
+    static HSL: PayloadType = PayloadType {
+        model: Some("hsl"),
+        ..PayloadType::plain(
+            "HslColorPayload",
+            "color",
+            Some(&COLOR),
+            Some(3),
+            PayloadKind::Matrix,
+        )
+    };
+    static RGBW: PayloadType = PayloadType {
+        model: Some("rgbw"),
+        ..PayloadType::plain(
+            "RgbwColorPayload",
+            "color",
+            Some(&COLOR),
+            Some(4),
+            PayloadKind::Matrix,
+        )
+    };
     register_payload_type!(COLOR, "color");
     register_payload_type!(RGB, "color:srgb");
     register_payload_type!(HSL, "color:hsl");
@@ -242,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn a_type_has_a_model_when_registered_as_domain_colon_model() {
+    fn a_type_has_a_model_when_it_names_one() {
         assert!(has_model(&RGB) && has_model(&HSL));
         assert!(!has_model(&COLOR) && !has_model(&MATRIX));
     }

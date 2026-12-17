@@ -252,7 +252,7 @@ fn test_what_encode_slots_writes_slot_rows_reads_back_as_the_window_that_was_sco
         for span in (1..=n).step_by((n / 9).max(1)) {
             let mut held: Vec<Option<i64>> = vec![None];
             held.extend((n..n + extras).map(|r| Some(r as i64)));
-            held.extend(rng.integers(0, n as i64, 6).into_iter().map(Some));
+            held.extend(rng.integers(0, n as i64, 6).unwrap().into_iter().map(Some));
             let slots = encode_slots(&held, &b, span as i64).unwrap();
             assert_eq!(slots.dim(), (held.len(), SLOT_COLUMNS));
             let offsets: Vec<i64> = (-(span as i64 / 2)..(span as i64 - span as i64 / 2)).collect();

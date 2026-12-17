@@ -16,7 +16,7 @@ use crate::order::{find_back_edges, toposort_with_cycles, EdgeKey};
 use crate::plan::ExecutionPlan;
 use crate::ports::spec::{InputPortSpec, OutputPortSpec};
 use crate::routing::compile_input_programs;
-use crate::spec_ext::{has_model, is_matrix, OutputSpecExt};
+use crate::spec_ext::{has_model, is_matrix};
 
 type Ty = &'static PayloadType;
 type Incoming = HashMap<Arc<str>, Vec<Edge>>;
@@ -813,7 +813,7 @@ impl GraphBuilder {
         let resolved = std::cell::RefCell::new(TypeCache::new());
         let is_pass_through = |e: &Edge| {
             self.output_spec(&e.source, &e.source_port)
-                .is_some_and(OutputSpecExt::is_pass_through)
+                .is_some_and(OutputPortSpec::is_pass_through)
         };
         let type_of = |e: &Edge| {
             self.fresh_type(

@@ -24,7 +24,7 @@ use crate::errors::{ConnectError, ConnectProblem, GraphError};
 use crate::node::{InputCountError, InputSize};
 use crate::node_map::NodeMap;
 use crate::order::{edge_key, EdgeKey};
-use crate::spec_ext::{is_matrix, OutputSpecExt};
+use crate::spec_ext::is_matrix;
 
 /// `(node id, port name)`.
 pub type PortKey = (Arc<str>, Arc<str>);

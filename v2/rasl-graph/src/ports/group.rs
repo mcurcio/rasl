@@ -27,8 +27,17 @@ impl<S> PortSpecs<S> {
 
     /// Ports in order; the default is the only one when there is one (Python: a group of
     /// one port defaults to it).
+    ///
+    /// # Panics
+    /// If two ports share a name (a programming error; Python's keyword arguments cannot).
     pub fn new(ports: impl IntoIterator<Item = (impl Into<Cow<'static, str>>, S)>) -> Self {
         let ports: Vec<_> = ports.into_iter().map(|(n, s)| (n.into(), s)).collect();
+        for (i, (name, _)) in ports.iter().enumerate() {
+            assert!(
+                !ports[..i].iter().any(|(other, _)| other == name),
+                "port {name:?} is declared twice"
+            );
+        }
         let default = if ports.len() == 1 { Some(0) } else { None };
         Self { ports, default }
     }

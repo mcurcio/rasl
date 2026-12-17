@@ -179,7 +179,7 @@ impl Run {
             reads.borrow_mut().push((node.into(), port.into(), back));
             frames.get(node).cloned()
         };
-        self.program.populate(&resolve, None).unwrap()
+        self.program.populate(&resolve).unwrap()
     }
 }
 
@@ -398,7 +398,7 @@ fn test_a_source_that_fails_its_type_check_builds_no_frame() {
     let bad = frame(rows(2, 2, 0.0));
     let error = run
         .program
-        .populate(&|_, _, _| Some(bad.clone()), None)
+        .populate(&|_, _, _| Some(bad.clone()))
         .unwrap_err();
     assert!(
         error.to_string().starts_with("a.out into b.in: "),
@@ -408,16 +408,6 @@ fn test_a_source_that_fails_its_type_check_builds_no_frame() {
 
 #[test]
 fn a_device_port_converts_each_colour_source_to_its_model() {
-    fn to_model(
-        m: &MatrixPayload,
-        target: &'static rasl_signal::PayloadType,
-    ) -> Result<MatrixPayload, rasl_signal::PayloadCoercionError> {
-        let tags = rasl_signal::Tags {
-            model: Some(Arc::from("srgb")),
-            encoding: None,
-        };
-        Ok(MatrixPayload::of_type(target, m.data().mapv(|v| v + 100.0), tags).unwrap())
-    }
     let mut device = InputPortSpec::new(&MATRIX);
     device.device_model = Some(&RGB);
     let mut run = Run::new(program(
@@ -440,16 +430,22 @@ fn a_device_port_converts_each_colour_source_to_its_model() {
         ("c", frame(rows(1, 3, 5.0))),
     ]);
     let resolve = |node: &str, _: &str, _: bool| frames.get(node).cloned();
-    let built = run
-        .program
-        .populate(&resolve, Some(to_model))
-        .unwrap()
-        .unwrap();
+    let built = run.program.populate(&resolve).unwrap().unwrap();
     // The colour is converted; plain rows stay raw; the mix is handed on as a plain matrix
     assert_eq!(values(&built), [100.0, 100.0, 100.0, 5.0, 5.0, 5.0]);
     assert_eq!(built.payload().payload_type(), &MATRIX);
-    assert!(
-        run.program.populate(&resolve, None).is_err(),
-        "no converter given"
+}
+
+#[test]
+#[should_panic(expected = "b.in's device model ColorPayload has no to_model")]
+fn a_device_model_without_a_conversion_is_refused_when_the_plan_is_built() {
+    let mut device = InputPortSpec::new(&MATRIX);
+    device.device_model = Some(&COLOR);
+    program(
+        vec![
+            Mock::ported("a", Some(OutputPortSpec::new(&HSL).count(fixed(1))), None),
+            Mock::ported("b", None, Some(device)),
+        ],
+        vec![("a", None, None, 1)],
     );
 }
