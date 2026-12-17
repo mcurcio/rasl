@@ -170,6 +170,18 @@ impl fmt::Debug for Lease {
 type SpawnFn = Arc<dyn Fn(BackgroundTask) + Send + Sync>;
 /// Finds the pusher of a pushed output.
 type PushersFn = Arc<dyn Fn(&str) -> Option<Pusher> + Send + Sync>;
+/// The runtime's clock, seconds.
+pub type ClockFn = Arc<dyn Fn() -> f64 + Send + Sync>;
+
+/// A monotonic clock counting from its first read in the process; the clock a context has
+/// until the runtime gives it its own.
+fn process_clock() -> f64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_secs_f64()
+}
 
 /// What the runtime gives a node at start and stop.
 #[derive(Clone)]
@@ -183,6 +195,7 @@ pub struct NodeContext {
     pub wiring: Wiring,
     spawn: SpawnFn,
     pushers: PushersFn,
+    clock: ClockFn,
 }
 
 impl NodeContext {
@@ -203,7 +216,23 @@ impl NodeContext {
             wiring,
             spawn: Arc::new(spawn),
             pushers: Arc::new(pushers),
+            clock: Arc::new(process_clock),
         }
+    }
+
+    /// This context with the runtime's clock, the one [`crate::TickContext::wall_time`] reads.
+    #[must_use]
+    pub fn with_clock(mut self, clock: ClockFn) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// The runtime's clock now, seconds: the same clock as [`crate::TickContext::wall_time`].
+    /// Every frame's timestamp is on this clock (Python stamps from `time.monotonic()`, which
+    /// is also the scheduler's), so a push source stamps what it pushes with it and nodes
+    /// may compare stamps from any two sources.
+    pub fn now(&self) -> f64 {
+        (self.clock)()
     }
 
     /// One hold on the shared resource for `key`, opened with `open` if nobody holds it yet

@@ -5,12 +5,14 @@ use std::sync::Arc;
 
 use rasl_signal::{MetaValue, Metadata};
 
-use super::config::{parse_config, BaseNodeConfig, ConfigValue};
-use super::{Node, UpdateOutcome};
+use std::any::Any;
+
+use super::config::{parse_node_config, BaseNodeConfig, ConfigValue, NodeConfigError};
+use super::{Node, UpdatePlan};
 
 /// The settings every node has: its id, the metadata it puts on the frames it makes, and
 /// its own error limit. Every node embeds one, built from its config's
-/// [`BaseNodeConfig`], and returns it from [`Node::base`]; [`update_node`] re-applies it on
+/// [`BaseNodeConfig`], and returns it from [`Node::base`]; [`commit_update`] re-applies it on
 /// a reload, so a node cannot drop these settings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeBase {
@@ -64,18 +66,54 @@ impl NodeBase {
     }
 }
 
-/// Give a running node changed settings: the runtime calls this, never
-/// [`Node::update_config`] directly. It checks the base settings, asks the node, and when the
-/// node took the rest, applies the base settings too (Python's `_apply_base_config` in
-/// `update_config`).
-pub fn update_node(node: &mut dyn Node, config: &ConfigValue) -> UpdateOutcome {
-    let base: BaseNodeConfig = match parse_config(config) {
-        Ok(base) => base,
-        Err(error) => return UpdateOutcome::Invalid(error),
-    };
-    let outcome = node.update_config(config);
-    if matches!(outcome, UpdateOutcome::Applied) {
-        node.base_mut().apply(&base);
+/// A node's changed settings, checked and ready to apply ([`prepare_update`]).
+pub enum PreparedUpdate {
+    /// Rebuild and restart the node.
+    Restart,
+    /// Apply in place with [`commit_update`].
+    InPlace {
+        /// The base settings.
+        base: BaseNodeConfig,
+        /// The node's own, as its [`Node::prepare_update`] returned them.
+        own: Box<dyn Any + Send>,
+    },
+}
+
+impl std::fmt::Debug for PreparedUpdate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Restart => f.write_str("Restart"),
+            Self::InPlace { base, .. } => f
+                .debug_struct("InPlace")
+                .field("base", base)
+                .finish_non_exhaustive(),
+        }
     }
-    outcome
+}
+
+/// Check a running node's changed settings, changing nothing: the base settings, then the
+/// node's ([`Node::prepare_update`]). The runtime prepares every node of a reload before it
+/// commits any, and never calls the node's methods directly.
+///
+/// # Errors
+/// [`NodeConfigError`] if the base settings or the node refuse them.
+pub fn prepare_update(
+    node: &dyn Node,
+    config: &ConfigValue,
+) -> Result<PreparedUpdate, NodeConfigError> {
+    let base: BaseNodeConfig = parse_node_config::<serde::de::IgnoredAny>(config)?.0;
+    if base.id != node.id() {
+        return Ok(PreparedUpdate::Restart);
+    }
+    Ok(match node.prepare_update(config)? {
+        UpdatePlan::Restart => PreparedUpdate::Restart,
+        UpdatePlan::InPlace(own) => PreparedUpdate::InPlace { base, own },
+    })
+}
+
+/// Apply settings [`prepare_update`] accepted in place: the node's own, then the base ones
+/// (Python's `_apply_base_config` in `update_config`).
+pub fn commit_update(node: &mut dyn Node, base: &BaseNodeConfig, own: Box<dyn Any + Send>) {
+    node.apply_update(own);
+    node.base_mut().apply(base);
 }

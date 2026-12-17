@@ -24,8 +24,8 @@ pub use frame::{Frame, MetaValue, Metadata};
 pub use matrix::{MatrixPayload, Tags};
 pub use payload::{
     get_payload_type, list_payload_types, payload_registry, Payload, PayloadCoercionError,
-    PayloadDescriptor, PayloadError, PayloadKind, PayloadRegistration, PayloadType, BOOL, COUNTER,
-    FRAME_PAYLOAD, LEVELS, MATRIX,
+    PayloadDescriptor, PayloadError, PayloadKind, PayloadRegistration, PayloadType, ToModelFn,
+    BOOL, COUNTER, FRAME_PAYLOAD, LEVELS, MATRIX,
 };
 pub use smoothing::share;
 

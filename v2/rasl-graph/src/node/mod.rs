@@ -11,6 +11,7 @@ pub mod wiring;
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::fmt;
 
 use rasl_signal::Metadata;
 
@@ -59,15 +60,24 @@ pub struct PlanWarning {
     pub message: String,
 }
 
-/// What [`Node::update_config`] did with new settings.
-#[derive(Debug)]
-pub enum UpdateOutcome {
-    /// The node cannot take settings in place: the runtime rebuilds and restarts it.
-    Unsupported,
-    /// The node took them.
-    Applied,
-    /// The settings are invalid.
-    Invalid(NodeConfigError),
+/// What a node will do with changed settings, decided before anything changes
+/// ([`Node::prepare_update`]).
+pub enum UpdatePlan {
+    /// The node cannot take them in place: the runtime rebuilds and restarts it (also
+    /// Python's `restart_on_change`).
+    Restart,
+    /// The node takes them in place: [`Node::apply_update`] gets this value, which only the
+    /// node reads (its parsed settings, typically).
+    InPlace(Box<dyn Any + Send>),
+}
+
+impl fmt::Debug for UpdatePlan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Restart => f.write_str("Restart"),
+            Self::InPlace(_) => f.write_str("InPlace(..)"),
+        }
+    }
 }
 
 /// A processing node: reads input ports, computes, writes output ports.
@@ -162,16 +172,29 @@ pub trait Node: Send + 'static {
         Ok(())
     }
 
-    /// Take changed settings in place, keeping state, on a config reload. The default
-    /// cannot, so the runtime rebuilds and restarts the node.
+    /// Decide what to do with changed settings on a config reload, changing nothing: parse
+    /// and check them, and say whether they can be taken in place. A reload prepares every
+    /// node first and applies only if all are ready, so a refused reload leaves every node
+    /// as it was (as Python's does). Return [`UpdatePlan::Restart`] when a setting the node
+    /// cannot take in place changed, compared after parsing (Python's `restart_on_change`:
+    /// `"1000ms"` and `"1s"` are equal). The default restarts.
     ///
-    /// The runtime calls this through [`base::update_node`], which applies the base settings
-    /// after `Applied`; the node handles only its own. Python's `restart_on_change` is this
-    /// method returning [`UpdateOutcome::Unsupported`] when a setting it cannot take in place
-    /// changed, compared after parsing (so `"1000ms"` and `"1s"` are equal).
-    fn update_config(&mut self, config: &ConfigValue) -> UpdateOutcome {
+    /// The runtime calls this through [`base::prepare_update`], which also checks the base
+    /// settings; `config` holds every setting, and the node reads its own with
+    /// [`config::parse_node_config`].
+    ///
+    /// # Errors
+    /// [`NodeConfigError`] if the settings are refused.
+    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
         let _ = config;
-        UpdateOutcome::Unsupported
+        Ok(UpdatePlan::Restart)
+    }
+
+    /// Take the settings [`Node::prepare_update`] accepted, keeping state. Cannot fail; the
+    /// runtime calls it through [`base::commit_update`], which then applies the base
+    /// settings.
+    fn apply_update(&mut self, update: Box<dyn Any + Send>) {
+        let _ = update;
     }
 
     /// Whether a change in which ports the plan connects needs a restart.
