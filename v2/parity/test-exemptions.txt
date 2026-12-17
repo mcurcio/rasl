@@ -26,7 +26,7 @@ tests/graph/test_ports.py::TestDebugFrameBuffers::test_a_frame_past_its_lifetime
 tests/graph/test_ports.py::TestDebugFrameBuffers::test_writing_a_port_owned_frame_without_detach_fails  Rust frames are copy-on-write Arcs
 tests/graph/test_ports.py::TestDebugFrameBuffers::test_committing_a_copy_is_allowed  Rust frames are copy-on-write Arcs
 tests/graph/test_ports.py::TestDebugFrameBuffers::test_committing_a_frame_not_built_on_the_latest_acquire_fails  Rust frames are copy-on-write Arcs
-tests/graph/test_routing.py::TestInputPortProgram::test_a_built_frame_is_unchanged_by_the_next_pull_and_reused_at_the_one_after  Rust frames are copy-on-write: a held frame never changes and is never shared with a later one (Python asserts sharing); see rasl-graph tests/routing.rs test_a_held_frame_is_never_rewritten_and_a_dropped_buffer_is_reused
+tests/graph/test_routing.py::TestInputPortProgram::test_a_built_frame_is_unchanged_by_the_next_pull_and_reused_at_the_one_after  double-buffered as Python (rasl-graph test_a_built_frame_is_unchanged_by_the_next_pull_and_its_array_reused_at_the_one_after_once_let_go), but a frame a reader still holds is never rewritten: that pull allocates and counts a fallback, where Python's test holds the first frame while it is refilled
 tests/graph/test_routing.py::TestInputPortProgram::test_a_source_that_fails_its_type_check_publishes_nothing  deferred rasl-runtime: the port keeping its last frame is rasl-runtime's; the program half is rasl-graph's test_a_source_that_fails_its_type_check_builds_no_frame
 tests/graph/test_node.py::TestTransformNodeConfig::test_transform_node_config_defaults  TransformNodeConfig aliases BaseNodeConfig in Rust; a node's kind is on NodeType.kind
 
