@@ -8,6 +8,64 @@
   ]
  ],
  "config": "plain_cycle",
+ "cycle_warning": "Cycle(s) detected in graph:\n  y \u2192 x \u2192 y\n\nNodes in cycles may receive stale data on first frame.",
+ "describe": {
+  "edges": [
+   [
+    "x",
+    "out",
+    "y",
+    "in"
+   ],
+   [
+    "y",
+    "out",
+    "x",
+    "in"
+   ],
+   [
+    "y",
+    "out",
+    "z",
+    "in"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "x",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "y",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "z",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   }
+  ],
+  "topological_order": [
+   "x",
+   "y",
+   "z"
+  ]
+ },
  "edges": [
   [
    "x",

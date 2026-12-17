@@ -1,6 +1,104 @@
 {
  "back_edges": [],
  "config": "virtual.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "hue_ramp",
+    "out",
+    "okhsl_color",
+    "hue"
+   ],
+   [
+    "okhsl_color",
+    "out",
+    "twinkle",
+    "input"
+   ],
+   [
+    "okhsl_color",
+    "out",
+    "toRgb",
+    "color"
+   ],
+   [
+    "toRgb",
+    "color",
+    "console",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "hue_ramp",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "static_hsl",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "okhsl_color",
+    "inputs": [
+     "hue",
+     "saturation",
+     "lightness"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "ComposeNode"
+   },
+   {
+    "id": "twinkle",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "TwinkleEffectNode"
+   },
+   {
+    "id": "toRgb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "console",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "hue_ramp",
+   "static_hsl",
+   "okhsl_color",
+   "twinkle",
+   "toRgb",
+   "console"
+  ]
+ },
  "edges": [
   [
    "hue_ramp",
