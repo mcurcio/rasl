@@ -20,7 +20,7 @@
 //!    settings go in at once; the old nodes go back to the control side ([`Retired`]),
 //!    which stops and frees them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -157,8 +157,8 @@ pub(crate) struct Retired {
 pub(crate) enum Cmd {
     Prepare(Box<PlanUpdate>, NodeMap),
     Swap(Box<Swap>),
-    /// A node whose start was retried and succeeded.
-    Attach(Arc<str>, Box<NodeRuntime>),
+    /// Nodes whose start was retried and succeeded.
+    Attach(Vec<(Arc<str>, NodeRuntime)>),
     Stop,
 }
 
@@ -166,6 +166,9 @@ pub(crate) enum Cmd {
 pub(crate) enum Ret {
     Prepared(Box<PrepareOutcome>),
     Retired(Box<Retired>),
+    /// Started nodes the show did not take (no longer in its plan), for the control side
+    /// to stop.
+    Detached(Vec<(Arc<str>, NodeRuntime)>),
     /// The run reached its stop time ([`crate::Runtime::stop_after`]).
     Reached,
 }
@@ -533,11 +536,19 @@ impl Show {
         }
     }
 
-    /// A node whose start was retried and succeeded joins the running nodes.
-    pub(crate) fn attach(&mut self, id: Arc<str>, runtime: NodeRuntime) {
+    /// A node whose start was retried and succeeded joins the running nodes. One the plan
+    /// no longer names is given back, to be stopped.
+    pub(crate) fn attach(
+        &mut self,
+        id: Arc<str>,
+        runtime: NodeRuntime,
+    ) -> Option<(Arc<str>, NodeRuntime)> {
         if self.plan.contains(&id) {
             self.executor.unstarted.remove(&*id);
             self.nodes.insert(id, runtime);
+            None
+        } else {
+            Some((id, runtime))
         }
     }
 
@@ -548,7 +559,8 @@ impl Show {
 
     /// Run on the show thread until the control side sends [`Cmd::Stop`]: tick each
     /// rate driver at its due times, and at tick boundaries take the control side's
-    /// commands. Returns the show, for the control side to stop its nodes.
+    /// commands. Returns the show, for the control side to stop its nodes, and any reply
+    /// the return queue had no room for.
     pub(crate) fn run_thread(
         mut self,
         mut cmds: rtrb::Consumer<Cmd>,
@@ -556,12 +568,19 @@ impl Show {
         options: &ShowThreadOptions,
         stop_at: Option<f64>,
         wake_control: &(dyn Fn() + Send + Sync),
-    ) -> Self {
+    ) -> (Self, VecDeque<Ret>) {
         crate::realtime::set_up(options);
-        let mut send = |ret: Ret| {
-            // The control side has at most one request out, so the queue never fills
-            if rets.push(ret).is_err() {
-                tracing::error!("show_return_queue_full");
+        // A reply the queue has no room for waits here, in order, and goes at the next
+        // boundary: none is ever dropped. The control side has one request out at a time,
+        // so this stays within its capacity.
+        let mut held: VecDeque<Ret> = VecDeque::with_capacity(HELD_RETURNS);
+        let mut send = |ret: Option<Ret>| {
+            held.extend(ret);
+            while let Some(ret) = held.pop_front() {
+                if let Err(rtrb::PushError::Full(ret)) = rets.push(ret) {
+                    held.push_front(ret);
+                    break;
+                }
             }
             wake_control();
         };
@@ -569,23 +588,34 @@ impl Show {
         let mut resume = false;
         let mut reached = false;
         'boundary: loop {
+            send(None);
             while let Ok(cmd) = cmds.pop() {
                 match cmd {
                     Cmd::Prepare(update, unstarted) => {
                         let outcome = self.prepare(*update, unstarted);
-                        send(Ret::Prepared(Box::new(outcome)));
+                        send(Some(Ret::Prepared(Box::new(outcome))));
                     }
                     Cmd::Swap(swap) => {
                         let retired = self.swap(*swap);
-                        send(Ret::Retired(Box::new(retired)));
+                        send(Some(Ret::Retired(Box::new(retired))));
                         self.warn_undriven();
                         due = None;
                     }
-                    Cmd::Attach(id, runtime) => self.attach(id, *runtime),
+                    Cmd::Attach(nodes) => {
+                        let detached: Vec<_> = nodes
+                            .into_iter()
+                            .filter_map(|(id, runtime)| self.attach(id, runtime))
+                            .collect();
+                        if !detached.is_empty() {
+                            send(Some(Ret::Detached(detached)));
+                        }
+                    }
                     Cmd::Stop => {
                         let now = self.clock.now();
                         self.publish_stats(now, true);
-                        return self;
+                        // Whatever is still held goes back with the show
+                        drop(send);
+                        return (self, held);
                     }
                 }
             }
@@ -605,7 +635,7 @@ impl Show {
             };
             if stop_at.is_some_and(|stop| target >= stop) {
                 reached = true;
-                send(Ret::Reached);
+                send(Some(Ret::Reached));
                 continue;
             }
             // Sleep on the kernel until just before the tick, then spin. A command that
@@ -633,3 +663,6 @@ impl Show {
 /// A command that arrives while the show thread sleeps is taken before the tick only if
 /// the tick is at least this far off; otherwise after it.
 const COMMAND_SLACK_SECONDS: f64 = 0.005;
+
+/// Replies the show thread can hold without allocating while the return queue is full.
+const HELD_RETURNS: usize = 8;

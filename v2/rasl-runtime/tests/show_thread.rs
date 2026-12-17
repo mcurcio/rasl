@@ -318,3 +318,83 @@ async fn test_the_show_threads_log_events_reach_the_applications_subscriber() {
         "{seen:?}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_stop_during_an_update_still_stops_the_nodes_it_replaced() {
+    let (old, sink) = (Probe::new("old"), Probe::sink("sink", 100.0));
+    let old_log = old.log.clone();
+    let mut rt = threaded(
+        plan(&["old", "sink"], &[("old", "sink")]),
+        vec![old.boxed(), sink.boxed()],
+    );
+    let handle = rt.handle();
+    let new = Probe::new("new");
+    let new_log = new.log.clone();
+    {
+        // The stop arrives while the control side starts the new node
+        let stopper = rt.handle();
+        *new.on_start.lock().unwrap() = Some(Box::new(move || stopper.stop()));
+    }
+    let mut update = PlanUpdate::new(plan(&["new", "sink"], &[("new", "sink")]));
+    update.added = vec!["new".into()];
+    update.removed = vec!["old".into()];
+    update.nodes = vec![("new".into(), new.boxed().1)];
+    let driver = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        handle.request_update(update).unwrap().await.unwrap()
+    });
+    rt.run().await.unwrap();
+    assert!(driver.await.unwrap().is_ok(), "the update was applied");
+    assert_eq!(
+        old_log.lock().unwrap().stops,
+        1,
+        "the replaced node stopped"
+    );
+    assert_eq!(
+        new_log.lock().unwrap().stops,
+        1,
+        "the new node stopped with the run"
+    );
+    assert!(rt.plan().contains("new"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_more_retried_starts_than_the_queue_holds_all_join_the_show() {
+    let sink = Probe::sink("sink", 100.0);
+    let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
+    let handle = rt.handle();
+    let ids: Vec<String> = (0..12).map(|n| format!("late{n}")).collect();
+    let mut logs = Vec::new();
+    let mut nodes = Vec::new();
+    for id in &ids {
+        let mut late = Probe::sink(id, 100.0);
+        late.start_failures = 1;
+        logs.push(late.log.clone());
+        nodes.push((id.as_str().into(), late.boxed().1));
+    }
+    let mut all: Vec<&str> = ids.iter().map(String::as_str).collect();
+    all.push("sink");
+    let mut update = PlanUpdate::new(plan(&all, &[]));
+    update.added = ids.iter().map(|id| id.as_str().into()).collect();
+    update.nodes = nodes;
+    let driver = tokio::spawn(async move {
+        handle
+            .request_update(update)
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        handle.stop();
+    });
+    rt.run().await.unwrap();
+    driver.await.unwrap();
+    for (id, log) in ids.iter().zip(&logs) {
+        let log = log.lock().unwrap();
+        assert_eq!(log.starts, 2, "{id}");
+        assert!(!log.ticks.is_empty(), "{id} is pulled once started");
+        // Once after the failed start, once at the end of the run
+        assert_eq!(log.stops, 2, "{id}");
+    }
+    assert!(rt.unstarted().is_empty());
+}

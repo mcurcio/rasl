@@ -8,7 +8,7 @@
 //! goes in at a tick boundary, made before it is broken
 //! ([`RuntimeHandle::request_update`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -263,6 +263,13 @@ impl std::fmt::Debug for Runtime {
 }
 
 /// An update between its steps, on the control side.
+/// What the control side has asked of the show thread and not yet seen done.
+#[derive(Default)]
+struct Flight {
+    update: Option<InFlight>,
+    stop_sent: bool,
+}
+
 struct InFlight {
     done: oneshot::Sender<Result<(), UpdateRefused>>,
     started: std::time::Instant,
@@ -632,73 +639,54 @@ impl Runtime {
             })
             .map_err(|e| RuntimeError::ShowThread(e.to_string()))?;
         let show_thread = thread.thread().clone();
-        let mut send = |cmd: Cmd| {
-            if cmds.push(cmd).is_err() {
-                // The control side has at most one request out, so the queue never fills
-                tracing::error!("show_command_queue_full");
-            }
-            show_thread.unpark();
-        };
-        let mut in_flight: Option<InFlight> = None;
-        let mut stop_sent = false;
+        // A command the queue has no room for waits here, in order, and goes when the show
+        // has taken some: none is ever dropped
+        let mut queued: VecDeque<Cmd> = VecDeque::new();
+        let mut flight = Flight::default();
         while !thread.is_finished() {
             events.drain();
             while let Ok(ret) = rets.pop() {
-                match ret {
-                    Ret::Prepared(outcome) => {
-                        let flight = in_flight.as_mut().expect("an update was sent");
-                        match *outcome {
-                            PrepareOutcome::Refused { unstarted, why } => {
-                                self.unstarted = unstarted;
-                                let flight = in_flight.take().expect("checked");
-                                self.finish_update(flight, Err(why));
-                            }
-                            PrepareOutcome::Ready(prepared) if stop_sent => {
-                                // The run stops first: the update is dropped unapplied
-                                self.unstarted = prepared.unstarted;
-                                in_flight = None;
-                            }
-                            PrepareOutcome::Ready(prepared) => {
-                                let (swap, summary) = self.start_incoming(*prepared).await;
-                                flight.summary = Some(summary);
-                                send(Cmd::Swap(Box::new(swap)));
-                            }
-                        }
-                    }
-                    Ret::Retired(retired) => {
-                        self.retire(*retired).await;
-                        if let Some(flight) = in_flight.take() {
-                            self.finish_update(flight, Ok(()));
-                        }
-                    }
-                    Ret::Reached => self.shared.stop.store(true, Ordering::SeqCst),
-                }
+                self.on_return(ret, &mut flight, &mut queued).await;
             }
-            if self.shared.stopping() && !stop_sent {
-                send(Cmd::Stop);
-                stop_sent = true;
+            if self.shared.stopping() && !flight.stop_sent {
+                queued.push_back(Cmd::Stop);
+                flight.stop_sent = true;
             }
-            if !stop_sent && in_flight.is_none() {
+            if !flight.stop_sent && flight.update.is_none() {
                 if let Some((update, done)) = self.take_pending() {
                     let unstarted = std::mem::take(&mut self.unstarted);
-                    send(Cmd::Prepare(Box::new(update), unstarted));
-                    in_flight = Some(InFlight {
+                    queued.push_back(Cmd::Prepare(Box::new(update), unstarted));
+                    flight.update = Some(InFlight {
                         done,
                         started: std::time::Instant::now(),
                         summary: None,
                     });
                 } else if self.clock.now() >= self.next_retry_at() {
-                    for (id, runtime) in self.retry_due().await {
-                        send(Cmd::Attach(id, Box::new(runtime)));
+                    let started = self.retry_due().await;
+                    if !started.is_empty() {
+                        queued.push_back(Cmd::Attach(started));
                     }
                 }
             }
+            while let Some(cmd) = queued.pop_front() {
+                if let Err(rtrb::PushError::Full(cmd)) = cmds.push(cmd) {
+                    queued.push_front(cmd);
+                    break;
+                }
+            }
+            // Also lets the show send a reply it held while this side's queue was full
+            show_thread.unpark();
             // Woken by a request, a reply, or the next retry; the poll is only a backstop
             let retry_in =
                 (self.next_retry_at() - self.clock.now()).clamp(0.0, CONTROL_POLL.as_secs_f64());
+            let wait = if queued.is_empty() {
+                Duration::from_secs_f64(retry_in)
+            } else {
+                QUEUED_RETRY
+            };
             tokio::select! {
                 () = self.shared.wake.notified() => {}
-                () = tokio::time::sleep(Duration::from_secs_f64(retry_in)) => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
         let joined = tokio::task::spawn_blocking(move || thread.join())
@@ -706,7 +694,35 @@ impl Runtime {
             .map_err(|e| RuntimeError::ShowThread(e.to_string()))?;
         events.drain();
         match joined {
-            Ok(show) => {
+            Ok((show, held)) => {
+                // The show's last replies: a swap it made before the stop still retires
+                // the old nodes, and an update it prepared is dropped unapplied
+                flight.stop_sent = true;
+                while let Ok(ret) = rets.pop() {
+                    self.on_return(ret, &mut flight, &mut queued).await;
+                }
+                for ret in held {
+                    self.on_return(ret, &mut flight, &mut queued).await;
+                }
+                // Commands the show never took: the nodes started for them are stopped
+                // here, and the plan is the one the show ran
+                for cmd in queued {
+                    let nodes = match cmd {
+                        Cmd::Attach(nodes) => nodes,
+                        Cmd::Swap(swap) => swap.started.into_iter().collect(),
+                        Cmd::Prepare(_, unstarted) => {
+                            self.unstarted = unstarted;
+                            continue;
+                        }
+                        Cmd::Stop => continue,
+                    };
+                    self.retire(Retired {
+                        nodes,
+                        slots: Vec::new(),
+                    })
+                    .await;
+                }
+                self.plan = Arc::clone(&show.plan);
                 self.show = Some(Box::new(show));
                 Ok(())
             }
@@ -714,6 +730,46 @@ impl Runtime {
                 "panicked: {}",
                 crate::panic::panic_message(&*panic)
             ))),
+        }
+    }
+
+    /// Act on one reply from the show thread.
+    async fn on_return(&mut self, ret: Ret, flight: &mut Flight, queued: &mut VecDeque<Cmd>) {
+        match ret {
+            Ret::Prepared(outcome) => match *outcome {
+                PrepareOutcome::Refused { unstarted, why } => {
+                    self.unstarted = unstarted;
+                    if let Some(update) = flight.update.take() {
+                        self.finish_update(update, Err(why));
+                    }
+                }
+                PrepareOutcome::Ready(prepared) if flight.stop_sent => {
+                    // The run stops first: the update is dropped unapplied
+                    self.unstarted = prepared.unstarted;
+                    flight.update = None;
+                }
+                PrepareOutcome::Ready(prepared) => {
+                    let (swap, summary) = self.start_incoming(*prepared).await;
+                    if let Some(update) = flight.update.as_mut() {
+                        update.summary = Some(summary);
+                    }
+                    queued.push_back(Cmd::Swap(Box::new(swap)));
+                }
+            },
+            Ret::Retired(retired) => {
+                self.retire(*retired).await;
+                if let Some(update) = flight.update.take() {
+                    self.finish_update(update, Ok(()));
+                }
+            }
+            Ret::Detached(nodes) => {
+                self.retire(Retired {
+                    nodes,
+                    slots: Vec::new(),
+                })
+                .await;
+            }
+            Ret::Reached => self.shared.stop.store(true, Ordering::SeqCst),
         }
     }
 
@@ -941,7 +997,13 @@ impl Runtime {
     /// Inline: retry the starts that are due, and swap in the ones that start.
     async fn retry_starts(&mut self) {
         for (id, runtime) in self.retry_due().await {
-            self.show_mut().attach(id, runtime);
+            if let Some(detached) = self.show_mut().attach(id, runtime) {
+                self.retire(Retired {
+                    nodes: vec![detached],
+                    slots: Vec::new(),
+                })
+                .await;
+            }
         }
     }
 
@@ -981,3 +1043,7 @@ impl Runtime {
 /// The longest the control side waits without looking at the show thread: a backstop, since
 /// every reply wakes it.
 const CONTROL_POLL: Duration = Duration::from_millis(100);
+
+/// While commands wait for room in the show's queue, the control side looks again this
+/// often.
+const QUEUED_RETRY: Duration = Duration::from_millis(1);

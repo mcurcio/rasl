@@ -132,6 +132,21 @@ impl std::fmt::Debug for NodeRuntime {
     }
 }
 
+/// A started node dropped without [`stop_node`] is a bug in the runtime: say so, and end its
+/// background tasks, which dropping their handles would not.
+impl Drop for NodeRuntime {
+    fn drop(&mut self) {
+        if self.started() {
+            tracing::error!(node_id = %self.node.id(), "node_dropped_unstopped");
+        }
+        if let Ok(mut handles) = self.background.lock() {
+            for handle in handles.drain(..) {
+                handle.abort();
+            }
+        }
+    }
+}
+
 impl NodeRuntime {
     pub(crate) fn new(id: &Arc<str>, node: Box<dyn Node>, hub: &PushHub) -> Self {
         let ports = NodePorts::for_node(id, node.as_ref(), hub);
