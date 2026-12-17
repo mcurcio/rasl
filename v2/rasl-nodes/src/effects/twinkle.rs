@@ -5,25 +5,25 @@
 //! step. `brightness` scales each colour's light by the envelope (fade to black); `whiteness`
 //! lowers OkHSL saturation by it (fade to white).
 
-use std::borrow::Cow;
+use std::sync::Arc;
 
 use ndarray::Array2;
-use rasl_color::light::{scale_light, srgb_decode, Factor, LIGHT_TYPES};
-use rasl_color::payloads::{model_of, new_generic_color, type_of_model};
-use rasl_color::{as_model, new_color, Model, COLOR, OKHSL, RGB};
+use rasl_color::light::{scale_light_in_place, srgb_decode, Factor, LIGHT_TYPES};
+use rasl_color::payloads::{default_encoding, model_of, model_of_type, new_generic_color};
+use rasl_color::{convert_finite_into, Model, COLOR, OKHSL, RGB};
 use rasl_graph::ports::spec::Keeps;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeError,
+    register_node, BaseNodeConfig, ConfigValue, FrameHeader, InputPortSpec, Node, NodeConfigError, NodeError,
     NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::rng::Generator;
-use rasl_signal::{Payload, PayloadType};
+use rasl_signal::{PayloadType, Tags};
 use serde::Deserialize;
 
 use crate::effects::waveform;
 use crate::support::{
-    check, matrix_of, mod_f32, mod_f64, node_accessors, parse, resized_at, schema, Eased, NodeBase,
-    Phase,
+    check, matrix_of, mod_f32, mod_f64, node_accessors, parse, resized_at, schema, stamp_from,
+    Eased, NodeBase, Phase,
 };
 
 /// How the envelope changes a colour.
@@ -147,6 +147,12 @@ pub struct TwinkleEffectNode {
     phase_offsets: Vec<f32>,
     speed_multipliers: Vec<f32>,
     pixels: Option<usize>,
+    /// This pull's envelope and light factors, kept so a pull allocates nothing.
+    envelope: Vec<f32>,
+    factors: Vec<f64>,
+    /// The header of the frame committed, and the output type its tags were made for.
+    header: FrameHeader,
+    header_for: Option<&'static PayloadType>,
 }
 
 impl TwinkleEffectNode {
@@ -178,6 +184,16 @@ impl TwinkleEffectNode {
             phase_offsets: Vec::new(),
             speed_multipliers: Vec::new(),
             pixels: None,
+            envelope: Vec::new(),
+            factors: Vec::new(),
+            header: FrameHeader {
+                topic: Arc::from(""),
+                timestamp: 0.0,
+                payload_type: &RGB,
+                tags: Tags::default(),
+                metadata: Arc::new(rasl_signal::Metadata::default()),
+            },
+            header_for: None,
         }
     }
 
@@ -211,26 +227,56 @@ impl TwinkleEffectNode {
     /// Each pixel's envelope at this tick: show time `tick.show.t`, a reload's eases on
     /// `tick.t`. The phase is float64 until after the modulo: show time grows for as long as
     /// the process runs, and a float32 product loses the fraction.
-    fn envelope(&mut self, tick: &TickContext, cycle: Option<&Array2<f32>>) -> Vec<f32> {
+    fn envelope(&mut self, tick: &TickContext, cycle: Option<&Array2<f32>>) {
         let s = tick.show.t;
         let attack_ratio = self.attack_ratio.at(tick.t);
         let speeds = &self.speed_multipliers;
         let pixels = speeds.len();
         self.phase.advance(s, tick.t, |i| f64::from(speeds[i]));
-        let phases: Vec<f32> = self
+        self.envelope.clear();
+        for (i, (&speed, &offset)) in self
             .speed_multipliers
             .iter()
             .zip(&self.phase_offsets)
             .enumerate()
-            .map(|(i, (&speed, &offset))| {
-                let cycles = match cycle {
-                    Some(cycle) => self.harmonic * f64::from(resized_at(cycle, i, pixels)),
-                    None => self.phase.cycles(i, s, f64::from(speed)),
-                };
-                mod_f64(cycles + f64::from(offset), 1.0) as f32
-            })
-            .collect();
-        attack_decay_wave(&phases, attack_ratio)
+        {
+            let cycles = match cycle {
+                Some(cycle) => self.harmonic * f64::from(resized_at(cycle, i, pixels)),
+                None => self.phase.cycles(i, s, f64::from(speed)),
+            };
+            let phase = mod_f64(cycles + f64::from(offset), 1.0) as f32;
+            // attack_decay_wave: wrapped into 0..1 again, as numpy computes it
+            self.envelope
+                .push(waveform::attack_decay(mod_f32(phase, 1.0), attack_ratio));
+        }
+    }
+
+    /// The header for a frame of type `ty` (the target model's labels, `encoding` the
+    /// input's or the type's own), carrying `frame`'s topic, timestamp and metadata. The
+    /// labels are made again only when the type or the encoding changes.
+    fn header_for(
+        &mut self,
+        ty: &'static PayloadType,
+        encoding: Option<&Arc<str>>,
+        frame: &rasl_signal::Frame,
+    ) -> &FrameHeader {
+        let model = model_of_type(ty).expect("a model's own type");
+        let same_type = self.header_for.is_some_and(|t| std::ptr::eq(t, ty));
+        let same_encoding = match (encoding, self.header.tags.encoding.as_ref()) {
+            (Some(want), Some(have)) => Arc::ptr_eq(want, have) || **want == **have,
+            (None, Some(have)) => **have == *default_encoding(ty),
+            _ => false,
+        };
+        if !same_type || !same_encoding {
+            self.header.payload_type = ty;
+            self.header.tags = Tags {
+                model: Some(Arc::from(model.name())),
+                encoding: Some(encoding.map_or_else(|| Arc::from(default_encoding(ty)), Arc::clone)),
+            };
+            self.header_for = Some(ty);
+        }
+        stamp_from(&mut self.header, frame);
+        &self.header
     }
 }
 
@@ -271,28 +317,34 @@ impl Node for TwinkleEffectNode {
         };
         // A plain matrix is read as sRGB
         let model = model_of(matrix).unwrap_or(Model::Srgb);
-        let encoding: Cow<'_, str> = matrix
-            .tags()
-            .encoding
-            .as_deref()
-            .map_or(Cow::Borrowed("srgb"), |e| Cow::Owned(e.to_string()));
-        let data = matrix.data().clone();
+        let data = matrix.data();
+        // Pixels as the input's rows (a single column too, as Python counts them)
         let pixels = data.nrows();
         if pixels == 0 {
             return Ok(());
         }
+        let fail = |id: &str, e: rasl_color::ColorError| {
+            NodeError::new(format!("TwinkleEffect {id}: {e}"))
+        };
+        // A single column is regrouped into colours (new_generic_color's rules, which refuse
+        // any other width): a copy, only for a shape the plan rarely makes
+        let regrouped;
+        let data = if data.ncols() == model.components() {
+            data
+        } else {
+            let encoding = matrix.tags().encoding.as_deref().unwrap_or("srgb");
+            regrouped = new_generic_color(model, data.clone(), Some(encoding))
+                .map_err(|e| fail(self.base.id(), e))?;
+            regrouped.data()
+        };
         self.initialize_for_size(pixels);
         let cycle = io.read("cycle")?.cloned();
         let cycle = match cycle.as_ref() {
             Some(f) => Some(matrix_of(f, self.base.id())?.data()),
             None => None,
         };
-        let envelope = self.envelope(tick, cycle);
-        let fail = |e: rasl_color::ColorError| {
-            NodeError::new(format!("TwinkleEffect {}: {e}", self.base.id()))
-        };
-        let colours = new_generic_color(model, data, Some(&encoding)).map_err(fail)?;
-        let out = match self.mode {
+        self.envelope(tick, cycle);
+        match self.mode {
             TwinkleMode::Brightness => {
                 // The plan gives the model: the input's own when its light scales there, else
                 // sRGB. Scaling linear light keeps the hue; srgb_decode(envelope) makes the
@@ -301,31 +353,36 @@ impl Node for TwinkleEffectNode {
                     .carries("out")
                     .filter(|ty| LIGHT_TYPES.iter().any(|t| std::ptr::eq(*t, *ty)))
                     .unwrap_or(&RGB);
-                let colours = as_model(&Payload::Matrix(colours), target).map_err(fail)?;
-                let factors: Vec<f64> = envelope
-                    .iter()
-                    .map(|&e| srgb_decode(f64::from(e)))
-                    .collect();
-                let scaled = scale_light(&Payload::Matrix(colours), Factor::PerRow(&factors))
-                    .map_err(fail)?;
-                new_color(target, scaled, None).map_err(fail)?
+                let target_model = model_of_type(target).expect("a light type has a model");
+                self.factors.clear();
+                self.factors
+                    .extend(self.envelope.iter().map(|&e| srgb_decode(f64::from(e))));
+                let mut out = io.acquire_with("out", data.nrows(), Some(3))?.buf;
+                // as_model: converted (a non-finite row as NaN), then scaled in place
+                convert_finite_into(data.view(), model, target_model, out.view_mut())
+                    .map_err(|e| fail(self.base.id(), e))?;
+                scale_light_in_place(target_model, out, Factor::PerRow(&self.factors))
+                    .map_err(|e| fail(self.base.id(), e))?;
+                let header = self.header_for(target, None, &frame);
+                io.commit("out", header)
             }
             TwinkleMode::Whiteness => {
-                let mut hsl: Array2<f32> = if model == Model::Okhsl {
-                    colours.data().clone()
+                let mut out = io.acquire_with("out", data.nrows(), Some(3))?.buf;
+                if model == Model::Okhsl {
+                    out.assign(data);
                 } else {
-                    as_model(&Payload::Matrix(colours), type_of_model(Model::Okhsl))
-                        .map_err(fail)?
-                        .data()
-                        .clone()
-                };
-                for (mut row, &e) in hsl.rows_mut().into_iter().zip(&envelope) {
+                    convert_finite_into(data.view(), model, Model::Okhsl, out.view_mut())
+                        .map_err(|e| fail(self.base.id(), e))?;
+                }
+                for (mut row, &e) in out.rows_mut().into_iter().zip(&self.envelope) {
                     row[1] *= 1.0 - e;
                 }
-                new_color(&OKHSL, hsl, Some(&encoding)).map_err(fail)?
+                // new_color(OKHSL, .., the input's encoding, else srgb: OKHSL's own)
+                let encoding = matrix.tags().encoding.as_ref();
+                let header = self.header_for(&OKHSL, encoding, &frame);
+                io.commit("out", header)
             }
-        };
-        io.write("out", frame.with_payload(out))
+        }
     }
 }
 
@@ -358,7 +415,8 @@ mod tests {
     use super::*;
     use crate::support::testing::*;
     use ndarray::array;
-    use rasl_color::{convert, LINEAR, OKLAB};
+    use rasl_color::{as_model, convert, new_color, LINEAR, OKLAB};
+    use rasl_signal::Payload;
     use rasl_graph::testing::TestIo;
     use rasl_signal::MatrixPayload;
     use serde_json::json;
@@ -639,7 +697,8 @@ mod tests {
         for (fed, ty) in sources {
             let mut node = twinkle(serde_json::from_str(SEVEN).unwrap());
             let out = run(&mut node, fed.clone(), Some(ty), 0.37);
-            let envelope = node.envelope(&tick(0, 0.37, 0.0), None);
+            node.envelope(&tick(0, 0.37, 0.0), None);
+            let envelope = node.envelope.clone();
             let model = model_of(&fed).unwrap();
             let srgb_in = convert(fed.data().view(), model, Model::Srgb).unwrap();
             let srgb_out = convert(out.data().view(), model, Model::Srgb).unwrap();

@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use rasl_color::{
-    as_model, coerce_color, difference,
-    payloads::{model_of, type_of_model},
+    coerce_color, difference, mix_into,
+    payloads::{as_model_rows, model_of, type_of_model},
     wrap_hues,
 };
 use rasl_graph::{
@@ -16,7 +16,9 @@ use rasl_graph::{
 use rasl_signal::BOOL;
 use serde::Deserialize;
 
-use crate::support::{check, clone_payload_like, node_accessors, parse, schema, NodeBase};
+use crate::support::{
+    blank_header, check, node_accessors, parse, retag, schema, stamp_from, NodeBase,
+};
 
 fn one() -> f64 {
     1.0
@@ -59,6 +61,10 @@ pub struct CrossfadeNode {
     outputs: PortSpecs<OutputPortSpec>,
     seconds: f64,
     mix: Option<f64>,
+    /// `input1` converted to `input0`'s model, when it must be, and the output's header:
+    /// kept so a pull allocates nothing.
+    scratch: ndarray::Array2<f32>,
+    header: rasl_graph::FrameHeader,
 }
 
 impl CrossfadeNode {
@@ -80,6 +86,8 @@ impl CrossfadeNode {
             )]),
             seconds: config.seconds,
             mix: None,
+            scratch: ndarray::Array2::zeros((0, 0)),
+            header: blank_header(&NodeBase::new(&config.base), &rasl_color::COLOR),
         }
     }
 
@@ -162,19 +170,34 @@ impl Node for CrossfadeNode {
         let c0 = coerce_color(frame0.payload()).map_err(fail)?;
         let model = model_of(&c0).expect("a coerced colour has a model");
         // Input side: input1 in input0's model; the blend and the output stay in that model
-        let c1 = as_model(frame1.payload(), type_of_model(model)).map_err(fail)?;
-        if c0.count() != c1.count() {
-            return Err(NodeError::new(format!(
-                "Crossfade inputs must have matching count, got input0={}, input1={}",
-                c0.count(),
-                c1.count()
-            )));
-        }
-        let d0 = c0.data();
-        let delta = difference(c1.data().view(), d0.view(), Some(model)).map_err(fail)?;
-        let blended = d0 + &(delta * mix as f32);
-        let out = wrap_hues(blended.view(), Some(model)).map_err(fail)?;
-        io.write("out", frame0.with_payload(clone_payload_like(&c0, out)))
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let result = (|| {
+            let d1 = as_model_rows(frame1.payload(), type_of_model(model), &mut scratch)
+                .map_err(fail)?;
+            if c0.count() != d1.nrows() {
+                return Err(NodeError::new(format!(
+                    "Crossfade inputs must have matching count, got input0={}, input1={}",
+                    c0.count(),
+                    d1.nrows()
+                )));
+            }
+            let d0 = c0.data();
+            if d0.dim() != d1.dim() || d0.ncols() != model.components() {
+                // The blend's own error (a width that is not the model's)
+                let delta = difference(d1, d0.view(), Some(model)).map_err(fail)?;
+                let blended = d0 + &(delta * mix as f32);
+                wrap_hues(blended.view(), Some(model)).map_err(fail)?;
+                return Err(NodeError::new("Crossfade inputs do not blend"));
+            }
+            // from + difference(to, from) * mix, hues wrapped: computed into the buffer
+            stamp_from(&mut self.header, &frame0);
+            retag(&mut self.header, &c0);
+            let out = io.acquire_with("out", d0.nrows(), Some(d0.ncols()))?.buf;
+            mix_into(d0.view(), d1, mix as f32, Some(model), out).map_err(fail)?;
+            io.commit("out", &self.header)
+        })();
+        self.scratch = scratch;
+        result
     }
 }
 

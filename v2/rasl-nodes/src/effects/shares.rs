@@ -2,7 +2,6 @@
 //! `nodes/effects/shares.py`.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
@@ -10,10 +9,10 @@ use rasl_graph::{
     InputSize, Node, NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, OutputSize,
     PortIo, PortSpecs, TickContext,
 };
-use rasl_signal::{MatrixPayload, MATRIX};
+use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{matrix_of, node_accessors, parse, schema, sum_f64, MakeFrame, NodeBase};
+use crate::support::{header, matrix_of, node_accessors, parse, schema, stamp, sum_f64, NodeBase};
 
 /// A sum of parts at or under this is none.
 const NONE: f64 = 1e-9;
@@ -26,11 +25,20 @@ const NONE: f64 = 1e-9;
 /// less, the parts stay and the off row is `off + uncounted`. Then shares are clipped at 0
 /// and divided by their sum (1e-9 at least), so they sum to 1.
 pub fn shares_of(parts: &[f64], off: f64, spread: bool) -> (Vec<f64>, f64) {
+    let mut shares = Vec::with_capacity(parts.len() + 1);
+    let uncounted = shares_into(parts, off, spread, &mut shares);
+    (shares, uncounted)
+}
+
+/// [`shares_of`] into `shares` (cleared first), allocating only when it outgrows its
+/// capacity: the part counted nowhere.
+pub fn shares_into(parts: &[f64], off: f64, spread: bool, shares: &mut Vec<f64>) -> f64 {
     let counted = sum_f64(parts);
     let lit = 1.0 - off;
     // Python's min(max(x, 0), 1), which keeps a NaN as f64::clamp does
     let uncounted = (lit - counted).clamp(0.0, 1.0);
-    let mut shares: Vec<f64> = parts.to_vec();
+    shares.clear();
+    shares.extend_from_slice(parts);
     shares.push(off);
     let k = parts.len();
     if spread && counted > NONE {
@@ -40,16 +48,16 @@ pub fn shares_of(parts: &[f64], off: f64, spread: bool) -> (Vec<f64>, f64) {
     } else {
         shares[k] += uncounted;
     }
-    for s in &mut shares {
+    for s in shares.iter_mut() {
         if *s < 0.0 {
             *s = 0.0; // np.clip keeps NaN
         }
     }
-    let total = sum_f64(&shares).max(NONE);
-    for s in &mut shares {
+    let total = sum_f64(shares).max(NONE);
+    for s in shares.iter_mut() {
         *s /= total;
     }
-    (shares, uncounted)
+    uncounted
 }
 
 /// Where the part no part counts goes.
@@ -83,8 +91,12 @@ pub struct SharesNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
     spread: bool,
+    /// The parts and shares of this pull, and the two outputs' header: kept so a pull
+    /// allocates nothing.
+    parts: Vec<f64>,
+    shares: Vec<f64>,
+    header: rasl_graph::FrameHeader,
 }
 
 impl SharesNode {
@@ -122,7 +134,14 @@ impl SharesNode {
                         .describe("1 x 1, 0..1: the part counted by no part and not off"),
                 ),
             ]),
-            topic: format!("shares.{}", config.base.id).into(),
+            parts: Vec::new(),
+            shares: Vec::new(),
+            header: header(
+                &NodeBase::new(&config.base),
+                &format!("shares.{}", config.base.id).into(),
+                0.0,
+                &MATRIX,
+            ),
             spread: config.rest == Rest::Spread,
         }
     }
@@ -180,23 +199,23 @@ impl Node for SharesNode {
                 shape(rest)
             )));
         }
-        let parts_f64: Vec<f64> = values.iter().map(|&v| f64::from(v)).collect();
-        let (shares, uncounted) = shares_of(&parts_f64, f64::from(rest[[0, 0]]), self.spread);
-        let stamp = parts.timestamp().max(off.timestamp());
-        let n = shares.len();
-        let shares = Array2::from_shape_vec((n, 1), shares.iter().map(|&s| s as f32).collect())
-            .expect("n x 1");
-        let uncounted = Array2::from_elem((1, 1), uncounted as f32);
-        io.write(
-            "shares",
-            self.base
-                .frame(&self.topic, stamp, MatrixPayload::new(shares)),
-        )?;
-        io.write(
-            "uncounted",
-            self.base
-                .frame(&self.topic, stamp, MatrixPayload::new(uncounted)),
-        )
+        self.parts.clear();
+        self.parts.extend(values.iter().map(|&v| f64::from(v)));
+        let uncounted = shares_into(
+            &self.parts,
+            f64::from(rest[[0, 0]]),
+            self.spread,
+            &mut self.shares,
+        );
+        // Both outputs filled in their buffers, plain matrices with the node's topic
+        stamp(&mut self.header, &self.base, parts.timestamp().max(off.timestamp()));
+        let mut out = io.acquire_with("shares", self.shares.len(), Some(1))?.buf;
+        for (o, &s) in out.iter_mut().zip(&self.shares) {
+            *o = s as f32;
+        }
+        io.commit("shares", &self.header)?;
+        io.acquire_with("uncounted", 1, Some(1))?.buf.fill(uncounted as f32);
+        io.commit("uncounted", &self.header)
     }
 }
 
@@ -211,6 +230,7 @@ register_node!(NodeType::new(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rasl_signal::MatrixPayload;
     use crate::support::testing::*;
     use rasl_graph::testing::TestIo;
     use serde_json::json;

@@ -227,9 +227,10 @@ pub fn hue_columns(name: &str) -> Result<&'static [usize], ColorError> {
     Ok(normalize_model(name)?.hue_columns())
 }
 
-/// `x` wrapped into 0 up to, not including, 1 (float32, as `wrap_hues` computes it).
+/// `x` wrapped into 0 up to, not including, 1 (float32, as `wrap_hues` computes it): one
+/// value of a hue column.
 #[inline]
-pub(crate) fn wrap_hue(x: f32) -> f32 {
+pub fn wrap_hue(x: f32) -> f32 {
     let h = np::rem(x, 1.0);
     if h >= 1.0 {
         0.0
@@ -275,6 +276,46 @@ pub fn clamp_to_model(data: ArrayView2<'_, f32>, model: Model) -> Result<Array2<
         );
     }
     Ok(out)
+}
+
+/// [`clamp_to_model`] in place: `data` kept inside `model`'s range where it is, allocating
+/// nothing; the same values, bit for bit.
+///
+/// # Errors
+/// As [`clamp_to_model`]; `data` is then unchanged.
+pub fn clamp_to_model_in_place(
+    mut data: ArrayViewMut2<'_, f32>,
+    model: Model,
+) -> Result<(), ColorError> {
+    let n = model.components();
+    if data.ncols() != n {
+        return Err(ColorError::value(format!(
+            "{model} values are k x {n}, got shape {}",
+            shape_repr(data.shape())
+        )));
+    }
+    let mut row = [0.0_f32; 4];
+    for mut target in data.rows_mut() {
+        for (r, v) in row.iter_mut().zip(target.iter()) {
+            *r = *v;
+        }
+        clamp_row(&mut row[..n], model);
+        for (t, r) in target.iter_mut().zip(&row[..n]) {
+            *t = *r;
+        }
+    }
+    Ok(())
+}
+
+/// One element of [`difference`]: `to - from` in column `column`, the short way round when
+/// that column is one of `model`'s hues. The same number, bit for bit.
+#[inline]
+pub fn difference_at(to: f32, from: f32, model: Option<Model>, column: usize) -> f32 {
+    let plain = to - from;
+    match model {
+        Some(m) if m.is_hue(column) => np::rem(plain + 0.5, 1.0) - 0.5,
+        _ => plain,
+    }
 }
 
 fn check_width(model: Option<Model>, width: usize) -> Result<(), ColorError> {
@@ -377,6 +418,24 @@ pub fn wrap_hues(
         }
     }
     Ok(out)
+}
+
+/// [`wrap_hues`] in place: `data`'s hue columns of `model` wrapped where they are,
+/// allocating nothing; the same values, bit for bit.
+///
+/// # Errors
+/// As [`wrap_hues`]; `data` is then unchanged.
+pub fn wrap_hues_in_place(
+    mut data: ArrayViewMut2<'_, f32>,
+    model: Option<Model>,
+) -> Result<(), ColorError> {
+    check_width(model, data.ncols())?;
+    if let Some(m) = model {
+        for &j in m.hue_columns() {
+            data.column_mut(j).mapv_inplace(wrap_hue);
+        }
+    }
+    Ok(())
 }
 
 fn broadcast_len(a: usize, b: usize) -> Option<usize> {

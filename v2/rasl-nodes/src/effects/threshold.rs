@@ -1,9 +1,7 @@
 //! Threshold: true once a matrix has stayed below a level for a while. A port of
 //! `nodes/effects/threshold.py`.
 
-use std::sync::Arc;
 
-use ndarray::Array2;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
     NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
@@ -13,7 +11,7 @@ use rasl_units::Duration;
 use serde::Deserialize;
 
 use crate::support::{
-    check, matrix_of, mean_f32, node_accessors, parse, schema, MakeFrame, NodeBase,
+    check, header, matrix_of, mean_f32, node_accessors, parse, schema, stamp, NodeBase,
 };
 
 /// How the matrix becomes one number.
@@ -72,7 +70,6 @@ pub struct ThresholdNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
     level: f64,
     measure: Measure,
     below_for: f64,
@@ -85,6 +82,10 @@ pub struct ThresholdNode {
     was_below: Option<bool>,
     below_run: f64,
     above_run: f64,
+    /// The values of the frame reduced, and the output's header: kept so a pull allocates
+    /// nothing.
+    values: Vec<f32>,
+    header: rasl_graph::FrameHeader,
 }
 
 impl ThresholdNode {
@@ -97,7 +98,13 @@ impl ThresholdNode {
                 "below",
                 OutputPortSpec::new(&BOOL).count(CountSpec::Fixed(1)),
             )]),
-            topic: format!("threshold.{}", config.base.id).into(),
+            values: Vec::new(),
+            header: header(
+                &NodeBase::new(&config.base),
+                &format!("threshold.{}", config.base.id).into(),
+                0.0,
+                &BOOL,
+            ),
             level: 0.0,
             measure: Measure::Max,
             below_for: 0.0,
@@ -127,18 +134,14 @@ impl ThresholdNode {
     }
 
     /// The frame's (max, mean), NaN values left out; (0, 0) when no number is left.
-    fn reduce(payload: &MatrixPayload) -> (f64, f64) {
-        let values: Vec<f32> = payload
-            .data()
-            .iter()
-            .copied()
-            .filter(|v| !v.is_nan())
-            .collect();
+    fn reduce(payload: &MatrixPayload, values: &mut Vec<f32>) -> (f64, f64) {
+        values.clear();
+        values.extend(payload.data().iter().copied().filter(|v| !v.is_nan()));
         if values.is_empty() {
             return (0.0, 0.0);
         }
         let largest = values.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        (f64::from(largest), f64::from(mean_f32(&values)))
+        (f64::from(largest), f64::from(mean_f32(values)))
     }
 
     fn held_below(&self) -> bool {
@@ -173,7 +176,10 @@ impl Node for ThresholdNode {
             Some(frame) if Some(frame.timestamp()) != self.last_stamp => {
                 self.last_stamp = Some(frame.timestamp());
                 self.since_frame = 0.0;
-                self.held = Some(Self::reduce(matrix_of(&frame, self.base.id())?));
+                self.held = Some(Self::reduce(
+                    matrix_of(&frame, self.base.id())?,
+                    &mut self.values,
+                ));
                 false
             }
             _ => {
@@ -212,11 +218,11 @@ impl Node for ThresholdNode {
         }
         self.started = true;
 
+        // A 1 x 1 flag, filled in its buffer
         let value = if self.state { 1.0 } else { 0.0 };
-        let payload =
-            MatrixPayload::of_type(&BOOL, Array2::from_elem((1, 1), value), Default::default())?;
-        let out = self.base.frame(&self.topic, tick.wall_time, payload);
-        io.write("below", out)
+        stamp(&mut self.header, &self.base, tick.wall_time);
+        io.acquire_with("below", 1, Some(1))?.buf.fill(value);
+        io.commit("below", &self.header)
     }
 }
 
@@ -237,6 +243,7 @@ register_node!(NodeType::new(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ndarray::Array2;
     use crate::support::testing::*;
     use rasl_graph::testing::TestIo;
     use serde_json::json;

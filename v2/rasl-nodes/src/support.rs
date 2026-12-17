@@ -61,6 +61,77 @@ pub fn stamp(header: &mut rasl_graph::FrameHeader, base: &NodeBase, timestamp: f
     }
 }
 
+/// Ready `header`, which a node keeps, to commit a frame that carries `frame`'s topic,
+/// timestamp and metadata (what `frame.with_payload(..)` keeps): `Arc` handles only, so
+/// nothing is copied or allocated.
+pub fn stamp_from(header: &mut rasl_graph::FrameHeader, frame: &Frame) {
+    header.timestamp = frame.timestamp();
+    if !Arc::ptr_eq(&header.topic, frame.topic_arc()) {
+        header.topic = Arc::clone(frame.topic_arc());
+    }
+    if !Arc::ptr_eq(&header.metadata, frame.metadata_arc()) {
+        header.metadata = Arc::clone(frame.metadata_arc());
+    }
+}
+
+/// A header a node keeps for its commits, before its first pull: its own metadata, an
+/// empty topic, untagged, of type `ty`. [`stamp_from`] or [`stamp`] fill it in each pull.
+pub fn blank_header(base: &NodeBase, ty: &'static rasl_signal::PayloadType) -> rasl_graph::FrameHeader {
+    rasl_graph::FrameHeader {
+        topic: Arc::from(""),
+        timestamp: 0.0,
+        payload_type: ty,
+        tags: rasl_signal::Tags::default(),
+        metadata: Arc::clone(base.metadata_arc()),
+    }
+}
+
+/// Set `header`'s type and labels to `payload`'s (what `clone_payload_like` keeps for a
+/// payload of the same shape), replacing a label only when it is another one: `Arc`
+/// handles only, so nothing allocates.
+pub fn retag(header: &mut rasl_graph::FrameHeader, payload: &MatrixPayload) {
+    header.payload_type = payload.payload_type();
+    let tags = payload.tags();
+    let same = |a: &Option<Arc<str>>, b: &Option<Arc<str>>| match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same(&header.tags.model, &tags.model) {
+        header.tags.model = tags.model.clone();
+    }
+    if !same(&header.tags.encoding, &tags.encoding) {
+        header.tags.encoding = tags.encoding.clone();
+    }
+}
+
+/// Whether [`clone_payload_like`] surely keeps `payload`'s own type (and labels) for data
+/// `cols` wide: a type with no check of its own (or `BoolPayload`'s, which refuses nothing),
+/// unless it is a colour model's fixed-width type given another width (which it regroups or
+/// refuses). A type with its own check (a hue table's shape) may refuse the data, and
+/// `clone_payload_like` then takes a parent type: `false`.
+pub fn keeps_type(payload: &MatrixPayload, cols: usize) -> bool {
+    let ty = payload.payload_type();
+    let checked = ty.validate.is_some() && !std::ptr::eq(ty, &rasl_signal::BOOL);
+    !checked && !(ty.domain == "color" && ty.model.is_some() && ty.components.is_some_and(|w| w != cols))
+}
+
+/// Ready `header` for `clone_payload_like(payload, ..)` of data that keeps its type
+/// ([`keeps_type`]), carried as `frame.with_payload(..)`: `frame`'s stamp, `payload`'s
+/// type and labels. Nothing allocates.
+pub fn like(header: &mut rasl_graph::FrameHeader, frame: &Frame, payload: &MatrixPayload) {
+    stamp_from(header, frame);
+    retag(header, payload);
+}
+
+/// Ready `header` for a plain matrix (`MatrixPayload::new`) carried as
+/// `frame.with_payload(..)`.
+pub fn plain(header: &mut rasl_graph::FrameHeader, frame: &Frame) {
+    stamp_from(header, frame);
+    header.payload_type = &MATRIX;
+    header.tags = rasl_signal::Tags::default();
+}
+
 /// Element `i` of `np.resize(values.ravel()[:n], n)`: the first `n` values, repeated in
 /// order (0 when there are none), without building the array.
 pub fn resized_at(values: &Array2<f32>, i: usize, n: usize) -> f32 {

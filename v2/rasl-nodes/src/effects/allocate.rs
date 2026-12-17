@@ -14,8 +14,8 @@ use rasl_signal::MATRIX;
 use serde::Deserialize;
 
 use crate::support::{
-    check, clone_payload_like, entropy_seed, matrix_of, node_accessors, parse, schema, sum_f64,
-    MakeFrame, NodeBase,
+    check, clone_payload_like, entropy_seed, header, keeps_type, matrix_of, node_accessors, parse,
+    retag, schema, stamp, sum_f64, MakeFrame, NodeBase,
 };
 
 /// A light that belongs to no row.
@@ -38,19 +38,42 @@ fn descending(items: Vec<usize>, key: impl Fn(usize) -> f64) -> Vec<usize> {
 /// over their quota down (ties to the lower row). A quota within a millionth of the total
 /// of a whole number counts as that number.
 pub fn apportion(quotas: &[f64], current: &[i64]) -> Vec<i64> {
+    let mut scratch = Apportion::default();
+    apportion_into(quotas, current, &mut scratch);
+    scratch.counts
+}
+
+/// The working arrays of [`apportion_into`], kept so a pull allocates nothing.
+#[derive(Debug, Default)]
+pub struct Apportion {
+    low: Vec<i64>,
+    high: Vec<i64>,
+    /// The counts [`apportion`] gives.
+    pub counts: Vec<i64>,
+}
+
+/// [`apportion`] into `scratch.counts`, allocating only when the arrays outgrow their
+/// capacity, or when the counts must be moved to sum to the total (rare: a share changed).
+pub fn apportion_into(quotas: &[f64], current: &[i64], scratch: &mut Apportion) {
     let total = sum_f64(quotas).round_ties_even() as i64;
     let slack = 1e-6 * total.max(1) as f64;
-    let low: Vec<i64> = quotas.iter().map(|q| (q + slack).floor() as i64).collect();
-    let high: Vec<i64> = quotas
-        .iter()
-        .zip(&low)
-        .map(|(q, &l)| ((q - slack).ceil() as i64).max(l))
-        .collect();
-    let mut counts: Vec<i64> = current
-        .iter()
-        .zip(low.iter().zip(&high))
-        .map(|(&c, (&l, &h))| c.max(l).min(h))
-        .collect();
+    let Apportion { low, high, counts } = scratch;
+    low.clear();
+    low.extend(quotas.iter().map(|q| (q + slack).floor() as i64));
+    high.clear();
+    high.extend(
+        quotas
+            .iter()
+            .zip(low.iter())
+            .map(|(q, &l)| ((q - slack).ceil() as i64).max(l)),
+    );
+    counts.clear();
+    counts.extend(
+        current
+            .iter()
+            .zip(low.iter().zip(high.iter()))
+            .map(|(&c, (&l, &h))| c.max(l).min(h)),
+    );
     let short = total - counts.iter().sum::<i64>();
     if short > 0 {
         let room: Vec<usize> = (0..counts.len()).filter(|&i| counts[i] < high[i]).collect();
@@ -65,7 +88,6 @@ pub fn apportion(quotas: &[f64], current: &[i64]) -> Vec<i64> {
             counts[i] -= 1;
         }
     }
-    counts
 }
 
 /// Settings of an Allocate node.
@@ -109,6 +131,14 @@ pub struct AllocateNode {
     rng: Generator,
     /// Each light's row, or [`UNASSIGNED`].
     row: Vec<i64>,
+    /// The working arrays of a pull, and the output's header: kept so a pull allocates
+    /// nothing while the shares hold.
+    weights: Vec<f64>,
+    current: Vec<i64>,
+    quotas: Vec<f64>,
+    target: Apportion,
+    free: Vec<i64>,
+    header: rasl_graph::FrameHeader,
 }
 
 impl AllocateNode {
@@ -141,6 +171,17 @@ impl AllocateNode {
             count,
             rng: Generator::new(config.seed.map_or_else(entropy_seed, u128::from)),
             row: vec![UNASSIGNED; count],
+            weights: Vec::new(),
+            current: Vec::new(),
+            quotas: Vec::new(),
+            target: Apportion::default(),
+            free: Vec::new(),
+            header: header(
+                &NodeBase::new(&config.base),
+                &format!("allocate.{}", config.base.id).into(),
+                0.0,
+                &rasl_signal::MATRIX,
+            ),
         }
     }
 
@@ -161,26 +202,29 @@ impl AllocateNode {
                 *r = UNASSIGNED;
             }
         }
-        let mut current = vec![0i64; k];
+        let current = &mut self.current;
+        current.clear();
+        current.resize(k, 0);
         for &r in &self.row {
             if r >= 0 {
                 current[r as usize] += 1;
             }
         }
         let total = sum_f64(shares);
-        let target = if total > 0.0 {
-            let quotas: Vec<f64> = shares
-                .iter()
-                .map(|s| s / total * self.count as f64)
-                .collect();
-            apportion(&quotas, &current)
+        if total > 0.0 {
+            self.quotas.clear();
+            self.quotas
+                .extend(shares.iter().map(|s| s / total * self.count as f64));
+            apportion_into(&self.quotas, current, &mut self.target);
         } else {
-            vec![0; k]
-        };
+            self.target.counts.clear();
+            self.target.counts.resize(k, 0);
+        }
+        let target = &self.target.counts;
 
-        let mut free: Vec<i64> = (0..self.count as i64)
-            .filter(|&i| self.row[i as usize] < 0)
-            .collect();
+        let free = &mut self.free;
+        free.clear();
+        free.extend((0..self.count as i64).filter(|&i| self.row[i as usize] < 0));
         for r in 0..k {
             if current[r] > target[r] {
                 let mine: Vec<i64> = (0..self.count as i64)
@@ -194,7 +238,8 @@ impl AllocateNode {
                 free.extend(dropped);
             }
         }
-        let pool = self.rng.permutation_of(&free);
+        // A permutation of no free light draws nothing and allocates nothing
+        let pool = self.rng.permutation_of(free);
         for &light in &pool {
             self.row[light as usize] = UNASSIGNED;
         }
@@ -206,6 +251,20 @@ impl AllocateNode {
                     self.row[light as usize] = r as i64;
                 }
                 start += need;
+            }
+        }
+    }
+}
+
+impl AllocateNode {
+    /// Each light's row's colour (a row holding NaN or inf as black), or black.
+    fn fill(&self, rows: &Array2<f32>, mut out: ndarray::ArrayViewMut2<'_, f32>) {
+        for (light, mut target) in out.rows_mut().into_iter().enumerate() {
+            let r = self.row[light];
+            let source = (r >= 0).then(|| rows.row(r as usize));
+            match source {
+                Some(source) if source.iter().all(|v| v.is_finite()) => target.assign(&source),
+                _ => target.fill(0.0),
             }
         }
     }
@@ -226,33 +285,35 @@ impl Node for AllocateNode {
             return Ok(());
         };
         let payload = matrix_of(&colors, self.base.id())?;
-        let mut rows = payload.data().clone();
-        for mut row in rows.rows_mut() {
-            if !row.iter().all(|v| v.is_finite()) {
-                row.fill(0.0);
-            }
-        }
-        let weights: Vec<f64> = matrix_of(&shares, self.base.id())?
-            .data()
-            .iter()
-            .map(|&v| f64::from(v))
-            .collect();
+        let rows = payload.data();
+        let mut weights = std::mem::take(&mut self.weights);
+        weights.clear();
+        weights.extend(
+            matrix_of(&shares, self.base.id())?
+                .data()
+                .iter()
+                .map(|&v| f64::from(v)),
+        );
         let k = rows.nrows().min(weights.len());
-        let weights: Vec<f64> = weights[..k]
-            .iter()
-            .map(|&w| if w.is_finite() { w.max(0.0) } else { 0.0 })
-            .collect();
-
-        self.reallocate(&weights);
-        let mut out = Array2::<f32>::zeros((self.count, rows.ncols()));
-        for (light, &r) in self.row.iter().enumerate() {
-            if r >= 0 {
-                out.row_mut(light).assign(&rows.row(r as usize));
-            }
+        weights.truncate(k);
+        for w in &mut weights {
+            *w = if w.is_finite() { w.max(0.0) } else { 0.0 };
         }
-        let stamp = colors.timestamp().max(shares.timestamp());
-        let out = clone_payload_like(payload, out);
-        io.write("out", self.base.frame(&self.topic, stamp, out))
+        self.reallocate(&weights);
+        self.weights = weights;
+
+        let stamp_at = colors.timestamp().max(shares.timestamp());
+        if !keeps_type(payload, rows.ncols()) {
+            let mut out = Array2::<f32>::zeros((self.count, rows.ncols()));
+            self.fill(rows, out.view_mut());
+            let out = clone_payload_like(payload, out);
+            return io.write("out", self.base.frame(&self.topic, stamp_at, out));
+        }
+        stamp(&mut self.header, &self.base, stamp_at);
+        retag(&mut self.header, payload);
+        let out = io.acquire_with("out", self.count, Some(rows.ncols()))?.buf;
+        self.fill(rows, out);
+        io.commit("out", &self.header)
     }
 }
 

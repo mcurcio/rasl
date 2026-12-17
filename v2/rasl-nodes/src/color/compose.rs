@@ -16,14 +16,14 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, Edge, InputCountError, InputPortSpec, InputSize,
+    register_node, BaseNodeConfig, ConfigValue, Edge, FrameHeader, InputCountError, InputPortSpec, InputSize,
     Node, NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, OutputSize, PortIo,
     PortSpecs, TickContext,
 };
 use rasl_signal::{get_payload_type, Frame, PayloadType, MATRIX};
 use serde::{Deserialize, Deserializer};
 
-use crate::support::{check, node_accessors, parse, schema, NodeBase};
+use crate::support::{check, node_accessors, parse, schema, stamp_from, NodeBase};
 
 /// A `Compose` node's settings (Python's `ComposeNode.Config`).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -183,6 +183,12 @@ pub struct ComposeNode {
     resolved_length: Option<usize>,
     last_frame: Option<Frame>,
     topic: Arc<str>,
+    /// This pull's input columns (handles on the input frames' data, let go of at the end
+    /// of the pull) and the output's header: kept so a pull allocates nothing.
+    columns: Vec<Option<Arc<Array2<f32>>>>,
+    header: FrameHeader,
+    /// The metadata of a frame made before any input was seen (`Frame::new`'s, empty).
+    no_metadata: Arc<rasl_signal::Metadata>,
 }
 
 impl ComposeNode {
@@ -215,6 +221,24 @@ impl ComposeNode {
             resolved_length: output_channels,
             last_frame: None,
             topic: format!("compose.{}", config.base.id).into(),
+            columns: Vec::with_capacity(config.ports.len()),
+            header: FrameHeader {
+                topic: Arc::from(""),
+                timestamp: 0.0,
+                payload_type: output_type,
+                // typed_payload's labels: a model's type is labelled with its model
+                tags: rasl_color::payloads::model_of_type(output_type)
+                    .filter(|_| !std::ptr::eq(output_type, &rasl_color::COLOR))
+                    .map(|m| {
+                        rasl_color::payloads::tags(
+                            m,
+                            rasl_color::payloads::default_encoding(output_type),
+                        )
+                    })
+                    .unwrap_or_default(),
+                metadata: Arc::new(rasl_signal::Metadata::default()),
+            },
+            no_metadata: Arc::new(rasl_signal::Metadata::default()),
         })
     }
 
@@ -310,7 +334,7 @@ impl Node for ComposeNode {
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let mut count = self.resolved_length;
-        let mut buffers = Vec::with_capacity(self.port_names.len());
+        self.columns.clear();
         for name in &self.port_names {
             let frame = io.read(name)?;
             let data = frame
@@ -322,21 +346,68 @@ impl Node for ComposeNode {
                 }
                 self.last_frame = Some(frame.clone());
             }
-            buffers.push(data);
+            self.columns.push(data);
         }
         let Some(count) = count else {
+            self.columns.clear();
             return Ok(());
         };
         self.resolved_length = Some(count);
-        let data = self.compose(count, &buffers);
-        // The type's own complaint, as Python's ValueError surfaces (it wraps only a
-        // TypeError, which no Rust payload constructor has)
-        let payload = crate::color::typed_payload(self.output_type, data)?;
-        let frame = match &self.last_frame {
-            Some(last) => last.with_payload(payload),
-            None => Frame::new(Arc::clone(&self.topic), tick.wall_time, payload),
-        };
-        io.write("out", frame)
+        let result = self.write(count, tick, io);
+        self.columns.clear();
+        result
+    }
+}
+
+impl ComposeNode {
+    /// Fill the output with this pull's columns and commit it; a model's type whose width
+    /// is not the ports' builds the frame as before (new_color regroups or refuses it).
+    fn write(&mut self, count: usize, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
+        let ty = self.output_type;
+        let width = self.port_names.len();
+        let colour = ty.is_a(&rasl_color::COLOR) && !std::ptr::eq(ty, &rasl_color::COLOR);
+        if colour && ty.components != Some(width) {
+            let data = self.compose(count, &self.columns);
+            // The type's own complaint, as Python's ValueError surfaces (it wraps only a
+            // TypeError, which no Rust payload constructor has)
+            let payload = crate::color::typed_payload(ty, data)?;
+            let frame = match &self.last_frame {
+                Some(last) => last.with_payload(payload),
+                None => Frame::new(Arc::clone(&self.topic), tick.wall_time, payload),
+            };
+            return io.write("out", frame);
+        }
+        match &self.last_frame {
+            Some(last) => stamp_from(&mut self.header, last),
+            None => {
+                self.header.timestamp = tick.wall_time;
+                if !Arc::ptr_eq(&self.header.topic, &self.topic) {
+                    self.header.topic = Arc::clone(&self.topic);
+                }
+                if !Arc::ptr_eq(&self.header.metadata, &self.no_metadata) {
+                    self.header.metadata = Arc::clone(&self.no_metadata);
+                }
+            }
+        }
+        let mut out = io.acquire_with("out", count, Some(width))?.buf;
+        // compose(), into the buffer: a fill, or the first column's values, else 0
+        for (i, name) in self.port_names.iter().enumerate() {
+            let mut column = out.column_mut(i);
+            if let Some(fill) = self.fills.get(name) {
+                column.fill(*fill as f32);
+                continue;
+            }
+            column.fill(0.0);
+            let Some(buf) = &self.columns[i] else { continue };
+            if buf.ncols() == 0 {
+                continue;
+            }
+            let n = buf.nrows().min(count);
+            for row in 0..n {
+                column[row] = buf[[row, 0]];
+            }
+        }
+        io.commit("out", &self.header)
     }
 }
 

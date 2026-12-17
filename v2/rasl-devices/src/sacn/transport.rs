@@ -1303,7 +1303,10 @@ impl EndOfTick for SacnSender {
                     number,
                     sends: std::mem::take(pending),
                 };
-                core.lock().expect("lock").send_batch(&batch);
+                // The sending task's work, done here only offline: not the show's to count
+                rasl_graph::testing::alloc::uncounted(|| {
+                    core.lock().expect("lock").send_batch(&batch);
+                });
                 *pending = batch.sends;
                 pending.clear();
             }

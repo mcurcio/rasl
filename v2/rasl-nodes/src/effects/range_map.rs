@@ -9,7 +9,7 @@ use rasl_graph::{
 use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{
+use crate::support::{keeps_type, like, 
     check, clone_payload_like, matrix_of, node_accessors, np_maximum, np_minimum, parse, schema,
     NodeBase,
 };
@@ -73,6 +73,8 @@ pub struct RangeMapNode {
     maxs: Vec<f32>,
     spans: Vec<f32>,
     clamp: bool,
+    /// The header of the frame each pull commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl RangeMapNode {
@@ -82,6 +84,7 @@ impl RangeMapNode {
         let maxs: Vec<f32> = config.ranges.iter().map(|p| p[1] as f32).collect();
         let spans = maxs.iter().zip(&mins).map(|(h, l)| h - l).collect();
         Self {
+            header: crate::support::blank_header(&NodeBase::new(&config.base), &rasl_signal::MATRIX),
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([("input", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX).same_as(&["input"]))]),
@@ -113,6 +116,21 @@ impl Node for RangeMapNode {
         let payload = matrix_of(&frame, self.base.id())?;
         let k = self.mins.len();
         let data = payload.data();
+        if data.ncols() == k && keeps_type(payload, k) {
+            // Into the output's buffer: the payload's own type and shape
+            like(&mut self.header, &frame, payload);
+            let mut out = io.acquire_with("out", data.nrows(), Some(k))?.buf;
+            for (mut row, src) in out.rows_mut().into_iter().zip(data.rows()) {
+                for (c, (v, &x)) in row.iter_mut().zip(src.iter()).enumerate() {
+                    let mut x = x;
+                    if self.clamp {
+                        x = np_minimum(np_maximum(x, self.mins[c]), self.maxs[c]);
+                    }
+                    *v = (x - self.mins[c]) / self.spans[c];
+                }
+            }
+            return io.commit("out", &self.header);
+        }
         let mut arr: Array2<f32> = if data.ncols() == k {
             data.clone()
         } else {

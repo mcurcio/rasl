@@ -45,10 +45,13 @@ impl OutSlot {
     }
 
     /// Whether a frame of `ty` may be committed here (`OutputPortSpec::accepts_payload_type`,
-    /// with the produced type resolved beforehand).
+    /// with the produced type resolved beforehand), or `ty` is the type the plan carries
+    /// here (an output that keeps its input's model, such as a twinkle's, carries a type
+    /// its spec does not name).
     pub(crate) fn accepts(&self, ty: &'static PayloadType) -> bool {
         self.produces
             .is_none_or(|produced| produced.is_compatible_with(ty))
+            || self.carries.is_some_and(|carried| std::ptr::eq(carried, ty))
     }
 }
 

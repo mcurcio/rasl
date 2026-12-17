@@ -14,7 +14,8 @@ use rasl_units::Duration;
 use serde::Deserialize;
 
 use crate::support::{
-    clone_payload_like, matrix_of, node_accessors, parse, schema, Eased, MakeFrame, NodeBase,
+    clone_payload_like, header, keeps_type, matrix_of, node_accessors, parse, retag, schema, stamp,
+    Eased, MakeFrame, NodeBase,
 };
 
 /// Settings of a Propagate node.
@@ -47,14 +48,18 @@ pub struct PropagateNode {
     reverse: bool,
     now: f64,
     started: bool,
-    /// The input at each pull, oldest first; frames share their data.
-    history: VecDeque<(f64, Arc<Array2<f32>>)>,
+    /// The input at each pull, oldest first, as copies: holding the input's own buffer
+    /// would keep it from its output, which would then allocate a new one every tick.
+    history: VecDeque<(f64, Array2<f32>)>,
+    /// Copies let go of, refilled before any new one is made.
+    spare: Vec<Array2<f32>>,
     /// `i / (N - 1)` per row.
     weights: Vec<f64>,
+    header: rasl_graph::FrameHeader,
 }
 
 /// numpy's `searchsorted(times, value, side="right")`: how many times are at or before `value`.
-fn after(times: &VecDeque<(f64, Arc<Array2<f32>>)>, value: f64) -> usize {
+fn after(times: &VecDeque<(f64, Array2<f32>)>, value: f64) -> usize {
     times.partition_point(|(t, _)| *t <= value)
 }
 
@@ -71,7 +76,14 @@ impl PropagateNode {
             now: 0.0,
             started: false,
             history: VecDeque::new(),
+            spare: Vec::new(),
             weights: Vec::new(),
+            header: header(
+                &NodeBase::new(&config.base),
+                &format!("propagate.{}", config.base.id).into(),
+                0.0,
+                &MATRIX,
+            ),
         }
     }
 
@@ -91,7 +103,8 @@ impl PropagateNode {
         }
         let keep_from = after(&self.history, self.now - self.spread.value()) as i64 - 1;
         if keep_from > 0 {
-            self.history.drain(..keep_from as usize);
+            let spare = &mut self.spare;
+            spare.extend(self.history.drain(..keep_from as usize).map(|(_, d)| d));
         }
     }
 }
@@ -126,6 +139,7 @@ impl Node for PropagateNode {
         let payload = matrix_of(&frame, self.base.id())?;
         let shape = payload.data().dim();
         if self.history.front().is_none_or(|(_, d)| d.dim() != shape) {
+            self.spare.clear();
             self.history.clear();
             let rows = shape.0;
             self.weights = if rows > 1 {
@@ -134,12 +148,31 @@ impl Node for PropagateNode {
                 vec![0.0; rows]
             };
         }
-        self.history
-            .push_back((self.now, Arc::clone(payload.shared_data())));
+        let mut copy = self.spare.pop().unwrap_or_else(|| Array2::zeros(shape));
+        copy.assign(payload.data());
+        self.history.push_back((self.now, copy));
         self.trim();
 
         let rows = shape.0;
-        let mut out = Array2::<f32>::zeros(shape);
+        if !keeps_type(payload, shape.1) {
+            let mut out = Array2::<f32>::zeros(shape);
+            self.pick_rows(spread, out.view_mut());
+            let out = clone_payload_like(payload, out);
+            return io.write("out", self.base.frame(&self.topic, tick.wall_time, out));
+        }
+        // clone_payload_like's type and labels, the node's own topic and metadata
+        stamp(&mut self.header, &self.base, tick.wall_time);
+        retag(&mut self.header, payload);
+        let out = io.acquire_with("out", rows, Some(shape.1))?.buf;
+        self.pick_rows(spread, out);
+        io.commit("out", &self.header)
+    }
+}
+
+impl PropagateNode {
+    /// Each row from the frame `spread` times its weight ago.
+    fn pick_rows(&self, spread: f64, mut out: ndarray::ArrayViewMut2<'_, f32>) {
+        let rows = out.nrows();
         for row in 0..rows {
             let w = if self.reverse {
                 self.weights[rows - 1 - row]
@@ -150,8 +183,6 @@ impl Node for PropagateNode {
             let pick = (after(&self.history, target) as i64 - 1).max(0) as usize;
             out.row_mut(row).assign(&self.history[pick].1.row(row));
         }
-        let out = clone_payload_like(payload, out);
-        io.write("out", self.base.frame(&self.topic, tick.wall_time, out))
     }
 }
 

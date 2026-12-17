@@ -183,10 +183,15 @@ impl PortIo for TestIo {
     }
 
     fn commit(&mut self, port: &str, header: &FrameHeader) -> Result<(), NodeError> {
+        // As the runtime: the spec's type, or the type the plan carries on the port
         let accepts = self
             .specs
             .get(port)
-            .is_some_and(|spec| spec.accepts_payload_type(header.payload_type));
+            .is_some_and(|spec| spec.accepts_payload_type(header.payload_type))
+            || self
+                .carries
+                .get(port)
+                .is_some_and(|carried| std::ptr::eq(*carried, header.payload_type));
         let buffers = self.output(port)?;
         if !accepts {
             return Err(NodeError::new(format!(
@@ -354,6 +359,23 @@ pub mod alloc {
             // SAFETY: the caller's contract, passed on
             unsafe { System.realloc(ptr, layout, new_size) }
         }
+    }
+
+    /// This thread's allocator calls so far (allocations, reallocations and frees).
+    /// Counts only when [`CountingAllocator`] is the global allocator; else 0.
+    pub fn calls() -> u64 {
+        CALLS.with(Cell::get)
+    }
+
+    /// Run `f` without counting its allocator calls on this thread: for work that stands in,
+    /// on the thread that ticks, for work a real run does on another thread (an offline
+    /// device's send, made in the pull so a trace keeps packet order, where a running
+    /// runtime hands the frame to the device's sending task).
+    pub fn uncounted<R>(f: impl FnOnce() -> R) -> R {
+        let before = CALLS.with(Cell::get);
+        let result = f();
+        CALLS.with(|calls| calls.set(before));
+        result
     }
 
     /// How many allocator calls (allocations, reallocations and frees) `f` made on this

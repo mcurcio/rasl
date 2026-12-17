@@ -15,8 +15,12 @@ use rasl_graph::{
 use rasl_signal::{PayloadType, LEVELS, MATRIX};
 use serde::Deserialize;
 
-use crate::support::{matrix_of, node_accessors, parse, schema, NodeBase};
-use rasl_color::{model_type, new_color, to_model, COLOR};
+use crate::support::{matrix_of, node_accessors, parse, schema, stamp_from, NodeBase};
+use rasl_color::models::Model;
+use rasl_color::payloads::{default_encoding, model_of, model_of_type};
+use rasl_color::{convert_into, model_type, new_color, COLOR};
+use rasl_graph::FrameHeader;
+use rasl_signal::Tags;
 
 /// The model names a Color node takes (Python's `ColorModel`).
 pub const MODELS: [&str; 12] = [
@@ -99,6 +103,20 @@ pub struct ColorNode {
     outputs: PortSpecs<OutputPortSpec>,
     model: String,
     target: &'static PayloadType,
+    target_model: Model,
+    /// The header of a converted colour: the target model, its type's own encoding
+    /// (`to_model`'s labels).
+    converted: FrameHeader,
+    /// The header of a plain matrix read as this model: the encoding is the model's name as
+    /// written (`new_color(.., Some(model))`).
+    labelled: FrameHeader,
+}
+
+fn tags(model: Model, encoding: &str) -> Tags {
+    Tags {
+        model: Some(std::sync::Arc::from(model.name())),
+        encoding: Some(std::sync::Arc::from(encoding)),
+    }
 }
 
 impl ColorNode {
@@ -119,14 +137,28 @@ impl ColorNode {
         input.values_multiple_of = target.components;
         // Device levels are no colour in any model: refused rather than mislabelled
         input.refuses = vec![&LEVELS];
+        let target_model = model_of_type(target).expect("a model's own type");
+        let base = NodeBase::new(&config.base);
+        let header = |tags: Tags| FrameHeader {
+            topic: std::sync::Arc::from(""),
+            timestamp: 0.0,
+            payload_type: target,
+            tags,
+            metadata: std::sync::Arc::clone(base.metadata_arc()),
+        };
+        let converted = header(tags(target_model, default_encoding(target)));
+        let labelled = header(tags(target_model, &config.model));
         Ok(Self {
-            base: NodeBase::new(&config.base),
+            base,
             inputs: PortSpecs::new([("color", input)]),
             // The output declares its model's own type, so a port that takes only some
             // models (rgb|oklab) judges it when the graph is built
             outputs: PortSpecs::new([("color", OutputPortSpec::new(target))]),
             model: config.model.clone(),
             target,
+            target_model,
+            converted,
+            labelled,
         })
     }
 
@@ -166,22 +198,54 @@ impl Node for ColorNode {
     }
 
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let Some(frame) = io.read("color")? else {
+        // A handle on the input (reference counts only), so the output can be acquired
+        let Some(frame) = io.read("color")?.cloned() else {
             return Ok(());
         };
+        let frame = &frame;
         let payload = matrix_of(frame, self.base.id())?;
-        let out = if payload.payload_type().is_a(&COLOR) {
-            if payload.payload_type().is_a(self.target) {
-                payload.clone()
-            } else {
-                to_model(payload, self.target).map_err(NodeError::from_error)?
+        let ty = payload.payload_type();
+        // Already this model's colour: passed on as it is
+        if ty.is_a(&COLOR) && ty.is_a(self.target) {
+            let out = frame.with_payload(payload.clone());
+            return io.write("color", out);
+        }
+        let data = payload.data();
+        let (rows, channels) = data.dim();
+        let width = self.target_model.components();
+        if ty.is_a(&COLOR) {
+            // Converted into the output's buffer (to_model, without the new array)
+            let model = model_of(payload).expect("a colour has a model");
+            if channels != model.components() {
+                return Err(NodeError::from_error(
+                    rasl_color::convert(payload.view(), model, self.target_model)
+                        .expect_err("a width that is not the model's"),
+                ));
             }
+            stamp_from(&mut self.converted, frame);
+            let out = io.acquire_with("color", rows, Some(width))?.buf;
+            convert_into(payload.view(), model, self.target_model, out)
+                .map_err(NodeError::from_error)?;
+            return io.commit("color", &self.converted);
+        }
+        // A plain matrix read as this model: copied in, a single column regrouped into
+        // elements (new_color's rules; anything else is its error)
+        let fits = channels == width || (channels == 1 && rows % width == 0);
+        if !fits {
+            let error = new_color(self.target, data.clone(), Some(&self.model))
+                .expect_err("a shape new_color refuses");
+            return Err(NodeError::from_error(error));
+        }
+        stamp_from(&mut self.labelled, frame);
+        let mut out = io.acquire_with("color", rows * channels / width, Some(width))?.buf;
+        if channels == width {
+            out.assign(data);
         } else {
-            new_color(self.target, payload.data().clone(), Some(&self.model))
-                .map_err(NodeError::from_error)?
-        };
-        let out = frame.with_payload(out);
-        io.write("color", out)
+            for (o, v) in out.iter_mut().zip(data.iter()) {
+                *o = *v;
+            }
+        }
+        io.commit("color", &self.labelled)
     }
 }
 

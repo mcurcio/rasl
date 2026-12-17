@@ -27,13 +27,13 @@ pub mod models;
 mod np;
 pub mod payloads;
 
-use ndarray::{Array2, ArrayView2};
+use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
-pub use convert::convert;
+pub use convert::{convert, convert_into};
 pub use error::ColorError;
 pub use light::LIGHT_TYPES;
 pub use models::{
-    clamp_to_model, difference, hue_columns, mix_into, normalize_model, wrap_hues, Component, Model,
+    clamp_to_model, clamp_to_model_in_place, difference, difference_at, hue_columns, mix_into, normalize_model, wrap_hue, wrap_hues, wrap_hues_in_place, Component, Model,
 };
 pub use np::system_maths;
 pub use payloads::{
@@ -72,4 +72,20 @@ pub fn convert_finite(
         }
     }
     Ok(out)
+}
+
+/// [`convert_finite`] into `out` (one row per row of `rows`, `to`'s components), allocating
+/// nothing: the same values, bit for bit. A row holding NaN or inf gives a row of NaN; when
+/// the two models are the same, every other row is copied.
+///
+/// # Errors
+/// [`ColorError::Value`] if `rows` does not have `from`'s number of columns, or `out` is not
+/// `rows`' rows by `to`'s components.
+pub fn convert_finite_into(
+    rows: ArrayView2<'_, f32>,
+    from: Model,
+    to: Model,
+    mut out: ArrayViewMut2<'_, f32>,
+) -> Result<(), ColorError> {
+    convert::convert_rows_into(rows, from, to, out.view_mut(), true)
 }

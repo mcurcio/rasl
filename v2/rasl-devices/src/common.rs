@@ -265,7 +265,8 @@ impl<O: Outlet> Outbox<O> {
             Self::Task(mailbox) => mailbox.put(fill),
             Self::Inline { item, outlet } => {
                 fill(item);
-                send_now(outlet, item);
+                // The sending task's work, done here only offline: not the show's to count
+                rasl_graph::testing::alloc::uncounted(|| send_now(outlet, item));
             }
         }
     }
