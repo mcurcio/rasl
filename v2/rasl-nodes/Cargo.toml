@@ -1,12 +1,31 @@
 [package]
 name = "rasl-nodes"
-description = "Built-in node library for RASL"
-version = "0.1.0"
-edition = "2021"
+description = "The shipped processing nodes (port of rasl.nodes)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
-rasl-core = { path = "../rasl-core" }
-thiserror = "1.0"
-ndarray = "0.16"
-palette = "0.7"
-tracing = "0.1"
+rasl-graph.workspace = true
+rasl-signal.workspace = true
+rasl-color.workspace = true
+rasl-units.workspace = true
+ndarray.workspace = true
+thiserror.workspace = true
+inventory.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+tracing.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+tokio.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

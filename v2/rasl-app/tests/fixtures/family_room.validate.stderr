@@ -1,0 +1,1 @@
+Warning: nothing pulls these nodes, so they will never run (no node that drives the graph at a rate is downstream of them): xmas_light_colors, hyperhdr_dmx, hyperhdr, hyperhdr_color

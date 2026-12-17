@@ -1,0 +1,14 @@
+# S6 Devices (PR 40): device tests with no rasl-devices counterpart. Format: <pytest id>  <reason>.
+tests/devices/sacn/test_transport.py::test_a_closed_loop_does_not_raise_on_the_receive_thread  no library receive thread in Rust: the receive task ends with its socket
+tests/devices/sacn/test_protocol.py::test_decode_tolerates_non_bytes  decode takes &[u8]; non-bytes cannot reach it
+tests/devices/ddp/test_sink.py::test_an_oklab_colour_arrives_as_its_srgb_bytes  deferred rasl-config: needs a config, ported in rasl-config/tests/device_graphs.rs (rasl-d6a)
+tests/devices/ddp/test_sink.py::test_a_color_correction_at_gamma_1_drives_it_as_it_is  deferred rasl-config: needs a config, ported in rasl-config/tests/device_graphs.rs (rasl-d6a)
+tests/devices/ddp/test_sink.py::test_colours_of_two_models_merged_into_the_port_each_arrive_as_srgb  deferred rasl-config: needs a config, ported in rasl-config/tests/device_graphs.rs (rasl-d6a)
+tests/devices/sacn/test_universe.py::test_dmx_is_the_input_as_a_target_and_the_output_as_a_source  deferred rasl-config: needs a config, ported in rasl-config/tests/device_graphs.rs (rasl-d6a)
+tests/devices/sacn/test_universe.py::test_a_node_wired_both_ways_sends_at_its_own_rate_whatever_reads_its_outputs  deferred rasl-config: needs a config, ported in rasl-config/tests/device_graphs.rs (rasl-d6a)
+tests/devices/sacn/test_universe.py::TestRawChannelsIntoColor::test_a_count_that_divides_loads  deferred rasl-config: needs a config, ported in rasl-config/tests/device_graphs.rs (rasl-d6a)
+tests/devices/sacn/test_universe.py::TestRawChannelsIntoColor::test_the_default_512_into_rgb_is_a_located_error_that_says_what_fits  deferred rasl-config: needs a config, ported in rasl-config/tests/device_graphs.rs (rasl-d6a)
+tests/devices/sacn/test_universe.py::TestRawChannelsIntoColor::test_the_same_count_through_reshape_gets_the_same_hint  deferred rasl-config: needs a config, ported in rasl-config/tests/device_graphs.rs (rasl-d6a)
+tests/devices/sacn/test_universe.py::test_a_broken_plan_warnings_hook_is_logged_and_the_config_still_loads  deferred rasl-config: needs a config, ported in rasl-config/tests/device_graphs.rs (rasl-d6a)
+tests/devices/sacn/test_universe.py::test_the_multiple_hint_suggests_rows_that_really_fit  deferred rasl-config: needs a config, ported in rasl-config/tests/plan_level_nodes.rs (rasl-d6a)
+tests/devices/sacn/test_universe.py::test_a_colour_of_any_model_is_sent_as_srgb_levels_and_a_plain_matrix_raw  deferred rasl-config: needs a config, ported in rasl-config/tests/device_graphs.rs (rasl-d6a)

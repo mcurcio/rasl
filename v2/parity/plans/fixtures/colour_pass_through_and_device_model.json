@@ -1,0 +1,246 @@
+{
+ "back_edges": [],
+ "config": "colour_pass_through_and_device_model",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "rgb",
+    "out",
+    "pass",
+    "in"
+   ],
+   [
+    "rgb",
+    "out",
+    "lamp",
+    "in"
+   ],
+   [
+    "hsl",
+    "out",
+    "lamp",
+    "in"
+   ],
+   [
+    "pass",
+    "out",
+    "view",
+    "in"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "rgb",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "hsl",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "pass",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "lamp",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   },
+   {
+    "id": "view",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   }
+  ],
+  "topological_order": [
+   "rgb",
+   "hsl",
+   "pass",
+   "lamp",
+   "view"
+  ]
+ },
+ "edges": [
+  [
+   "rgb",
+   "out",
+   "pass",
+   "in",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "rgb",
+   "out",
+   "lamp",
+   "in",
+   null,
+   [
+    0,
+    2
+   ],
+   1,
+   null
+  ],
+  [
+   "hsl",
+   "out",
+   "lamp",
+   "in",
+   null,
+   [
+    2,
+    4
+   ],
+   1,
+   null
+  ],
+  [
+   "pass",
+   "out",
+   "view",
+   "in",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "lamp": {
+   "in": 4
+  },
+  "pass": {
+   "in": 2
+  },
+  "view": {
+   "in": 2
+  }
+ },
+ "order": [
+  "rgb",
+  "hsl",
+  "pass",
+  "lamp",
+  "view"
+ ],
+ "output_counts": {
+  "hsl": {
+   "out": 2
+  },
+  "pass": {
+   "out": 2
+  },
+  "rgb": {
+   "out": 2
+  }
+ },
+ "output_types": {
+  "hsl": {
+   "out": "HslColorPayload"
+  },
+  "pass": {
+   "out": "RgbColorPayload"
+  },
+  "rgb": {
+   "out": "RgbColorPayload"
+  }
+ },
+ "routes": {
+  "lamp": {
+   "in": {
+    "buffer_type": "ColorPayload",
+    "cols": 3,
+    "device_model": "HsbkColorPayload",
+    "ops": [
+     {
+      "dst": [
+       0,
+       2
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "rgb",
+      "source_port": "out",
+      "src": [
+       0,
+       null
+      ]
+     },
+     {
+      "dst": [
+       2,
+       4
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "hsl",
+      "source_port": "out",
+      "src": [
+       0,
+       null
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": false
+   }
+  },
+  "pass": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "rgb",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  },
+  "view": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "pass",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  }
+ }
+}

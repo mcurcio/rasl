@@ -1,0 +1,146 @@
+{
+ "back_edges": [],
+ "config": "cron.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "even",
+    "out",
+    "sink",
+    "dmx"
+   ],
+   [
+    "odd",
+    "out",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "even",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "CronNode"
+   },
+   {
+    "id": "odd",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "CronNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "even",
+   "odd",
+   "sink",
+   "sink2"
+  ]
+ },
+ "edges": [
+  [
+   "even",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "odd",
+   "out",
+   "sink2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "sink": {
+   "dmx": 1
+  },
+  "sink2": {
+   "dmx": 1
+  }
+ },
+ "order": [
+  "even",
+  "odd",
+  "sink",
+  "sink2"
+ ],
+ "output_counts": {
+  "even": {
+   "out": 1
+  },
+  "odd": {
+   "out": 1
+  }
+ },
+ "output_types": {
+  "even": {
+   "out": "BoolPayload"
+  },
+  "odd": {
+   "out": "BoolPayload"
+  }
+ },
+ "routes": {
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "even",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "sink2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "odd",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  }
+ }
+}

@@ -1,0 +1,1 @@
+Config valid: 6 nodes, order: ('hue_ramp', 'static_hsl', 'okhsl_color', 'twinkle', 'toRgb', 'console')

@@ -1,0 +1,93 @@
+# S5b colour nodes (PR 36).
+tests/nodes/test_color_node.py::test_color_node_does_not_pass_on_its_inputs_array  frames share data copy-on-write in Rust (S0 contract), so no node can alter its input's array
+
+# Plan-level tests of the colour nodes: they build a plan from a config and most tick a Runtime (bead rasl-k7d).
+tests/nodes/test_builtin_nodes_run.py::test_every_node_was_pulled_and_none_failed  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_builtin_nodes_run.py::test_each_instance_writes_its_own_shape  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_builtin_nodes_run.py::test_the_values_are_the_configured_ones  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_a_plain_k_x_3_matrix_feeds_crossfade_as_srgb  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_a_plain_matrix_into_lift_is_refused_at_build  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_a_hue_table_into_lift_or_accent_is_refused_at_build  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_two_hsl_sources_merged_into_one_color_port_stay_hsl  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_colors_of_two_models_merged_into_one_color_port_are_refused_when_the_config_loads  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_a_color_merged_with_a_plain_matrix_into_a_color_port_is_refused_when_the_config_loads  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_colors_of_two_models_merged_into_a_port_of_some_models_are_refused_when_the_config_loads  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_colors_of_two_models_merged_into_a_matrix_port_that_passes_nothing_on_load  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_a_source_whose_model_is_known_only_as_it_runs_is_refused_on_its_first_frame  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_a_port_of_some_models_takes_a_literal_and_a_color_node_of_one_of_them  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_a_port_of_some_models_refuses_any_other_model_and_a_plain_matrix_at_build  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_rows_of_one_model_sliced_into_a_port_of_some_models_keep_the_model  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_rows_of_one_model_merged_into_a_matrix_port_keep_the_model_through_a_pass_through  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_colours_of_two_models_or_a_colour_and_plain_rows_into_a_port_a_pass_through_follows_are_refused_at_build  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_color_ports.py::test_rows_of_two_models_merged_into_a_port_that_reads_plain_numbers_arrive_as_a_plain_matrix  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_compose_node.py::TestExtractBlockDictAccumulation::test_accumulates_repeated_directives  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_compose_node.py::TestExtractBlockDictAccumulation::test_single_directive_not_wrapped  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_compose_node.py::TestExtractBlockDictAccumulation::test_nested_ports_block  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_compose_node.py::TestComposeNodeIntegration::test_graph_validates_compose_connections  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_compose_node.py::TestComposeNodeIntegration::test_graph_fails_on_missing_connection  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_correction_node.py::test_in_a_graph_it_declares_k_x_3_device_levels  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_correction_node.py::test_a_one_column_waveform_is_refused_at_load  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_correction_node.py::test_its_device_levels_are_refused_at_load_by_every_node_that_would_read_them_as_a_colour  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_correction_node.py::test_its_device_levels_feed_a_node_that_takes_any_matrix_and_a_plain_matrix_still_feeds_color  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_color_node.py::test_sums_of_another_width_are_a_components_load_error  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_a_connect_slice_inside_a_graph_type_builds_and_counts_reach_lift_and_allocate  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_the_meter_literal_counts_red_green_and_blue  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_output_types_colors_oklab_shares_and_uncounted_plain  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_an_old_degree_literal_names_nothing_a_black_colour_and_share_0  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_the_extra_slot_2_0_nan_is_the_neutral_cells_mean_colour  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_uncounted_is_spread_over_the_slots_or_counted_off  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_overlapping_slots_count_a_cell_in_each  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_outputs_have_k_plus_one_rows_for_any_k  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_a_mostly_black_picture_lights_only_its_coloured_part  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_video_black_and_its_noise_are_off  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_a_deep_blue_is_as_lit_as_a_grey_of_the_same_level  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_a_snowy_picture_is_a_pale_slot_not_off  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_greys_share_one_neutral_slot_and_black_is_off  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_the_neutral_slot_is_white_or_a_pale_tint_and_never_doubles_a_hue  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_min_saturation_of_hue_histogram_sets_which_cells_are_neutral  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_neutral_cells_with_no_neutral_slot_are_uncounted_like_any_other  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_uncounted_is_the_lit_part_in_no_slot  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_slots_of_another_width_do_not_load_and_the_error_is_on_the_connect_line  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_a_row_that_is_not_a_valid_range_or_extra_slot_is_empty  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_a_range_slot_counts_exactly_its_bins_and_one_that_counts_no_cell_is_black  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_a_reload_of_uncounted_rebuilds_the_inner_shares_node  deferred rasl-config: needs config reload (bead rasl-r8l); the rest of the file is ported in rasl-config/tests (rasl-k7d)
+tests/nodes/test_hue_slice_graph.py::test_the_docs_hue_slice_example_builds  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slots_graph.py::test_slots_are_the_ones_a577c2b_decided  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slots_graph.py::test_no_picture_puts_a_cell_on_a_bin_edge  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_hue_slots_graph.py::test_a_reload_of_vividness_or_stickiness_is_taken_in_place  deferred rasl-config: needs config reload (bead rasl-r8l); the rest of the file is ported in rasl-config/tests (rasl-k7d)
+tests/nodes/test_hue_slots_graph.py::test_the_docs_hue_slots_example_builds  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_lift_node.py::test_in_a_graph_an_unfed_or_silent_level_is_1  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_lift_node.py::test_lift_refuses_another_model_or_a_plain_matrix_at_load  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_lift_node.py::test_lift_takes_oklab_linear_and_rec709_at_load  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_literal_node.py::TestLiteralNodeConfig::test_parse_color_literal  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_literal_node.py::TestLiteralNodeConfig::test_parse_matrix_literal  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_literal_node.py::TestLiteralNodeConfig::test_parse_color_without_subtype  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_literal_node.py::TestLiteralNodeConfig::test_parse_literal_missing_value  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_literal_node.py::TestLiteralNodeConfig::test_literal_connected_to_sink  deferred rasl-config: builds a plan from a config (bead rasl-k7d)
+tests/nodes/test_palette_graph.py::test_the_graph_types_have_exactly_their_published_ports  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_palette_string_takes_every_setting_of_palette  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_palette_string_setting_reaches_its_inner_node  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_one_picture_flash_does_not_show  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_two_picture_flash_takes_about_an_eighth_of_the_lights_at_the_default_drift_period  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_scene_cut_shows_on_the_lights_within_a_quarter_second_and_arrives_within_half_a_second  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_signal_into_response_sets_how_fast_a_cut_shows  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_light_given_a_new_colour_eases_there_in_oklab_by_the_pull_time  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_easing_0ms_shows_each_new_colour_on_the_pull_it_arrives  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_the_eased_lights_stay_finite_oklab_rows  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_the_lights_are_oklab_at_the_pictures_brightness_with_their_slot_colours_hue  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_palette_string_has_no_color_or_math_node_of_its_own  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_noisy_still_gradient_holds_still_at_every_pull_rate  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_hue_smooth_drift_on_a_noisy_still_picture_is_about_0_003_at_every_pull_rate  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_still_clean_picture_moves_no_light  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_slow_pan_drifts_well_above_the_noise_of_a_still_picture  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_literal_picture_into_the_cells_input_lights_the_string_by_its_shares  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_90_percent_black_picture_lights_only_its_coloured_tenth  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_the_palettes_accent_is_oklab_and_lifts_in_its_own_model  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_fade_to_black_keeps_its_slots_while_the_lit_part_is_over_part_eps  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_hue_smooth_builds_with_no_cycle_warning_and_writes_drift_on_every_pull  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_palette_param_reloads_into_hue_slots_in_place_keeping_its_rows  deferred rasl-config: needs config reload (bead rasl-r8l); the rest of test_palette_graph.py is ported in rasl-config/tests/palette_graph.rs (rasl-k7d)
+tests/nodes/test_palette_graph.py::test_rasl_palette_loads_through_every_loader_and_its_lines_are_locked  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_the_palette_node_is_gone  Python only: checks that the Python PaletteNode module was removed; Rust never had one
+tests/nodes/test_palette_graph.py::test_the_docs_palette_string_example_builds  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_the_docs_example_builds_with_allocated_lights_lifted_to_the_brightness  deferred rasl-config: runs the shipped palette graph from a config (bead rasl-k7d, ported first); no rasl-nodes test covers this behaviour
+tests/nodes/test_palette_graph.py::test_a_config_reload_keeps_the_running_allocate_node  deferred rasl-config: needs config reload (bead rasl-r8l); the rest of test_palette_graph.py is ported in rasl-config/tests/palette_graph.rs (rasl-k7d)

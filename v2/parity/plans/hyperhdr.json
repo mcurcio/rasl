@@ -1,0 +1,922 @@
+{
+ "back_edges": [],
+ "config": "hyperhdr.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "hyperhdr_u1",
+    "dmx",
+    "hyperhdr",
+    "input"
+   ],
+   [
+    "hyperhdr_u2",
+    "dmx",
+    "hyperhdr",
+    "input"
+   ],
+   [
+    "hyperhdr",
+    "output",
+    "hyperhdr_color",
+    "color"
+   ],
+   [
+    "hyperhdr_color",
+    "color",
+    "u2_raw_console",
+    "dmx"
+   ],
+   [
+    "hyperhdr_color",
+    "color",
+    "hyperhdr_console",
+    "dmx"
+   ],
+   [
+    "hyperhdr_color",
+    "color",
+    "hyperhdr_range_map",
+    "input"
+   ],
+   [
+    "hyperhdr_range_map",
+    "out",
+    "u2_range_console",
+    "dmx"
+   ],
+   [
+    "hyperhdr_range_map",
+    "out",
+    "hyperhdr_matrix",
+    "input"
+   ],
+   [
+    "hyperhdr_matrix",
+    "out",
+    "hyperhdr_smooth",
+    "input"
+   ],
+   [
+    "hyperhdr_smooth",
+    "output",
+    "rec709_to_rgb",
+    "color"
+   ],
+   [
+    "hyperhdr_smooth",
+    "output",
+    "rec709_to_srgb",
+    "color"
+   ],
+   [
+    "rec709_to_rgb",
+    "color",
+    "console",
+    "dmx"
+   ],
+   [
+    "rec709_to_rgb",
+    "color",
+    "leds_random_map",
+    "input"
+   ],
+   [
+    "rec709_to_rgb",
+    "color",
+    "lifx_rgb_dim",
+    "input"
+   ],
+   [
+    "leds_random_map",
+    "out",
+    "leds",
+    "pixels"
+   ],
+   [
+    "lifx_rgb_dim",
+    "out",
+    "lifx_dimmed_rgb",
+    "color"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "hyperhdr_u1",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "hyperhdr_u2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "hyperhdr",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "hyperhdr_color",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "u2_raw_console",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "hyperhdr_console",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "hyperhdr_range_map",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "RangeMapNode"
+   },
+   {
+    "id": "u2_range_console",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "hyperhdr_matrix",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MatrixMultiplyNode"
+   },
+   {
+    "id": "hyperhdr_smooth",
+    "inputs": [
+     "input",
+     "reset",
+     "rate"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "SmoothNode"
+   },
+   {
+    "id": "rec709_to_rgb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "rec709_to_srgb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "console",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "leds_random_map",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "RandomMapNode"
+   },
+   {
+    "id": "lifx_rgb_dim",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MatrixMultiplyNode"
+   },
+   {
+    "id": "leds",
+    "inputs": [
+     "pixels"
+    ],
+    "outputs": [],
+    "type": "DdpSinkNode"
+   },
+   {
+    "id": "lifx_dimmed_rgb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   }
+  ],
+  "topological_order": [
+   "hyperhdr_u1",
+   "hyperhdr_u2",
+   "hyperhdr",
+   "hyperhdr_color",
+   "u2_raw_console",
+   "hyperhdr_console",
+   "hyperhdr_range_map",
+   "u2_range_console",
+   "hyperhdr_matrix",
+   "hyperhdr_smooth",
+   "rec709_to_rgb",
+   "rec709_to_srgb",
+   "console",
+   "leds_random_map",
+   "lifx_rgb_dim",
+   "leds",
+   "lifx_dimmed_rgb"
+  ]
+ },
+ "edges": [
+  [
+   "hyperhdr_u1",
+   "dmx",
+   "hyperhdr",
+   "input",
+   null,
+   [
+    0,
+    432
+   ],
+   1,
+   null
+  ],
+  [
+   "hyperhdr_u2",
+   "dmx",
+   "hyperhdr",
+   "input",
+   null,
+   [
+    432,
+    456
+   ],
+   1,
+   null
+  ],
+  [
+   "hyperhdr",
+   "output",
+   "hyperhdr_color",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hyperhdr_color",
+   "color",
+   "u2_raw_console",
+   "dmx",
+   [
+    144,
+    152
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "hyperhdr_color",
+   "color",
+   "hyperhdr_console",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hyperhdr_color",
+   "color",
+   "hyperhdr_range_map",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hyperhdr_range_map",
+   "out",
+   "u2_range_console",
+   "dmx",
+   [
+    144,
+    152
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "hyperhdr_range_map",
+   "out",
+   "hyperhdr_matrix",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hyperhdr_matrix",
+   "out",
+   "hyperhdr_smooth",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hyperhdr_smooth",
+   "output",
+   "rec709_to_rgb",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hyperhdr_smooth",
+   "output",
+   "rec709_to_srgb",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "rec709_to_rgb",
+   "color",
+   "console",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "rec709_to_rgb",
+   "color",
+   "leds_random_map",
+   "input",
+   [
+    0,
+    144
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "rec709_to_rgb",
+   "color",
+   "lifx_rgb_dim",
+   "input",
+   [
+    144,
+    152
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "leds_random_map",
+   "out",
+   "leds",
+   "pixels",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "lifx_rgb_dim",
+   "out",
+   "lifx_dimmed_rgb",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "console": {
+   "dmx": 152
+  },
+  "hyperhdr": {
+   "input": 456
+  },
+  "hyperhdr_color": {
+   "color": 152
+  },
+  "hyperhdr_console": {
+   "dmx": 152
+  },
+  "hyperhdr_matrix": {
+   "input": 152
+  },
+  "hyperhdr_range_map": {
+   "input": 152
+  },
+  "hyperhdr_smooth": {
+   "input": 152
+  },
+  "leds": {
+   "pixels": 144
+  },
+  "leds_random_map": {
+   "input": 144
+  },
+  "lifx_dimmed_rgb": {
+   "color": 8
+  },
+  "lifx_rgb_dim": {
+   "input": 8
+  },
+  "rec709_to_rgb": {
+   "color": 152
+  },
+  "rec709_to_srgb": {
+   "color": 152
+  },
+  "u2_range_console": {
+   "dmx": 8
+  },
+  "u2_raw_console": {
+   "dmx": 8
+  }
+ },
+ "order": [
+  "hyperhdr_u1",
+  "hyperhdr_u2",
+  "hyperhdr",
+  "hyperhdr_color",
+  "u2_raw_console",
+  "hyperhdr_console",
+  "hyperhdr_range_map",
+  "u2_range_console",
+  "hyperhdr_matrix",
+  "hyperhdr_smooth",
+  "rec709_to_rgb",
+  "rec709_to_srgb",
+  "console",
+  "leds_random_map",
+  "lifx_rgb_dim",
+  "leds",
+  "lifx_dimmed_rgb"
+ ],
+ "output_counts": {
+  "hyperhdr": {
+   "output": 152
+  },
+  "hyperhdr_color": {
+   "color": 152
+  },
+  "hyperhdr_matrix": {
+   "out": 152
+  },
+  "hyperhdr_range_map": {
+   "out": 152
+  },
+  "hyperhdr_smooth": {
+   "output": 152
+  },
+  "hyperhdr_u1": {
+   "dmx": 432,
+   "terminated": 1
+  },
+  "hyperhdr_u2": {
+   "dmx": 24,
+   "terminated": 1
+  },
+  "leds_random_map": {
+   "out": 144
+  },
+  "lifx_dimmed_rgb": {
+   "color": 8
+  },
+  "lifx_rgb_dim": {
+   "out": 8
+  },
+  "rec709_to_rgb": {
+   "color": 152
+  },
+  "rec709_to_srgb": {
+   "color": 152
+  }
+ },
+ "output_types": {
+  "hyperhdr": {
+   "output": "MatrixPayload"
+  },
+  "hyperhdr_color": {
+   "color": "Rec709RgbPrimeColorPayload"
+  },
+  "hyperhdr_matrix": {
+   "out": "Rec709RgbPrimeColorPayload"
+  },
+  "hyperhdr_range_map": {
+   "out": "Rec709RgbPrimeColorPayload"
+  },
+  "hyperhdr_smooth": {
+   "output": "Rec709RgbPrimeColorPayload"
+  },
+  "hyperhdr_u1": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "hyperhdr_u2": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "leds_random_map": {
+   "out": "RgbColorPayload"
+  },
+  "lifx_dimmed_rgb": {
+   "color": "RgbColorPayload"
+  },
+  "lifx_rgb_dim": {
+   "out": "RgbColorPayload"
+  },
+  "rec709_to_rgb": {
+   "color": "RgbColorPayload"
+  },
+  "rec709_to_srgb": {
+   "color": "RgbColorPayload"
+  }
+ },
+ "routes": {
+  "console": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "rec709_to_rgb",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 152,
+    "takes_plain": true
+   }
+  },
+  "hyperhdr": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       432
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "hyperhdr_u1",
+      "source_port": "dmx",
+      "src": [
+       0,
+       null
+      ]
+     },
+     {
+      "dst": [
+       432,
+       456
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "hyperhdr_u2",
+      "source_port": "dmx",
+      "src": [
+       0,
+       null
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 456,
+    "takes_plain": true
+   }
+  },
+  "hyperhdr_color": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hyperhdr",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 152,
+    "takes_plain": true
+   }
+  },
+  "hyperhdr_console": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hyperhdr_color",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 152,
+    "takes_plain": true
+   }
+  },
+  "hyperhdr_matrix": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hyperhdr_range_map",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 152,
+    "takes_plain": true
+   }
+  },
+  "hyperhdr_range_map": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hyperhdr_color",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 152,
+    "takes_plain": true
+   }
+  },
+  "hyperhdr_smooth": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hyperhdr_matrix",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 152,
+    "takes_plain": true
+   }
+  },
+  "leds": {
+   "pixels": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": "RgbColorPayload",
+    "ops": [],
+    "passthrough": [
+     "leds_random_map",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 144,
+    "takes_plain": true
+   }
+  },
+  "leds_random_map": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "rec709_to_rgb",
+      "source_port": "color",
+      "src": [
+       0,
+       144
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 144,
+    "takes_plain": true
+   }
+  },
+  "lifx_dimmed_rgb": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "lifx_rgb_dim",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  },
+  "lifx_rgb_dim": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "rec709_to_rgb",
+      "source_port": "color",
+      "src": [
+       144,
+       152
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  },
+  "rec709_to_rgb": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hyperhdr_smooth",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 152,
+    "takes_plain": true
+   }
+  },
+  "rec709_to_srgb": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hyperhdr_smooth",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 152,
+    "takes_plain": true
+   }
+  },
+  "u2_range_console": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "hyperhdr_range_map",
+      "source_port": "out",
+      "src": [
+       144,
+       152
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  },
+  "u2_raw_console": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "hyperhdr_color",
+      "source_port": "color",
+      "src": [
+       144,
+       152
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 8,
+    "takes_plain": true
+   }
+  }
+ }
+}

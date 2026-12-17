@@ -1,0 +1,30 @@
+{
+  "about": "How a parity trace is run, read by tools/parity/trace.py and by rasl-parity (include_str!). One source for both sides: change it only with the goldens regenerated.",
+  "t0": 0.0,
+  "cron_epoch": "2026-01-01T00:01:55",
+  "sacn_cid": "101112131415161718191a1b1c1d1e1f",
+  "lifx_source": 1380012870,
+  "stimulus": {
+    "sacn": {
+      "when": "before each tick (every tick runs, also when record_every skips it), one packet per sending source per received universe, universes in ascending order, sources in list order",
+      "period": 300,
+      "phase_of_tick": "tick % period",
+      "slot_count": 512,
+      "slots": "slot i = (i * a + tick * b + universe * c) % 256, with [a, b, c] = the source's slot_rule",
+      "sequence": "per source and universe: the packets that source sent on that universe before this one, % 256",
+      "sources": [
+        {"cid": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf", "name": "rasl-parity-a", "slot_rule": [7, 3, 11]},
+        {"cid": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf", "name": "rasl-parity-b", "slot_rule": [5, 7, 13]}
+      ],
+      "phases": [
+        {"from": 0, "to": 60, "send": [{"source": 0, "priority": 100}]},
+        {"from": 60, "to": 100, "send": [{"source": 0, "priority": 100}, {"source": 1, "priority": 150}]},
+        {"from": 100, "to": 103, "send": [{"source": 0, "priority": 100}, {"source": 1, "priority": 150, "terminated": true}]},
+        {"from": 103, "to": 120, "send": [{"source": 0, "priority": 100}]},
+        {"from": 120, "to": 140, "send": [{"source": 0, "priority": 100}, {"source": 1, "priority": 150}]},
+        {"from": 140, "to": 280, "send": [{"source": 0, "priority": 100}], "why": "B falls silent without terminating: the receiver drops it after its loss timeout (2.5 s), on A's next packet"},
+        {"from": 280, "to": 300, "send": []}
+      ]
+    }
+  }
+}

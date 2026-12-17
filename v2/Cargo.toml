@@ -1,50 +1,82 @@
+# rasl in Rust: a port of the Python runtime in src/rasl/.
+#
+# One crate per Python domain. The crate dependencies mirror the Python import layers
+# (`app` -> `config` -> `runtime` | `nodes` | `devices` -> `graph` | `color` -> `signal` -> `units`);
+# crates joined by `|` never depend on each other (rasl-app/tests/layers.rs checks it).
 [workspace]
 resolver = "2"
 members = [
-    "rasl-core",
-    "rasl-runtime",
+    "rasl-units",
+    "rasl-signal",
+    "rasl-color",
+    "rasl-graph",
     "rasl-nodes",
+    "rasl-devices",
+    "rasl-runtime",
     "rasl-config",
-    "rasl",
+    "rasl-app",
+    "rasl-parity",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.0.0"
 edition = "2021"
-authors = ["Matt Curcio <mcurcio@users.noreply.github.com>"]
+rust-version = "1.97"
 license = "MIT"
 repository = "https://github.com/mcurcio/rasl"
+publish = false
 
 [workspace.dependencies]
-# Core
-thiserror = "1.0"
-anyhow = "1.0"
-
-# Async
-tokio = { version = "1.0", features = ["full"] }
-
-# Numeric
-ndarray = "0.16"
-
-# Color
-palette = "0.7"
-
-# Serialization
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
-
-# Logging
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-# Config parsing
-nom = "7.1"
-
-# CLI
-clap = { version = "4.0", features = ["derive"] }
-
-# Internal crates
-rasl-core = { path = "rasl-core" }
-rasl-runtime = { path = "rasl-runtime" }
+rasl-units = { path = "rasl-units" }
+rasl-signal = { path = "rasl-signal" }
+rasl-color = { path = "rasl-color" }
+rasl-graph = { path = "rasl-graph" }
 rasl-nodes = { path = "rasl-nodes" }
+rasl-devices = { path = "rasl-devices" }
+rasl-runtime = { path = "rasl-runtime" }
 rasl-config = { path = "rasl-config" }
+rasl-app = { path = "rasl-app" }
+
+ndarray = "0.16"
+thiserror = "2"
+inventory = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_path_to_error = "0.1"
+triple_buffer = "9"
+rtrb = "0.4"
+libc = "0.2"
+atomic-waker = "1"
+schemars = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
+tracing = "0.1"
+async-trait = "0.1"
+base64 = "0.22"
+flate2 = "1"
+approx = "0.5"
+socket2 = { version = "0.5", features = ["all"] }
+getrandom = "0.3"
+crc32fast = "1"
+num-traits = "0.2"
+regex = "1"
+# knobly's Rust binding: a commit on mcurcio/knobly main, pinned by full SHA.
+# Only rasl-config depends on it. Its build script runs python3.
+knobly = { git = "https://github.com/mcurcio/knobly", rev = "90ac9c2789fc31cc773f87ab0b6a1c04a561a50c" }
+
+[workspace.lints.rust]
+# deny, not forbid: ndarray's s! macro allows unsafe_code locally, which forbid refuses.
+unsafe_code = "deny"
+missing_docs = "warn"
+# inventory's submit! names target_os = "qnx", which this rustc does not list.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("qnx"))'] }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The runtime contains a panicking node (a node failure, not a crash) and the config layer
+# a panicking plan check with catch_unwind, which needs unwinding: never set panic = "abort".
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

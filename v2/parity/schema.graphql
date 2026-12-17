@@ -1,0 +1,400 @@
+directive @oneOf on INPUT_OBJECT
+
+input AddNodeInput {
+  type: String!
+  id: String!
+  values: String! = ""
+  settings: [SettingInput!]! = []
+  frame: String = null
+}
+
+input AddPortInput {
+  kind: PortKind!
+  name: String!
+  source: String = null
+}
+
+type ConfigChange {
+  version: String!
+  lastReloadOk: Boolean
+  lastReloadError: String
+}
+
+type ConfigEdge {
+  target: String!
+  source: String!
+  port: String
+  sourceNode: String
+  sourcePort: String
+  targetPort: String
+  repeat: Int
+  repeatUntil: Int
+  place: SourcePlace!
+  locked: String
+}
+
+type ConfigGraph {
+  path: String!
+  version: String!
+  editable: Boolean!
+  nodes: [ConfigNode!]!
+  edges: [ConfigEdge!]!
+  error: ConfigProblem
+  graphTypes: [GraphType!]!
+  frames: [Frame!]!
+}
+
+type ConfigNode {
+  id: String!
+  type: String!
+  place: SourcePlace!
+  locked: String
+  values: String!
+  use: String
+  settings: [Setting!]!
+  inputs: [Port!]!
+  outputs: [Port!]!
+  error: String
+  planNodes: [String!]!
+  frame: String
+  within: String
+  inner: InnerGraph
+}
+
+type ConfigProblem {
+  message: String!
+  formatted: String!
+  path: String
+  line: Int!
+  column: Int
+  connection: Connection
+}
+
+input ConnectInput {
+  source: String!
+  target: String!
+  port: String = null
+  repeat: Int = null
+  repeatUntil: Int = null
+}
+
+type Connection {
+  problem: ConnectionProblem!
+  source: Endpoint!
+  target: Endpoint!
+  other: Endpoint
+  supplied: Int
+  takes: Int
+}
+
+enum ConnectionProblem {
+  UNKNOWN_NODE
+  UNKNOWN_PORT
+  BAD_REFERENCE
+  UNREGISTERED_TYPE
+  SLICE_RANGE
+  TYPE
+  COUNT
+  DUPLICATE
+  OVERLAP
+  COMPONENTS
+  NOT_SLICEABLE
+  MULTIPLE
+}
+
+type Definition {
+  kind: String!
+  name: String!
+  values: String!
+  uses: Int!
+  locked: String
+}
+
+input DisconnectInput {
+  source: String!
+  target: String!
+  port: String = null
+}
+
+type Edge {
+  source: String!
+  sourcePort: String!
+  target: String!
+  targetPort: String!
+}
+
+input EditInput @oneOf {
+  addNode: AddNodeInput
+  removeNode: NodeRefInput
+  renameNode: RenameNodeInput
+  connect: ConnectInput
+  disconnect: DisconnectInput
+  setSetting: SetSettingInput
+  removeSetting: RemoveSettingInput
+  setNodeValues: SetNodeValuesInput
+  detach: NodeRefInput
+  addPort: AddPortInput
+  removePort: PortNameInput
+  renamePort: RenamePortInput
+  setParam: SetParamInput
+  removeParam: ParamNameInput
+  renameGraphType: RenameGraphTypeInput
+  removeGraphType: Boolean
+}
+
+type EditOutcome {
+  ok: Boolean!
+  version: String!
+  changes: [FileChange!]!
+  saved: [String!]!
+  error: ConfigProblem
+  refused: Refusal
+  conflict: String
+  nodesOfType: [String!]!
+}
+
+type Endpoint {
+  node: String!
+  port: String
+  sliceStart: Int
+  sliceEnd: Int
+}
+
+type FileChange {
+  path: String!
+  before: String!
+  after: String!
+  diff: String!
+}
+
+type Frame {
+  id: String!
+  label: String!
+  path: String!
+  parent: String
+}
+
+type Graph {
+  nodes: [GraphNode!]!
+  edges: [Edge!]!
+  topologicalOrder: [String!]!
+}
+
+type GraphNode {
+  id: String!
+  type: String!
+  inputs: [String!]!
+  outputs: [String!]!
+}
+
+type GraphParam {
+  name: String!
+  targets: [GraphParamTarget!]!
+  place: SourcePlace!
+  locked: String
+  required: Boolean!
+}
+
+type GraphParamTarget {
+  node: String!
+  key: String!
+}
+
+type GraphType {
+  name: String!
+  place: SourcePlace!
+  locked: String
+  params: [GraphParam!]!
+  inputs: [Port!]!
+  outputs: [Port!]!
+  nodes: [ConfigNode!]!
+  edges: [ConfigEdge!]!
+  usedBy: [String!]!
+  error: String
+}
+
+type Health {
+  status: String!
+  uptimeSeconds: Float!
+  tickCount: Int!
+  lastTickAgeSeconds: Float
+  stallAfterSeconds: Float
+  disabledNodes: [String!]!
+  unstartedNodes: [String!]!
+  lastReloadOk: Boolean
+  lastReloadError: String
+  lastReloadAt: Float
+}
+
+type InnerGraph {
+  nodes: [ConfigNode!]!
+  edges: [ConfigEdge!]!
+  ports: [InnerPort!]!
+}
+
+type InnerPort {
+  within: String!
+  kind: PortKind!
+  name: String!
+  node: String!
+  port: String
+}
+
+"""
+The `JSON` scalar type represents JSON values as specified by [ECMA-404](https://ecma-international.org/wp-content/uploads/ECMA-404_2nd_edition_december_2017.pdf).
+"""
+scalar JSON @specifiedBy(url: "https://ecma-international.org/wp-content/uploads/ECMA-404_2nd_edition_december_2017.pdf")
+
+type MetricsSnapshot {
+  timestamp: Float!
+  nodes: [NodeMetrics!]!
+}
+
+type Mutation {
+  previewEdits(baseVersion: String!, edits: [EditInput!]!, graphType: String = null): EditOutcome!
+  applyEdits(baseVersion: String!, edits: [EditInput!]!, graphType: String = null): EditOutcome!
+}
+
+type Node {
+  id: String!
+  type: String!
+  inputs: [String!]!
+  outputs: [String!]!
+  edges: [Edge!]!
+  metrics: NodeMetrics
+}
+
+type NodeMetrics {
+  nodeId: String!
+  handleCount: Int!
+  successCount: Int!
+  failureCount: Int!
+  consecutiveFailures: Int!
+  totalExecutionTimeMs: Float!
+  avgExecutionTimeMs: Float!
+  successRate: Float!
+  lastError: String
+  lastErrorTime: Float
+}
+
+input NodeRefInput {
+  id: String!
+}
+
+type NodeType {
+  name: String!
+  aliases: [String!]!
+  summary: String!
+  schema: JSON
+}
+
+input ParamNameInput {
+  name: String!
+}
+
+type PayloadType {
+  name: String!
+  components: Int
+  takes: [String!]!
+  coercesFrom: [String!]!
+}
+
+type Port {
+  name: String!
+  types: [String!]!
+  minCount: Int
+  maxCount: Int
+  components: Int
+  default: Boolean!
+  refuses: [String!]!
+  requiredComponents: Int
+}
+
+enum PortKind {
+  INPUT
+  OUTPUT
+}
+
+input PortNameInput {
+  name: String!
+}
+
+type Query {
+  configGraph: ConfigGraph
+  nodeTypes: [NodeType!]!
+  payloadTypes: [PayloadType!]!
+  previewNode(type: String!, values: String! = "", settings: [SettingInput!] = null): ConfigNode!
+  health: Health!
+  graph: Graph!
+  metrics: MetricsSnapshot!
+  node(nodeId: String!): Node
+}
+
+type Refusal {
+  index: Int!
+  message: String!
+}
+
+input RemoveSettingInput {
+  node: String!
+  key: String!
+  index: Int! = 0
+}
+
+input RenameGraphTypeInput {
+  newName: String!
+}
+
+input RenameNodeInput {
+  id: String!
+  newId: String!
+}
+
+input RenamePortInput {
+  name: String!
+  newName: String!
+}
+
+input SetNodeValuesInput {
+  node: String!
+  values: String!
+}
+
+input SetParamInput {
+  name: String!
+  node: String!
+  key: String!
+}
+
+input SetSettingInput {
+  node: String!
+  key: String!
+  values: String!
+  index: Int! = 0
+  scope: String! = "line"
+}
+
+type Setting {
+  key: String!
+  index: Int!
+  values: String!
+  written: String!
+  locked: String
+  definition: Definition
+  hasBlock: Boolean!
+}
+
+input SettingInput {
+  key: String!
+  values: String!
+}
+
+type SourcePlace {
+  path: String!
+  line: Int!
+}
+
+type Subscription {
+  configChanged(intervalMs: Int! = 1000): ConfigChange!
+  metricsStream(intervalMs: Int! = 1000): MetricsSnapshot!
+}

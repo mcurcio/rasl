@@ -1,0 +1,6 @@
+# S7 Runtime (PR 37). Format as in ../test-renames.txt.
+tests/graph/test_ports.py::TestOutputPortCarries::test_it_is_the_produced_type_until_the_runtime_binds_one  rasl-runtime::test_it_is_the_produced_type_until_the_runtime_binds_one
+tests/graph/test_ports.py::TestOutputPortBuffers::test_acquire_gives_a_contiguous_float32_view_with_the_payload_types_components  rasl-runtime::test_acquire_gives_a_buffer_with_the_payload_types_components
+tests/graph/test_ports.py::TestOutputPortBuffers::test_commits_before_a_publish_refill_one_buffer_and_the_last_is_published  rasl-runtime::test_commits_in_one_pull_publish_the_last
+tests/graph/test_ports.py::TestOutputPortBuffers::test_a_written_frame_is_published_without_a_swap  rasl-runtime::test_a_written_frame_is_published_and_leaves_no_previous
+tests/graph/test_ports.py::TestOutputPortBuffers::test_clear_drops_what_was_not_published  rasl-runtime::test_a_failed_pull_publishes_nothing_it_committed

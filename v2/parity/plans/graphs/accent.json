@@ -1,0 +1,197 @@
+{
+ "back_edges": [],
+ "config": "accent.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "capture",
+    "dmx",
+    "cells",
+    "input"
+   ],
+   [
+    "cells",
+    "output",
+    "sparkle",
+    "input"
+   ],
+   [
+    "sparkle",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "capture",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "cells",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "sparkle",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "AccentNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "capture",
+   "cells",
+   "sparkle",
+   "sink"
+  ]
+ },
+ "edges": [
+  [
+   "capture",
+   "dmx",
+   "cells",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "cells",
+   "output",
+   "sparkle",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "sparkle",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "cells": {
+   "input": 432
+  },
+  "sink": {
+   "dmx": 1
+  },
+  "sparkle": {
+   "input": 144
+  }
+ },
+ "order": [
+  "capture",
+  "cells",
+  "sparkle",
+  "sink"
+ ],
+ "output_counts": {
+  "capture": {
+   "dmx": 432,
+   "terminated": 1
+  },
+  "cells": {
+   "output": 144
+  },
+  "sparkle": {
+   "out": 1
+  }
+ },
+ "output_types": {
+  "capture": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "cells": {
+   "output": "MatrixPayload"
+  },
+  "sparkle": {
+   "out": "OklabColorPayload"
+  }
+ },
+ "routes": {
+  "cells": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "capture",
+     "dmx"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 432,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "sparkle",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "sparkle": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "cells",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 144,
+    "takes_plain": true
+   }
+  }
+ }
+}

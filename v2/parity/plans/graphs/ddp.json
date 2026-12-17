@@ -1,0 +1,202 @@
+{
+ "back_edges": [],
+ "config": "ddp.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "hue",
+    "out",
+    "hsl",
+    "hue"
+   ],
+   [
+    "hsl",
+    "out",
+    "leds",
+    "pixels"
+   ],
+   [
+    "hsl",
+    "out",
+    "small",
+    "input"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "hue",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "hsl",
+    "inputs": [
+     "hue",
+     "saturation",
+     "lightness"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "ComposeNode"
+   },
+   {
+    "id": "leds",
+    "inputs": [
+     "pixels"
+    ],
+    "outputs": [],
+    "type": "DdpSinkNode"
+   },
+   {
+    "id": "small",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [],
+    "type": "DdpSinkNode"
+   }
+  ],
+  "topological_order": [
+   "hue",
+   "hsl",
+   "leds",
+   "small"
+  ]
+ },
+ "edges": [
+  [
+   "hue",
+   "out",
+   "hsl",
+   "hue",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hsl",
+   "out",
+   "leds",
+   "pixels",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hsl",
+   "out",
+   "small",
+   "input",
+   [
+    0,
+    20
+   ],
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "hsl": {
+   "hue": 600
+  },
+  "leds": {
+   "pixels": 600
+  },
+  "small": {
+   "input": 20
+  }
+ },
+ "order": [
+  "hue",
+  "hsl",
+  "leds",
+  "small"
+ ],
+ "output_counts": {
+  "hsl": {
+   "out": 600
+  },
+  "hue": {
+   "out": 600
+  }
+ },
+ "output_types": {
+  "hsl": {
+   "out": "OkhslColorPayload"
+  },
+  "hue": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "hsl": {
+   "hue": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hue",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 600,
+    "takes_plain": true
+   }
+  },
+  "leds": {
+   "pixels": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": "RgbColorPayload",
+    "ops": [],
+    "passthrough": [
+     "hsl",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 600,
+    "takes_plain": true
+   }
+  },
+  "small": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": "RgbColorPayload",
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "hsl",
+      "source_port": "out",
+      "src": [
+       0,
+       20
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 20,
+    "takes_plain": true
+   }
+  }
+ }
+}

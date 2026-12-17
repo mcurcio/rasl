@@ -1,0 +1,143 @@
+{
+ "back_edges": [],
+ "config": "compose.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "sine",
+    "out",
+    "sine_to_hsl",
+    "hue"
+   ],
+   [
+    "sine_to_hsl",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "sine",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "sine_to_hsl",
+    "inputs": [
+     "hue",
+     "saturation",
+     "lightness"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "ComposeNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "sine",
+   "sine_to_hsl",
+   "sink"
+  ]
+ },
+ "edges": [
+  [
+   "sine",
+   "out",
+   "sine_to_hsl",
+   "hue",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "sine_to_hsl",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "sine_to_hsl": {
+   "hue": 16
+  },
+  "sink": {
+   "dmx": 16
+  }
+ },
+ "order": [
+  "sine",
+  "sine_to_hsl",
+  "sink"
+ ],
+ "output_counts": {
+  "sine": {
+   "out": 16
+  },
+  "sine_to_hsl": {
+   "out": 16
+  }
+ },
+ "output_types": {
+  "sine": {
+   "out": "MatrixPayload"
+  },
+  "sine_to_hsl": {
+   "out": "HslColorPayload"
+  }
+ },
+ "routes": {
+  "sine_to_hsl": {
+   "hue": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "sine",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 16,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "sine_to_hsl",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 16,
+    "takes_plain": true
+   }
+  }
+ }
+}

@@ -1,11 +1,62 @@
-//! RASL Runtime - Scheduler and execution engine.
+//! The scheduler, executor and lifecycle that run a plan. A port of `src/rasl/runtime/`.
 //!
-//! This crate provides the scheduler that executes RASL graphs:
+//! - [`Runtime`]: what an application holds; runs a plan and swaps in new ones
+//!   ([`RuntimeHandle::request_update`] with a [`PlanUpdate`]).
+//! - [`RunPlan`]: a plan as the runtime runs it; [`InputProgram`] builds an input's frame.
+//! - [`DueTimes`]: each rate driver's due times; [`Scheduler`]: when ticks happened.
+//! - [`Executor`]: what a tick does.
+//! - [`ResourceRegistry`]: the resources nodes share.
+//! - [`NodeMonitor`], [`TimingStats`]: what happened.
+//! - [`Clock`]: the time ticks are timed on, [`SystemClock`] or simulated ([`SimClock`]).
+//! - [`Ticker`]: ticks at given times, with no scheduler, for tests and parity traces.
 //!
-//! - [`Scheduler`] - Tick-based pull scheduler driven by sink rates
-//! - Frame caching and lazy evaluation
-//! - Deterministic timing with minimal jitter
+//! Python's `IdleCollector` has no counterpart: Rust has no garbage collector to keep out
+//! of a tick.
 
+#[cfg(test)]
+mod alloc_check;
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rasl_graph::testing::alloc::CountingAllocator =
+    rasl_graph::testing::alloc::CountingAllocator;
+pub mod clock;
+pub mod diagnostics;
+mod events;
+pub mod executor;
+pub mod histogram;
+pub mod lifecycle;
+pub mod monitor;
+mod panic;
+pub mod plan;
+mod prepare;
+mod push;
+mod realtime;
+pub mod resources;
+pub mod runtime;
 pub mod scheduler;
+pub mod show;
+pub mod ticking;
+pub mod timing;
+mod trash;
 
+pub use clock::{Clock, SimClock, SystemClock};
+pub use diagnostics::{TickTrace, TimingStats};
+pub use executor::{Executor, TickObserver};
+pub use histogram::LatencyHistogram;
+pub use lifecycle::NodeRuntime;
+pub use monitor::{NodeMonitor, NodeStats};
+pub use plan::{
+    edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, NewSettings, NodeObjectsError,
+    NodeSettings, PlanUpdate, PortKey, RunPlan, SimpleInput,
+};
+pub use resources::ResourceRegistry;
+pub use runtime::{
+    start_retry_delay, Runtime, RuntimeError, RuntimeHandle, RuntimeOptions, StartRetry,
+    UpdateError, UpdatePending, UpdateRefused, START_RETRY_FIRST_SECONDS, START_RETRY_MAX_SECONDS,
+};
 pub use scheduler::Scheduler;
+pub use show::{Counters, ShowMode, ShowThreadOptions, Stats};
+pub use ticking::{TickOrderError, Ticker};
+pub use timing::{
+    find_rate_drivers, find_undriven, pull_rate_of, DueSinks, DueTimes, NodeSet, RateError, Rates,
+};

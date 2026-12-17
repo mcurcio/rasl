@@ -1,0 +1,206 @@
+{
+ "back_edges": [],
+ "config": "literal.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "static_hsl",
+    "out",
+    "s1",
+    "dmx"
+   ],
+   [
+    "gains",
+    "out",
+    "s2",
+    "dmx"
+   ],
+   [
+    "oklab",
+    "out",
+    "s3",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "static_hsl",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "gains",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "oklab",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "s1",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s3",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "static_hsl",
+   "gains",
+   "oklab",
+   "s1",
+   "s2",
+   "s3"
+  ]
+ },
+ "edges": [
+  [
+   "static_hsl",
+   "out",
+   "s1",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "gains",
+   "out",
+   "s2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "oklab",
+   "out",
+   "s3",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "s1": {
+   "dmx": 2
+  },
+  "s2": {
+   "dmx": 1
+  },
+  "s3": {
+   "dmx": 1
+  }
+ },
+ "order": [
+  "static_hsl",
+  "gains",
+  "oklab",
+  "s1",
+  "s2",
+  "s3"
+ ],
+ "output_counts": {
+  "gains": {
+   "out": 1
+  },
+  "oklab": {
+   "out": 1
+  },
+  "static_hsl": {
+   "out": 2
+  }
+ },
+ "output_types": {
+  "gains": {
+   "out": "MatrixPayload"
+  },
+  "oklab": {
+   "out": "OklabColorPayload"
+  },
+  "static_hsl": {
+   "out": "HslColorPayload"
+  }
+ },
+ "routes": {
+  "s1": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "static_hsl",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  },
+  "s2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "gains",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "s3": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "oklab",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  }
+ }
+}

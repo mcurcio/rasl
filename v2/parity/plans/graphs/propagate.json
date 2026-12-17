@@ -1,0 +1,341 @@
+{
+ "back_edges": [],
+ "config": "propagate.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "source",
+    "out",
+    "pixels",
+    "input"
+   ],
+   [
+    "pixels",
+    "output",
+    "picture",
+    "color"
+   ],
+   [
+    "picture",
+    "color",
+    "wave",
+    "input"
+   ],
+   [
+    "picture",
+    "color",
+    "back",
+    "input"
+   ],
+   [
+    "wave",
+    "out",
+    "sink",
+    "dmx"
+   ],
+   [
+    "back",
+    "out",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "source",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "pixels",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "picture",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "wave",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "PropagateNode"
+   },
+   {
+    "id": "back",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "PropagateNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "source",
+   "pixels",
+   "picture",
+   "wave",
+   "back",
+   "sink",
+   "sink2"
+  ]
+ },
+ "edges": [
+  [
+   "source",
+   "out",
+   "pixels",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "pixels",
+   "output",
+   "picture",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "picture",
+   "color",
+   "wave",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "picture",
+   "color",
+   "back",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "wave",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "back",
+   "out",
+   "sink2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "back": {
+   "input": 30
+  },
+  "picture": {
+   "color": 30
+  },
+  "pixels": {
+   "input": 90
+  },
+  "sink": {
+   "dmx": 30
+  },
+  "sink2": {
+   "dmx": 30
+  },
+  "wave": {
+   "input": 30
+  }
+ },
+ "order": [
+  "source",
+  "pixels",
+  "picture",
+  "wave",
+  "back",
+  "sink",
+  "sink2"
+ ],
+ "output_counts": {
+  "back": {
+   "out": 30
+  },
+  "picture": {
+   "color": 30
+  },
+  "pixels": {
+   "output": 30
+  },
+  "source": {
+   "out": 90
+  },
+  "wave": {
+   "out": 30
+  }
+ },
+ "output_types": {
+  "back": {
+   "out": "RgbColorPayload"
+  },
+  "picture": {
+   "color": "RgbColorPayload"
+  },
+  "pixels": {
+   "output": "MatrixPayload"
+  },
+  "source": {
+   "out": "MatrixPayload"
+  },
+  "wave": {
+   "out": "RgbColorPayload"
+  }
+ },
+ "routes": {
+  "back": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "picture",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 30,
+    "takes_plain": true
+   }
+  },
+  "picture": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "pixels",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 30,
+    "takes_plain": true
+   }
+  },
+  "pixels": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "source",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 90,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "wave",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 30,
+    "takes_plain": true
+   }
+  },
+  "sink2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "back",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 30,
+    "takes_plain": true
+   }
+  },
+  "wave": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "picture",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 30,
+    "takes_plain": true
+   }
+  }
+ }
+}

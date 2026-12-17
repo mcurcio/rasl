@@ -1,0 +1,163 @@
+//! Converting pixels from one color model to another. Port of `rasl/color/convert/`.
+//!
+//! [`convert`] is the one entry point. It picks a direct conversion where there is one, goes
+//! through sRGB for HSBK, and through CIE XYZ otherwise; the modules beside it hold the
+//! conversions, one per family of models. Each step runs in the precision numpy uses for it in the
+//! Python runtime (float32 or float64), so results match Python's to a few float32 ULP.
+
+pub(crate) mod hsbk;
+pub(crate) mod hsl;
+pub(crate) mod okhsx;
+pub(crate) mod oklab;
+pub(crate) mod rgb;
+pub(crate) mod xyz;
+
+use ndarray::{Array2, ArrayView2};
+
+use crate::error::ColorError;
+use crate::models::{clamp_row, Model};
+
+/// Up to four components of one pixel.
+type Pixel = ([f64; 4], usize);
+
+fn px3<T: Copy + Into<f64>>(v: [T; 3]) -> Pixel {
+    ([v[0].into(), v[1].into(), v[2].into(), 0.0], 3)
+}
+
+fn px4<T: Copy + Into<f64>>(v: [T; 4]) -> Pixel {
+    ([v[0].into(), v[1].into(), v[2].into(), v[3].into()], 4)
+}
+
+fn rgb3(p: &[f32]) -> [f32; 3] {
+    [p[0], p[1], p[2]]
+}
+
+fn wide3(p: [f32; 3]) -> [f64; 3] {
+    p.map(f64::from)
+}
+
+/// Convert color data from one model to another.
+///
+/// `data` has one row per element and one column per component of `from`. A pair with a direct
+/// conversion uses it; HSBK goes through sRGB; any other pair goes through CIE XYZ. Results are kept
+/// inside the target model's range ([`crate::clamp_to_model`]: clipped to 0..1, OKLab's a and b and
+/// OKLCH's chroma above 0 unlimited, hue angles wrapped into 0..1), except on the HSBK paths, whose
+/// conversions clip for themselves. When the two models are the same, a copy of `data`, unchecked.
+///
+/// # Errors
+/// [`ColorError::Value`] if `data` does not have `from`'s number of columns.
+pub fn convert(
+    data: ArrayView2<'_, f32>,
+    from: Model,
+    to: Model,
+) -> Result<Array2<f32>, ColorError> {
+    if from == to {
+        return Ok(data.to_owned());
+    }
+    let channels = data.ncols();
+    if channels != from.components() {
+        return Err(ColorError::value(format!(
+            "Expected data with {} components per element, got {channels}",
+            from.components()
+        )));
+    }
+    let width = to.components();
+    let mut out = Array2::<f32>::zeros((data.nrows(), width));
+    let mut src = vec![0.0_f32; channels];
+    for (row, mut target) in data.rows().into_iter().zip(out.rows_mut()) {
+        for (s, v) in src.iter_mut().zip(row.iter()) {
+            *s = *v;
+        }
+        let converted = convert_row(&src, from, to);
+        for (t, v) in target.iter_mut().zip(converted.iter()) {
+            *t = *v;
+        }
+    }
+    Ok(out)
+}
+
+/// One pixel (`from`'s components, `from != to`) in `to`'s components.
+pub(crate) fn convert_row(p: &[f32], from: Model, to: Model) -> Vec<f32> {
+    if from == Model::Hsbk {
+        let srgb = hsbk::hsbk_to_srgb([p[0], p[1], p[2], p[3]]);
+        return match to {
+            Model::Srgb => srgb.to_vec(),
+            Model::Rgbw => vec![srgb[0], srgb[1], srgb[2], 0.0],
+            _ => convert_row(&srgb, Model::Srgb, to),
+        };
+    }
+    if to == Model::Hsbk {
+        let srgb = match from {
+            Model::Srgb | Model::Rgbw => rgb3(p),
+            _ => {
+                let v = convert_row(p, from, Model::Srgb);
+                [v[0], v[1], v[2]]
+            }
+        };
+        return hsbk::srgb_to_hsbk(srgb).to_vec();
+    }
+    let (values, n) = direct(p, from, to).unwrap_or_else(|| from_xyz(to_xyz(p, from), to));
+    let mut row: Vec<f32> = values[..n].iter().map(|&v| v as f32).collect();
+    clamp_row(&mut row, to);
+    row
+}
+
+/// The hand-written conversion for this pair of models, in float32 input; `None` if there is none.
+fn direct(p: &[f32], from: Model, to: Model) -> Option<Pixel> {
+    use Model::*;
+    let v = || rgb3(p);
+    Some(match (from, to) {
+        (Okhsl, Srgb) => px3(okhsx::okhsl_to_srgb(v())),
+        (Srgb, Okhsl) => px3(okhsx::srgb_to_okhsl(v())),
+        (Okhsv, Srgb) => px3(okhsx::okhsv_to_srgb(v())),
+        (Srgb, Okhsv) => px3(okhsx::srgb_to_okhsv(v())),
+        (Oklab, Srgb) => px3(oklab::oklab_to_srgb_direct(v())),
+        (Srgb, Oklab) => px3(oklab::srgb_to_oklab_direct(v())),
+        (Hsl, Srgb) => px3(hsl::hsl_to_srgb(v())),
+        (Srgb, Hsl) => px3(hsl::srgb_to_hsl(v())),
+        (Oklch, Oklab) => px3(oklab::oklch_to_oklab(v())),
+        (Oklab, Oklch) => px3(oklab::oklab_to_oklch(v())),
+        (Oklch, Srgb) => px3(oklab::oklab_to_srgb_direct(oklab::oklch_to_oklab(v()))),
+        (Srgb, Oklch) => px3(oklab::oklab_to_oklch(oklab::srgb_to_oklab_direct(v()))),
+        (Linear, Srgb) => px3(v().map(rgb::linear_to_srgb)),
+        (Srgb, Linear) => px3(v().map(rgb::srgb_to_linear)),
+        (Linear, Rec709RgbPrime) => px3(v().map(rgb::linear_to_rec709_rgb_prime)),
+        (Rec709RgbPrime, Linear) => px3(v().map(rgb::rec709_rgb_prime_to_linear)),
+        _ => return None,
+    })
+}
+
+/// A pixel of any model but HSBK (float32) in CIE XYZ (float64).
+fn to_xyz(p: &[f32], model: Model) -> [f64; 3] {
+    let v = rgb3(p);
+    match model {
+        Model::Srgb | Model::Rgbw => xyz::srgb_to_xyz(wide3(v)),
+        Model::Linear => xyz::linear_to_xyz(wide3(v)),
+        Model::Rec709RgbPrime => xyz::linear_to_xyz(wide3(v.map(rgb::rec709_rgb_prime_to_linear))),
+        Model::Oklab => xyz::oklab_to_xyz(wide3(v)),
+        Model::Oklch => xyz::oklab_to_xyz(wide3(oklab::oklch_to_oklab(v))),
+        Model::Hsl => xyz::srgb_to_xyz(hsl::hsl_to_srgb(v)),
+        Model::Okhsl => xyz::srgb_to_xyz(wide3(okhsx::okhsl_to_srgb(v))),
+        Model::Okhsv => xyz::srgb_to_xyz(wide3(okhsx::okhsv_to_srgb(v))),
+        Model::Hsbk => unreachable!("HSBK converts through sRGB"),
+    }
+}
+
+/// A CIE XYZ pixel (float64) in any model but HSBK.
+fn from_xyz(xyz: [f64; 3], model: Model) -> Pixel {
+    match model {
+        Model::Srgb => px3(xyz::xyz_to_srgb(xyz)),
+        Model::Rgbw => {
+            let [r, g, b] = xyz::xyz_to_srgb(xyz);
+            px4([r, g, b, 0.0])
+        }
+        Model::Linear => px3(xyz::xyz_to_linear(xyz)),
+        Model::Rec709RgbPrime => px3(xyz::xyz_to_linear(xyz).map(rgb::linear_to_rec709_rgb_prime)),
+        Model::Oklab => px3(xyz::xyz_to_oklab(xyz)),
+        Model::Oklch => px3(oklab::oklab_to_oklch(xyz::xyz_to_oklab(xyz))),
+        Model::Hsl => px3(hsl::srgb_to_hsl(xyz::xyz_to_srgb(xyz))),
+        Model::Okhsl => px3(okhsx::srgb_to_okhsl(xyz::xyz_to_srgb(xyz))),
+        Model::Okhsv => px3(okhsx::srgb_to_okhsv(xyz::xyz_to_srgb(xyz))),
+        Model::Hsbk => unreachable!("HSBK converts through sRGB"),
+    }
+}

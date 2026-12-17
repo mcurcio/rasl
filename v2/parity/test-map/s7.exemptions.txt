@@ -1,0 +1,3 @@
+# S7 Runtime (PR 37). Format as in ../test-exemptions.txt.
+tests/graph/test_graph_input.py::test_it_passes_on_the_rows_its_outside_connect_fills  deferred rasl-config: a plan-level test, ported in rasl-config/tests/plan_level_nodes.rs (rasl-k7d)
+tests/runtime/test_runtime.py::TestOutputsCarryThePlansTypes::test_an_output_carries_its_produced_type_until_a_plan_is_bound  deferred rasl-nodes: the type Math writes before a plan binds one, ported in rasl-nodes effects/math.rs (rasl-p6v)

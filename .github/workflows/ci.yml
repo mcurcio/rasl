@@ -1,4 +1,4 @@
-# Checks only: lint and tests for the Python runtime and the JS workspace.
+# Checks only: lint and tests for the Python runtime, the JS workspace and the Rust port (v2/).
 # Nothing here publishes. Releases are release.yml's job.
 name: CI
 
@@ -66,6 +66,56 @@ jobs:
               run: pnpm test
             # Not run yet: `pnpm lint` (37 errors) and `pnpm format:check` fail on alpha (rasl-t57)
 
+    rust:
+        # The Rust port in v2/ (one crate per Python domain): format, lint with warnings as
+        # errors (missing docs included), and test.
+        name: Rust (v2)
+        # glibc 2.39, the one the parity fixtures are recorded on: Python's maths calls glibc's
+        # libm, which newer glibc (2.41+, ubuntu-26.04) rounds differently (rasl-c3m).
+        runs-on: ubuntu-24.04
+        defaults:
+            run:
+                working-directory: v2
+        steps:
+            - uses: actions/checkout@v4
+            # the workspace's rust-version, installed by the runner's own rustup
+            - name: Toolchain
+              run: |
+                  rustup toolchain install 1.97.0 --profile minimal --component rustfmt,clippy
+                  rustup default 1.97.0
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: v2
+            - name: Format
+              run: cargo fmt --all --check
+            - name: Lint
+              run: cargo clippy --workspace --all-targets --locked -- -D warnings
+            - name: Test
+              run: cargo test --workspace --locked
+
+    rust-parity:
+        # The Rust runtime traced by the same rules as Python (rasl_parity::tracer: the tick
+        # body inline, devices offline) and compared with every golden: the shipped configs,
+        # their long runs and each node graph. Its own job, so a stale Python fixture in
+        # `parity` cannot skip it. Non-blocking like `parity` (owner, 2026-12-17: rasl-p7k).
+        name: Rust parity (non-blocking)
+        runs-on: ubuntu-24.04
+        continue-on-error: true
+        defaults:
+            run:
+                working-directory: v2
+        steps:
+            - uses: actions/checkout@v4
+            - name: Toolchain
+              run: |
+                  rustup toolchain install 1.97.0 --profile minimal
+                  rustup default 1.97.0
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: v2
+            - name: Rust traces against the goldens
+              run: cargo test --release --locked -p rasl-parity --test rust_parity -- --ignored
+
     web-editor:
         # The graph editor in Chromium against a running rasl (js/packages/web/e2e): edits made
         # in the page are written to the config file and the running graph reloads them.
@@ -100,3 +150,38 @@ jobs:
               run: pnpm --filter @rasl/web exec playwright install --with-deps chromium
             - name: Browser tests
               run: pnpm --filter @rasl/web e2e
+
+    parity:
+        # The Rust port's parity files (v2/parity/) against the Python runtime: each --check
+        # regenerates its file in memory and fails when the committed one is stale. Ubuntu
+        # 24.04 because the goldens are made on x86_64 glibc 2.39 and the tracer refuses
+        # anything else. Non-blocking until the Rust port is the real target (owner,
+        # 2026-12-17: rasl-p7k); then remove continue-on-error.
+        name: Parity (non-blocking)
+        runs-on: ubuntu-24.04
+        continue-on-error: true
+        steps:
+            - uses: actions/checkout@v4
+            - uses: astral-sh/setup-uv@v6
+              with:
+                  version: "0.11.32"
+                  python-version: "3.11"
+                  enable-cache: true
+            - name: Install
+              run: uv sync --locked
+            - name: Runner CPU (to tell a CPU-dependent golden from a flaky one)
+              run: lscpu | grep -E '^(Model name|Flags):'
+            - name: RNG fixture
+              run: uv run python -m tools.parity.rng_fixture --check
+            - name: sACN stimulus fixture
+              run: uv run python -m tools.parity.stimulus_fixture --check
+            - name: GraphQL schema
+              run: uv run python -m tools.parity.sdl --check
+            - name: Golden traces
+              run: uv run python -m tools.parity.goldens --check
+            - name: Plan dumps
+              run: uv run python -m tools.parity.plans --check
+            - name: Config diagnostics expectations
+              run: uv run python v2/rasl-config/tests/parity/generate.py --check
+            - name: Test coverage (report only)
+              run: uv run python -m tools.parity.coverage

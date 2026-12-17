@@ -1,0 +1,216 @@
+{
+ "back_edges": [],
+ "config": "reshape.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "u1",
+    "dmx",
+    "joined",
+    "input"
+   ],
+   [
+    "u2",
+    "dmx",
+    "joined",
+    "input"
+   ],
+   [
+    "joined",
+    "output",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "u1",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "u2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "joined",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "u1",
+   "u2",
+   "joined",
+   "sink"
+  ]
+ },
+ "edges": [
+  [
+   "u1",
+   "dmx",
+   "joined",
+   "input",
+   null,
+   [
+    0,
+    432
+   ],
+   1,
+   null
+  ],
+  [
+   "u2",
+   "dmx",
+   "joined",
+   "input",
+   null,
+   [
+    432,
+    456
+   ],
+   1,
+   null
+  ],
+  [
+   "joined",
+   "output",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "joined": {
+   "input": 456
+  },
+  "sink": {
+   "dmx": 152
+  }
+ },
+ "order": [
+  "u1",
+  "u2",
+  "joined",
+  "sink"
+ ],
+ "output_counts": {
+  "joined": {
+   "output": 152
+  },
+  "u1": {
+   "dmx": 432,
+   "terminated": 1
+  },
+  "u2": {
+   "dmx": 24,
+   "terminated": 1
+  }
+ },
+ "output_types": {
+  "joined": {
+   "output": "MatrixPayload"
+  },
+  "u1": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "u2": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  }
+ },
+ "routes": {
+  "joined": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       432
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "u1",
+      "source_port": "dmx",
+      "src": [
+       0,
+       null
+      ]
+     },
+     {
+      "dst": [
+       432,
+       456
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "u2",
+      "source_port": "dmx",
+      "src": [
+       0,
+       null
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 456,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "joined",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 152,
+    "takes_plain": true
+   }
+  }
+ }
+}

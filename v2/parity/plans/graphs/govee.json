@@ -1,0 +1,193 @@
+{
+ "back_edges": [],
+ "config": "govee.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "level",
+    "out",
+    "px",
+    "input"
+   ],
+   [
+    "px",
+    "output",
+    "c",
+    "color"
+   ],
+   [
+    "c",
+    "color",
+    "lamp",
+    "light"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "level",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "px",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "c",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "lamp",
+    "inputs": [
+     "light"
+    ],
+    "outputs": [],
+    "type": "GoveeLightNode"
+   }
+  ],
+  "topological_order": [
+   "level",
+   "px",
+   "c",
+   "lamp"
+  ]
+ },
+ "edges": [
+  [
+   "level",
+   "out",
+   "px",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "px",
+   "output",
+   "c",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "c",
+   "color",
+   "lamp",
+   "light",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "c": {
+   "color": 1
+  },
+  "lamp": {
+   "light": 1
+  },
+  "px": {
+   "input": 3
+  }
+ },
+ "order": [
+  "level",
+  "px",
+  "c",
+  "lamp"
+ ],
+ "output_counts": {
+  "c": {
+   "color": 1
+  },
+  "level": {
+   "out": 3
+  },
+  "px": {
+   "output": 1
+  }
+ },
+ "output_types": {
+  "c": {
+   "color": "RgbColorPayload"
+  },
+  "level": {
+   "out": "MatrixPayload"
+  },
+  "px": {
+   "output": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "c": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "px",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "lamp": {
+   "light": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "c",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "px": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "level",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 3,
+    "takes_plain": true
+   }
+  }
+ }
+}

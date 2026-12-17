@@ -1,0 +1,192 @@
+{
+ "back_edges": [],
+ "config": "pad_rows.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "colours",
+    "out",
+    "padded",
+    "input"
+   ],
+   [
+    "padded",
+    "out",
+    "lift",
+    "input"
+   ],
+   [
+    "lift",
+    "out",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "colours",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "padded",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "PadRowsNode"
+   },
+   {
+    "id": "lift",
+    "inputs": [
+     "input",
+     "level"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiftNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "colours",
+   "padded",
+   "lift",
+   "sink"
+  ]
+ },
+ "edges": [
+  [
+   "colours",
+   "out",
+   "padded",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "padded",
+   "out",
+   "lift",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "lift",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "lift": {
+   "input": 4,
+   "level": 1
+  },
+  "padded": {
+   "input": 2
+  },
+  "sink": {
+   "dmx": 4
+  }
+ },
+ "order": [
+  "colours",
+  "padded",
+  "lift",
+  "sink"
+ ],
+ "output_counts": {
+  "colours": {
+   "out": 2
+  },
+  "lift": {
+   "out": 4
+  },
+  "padded": {
+   "out": 4
+  }
+ },
+ "output_types": {
+  "colours": {
+   "out": "OklabColorPayload"
+  },
+  "lift": {
+   "out": "OklabColorPayload"
+  },
+  "padded": {
+   "out": "OklabColorPayload"
+  }
+ },
+ "routes": {
+  "lift": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "padded",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "padded": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "colours",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "lift",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  }
+ }
+}

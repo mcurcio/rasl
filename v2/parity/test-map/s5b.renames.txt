@@ -1,0 +1,3 @@
+# S5b colour nodes (PR 36): graph-domain tests of a colour node's own rule, ported in rasl-nodes.
+tests/graph/test_counts.py::TestNodeRules::test_compose_inputs_share_one_count  rasl-nodes::test_compose_inputs_share_one_count
+tests/nodes/test_hue_color_node.py::test_shapes_the_plan_could_not_check_raise_at_run_time  test_hue_color_shapes_the_plan_could_not_check_raise_at_run_time

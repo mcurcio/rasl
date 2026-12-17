@@ -1,12 +1,35 @@
 [package]
 name = "rasl-config"
-description = "Configuration parser for RASL (nginx-style syntax)"
-version = "0.1.0"
-edition = "2021"
+description = "Config documents through knobly, and building a graph from them (port of rasl.config)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
 
 [dependencies]
-rasl-core = { path = "../rasl-core" }
-rasl-nodes = { path = "../rasl-nodes" }
-thiserror = "1.0"
-nom = "7.1"
-tracing = "0.1"
+rasl-graph.workspace = true
+rasl-signal.workspace = true
+rasl-units.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+regex.workspace = true
+knobly.workspace = true
+
+
+[dev-dependencies]
+# Linked for the shipped-config plan check (tests/shipped_plans.rs), whose node types they register.
+rasl-nodes.workspace = true
+rasl-devices.workspace = true
+serde_json.workspace = true
+# The palette graph tests (tests/palette_graph.rs) run the shipped graph types on the runtime.
+rasl-runtime.workspace = true
+rasl-color.workspace = true
+ndarray.workspace = true
+tokio.workspace = true

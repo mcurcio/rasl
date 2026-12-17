@@ -1,0 +1,923 @@
+{
+ "back_edges": [],
+ "config": "math.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "a",
+    "out",
+    "mul",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "add",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "sub",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "lo",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "hi",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "scr",
+    "a"
+   ],
+   [
+    "a",
+    "out",
+    "mix",
+    "a"
+   ],
+   [
+    "b",
+    "out",
+    "mul",
+    "b"
+   ],
+   [
+    "b",
+    "out",
+    "sub",
+    "b"
+   ],
+   [
+    "b",
+    "out",
+    "lo",
+    "b"
+   ],
+   [
+    "b",
+    "out",
+    "hi",
+    "b"
+   ],
+   [
+    "b",
+    "out",
+    "scr",
+    "b"
+   ],
+   [
+    "b",
+    "out",
+    "mix",
+    "b"
+   ],
+   [
+    "mul",
+    "out",
+    "s1",
+    "dmx"
+   ],
+   [
+    "add",
+    "out",
+    "s2",
+    "dmx"
+   ],
+   [
+    "sub",
+    "out",
+    "s3",
+    "dmx"
+   ],
+   [
+    "lo",
+    "out",
+    "s4",
+    "dmx"
+   ],
+   [
+    "hi",
+    "out",
+    "s5",
+    "dmx"
+   ],
+   [
+    "scr",
+    "out",
+    "s6",
+    "dmx"
+   ],
+   [
+    "mix",
+    "out",
+    "s7",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "a",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "b",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "add",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "mul",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "sub",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "lo",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "hi",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "scr",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "mix",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "MathNode"
+   },
+   {
+    "id": "s2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s1",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s3",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s4",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s5",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s6",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "s7",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "a",
+   "b",
+   "add",
+   "mul",
+   "sub",
+   "lo",
+   "hi",
+   "scr",
+   "mix",
+   "s2",
+   "s1",
+   "s3",
+   "s4",
+   "s5",
+   "s6",
+   "s7"
+  ]
+ },
+ "edges": [
+  [
+   "a",
+   "out",
+   "mul",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "a",
+   "out",
+   "add",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "a",
+   "out",
+   "sub",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "a",
+   "out",
+   "lo",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "a",
+   "out",
+   "hi",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "a",
+   "out",
+   "scr",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "a",
+   "out",
+   "mix",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "b",
+   "out",
+   "mul",
+   "b",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "b",
+   "out",
+   "sub",
+   "b",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "b",
+   "out",
+   "lo",
+   "b",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "b",
+   "out",
+   "hi",
+   "b",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "b",
+   "out",
+   "scr",
+   "b",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "b",
+   "out",
+   "mix",
+   "b",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "mul",
+   "out",
+   "s1",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "add",
+   "out",
+   "s2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "sub",
+   "out",
+   "s3",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "lo",
+   "out",
+   "s4",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hi",
+   "out",
+   "s5",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "scr",
+   "out",
+   "s6",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "mix",
+   "out",
+   "s7",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "add": {
+   "a": 6
+  },
+  "hi": {
+   "a": 6,
+   "b": 6
+  },
+  "lo": {
+   "a": 6,
+   "b": 6
+  },
+  "mix": {
+   "a": 6,
+   "b": 6
+  },
+  "mul": {
+   "a": 6,
+   "b": 6
+  },
+  "s1": {
+   "dmx": 6
+  },
+  "s2": {
+   "dmx": 6
+  },
+  "s3": {
+   "dmx": 6
+  },
+  "s4": {
+   "dmx": 6
+  },
+  "s5": {
+   "dmx": 6
+  },
+  "s6": {
+   "dmx": 6
+  },
+  "s7": {
+   "dmx": 6
+  },
+  "scr": {
+   "a": 6,
+   "b": 6
+  },
+  "sub": {
+   "a": 6,
+   "b": 6
+  }
+ },
+ "order": [
+  "a",
+  "b",
+  "add",
+  "mul",
+  "sub",
+  "lo",
+  "hi",
+  "scr",
+  "mix",
+  "s2",
+  "s1",
+  "s3",
+  "s4",
+  "s5",
+  "s6",
+  "s7"
+ ],
+ "output_counts": {
+  "a": {
+   "out": 6
+  },
+  "add": {
+   "out": 6
+  },
+  "b": {
+   "out": 6
+  },
+  "hi": {
+   "out": 6
+  },
+  "lo": {
+   "out": 6
+  },
+  "mix": {
+   "out": 6
+  },
+  "mul": {
+   "out": 6
+  },
+  "scr": {
+   "out": 6
+  },
+  "sub": {
+   "out": 6
+  }
+ },
+ "output_types": {
+  "a": {
+   "out": "MatrixPayload"
+  },
+  "add": {
+   "out": "MatrixPayload"
+  },
+  "b": {
+   "out": "MatrixPayload"
+  },
+  "hi": {
+   "out": "MatrixPayload"
+  },
+  "lo": {
+   "out": "MatrixPayload"
+  },
+  "mix": {
+   "out": "MatrixPayload"
+  },
+  "mul": {
+   "out": "MatrixPayload"
+  },
+  "scr": {
+   "out": "MatrixPayload"
+  },
+  "sub": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "add": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "a",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "hi": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "a",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   },
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "b",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "lo": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "a",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   },
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "b",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "mix": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "a",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   },
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "b",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "mul": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "a",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   },
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "b",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "s1": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "mul",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "s2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "add",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "s3": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "sub",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "s4": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "lo",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "s5": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hi",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "s6": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "scr",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "s7": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "mix",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "scr": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "a",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   },
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "b",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  },
+  "sub": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "a",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   },
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "b",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 6,
+    "takes_plain": true
+   }
+  }
+ }
+}

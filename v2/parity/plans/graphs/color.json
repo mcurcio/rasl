@@ -1,0 +1,663 @@
+{
+ "back_edges": [],
+ "config": "color.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "hue",
+    "out",
+    "hsl",
+    "hue"
+   ],
+   [
+    "hsl",
+    "out",
+    "to_oklch",
+    "color"
+   ],
+   [
+    "to_oklch",
+    "color",
+    "to_oklab",
+    "color"
+   ],
+   [
+    "to_oklab",
+    "color",
+    "to_okhsv",
+    "color"
+   ],
+   [
+    "to_okhsv",
+    "color",
+    "to_hsl",
+    "color"
+   ],
+   [
+    "to_hsl",
+    "color",
+    "to_srgb",
+    "color"
+   ],
+   [
+    "to_srgb",
+    "color",
+    "to_linear",
+    "color"
+   ],
+   [
+    "to_linear",
+    "color",
+    "to_hsbk",
+    "color"
+   ],
+   [
+    "to_hsbk",
+    "color",
+    "to_rgbw",
+    "color"
+   ],
+   [
+    "to_rgbw",
+    "color",
+    "to_rec709",
+    "color"
+   ],
+   [
+    "to_rec709",
+    "color",
+    "to_rgb",
+    "color"
+   ],
+   [
+    "to_rgb",
+    "color",
+    "sink",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "hue",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "hsl",
+    "inputs": [
+     "hue",
+     "saturation",
+     "lightness"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "ComposeNode"
+   },
+   {
+    "id": "to_oklch",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "to_oklab",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "to_okhsv",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "to_hsl",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "to_srgb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "to_linear",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "to_hsbk",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "to_rgbw",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "to_rec709",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "to_rgb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "hue",
+   "hsl",
+   "to_oklch",
+   "to_oklab",
+   "to_okhsv",
+   "to_hsl",
+   "to_srgb",
+   "to_linear",
+   "to_hsbk",
+   "to_rgbw",
+   "to_rec709",
+   "to_rgb",
+   "sink"
+  ]
+ },
+ "edges": [
+  [
+   "hue",
+   "out",
+   "hsl",
+   "hue",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hsl",
+   "out",
+   "to_oklch",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "to_oklch",
+   "color",
+   "to_oklab",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "to_oklab",
+   "color",
+   "to_okhsv",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "to_okhsv",
+   "color",
+   "to_hsl",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "to_hsl",
+   "color",
+   "to_srgb",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "to_srgb",
+   "color",
+   "to_linear",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "to_linear",
+   "color",
+   "to_hsbk",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "to_hsbk",
+   "color",
+   "to_rgbw",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "to_rgbw",
+   "color",
+   "to_rec709",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "to_rec709",
+   "color",
+   "to_rgb",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "to_rgb",
+   "color",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "hsl": {
+   "hue": 24
+  },
+  "sink": {
+   "dmx": 24
+  },
+  "to_hsbk": {
+   "color": 24
+  },
+  "to_hsl": {
+   "color": 24
+  },
+  "to_linear": {
+   "color": 24
+  },
+  "to_okhsv": {
+   "color": 24
+  },
+  "to_oklab": {
+   "color": 24
+  },
+  "to_oklch": {
+   "color": 24
+  },
+  "to_rec709": {
+   "color": 24
+  },
+  "to_rgb": {
+   "color": 24
+  },
+  "to_rgbw": {
+   "color": 24
+  },
+  "to_srgb": {
+   "color": 24
+  }
+ },
+ "order": [
+  "hue",
+  "hsl",
+  "to_oklch",
+  "to_oklab",
+  "to_okhsv",
+  "to_hsl",
+  "to_srgb",
+  "to_linear",
+  "to_hsbk",
+  "to_rgbw",
+  "to_rec709",
+  "to_rgb",
+  "sink"
+ ],
+ "output_counts": {
+  "hsl": {
+   "out": 24
+  },
+  "hue": {
+   "out": 24
+  },
+  "to_hsbk": {
+   "color": 24
+  },
+  "to_hsl": {
+   "color": 24
+  },
+  "to_linear": {
+   "color": 24
+  },
+  "to_okhsv": {
+   "color": 24
+  },
+  "to_oklab": {
+   "color": 24
+  },
+  "to_oklch": {
+   "color": 24
+  },
+  "to_rec709": {
+   "color": 24
+  },
+  "to_rgb": {
+   "color": 24
+  },
+  "to_rgbw": {
+   "color": 24
+  },
+  "to_srgb": {
+   "color": 24
+  }
+ },
+ "output_types": {
+  "hsl": {
+   "out": "OkhslColorPayload"
+  },
+  "hue": {
+   "out": "MatrixPayload"
+  },
+  "to_hsbk": {
+   "color": "HsbkColorPayload"
+  },
+  "to_hsl": {
+   "color": "HslColorPayload"
+  },
+  "to_linear": {
+   "color": "LinearRgbColorPayload"
+  },
+  "to_okhsv": {
+   "color": "OkhsvColorPayload"
+  },
+  "to_oklab": {
+   "color": "OklabColorPayload"
+  },
+  "to_oklch": {
+   "color": "OklchColorPayload"
+  },
+  "to_rec709": {
+   "color": "Rec709RgbPrimeColorPayload"
+  },
+  "to_rgb": {
+   "color": "RgbColorPayload"
+  },
+  "to_rgbw": {
+   "color": "RgbwColorPayload"
+  },
+  "to_srgb": {
+   "color": "RgbColorPayload"
+  }
+ },
+ "routes": {
+  "hsl": {
+   "hue": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hue",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "to_rgb",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "to_hsbk": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "to_linear",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "to_hsl": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "to_okhsv",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "to_linear": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "to_srgb",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "to_okhsv": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "to_oklab",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "to_oklab": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "to_oklch",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "to_oklch": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hsl",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "to_rec709": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "to_rgbw",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "to_rgb": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "to_rec709",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "to_rgbw": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "to_hsbk",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  },
+  "to_srgb": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "to_hsl",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 24,
+    "takes_plain": true
+   }
+  }
+ }
+}

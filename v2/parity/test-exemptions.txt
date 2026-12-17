@@ -1,0 +1,53 @@
+# Python tests that have no Rust counterpart, one per line: <pytest id>  <one-line reason>.
+# Read by tools/parity/coverage.py. Each stream adds its own, and says so in its PR.
+# A reason `deferred rasl-<crate>: ...` moves a test to that crate (see coverage.py): it counts once
+# that crate has a test of the same name, and is reported as deferred until then.
+tests/test_import_layers.py::test_import_contracts_hold  Python import-linter layering; Cargo crate dependencies enforce it in Rust
+tests/test_parity_tools.py::test_the_coverage_diff_reads_the_committed_files  checks the Python parity tooling itself
+tests/test_parity_tools.py::test_an_ignored_or_commented_out_rust_test_does_not_count  checks the Python parity tooling itself
+
+# S4 Graph (PR 38): graph tests with no rasl-graph counterpart. Append to v2/parity/test-exemptions.txt.
+tests/graph/test_builder.py::TestEdge::test_edge_is_frozen  Rust ownership: a plan's edges are not mutable through it
+tests/graph/test_node.py::TestBaseNodeConfig::test_base_node_config_is_frozen  Rust ownership: a built node's config is not shared mutably
+tests/graph/test_node.py::TestBaseNode::test_base_node_sets_id  no BaseNode class in Rust: a node embeds BaseNodeConfig (tested by test_base_node_config_with_id)
+tests/graph/test_node.py::TestBaseNode::test_base_node_sets_metadata  no BaseNode class in Rust (tested by test_base_node_config_with_metadata)
+tests/graph/test_node.py::TestBaseNode::test_subclass_can_add_config_fields  serde flatten of BaseNodeConfig; checked by the compiler
+tests/graph/test_node.py::TestBaseNode::test_subclass_config_inherits_validation  serde flatten of BaseNodeConfig; checked by the compiler
+tests/graph/test_ports.py::TestPortSpecErrors::test_negative_fixed_channels  counts are usize in Rust
+tests/graph/test_ports.py::TestPortSpecErrors::test_negative_min_channels  counts are usize in Rust
+tests/graph/test_ports.py::TestPortSpecErrors::test_negative_max_channels  counts are usize in Rust
+tests/graph/test_ports.py::TestPortSpecErrors::test_invalid_tuple_length  CountSpec is an enum in Rust
+tests/graph/test_ports.py::TestPortSpecErrors::test_invalid_type  CountSpec is an enum in Rust
+tests/graph/test_ports.py::TestOutputPortSpec::test_output_port_rejects_tuple_produces  an output spec takes one &'static PayloadType in Rust
+tests/graph/test_registry.py::TestNodeDecorator::test_node_requires_config_class  NodeType::new takes a build and schema fn; checked by the compiler
+tests/graph/test_registry.py::TestRegistryErrors::test_registering_the_same_class_again_is_fine  inventory registers each NodeType once, at link time
+tests/graph/test_registry.py::TestRegistryErrors::test_a_plugin_that_fails_to_import_stops_loading  no plugin imports: node crates are linked
+tests/graph/test_ports.py::TestDebugFrameBuffers::test_a_frame_past_its_lifetime_reads_nan  Rust frames are copy-on-write Arcs; no frame outlives its buffer
+tests/graph/test_ports.py::TestDebugFrameBuffers::test_writing_a_port_owned_frame_without_detach_fails  Rust frames are copy-on-write Arcs
+tests/graph/test_ports.py::TestDebugFrameBuffers::test_committing_a_copy_is_allowed  Rust frames are copy-on-write Arcs
+tests/graph/test_ports.py::TestDebugFrameBuffers::test_committing_a_frame_not_built_on_the_latest_acquire_fails  Rust frames are copy-on-write Arcs
+tests/graph/test_routing.py::TestInputPortProgram::test_a_built_frame_is_unchanged_by_the_next_pull_and_reused_at_the_one_after  double-buffered as Python (rasl-graph test_a_built_frame_is_unchanged_by_the_next_pull_and_its_array_reused_at_the_one_after_once_let_go), but a frame a reader still holds is never rewritten: that pull allocates and counts a fallback, where Python's test holds the first frame while it is refilled
+tests/graph/test_routing.py::TestInputPortProgram::test_a_source_that_fails_its_type_check_publishes_nothing  deferred rasl-runtime: the port keeping its last frame is rasl-runtime's; the program half is rasl-graph's test_a_source_that_fails_its_type_check_builds_no_frame
+tests/graph/test_node.py::TestTransformNodeConfig::test_transform_node_config_defaults  TransformNodeConfig aliases BaseNodeConfig in Rust; a node's kind is on NodeType.kind
+
+# S6 Devices (PR 40)
+
+# S7 Runtime (PR 37)
+tests/runtime/test_collector.py::test_nothing_is_collected_before_begin  IdleCollector has no Rust counterpart: no garbage collector
+tests/runtime/test_collector.py::test_begin_turns_automatic_collection_off_and_end_turns_it_on  IdleCollector has no Rust counterpart: no garbage collector
+tests/runtime/test_collector.py::test_older_generations_are_collected_every_tenth_pass  IdleCollector has no Rust counterpart: no garbage collector
+tests/runtime/test_collector.py::test_a_gap_shorter_than_twice_the_last_pass_is_left_alone  IdleCollector has no Rust counterpart: no garbage collector
+tests/runtime/test_collector.py::test_an_overdue_pass_runs_in_a_gap_that_is_too_short  IdleCollector has no Rust counterpart: no garbage collector
+tests/runtime/test_collector.py::test_a_cycle_that_outlives_one_pass_is_still_freed  IdleCollector has no Rust counterpart: no garbage collector
+tests/runtime/test_collector.py::test_suspended_hands_collection_back_to_python  IdleCollector has no Rust counterpart: no garbage collector
+tests/runtime/test_runtime.py::TestDebugFrames::test_forwarding_a_port_owned_frame_without_detach_fails_the_forwarder  frames are copy-on-write: no recycled buffers to detect
+tests/runtime/test_runtime.py::TestDebugFrames::test_reading_a_recycled_frame_fails_and_computed_nan_does_not  frames are copy-on-write: no recycled buffers to detect
+tests/runtime/test_runtime.py::TestNodesOwnTheirPorts::test_each_node_gets_its_own_ports_from_the_class_declaration  a Rust node owns its port specs by construction
+tests/runtime/test_timing.py::test_a_wiring_rate_without_wiring_is_an_error  pull_rate always receives the wiring
+tests/runtime/test_timing.py::test_a_rate_function_of_the_wrong_shape_names_the_node_and_the_fix  pull_rate's signature is checked by the compiler
+
+# S8 Config: config tests with no rasl-config counterpart.
+
+# S0 Foundation (PR 33)
+tests/signal/test_counter.py::test_it_is_immutable  RollingCounter has no mutating API; Rust's types enforce it
+tests/signal/test_frame.py::TestFrame::test_frame_is_frozen  Frame has no setters; Rust's types enforce it

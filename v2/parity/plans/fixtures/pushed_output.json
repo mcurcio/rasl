@@ -1,0 +1,86 @@
+{
+ "back_edges": [],
+ "config": "pushed_output",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "recv",
+    "dmx",
+    "out",
+    "in"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "recv",
+    "inputs": [],
+    "outputs": [
+     "dmx"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "out",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   }
+  ],
+  "topological_order": [
+   "recv",
+   "out"
+  ]
+ },
+ "edges": [
+  [
+   "recv",
+   "dmx",
+   "out",
+   "in",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "out": {
+   "in": 512
+  }
+ },
+ "order": [
+  "recv",
+  "out"
+ ],
+ "output_counts": {
+  "recv": {
+   "dmx": 512
+  }
+ },
+ "output_types": {
+  "recv": {
+   "dmx": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "out": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "recv",
+     "dmx"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 512,
+    "takes_plain": true
+   }
+  }
+ }
+}

@@ -1,0 +1,373 @@
+{
+ "back_edges": [],
+ "config": "shares.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "parts",
+    "out",
+    "p",
+    "input"
+   ],
+   [
+    "p",
+    "output",
+    "off_rest",
+    "parts"
+   ],
+   [
+    "p",
+    "output",
+    "spread_rest",
+    "parts"
+   ],
+   [
+    "off",
+    "out",
+    "off_rest",
+    "off"
+   ],
+   [
+    "off",
+    "out",
+    "spread_rest",
+    "off"
+   ],
+   [
+    "off_rest",
+    "shares",
+    "sink",
+    "dmx"
+   ],
+   [
+    "spread_rest",
+    "shares",
+    "sink2",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "parts",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "off",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "p",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "off_rest",
+    "inputs": [
+     "parts",
+     "off"
+    ],
+    "outputs": [
+     "shares",
+     "uncounted"
+    ],
+    "type": "SharesNode"
+   },
+   {
+    "id": "spread_rest",
+    "inputs": [
+     "parts",
+     "off"
+    ],
+    "outputs": [
+     "shares",
+     "uncounted"
+    ],
+    "type": "SharesNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink2",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "parts",
+   "off",
+   "p",
+   "off_rest",
+   "spread_rest",
+   "sink",
+   "sink2"
+  ]
+ },
+ "edges": [
+  [
+   "parts",
+   "out",
+   "p",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "p",
+   "output",
+   "off_rest",
+   "parts",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "p",
+   "output",
+   "spread_rest",
+   "parts",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "off",
+   "out",
+   "off_rest",
+   "off",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "off",
+   "out",
+   "spread_rest",
+   "off",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "off_rest",
+   "shares",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "spread_rest",
+   "shares",
+   "sink2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "off_rest": {
+   "off": 1,
+   "parts": 2
+  },
+  "p": {
+   "input": 2
+  },
+  "sink": {
+   "dmx": 3
+  },
+  "sink2": {
+   "dmx": 3
+  },
+  "spread_rest": {
+   "off": 1,
+   "parts": 2
+  }
+ },
+ "order": [
+  "parts",
+  "off",
+  "p",
+  "off_rest",
+  "spread_rest",
+  "sink",
+  "sink2"
+ ],
+ "output_counts": {
+  "off": {
+   "out": 1
+  },
+  "off_rest": {
+   "shares": 3,
+   "uncounted": 1
+  },
+  "p": {
+   "output": 2
+  },
+  "parts": {
+   "out": 2
+  },
+  "spread_rest": {
+   "shares": 3,
+   "uncounted": 1
+  }
+ },
+ "output_types": {
+  "off": {
+   "out": "MatrixPayload"
+  },
+  "off_rest": {
+   "shares": "MatrixPayload",
+   "uncounted": "MatrixPayload"
+  },
+  "p": {
+   "output": "MatrixPayload"
+  },
+  "parts": {
+   "out": "MatrixPayload"
+  },
+  "spread_rest": {
+   "shares": "MatrixPayload",
+   "uncounted": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "off_rest": {
+   "off": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "off",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   },
+   "parts": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "p",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  },
+  "p": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "parts",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "off_rest",
+     "shares"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 3,
+    "takes_plain": true
+   }
+  },
+  "sink2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "spread_rest",
+     "shares"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 3,
+    "takes_plain": true
+   }
+  },
+  "spread_rest": {
+   "off": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "off",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   },
+   "parts": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "p",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  }
+ }
+}

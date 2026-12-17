@@ -1,0 +1,448 @@
+{
+ "back_edges": [],
+ "config": "hue_histogram.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "capture",
+    "dmx",
+    "cells",
+    "input"
+   ],
+   [
+    "cells",
+    "output",
+    "table",
+    "input"
+   ],
+   [
+    "table",
+    "out",
+    "shown",
+    "input"
+   ],
+   [
+    "table",
+    "out",
+    "change",
+    "a"
+   ],
+   [
+    "table",
+    "out",
+    "stats",
+    "input"
+   ],
+   [
+    "shown",
+    "output",
+    "change",
+    "b"
+   ],
+   [
+    "change",
+    "out",
+    "sink",
+    "dmx"
+   ],
+   [
+    "stats",
+    "brightness",
+    "level",
+    "dmx"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "capture",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "cells",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "table",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "HueHistogramNode"
+   },
+   {
+    "id": "shown",
+    "inputs": [
+     "input",
+     "reset",
+     "rate"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "SmoothNode"
+   },
+   {
+    "id": "stats",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "brightness",
+     "dark",
+     "neutral",
+     "coloured",
+     "dark_depth",
+     "saturation",
+     "hues"
+    ],
+    "type": "HueStatsNode"
+   },
+   {
+    "id": "change",
+    "inputs": [
+     "a",
+     "b"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "HueDistanceNode"
+   },
+   {
+    "id": "level",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "sink",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   }
+  ],
+  "topological_order": [
+   "capture",
+   "cells",
+   "table",
+   "shown",
+   "stats",
+   "change",
+   "level",
+   "sink"
+  ]
+ },
+ "edges": [
+  [
+   "capture",
+   "dmx",
+   "cells",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "cells",
+   "output",
+   "table",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "table",
+   "out",
+   "shown",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "table",
+   "out",
+   "change",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "table",
+   "out",
+   "stats",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "shown",
+   "output",
+   "change",
+   "b",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "change",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "stats",
+   "brightness",
+   "level",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "cells": {
+   "input": 432
+  },
+  "change": {
+   "a": 362,
+   "b": 362
+  },
+  "level": {
+   "dmx": 1
+  },
+  "shown": {
+   "input": 362
+  },
+  "sink": {
+   "dmx": 1
+  },
+  "stats": {
+   "input": 362
+  },
+  "table": {
+   "input": 144
+  }
+ },
+ "order": [
+  "capture",
+  "cells",
+  "table",
+  "shown",
+  "stats",
+  "change",
+  "level",
+  "sink"
+ ],
+ "output_counts": {
+  "capture": {
+   "dmx": 432,
+   "terminated": 1
+  },
+  "cells": {
+   "output": 144
+  },
+  "change": {
+   "out": 1
+  },
+  "shown": {
+   "output": 362
+  },
+  "stats": {
+   "brightness": 1,
+   "coloured": 1,
+   "dark": 1,
+   "dark_depth": 1,
+   "hues": 360,
+   "neutral": 1,
+   "saturation": 1
+  },
+  "table": {
+   "out": 362
+  }
+ },
+ "output_types": {
+  "capture": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "cells": {
+   "output": "MatrixPayload"
+  },
+  "change": {
+   "out": "MatrixPayload"
+  },
+  "shown": {
+   "output": "HueTablePayload"
+  },
+  "stats": {
+   "brightness": "MatrixPayload",
+   "coloured": "MatrixPayload",
+   "dark": "MatrixPayload",
+   "dark_depth": "MatrixPayload",
+   "hues": "MatrixPayload",
+   "neutral": "MatrixPayload",
+   "saturation": "MatrixPayload"
+  },
+  "table": {
+   "out": "HueTablePayload"
+  }
+ },
+ "routes": {
+  "cells": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "capture",
+     "dmx"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 432,
+    "takes_plain": true
+   }
+  },
+  "change": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": 7,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "table",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   },
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": 7,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "shown",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "level": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "stats",
+     "brightness"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "shown": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "table",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "change",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "stats": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 7,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "table",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "table": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "cells",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 144,
+    "takes_plain": true
+   }
+  }
+ }
+}

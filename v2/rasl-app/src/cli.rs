@@ -1,0 +1,389 @@
+//! The `rasl` command line. A port of `rasl/app/cli.py`.
+//!
+//! ```text
+//! rasl CONFIG                 run the config until SIGINT or SIGTERM
+//! rasl CONFIG --validate      load it, print the node count and order, and exit
+//! rasl CONFIG --describe      print the graph as JSON and exit (logs go to stderr)
+//! ```
+//!
+//! `--api-port`, `--api-host`, `--no-watch` and `--profile` are accepted as Python accepts
+//! them. The web server, reloading on change and profiling are not ported yet. Because the
+//! web server is missing, a run that asks for it (`--api-port`, or a `ui` block) is refused
+//! unless `--headless` says to run without it, so the Rust binary cannot pass for a drop-in
+//! replacement of Python's. `--profile` logs a warning, and the config is never reloaded.
+//!
+//! On SIGINT or SIGTERM the run stops at the next tick boundary, then stops every node and
+//! closes every resource. Python cancels its task group instead, mid-tick if need be.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+
+use crate::engine::Engine;
+
+/// The version `--version` prints.
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The command line, parsed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Args {
+    /// The config file.
+    pub config: Option<PathBuf>,
+    /// Load the config, report, and exit.
+    pub validate: bool,
+    /// Print the graph as JSON and exit.
+    pub describe: bool,
+    /// Serve the web API on this port.
+    pub api_port: Option<u16>,
+    /// The web API's address.
+    pub api_host: String,
+    /// Do not reload the config when its files change.
+    pub no_watch: bool,
+    /// Profile graph execution.
+    pub profile: bool,
+    /// Run without the web server even if asked for one (Rust only, until it is ported).
+    pub headless: bool,
+}
+
+/// What parsing the command line asks for instead of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Exit {
+    /// Print this to stdout and exit 0 (`--help`, `--version`).
+    Print(String),
+    /// Print this usage error to stderr and exit 2 (argparse's code).
+    Usage(String),
+}
+
+const HELP: &str =
+    "usage: rasl [-h] [-v] [--validate] [--describe] [--api-port PORT] [--api-host HOST]
+            [--no-watch] [--profile] [--headless]
+            [config]
+
+RASL - Real-time Async Streaming for Lighting
+
+positional arguments:
+  config           Path to configuration file
+
+options:
+  -h, --help       show this help message and exit
+  -v, --version    show program's version number and exit
+  --validate       Validate config and exit without running
+  --describe       Print graph structure as JSON and exit
+  --api-port PORT  Start web API server on this port (e.g., 8080)
+  --api-host HOST  Host for web API server (default: 127.0.0.1)
+  --no-watch       Do not reload the config when its files change
+  --profile        Enable detailed profiling of graph execution
+  --headless       Run without the web server, which the Rust port does not have yet
+";
+
+/// Parse the arguments after the program name.
+///
+/// # Errors
+/// [`Exit`] for `--help`, `--version` or a usage error.
+pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, Exit> {
+    let mut out = Args {
+        api_host: "127.0.0.1".into(),
+        ..Args::default()
+    };
+    let mut it = args.into_iter();
+    let usage = |m: String| {
+        Exit::Usage(format!(
+            "{}rasl: error: {m}",
+            &HELP[..HELP.find("\n\n").unwrap_or(0) + 1]
+        ))
+    };
+    while let Some(arg) = it.next() {
+        let arg = arg.to_string_lossy().into_owned();
+        let (name, inline) = match arg.split_once('=') {
+            Some((n, v)) if n.starts_with("--") => (n.to_string(), Some(v.to_string())),
+            _ => (arg.clone(), None),
+        };
+        let mut value = |flag: &str| -> Result<String, Exit> {
+            match inline.clone() {
+                Some(v) => Ok(v),
+                None => it
+                    .next()
+                    .map(|v| v.to_string_lossy().into_owned())
+                    .ok_or_else(|| usage(format!("argument {flag}: expected one argument"))),
+            }
+        };
+        match name.as_str() {
+            "-h" | "--help" => return Err(Exit::Print(HELP.into())),
+            "-v" | "--version" => return Err(Exit::Print(format!("rasl {VERSION} (Rust port)\n"))),
+            "--validate" => out.validate = true,
+            "--describe" => out.describe = true,
+            "--no-watch" => out.no_watch = true,
+            "--profile" => out.profile = true,
+            "--headless" => out.headless = true,
+            "--api-host" => out.api_host = value("--api-host HOST")?,
+            "--api-port" => {
+                let v = value("--api-port PORT")?;
+                out.api_port = Some(v.parse().map_err(|_| {
+                    usage(format!("argument --api-port: invalid int value: '{v}'"))
+                })?);
+            }
+            s if s.starts_with('-') && s.len() > 1 => {
+                return Err(usage(format!("unrecognized arguments: {s}")));
+            }
+            _ if out.config.is_none() => out.config = Some(PathBuf::from(arg)),
+            _ => return Err(usage(format!("unrecognized arguments: {arg}"))),
+        }
+    }
+    Ok(out)
+}
+
+/// Log lines to stdout, or to stderr when stdout carries `--describe`'s JSON. `RUST_LOG`
+/// filters them (default `info`).
+fn init_logging(to_stderr: bool) {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    let _ = if to_stderr {
+        builder.with_writer(std::io::stderr).try_init()
+    } else {
+        builder.try_init()
+    };
+}
+
+/// Run the command line on `args` (after the program name). Returns the exit code.
+pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
+    let args = match parse(args) {
+        Ok(a) => a,
+        Err(Exit::Print(text)) => {
+            print!("{text}");
+            return 0;
+        }
+        Err(Exit::Usage(text)) => {
+            eprintln!("{text}");
+            return 2;
+        }
+    };
+    init_logging(args.describe);
+
+    let Some(config) = args.config.clone() else {
+        print!("{HELP}");
+        return 1;
+    };
+    if !config.exists() {
+        tracing::error!(path = %config.display(), "config_not_found");
+        eprintln!("Error: Config file not found: {}", config.display());
+        return 1;
+    }
+
+    tracing::info!(path = %config.display(), "loading_config");
+    let engine = match Engine::load(&config) {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::error!(error = %e, "config_error");
+            eprintln!("Error loading config: {e}");
+            return 1;
+        }
+    };
+    let order = engine.order();
+    tracing::info!(nodes = engine.nodes.len(), order = ?order, "config_loaded");
+
+    // --validate before --describe, as Python checks them
+    if args.validate {
+        println!(
+            "Config valid: {} nodes, order: {}",
+            engine.nodes.len(),
+            py_tuple(&order)
+        );
+        let undriven = match engine.undriven() {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("Error loading config: {e}");
+                return 1;
+            }
+        };
+        if !undriven.is_empty() {
+            eprintln!(
+                "Warning: nothing pulls these nodes, so they will never run (no node that drives \
+                 the graph at a rate is downstream of them): {}",
+                undriven.join(", ")
+            );
+        }
+        return 0;
+    }
+
+    if args.describe {
+        match serde_json::to_string_pretty(&engine.description) {
+            Ok(text) => println!("{text}"),
+            Err(e) => {
+                eprintln!("Error: {e}");
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    let api = args
+        .api_port
+        .map(|port| (args.api_host.clone(), port))
+        .or_else(|| {
+            engine
+                .ui
+                .enabled
+                .then(|| (engine.ui.host.clone(), engine.ui.port))
+        });
+    if let Some((host, port)) = &api {
+        if !args.headless {
+            eprintln!(
+                "Error: the web server (asked for at {host}:{port} by --api-port or the config's \
+                 ui block) is not ported to Rust yet. Pass --headless to run without it."
+            );
+            return 2;
+        }
+        tracing::warn!(
+            host,
+            port,
+            "running headless: the web server is not ported to Rust yet"
+        );
+    }
+
+    let runtime = match engine.into_runtime(None, rasl_runtime::ShowMode::default()) {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::error!(error = %e, "config_error");
+            eprintln!("Error loading config: {e}");
+            return 1;
+        }
+    };
+
+    if args.profile {
+        tracing::warn!(
+            "profiling is not ported to the Rust runtime yet (rasl-s7p); running without it"
+        );
+    }
+    if !args.no_watch {
+        tracing::info!("reloading on change is not ported to Rust yet; the config is read once");
+    }
+
+    // Also looks every maths function up now, so no colour conversion on the show thread runs
+    // dlsym
+    if let Some(why) = rasl_color::maths_drift() {
+        tracing::warn!(
+            reason = %why,
+            "colour maths differ from the parity reference (x86_64, {}): colours may differ from Python's by 5e-4 or more",
+            rasl_color::REFERENCE_LIBC
+        );
+    }
+    tracing::info!("starting_scheduler");
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            eprintln!("Runtime error: {e}");
+            return 1;
+        }
+    };
+    let code = rt.block_on(run_until_signal(runtime));
+    // A device's host lookup runs getaddrinfo on a blocking thread that cannot be cancelled;
+    // during a DNS outage it can hang for the resolver's timeout. Don't let it hold up exit.
+    rt.shutdown_timeout(SHUTDOWN_WAIT);
+    tracing::info!("shutdown_complete");
+    code
+}
+
+/// How long exit waits for the runtime's blocking threads (a hung host lookup) after every
+/// node has stopped.
+const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Run until SIGINT or SIGTERM, then stop every node (at a tick boundary) and close every
+/// resource.
+async fn run_until_signal(mut runtime: rasl_runtime::Runtime) -> i32 {
+    let handle = runtime.handle();
+    tokio::spawn(async move {
+        wait_for_signal().await;
+        handle.stop();
+    });
+    match runtime.run().await {
+        Ok(()) => 0,
+        Err(e) => {
+            tracing::error!(error = %e, "runtime_error");
+            eprintln!("Runtime error: {e}");
+            1
+        }
+    }
+}
+
+async fn wait_for_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let (Ok(mut term), Ok(mut int)) = (
+            signal(SignalKind::terminate()),
+            signal(SignalKind::interrupt()),
+        ) else {
+            let _ = tokio::signal::ctrl_c().await;
+            tracing::info!(signal = "SIGINT", "shutdown_signal_received");
+            return;
+        };
+        let name = tokio::select! {
+            _ = term.recv() => "SIGTERM",
+            _ = int.recv() => "SIGINT",
+        };
+        tracing::info!(signal = name, "shutdown_signal_received");
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        tracing::info!(signal = "SIGINT", "shutdown_signal_received");
+    }
+}
+
+/// A tuple of strings as Python prints it: `('a', 'b')`, `('a',)`, `()`.
+fn py_tuple(items: &[String]) -> String {
+    let inner: Vec<String> = items.iter().map(|s| format!("'{s}'")).collect();
+    if inner.len() == 1 {
+        format!("({},)", inner[0])
+    } else {
+        format!("({})", inner.join(", "))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn args(list: &[&str]) -> Result<Args, Exit> {
+        parse(list.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn it_takes_a_config_and_the_flags_python_takes() {
+        let a = args(&["c.conf", "--validate", "--api-port", "8081", "--no-watch"]).unwrap();
+        assert_eq!(a.config, Some(PathBuf::from("c.conf")));
+        assert!(a.validate && a.no_watch && !a.describe);
+        assert_eq!(a.api_port, Some(8081));
+        assert_eq!(a.api_host, "127.0.0.1");
+        assert_eq!(args(&["--api-host=0.0.0.0"]).unwrap().api_host, "0.0.0.0");
+    }
+
+    #[test]
+    fn a_bad_port_or_an_unknown_flag_is_a_usage_error() {
+        assert!(
+            matches!(args(&["--api-port", "x"]), Err(Exit::Usage(m)) if m.contains("invalid int value: 'x'"))
+        );
+        assert!(
+            matches!(args(&["--nope"]), Err(Exit::Usage(m)) if m.contains("unrecognized arguments: --nope"))
+        );
+        assert!(matches!(args(&["a", "b"]), Err(Exit::Usage(_))));
+    }
+
+    #[test]
+    fn help_and_version_print() {
+        assert!(matches!(args(&["-h"]), Err(Exit::Print(t)) if t.starts_with("usage: rasl")));
+        assert!(
+            matches!(args(&["--version"]), Err(Exit::Print(t)) if t.starts_with("rasl ") && t.contains("Rust"))
+        );
+    }
+
+    #[test]
+    fn python_tuples_quote_each_item() {
+        assert_eq!(py_tuple(&["a".into(), "b".into()]), "('a', 'b')");
+        assert_eq!(py_tuple(&["a".into()]), "('a',)");
+        assert_eq!(py_tuple(&[]), "()");
+    }
+}

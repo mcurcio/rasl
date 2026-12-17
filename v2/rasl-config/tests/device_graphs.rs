@@ -1,0 +1,446 @@
+//! Device tests that need a config: built from config text, checked when the config loads, or
+//! run by the runtime. Ports of the config-level tests of `tests/devices/ddp/test_sink.py` and
+//! `tests/devices/sacn/test_universe.py` (bead rasl-d6a); the node-level tests of those files
+//! are in rasl-devices.
+//!
+//! The runs go through `rasl_devices::net`'s offline network, which is process-wide, so every
+//! test here that opens a device holds [`NET`].
+
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use ndarray::{array, concatenate, Array2, Axis};
+use rasl_color::{convert, Model};
+use rasl_config::parse_config;
+use rasl_devices::ddp::{DDP_HEADER_LEN, DDP_PORT};
+use rasl_devices::net::{self, Offline, PacketTap};
+use rasl_devices::sacn::protocol;
+use rasl_runtime::Ticker;
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Metadata, Subscriber};
+
+// The node crates register their types through `inventory`, which only links a crate that is
+// named.
+use rasl_nodes as _;
+
+mod pictures;
+use pictures::{data, inline_runtime, key};
+
+/// Held by every test that opens a device: the offline network is process-wide.
+static NET: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A packet sent while offline: its destination and bytes.
+type Packet = (SocketAddr, Vec<u8>);
+
+/// Keeps every packet sent while offline.
+#[derive(Default, Clone)]
+struct Sent(Arc<Mutex<Vec<Packet>>>);
+
+impl PacketTap for Sent {
+    fn sent(&self, _proto: &'static str, dest: SocketAddr, data: &[u8]) {
+        self.0.lock().expect("sent").push((dest, data.to_vec()));
+    }
+}
+
+/// Puts the process back on the network when a test ends, even when it fails.
+struct Online;
+
+impl Drop for Online {
+    fn drop(&mut self) {
+        net::set_offline(None);
+    }
+}
+
+/// `config` ticked at 0 and 0.1 s on the inline runtime with the network offline: the runtime
+/// and every packet sent.
+async fn ticked_offline(config: &str) -> (rasl_runtime::Runtime, Vec<Packet>) {
+    let sent = Sent::default();
+    net::set_offline(Some(Arc::new(Offline::new(
+        Arc::new(sent.clone()),
+        [7; 16],
+        7,
+    ))));
+    let _online = Online;
+    let plan = parse_config(config).unwrap_or_else(|e| panic!("{e}"));
+    let mut runtime = inline_runtime(plan);
+    let mut ticker = Ticker::start(&mut runtime).await.expect("starts");
+    ticker.tick(0.0).await.expect("in order");
+    ticker.tick(0.1).await.expect("in order");
+    ticker.finish().await;
+    let packets = sent.0.lock().expect("sent").clone();
+    (runtime, packets)
+}
+
+/// `levels` as a device sends them: clipped to 0..1, times 255, truncated, row by row.
+fn bytes(levels: &Array2<f32>) -> Vec<u8> {
+    levels
+        .iter()
+        .map(|&v| (v.clamp(0.0, 1.0) * 255.0) as u8)
+        .collect()
+}
+
+// --- DDP ---------------------------------------------------------------------------------------
+
+fn ddp_graph(nodes: &[&str]) -> String {
+    let mut lines: Vec<String> = nodes.iter().map(|n| format!("    {n}\n")).collect();
+    lines.push(
+        "    node DdpSink leds { target \"192.0.2.20\"; fps 10; connect src; }\n".to_string(),
+    );
+    format!("graph {{\n{}}}\n", lines.concat())
+}
+
+/// The runtime of `config` after two ticks, and the data of the last DDP frame it sent.
+async fn ddp_sent(config: &str) -> (rasl_runtime::Runtime, Vec<u8>) {
+    let (runtime, packets) = ticked_offline(config).await;
+    let last = packets
+        .iter()
+        .rev()
+        .find(|(dest, _)| dest.port() == DDP_PORT)
+        .expect("the sink sent a frame");
+    (runtime, last.1[DDP_HEADER_LEN..].to_vec())
+}
+
+#[tokio::test]
+async fn test_an_oklab_colour_arrives_as_its_srgb_bytes() {
+    let _net = NET.lock().await;
+    let oklab = array![[0.5_f32, 0.1, 0.0], [0.8, -0.05, 0.1]];
+    let (_, sent) = ddp_sent(&ddp_graph(&[
+        "node literal src color:oklab [[0.5, 0.1, 0.0], [0.8, -0.05, 0.1]];",
+    ]))
+    .await;
+    let srgb = convert(oklab.view(), Model::Oklab, Model::Srgb).expect("3 wide");
+    assert_eq!(sent, bytes(&srgb));
+    assert_ne!(sent, bytes(&oklab));
+}
+
+#[tokio::test]
+async fn test_a_color_correction_at_gamma_1_drives_it_as_it_is() {
+    let _net = NET.lock().await;
+    let (runtime, sent) = ddp_sent(&ddp_graph(&[
+        "node literal pic color:srgb [[1, 0.5, 0.2], [0.1, 0.9, 0.4]];",
+        "node ColorCorrection src { gamma 1; brightness 0.8; connect pic; }",
+    ]))
+    .await;
+    let levels = data(&runtime.executor().latest[&key("src", "out")]);
+    assert_eq!(sent, bytes(&levels));
+}
+
+/// Each colour source is converted to rgb on input before the rows are merged; a plain one
+/// beside them is raw.
+#[tokio::test]
+async fn test_colours_of_two_models_merged_into_the_port_each_arrive_as_srgb() {
+    let _net = NET.lock().await;
+    let config = ddp_graph(&[
+        "node literal a color:srgb [[0, 0, 1]];",
+        "node literal b color:oklab [[0.628, 0.2249, 0.1258]];",
+        "node literal p matrix [[0.2, 0.4, 0.6]];",
+    ])
+    .replace(
+        "connect src;",
+        "connect a pixels[0~1]; connect b pixels[1~2]; connect p pixels[2~3]; input_port pixels;",
+    );
+    let (_, sent) = ddp_sent(&config).await;
+    let lab_red = array![[0.628_f32, 0.2249, 0.1258]];
+    let red = convert(lab_red.view(), Model::Oklab, Model::Srgb).expect("3 wide");
+    let want = concatenate(
+        Axis(0),
+        &[
+            array![[0.0_f32, 0.0, 1.0]].view(),
+            red.view(),
+            array![[0.2_f32, 0.4, 0.6]].view(),
+        ],
+    )
+    .expect("same width");
+    assert_eq!(sent, bytes(&want));
+    // pixel 1 is red, not the OKLab numbers x 255
+    assert!(sent[3] >= 250 && sent[4] <= 5, "{sent:?}");
+}
+
+// --- sACN universe: wiring and load-time checks -----------------------------------------------
+
+#[test]
+fn test_dmx_is_the_input_as_a_target_and_the_output_as_a_source() {
+    let plan = parse_config(
+        "graph {\n    node SineSource s { output_channels 4; }\n    node SacnUniverse u { universe 1; connect s; }\n    node ConsoleSink c { fps 1; connect u; }\n}\n",
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let into: Vec<_> = plan.edges().filter(|e| &*e.source == "s").collect();
+    let out_of: Vec<_> = plan.edges().filter(|e| &*e.source == "u").collect();
+    assert_eq!(into.len(), 1);
+    assert_eq!(out_of.len(), 1);
+    assert_eq!((&*into[0].target, &*into[0].target_port), ("u", "dmx"));
+    assert_eq!((&*out_of[0].source_port, &*out_of[0].target), ("dmx", "c"));
+}
+
+/// Python's `TestRawChannelsIntoColor`: Color regroups plain values into its model's
+/// elements; a count that cannot divide is refused at load.
+mod test_raw_channels_into_color {
+    use super::*;
+
+    #[test]
+    fn test_a_count_that_divides_loads() {
+        parse_config(
+            "graph {\n    node SacnUniverse u { universe 1; channels 510; }\n    node Color c rgb { connect u; }\n}\n",
+        )
+        .unwrap_or_else(|e| panic!("{e}"));
+    }
+
+    #[test]
+    fn test_the_default_512_into_rgb_is_a_located_error_that_says_what_fits() {
+        let error = parse_config(
+            "graph {\n    node SacnUniverse u { universe 1; }\n    node Color c rgb { connect u; }\n}\n",
+        )
+        .expect_err("refused");
+        let message = error.to_string();
+        assert!(
+            message.contains("rasl/connect") && message.contains(":3:"),
+            "{message}"
+        );
+        assert!(
+            message.contains("512 values by u.dmx (512 rows × 1)"),
+            "{message}"
+        );
+        assert!(message.contains("e.g. connect u.dmx[0~510]"), "{message}");
+    }
+
+    #[test]
+    fn test_the_same_count_through_reshape_gets_the_same_hint() {
+        let error = parse_config(
+            "graph {\n    node SacnUniverse u { universe 1; }\n    node Reshape r { components 3; connect u; }\n}\n",
+        )
+        .expect_err("refused");
+        assert!(
+            error.to_string().contains("connect u.dmx[0~510]"),
+            "{error}"
+        );
+    }
+}
+
+// --- sACN universe: what it sends --------------------------------------------------------------
+
+/// The slots of the last data packet the config's one sending universe sent in two ticks.
+async fn slots_sent(config: &str) -> Vec<u8> {
+    let (_, packets) = ticked_offline(config).await;
+    packets
+        .iter()
+        .rev()
+        .filter_map(|(_, raw)| protocol::decode(raw))
+        .find(|frame| !frame.terminated && frame.start_code == 0)
+        .expect("a data packet")
+        .slots
+}
+
+/// Sinks convert colours to their device's model on input: Bands writes OKLab, sACN sends
+/// sRGB.
+#[tokio::test]
+async fn test_a_colour_of_any_model_is_sent_as_srgb_levels_and_a_plain_matrix_raw() {
+    let _net = NET.lock().await;
+    let bands = "graph {\n    node literal c color:srgb [[1, 0, 0], [0, 0, 1]];\n    node literal s matrix [[1], [1]];\n    node Bands b { count 2; blend 0; connect c colors; connect s shares; }\n    node SacnUniverse u { universe 1; channels 6; fps 10hz; connect b; }\n}\n";
+    // not the OKLab numbers [160, 57, 32, ...]
+    assert_eq!(slots_sent(bands).await, [254, 0, 0, 0, 0, 254]);
+    let mixed = "graph {\n    node literal a color:oklab [[0.628, 0.2249, 0.1258]];\n    node literal p matrix [[0.2, 0.4, 0.6]];\n    node SacnUniverse u { universe 1; channels 6; fps 10hz; connect a dmx[0~1]; connect p dmx[1~2]; }\n}\n";
+    let slots = slots_sent(mixed).await;
+    // OKLab red as sRGB red
+    assert!(
+        slots[0] >= 250 && slots[1] <= 5 && slots[2] <= 5,
+        "{slots:?}"
+    );
+    // the plain row raw
+    assert_eq!(slots[3..], [51, 102, 153]);
+}
+
+/// Owner, 2026-11-21: received outputs are pushed, so a fast consumer does not pull the
+/// sender. Real sockets on loopback, the show on its own thread for half a second.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_node_wired_both_ways_sends_at_its_own_rate_whatever_reads_its_outputs() {
+    let _net = NET.lock().await;
+    let Ok(rx) = UdpSocket::bind(("127.0.0.1", protocol::E131_PORT)) else {
+        eprintln!("port {} is in use: skipped", protocol::E131_PORT);
+        return;
+    };
+    rx.set_nonblocking(true).expect("non-blocking");
+    let port = {
+        let probe = UdpSocket::bind("127.0.0.1:0").expect("a free port");
+        probe.local_addr().expect("bound").port()
+    };
+    let config = format!(
+        "graph {{\n    node SineSource s {{ output_channels 3; }}\n    node SacnUniverse u {{ universe 4; target \"127.0.0.1\"; fps 5hz; bind \"127.0.0.1\"; port {port}; connect s; }}\n    node ConsoleSink c {{ fps 50; connect u; }}\n}}\n"
+    );
+    let plan = parse_config(&config).unwrap_or_else(|e| panic!("{e}"));
+    let (plan, nodes) = rasl_runtime::RunPlan::from_execution_plan(plan);
+    let mut runtime =
+        rasl_runtime::Runtime::new(plan, nodes, rasl_runtime::RuntimeOptions::default())
+            .expect("a runtime");
+    runtime.stop_after(0.5);
+    runtime.run().await.unwrap_or_else(|e| panic!("{e}"));
+    // the sender task's last packets
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let mut data = 0;
+    let mut buf = [0u8; 2048];
+    while let Ok(n) = rx.recv(&mut buf) {
+        if let Some(frame) = protocol::decode(&buf[..n]) {
+            if !frame.terminated {
+                data += 1;
+            }
+        }
+    }
+    // about 5 a second, not 50
+    assert!((2..=4).contains(&data), "{data} data packets");
+}
+
+// --- sACN universe: a broken plan-warnings hook ------------------------------------------------
+
+/// Python's monkeypatched hook is a registered test node type here, one per broken case.
+mod broken_hooks {
+    use rasl_graph::{
+        parse_node_config, register_node, ConfigValue, InputPortSpec, Node, NodeBase,
+        NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, PlanView, PlanWarning,
+        PortIo, PortSpecs, TickContext,
+    };
+    use serde_json::json;
+
+    struct Quiet {
+        base: NodeBase,
+        inputs: PortSpecs<InputPortSpec>,
+        outputs: PortSpecs<OutputPortSpec>,
+    }
+
+    impl Node for Quiet {
+        fn base(&self) -> &NodeBase {
+            &self.base
+        }
+        fn base_mut(&mut self) -> &mut NodeBase {
+            &mut self.base
+        }
+        fn inputs(&self) -> &PortSpecs<InputPortSpec> {
+            &self.inputs
+        }
+        fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
+            &self.outputs
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn pull(&mut self, _tick: &TickContext, _io: &mut dyn PortIo) -> Result<(), NodeError> {
+            Ok(())
+        }
+    }
+
+    fn quiet(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+        let (base, _) = parse_node_config::<serde_json::Map<String, ConfigValue>>(config)?;
+        Ok(Box::new(Quiet {
+            base: NodeBase::new(&base),
+            inputs: PortSpecs::empty(),
+            outputs: PortSpecs::empty(),
+        }))
+    }
+
+    fn schema() -> ConfigValue {
+        json!({
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "metadata": {"type": "object", "additionalProperties": {"type": "string"}},
+                "max_consecutive_errors": {"type": ["integer", "null"]},
+            },
+            "required": ["id"],
+        })
+    }
+
+    fn unknown_node(_: &dyn PlanView, _: &[&str]) -> Vec<PlanWarning> {
+        vec![PlanWarning {
+            node_id: "nope".into(),
+            code: "rasl/x".into(),
+            message: "unknown node".into(),
+        }]
+    }
+
+    fn not_a_code(_: &dyn PlanView, ids: &[&str]) -> Vec<PlanWarning> {
+        vec![PlanWarning {
+            node_id: ids[0].into(),
+            code: "not a code".into(),
+            message: "bad code".into(),
+        }]
+    }
+
+    fn fails(_: &dyn PlanView, _: &[&str]) -> Vec<PlanWarning> {
+        panic!("division by zero")
+    }
+
+    register_node!(
+        NodeType::new("TestWarnsUnknownNode", NodeKind::Sink, quiet, schema)
+            .with_plan_warnings(unknown_node)
+    );
+    register_node!(
+        NodeType::new("TestWarnsNotACode", NodeKind::Sink, quiet, schema)
+            .with_plan_warnings(not_a_code)
+    );
+    register_node!(
+        NodeType::new("TestWarnsFails", NodeKind::Sink, quiet, schema).with_plan_warnings(fails)
+    );
+}
+
+/// The events logged while `f` runs: (target, message) pairs.
+fn capture_logs(f: impl FnOnce()) -> Vec<(String, String)> {
+    #[derive(Default, Clone)]
+    struct Capture(Arc<Mutex<Vec<(String, String)>>>);
+
+    struct Message<'a>(&'a mut String);
+
+    impl Visit for Message<'_> {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                *self.0 = format!("{value:?}");
+            }
+        }
+    }
+
+    impl Subscriber for Capture {
+        fn enabled(&self, _: &Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, event: &Event<'_>) {
+            let mut message = String::new();
+            event.record(&mut Message(&mut message));
+            self.0
+                .lock()
+                .expect("logs")
+                .push((event.metadata().target().to_string(), message));
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+
+    let capture = Capture::default();
+    tracing::subscriber::with_default(capture.clone(), f);
+    let logs = capture.0.lock().expect("logs").clone();
+    logs
+}
+
+/// Python's three monkeypatched hooks (a warning on an unknown node, a warning whose code is
+/// not a code, a hook that raises), each a test node type here.
+#[test]
+fn test_a_broken_plan_warnings_hook_is_logged_and_the_config_still_loads() {
+    for broken in [
+        "TestWarnsUnknownNode",
+        "TestWarnsNotACode",
+        "TestWarnsFails",
+    ] {
+        let logs = capture_logs(|| {
+            parse_config(&format!("graph {{\n    node {broken} u {{ }}\n}}\n"))
+                .unwrap_or_else(|e| panic!("{broken}: {e}"));
+        });
+        assert!(
+            logs.iter()
+                .any(|(_, message)| message == "plan_warnings_failed"),
+            "{broken}: {logs:?}"
+        );
+    }
+}
