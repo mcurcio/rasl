@@ -378,11 +378,12 @@ pub fn sim_runtime(
 }
 
 /// Run for `seconds` of (paused or simulated) time, then check the run released everything
-/// its nodes took.
+/// its nodes took, tokio tasks included.
 pub async fn run_for(runtime: &mut Runtime, seconds: f64) {
+    let baseline = rasl_runtime::testing::alive_tasks();
     runtime.stop_after(seconds);
     runtime.run().await.unwrap();
-    rasl_runtime::testing::assert_released(runtime).await;
+    rasl_runtime::testing::assert_released_since(runtime, baseline).await;
 }
 
 pub fn approx(a: f64, b: f64) -> bool {

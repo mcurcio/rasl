@@ -242,6 +242,25 @@ mod test_events {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn test_a_node_disabled_in_one_run_is_reported_disabled_in_the_next() {
+        let mut sink = Probe::sink("sink", 50.0).broken();
+        sink.max_errors = Some(2);
+        let mut rt = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
+        run_for(&mut rt, 0.1).await;
+        let mut rx = rt.events();
+        let ticker = Ticker::start(&mut rt).await.unwrap();
+        ticker.runtime.publish_events();
+        let e = received(&mut rx).pop().unwrap();
+        assert_eq!(
+            (e.kind, e.state, e.consecutive_failures),
+            (Disabled, NodeState::Disabled, 2)
+        );
+        assert_eq!(e.counts.disabled, 1, "said again, not counted again");
+        ticker.finish().await;
+        assert_released(&rt).await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn test_a_run_that_cannot_start_still_reports_why() {
         let mut bad = Probe::new("bad");
         bad.start_failures = 1;

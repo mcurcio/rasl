@@ -584,6 +584,19 @@ impl Runtime {
                 });
             }
         }
+        // A node disabled in an earlier run stays disabled (as in Python): its state says so,
+        // not the Started it was just given
+        let show = self.show();
+        for id in &show.executor.disabled {
+            if let Some(runtime) = show.nodes.get(id.as_str()) {
+                let streak = show
+                    .executor
+                    .monitor
+                    .get_stats(id)
+                    .map_or(0, |s| s.consecutive_failures);
+                runtime.cell.restate(NodeEventKind::Disabled, streak);
+            }
+        }
         Ok(())
     }
 

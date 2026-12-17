@@ -217,8 +217,9 @@ pub struct NodeEvent {
     /// more when several happened between two drains); 0 in a snapshot.
     pub coalesced: u64,
     /// This object's transition count when `state` was set: it orders events about one
-    /// `(node, instance)`, across drains too. Not comparable between nodes. Wraps after
-    /// 2^32 transitions.
+    /// `(node, instance)`, across drains too. Not comparable between nodes. It wraps after
+    /// 2^32 transitions (50 days of failing at 1 kHz): compare two as serial numbers
+    /// (RFC 1982), `b.wrapping_sub(a) as i32 > 0` for "b is later".
     pub seq: u32,
 }
 
@@ -247,10 +248,8 @@ pub(crate) struct NodeCell {
     start_failures: AtomicU64,
     /// Writes since the last drain.
     writes: AtomicU64,
-    /// The drain's own: the sequence number it last sent, and writes it counted but has not
-    /// sent yet (see [`NodeCell::take`]).
+    /// The sequence number the drain last sent (the drain's own; see [`NodeCell::take`]).
     sent_seq: AtomicU64,
-    carried: AtomicU64,
     /// Background tasks started through the node's context and not yet dropped.
     tasks: AtomicUsize,
     shared: Arc<Shared>,
@@ -272,6 +271,17 @@ impl NodeCell {
     /// One writer at a time per cell: the control side before it hands the node to the show
     /// and after it comes back, the show in between (the handoff queues order them).
     pub(crate) fn record(&self, kind: NodeEventKind, consecutive_failures: u32) {
+        self.count(kind);
+        self.write(kind, consecutive_failures);
+    }
+
+    /// Say again that `kind` holds, without counting it as a new transition: a node still
+    /// disabled from an earlier run, started again. As [`NodeCell::record`] otherwise.
+    pub(crate) fn restate(&self, kind: NodeEventKind, consecutive_failures: u32) {
+        self.write(kind, consecutive_failures);
+    }
+
+    fn count(&self, kind: NodeEventKind) {
         let counter = match kind {
             NodeEventKind::Failed => Some(&self.failures),
             NodeEventKind::Recovered => Some(&self.recoveries),
@@ -287,6 +297,9 @@ impl NodeCell {
         if let Some(counter) = counter {
             counter.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    fn write(&self, kind: NodeEventKind, consecutive_failures: u32) {
         let old = self.word.load(Ordering::Relaxed);
         let seq = (old >> 32).wrapping_add(1) & u64::from(u32::MAX);
         let state = NodeState::from_code((old >> 28) & 0xf).after(kind);
@@ -322,9 +335,9 @@ impl NodeCell {
         TaskGuard(Arc::clone(self))
     }
 
-    /// The cell as an event that folds `coalesced` transitions; `None` before the first.
-    fn read(&self, coalesced: u64) -> Option<NodeEvent> {
-        let word = self.word.load(Ordering::Acquire);
+    /// The cell, with its latest `word`, as an event that folds `coalesced` transitions;
+    /// `None` before the first.
+    fn read(&self, word: u64, coalesced: u64) -> Option<NodeEvent> {
         let kind = NodeEventKind::from_code((word >> 24) & 0xf)?;
         Some(NodeEvent {
             node: Arc::clone(&self.node),
@@ -346,24 +359,25 @@ impl NodeCell {
 
     /// The latest event, if any was written since the last call. The drain's only.
     ///
-    /// A write lands in two steps (its word, then its count), so a drain can read a word
-    /// whose count it has not taken yet; the next drain then takes that count with the same
-    /// word. That event was already sent: its count is carried to the next one instead, so
-    /// each object's events have rising sequence numbers and their `coalesced` sum to the
-    /// writes.
+    /// `writes` is only the dirty mark: a write lands in two steps (its word, then its
+    /// count), so a drain can read a word whose count the next drain takes. Whether there is
+    /// anything new, and how much, comes from the word's sequence number against the one
+    /// last sent: each object's events have rising sequence numbers, and their `coalesced`
+    /// sum to its writes.
     fn take(&self) -> Option<NodeEvent> {
-        let writes = self.writes.swap(0, Ordering::AcqRel);
-        if writes == 0 {
+        if self.writes.swap(0, Ordering::AcqRel) == 0 {
             return None;
         }
-        let coalesced = writes + self.carried.swap(0, Ordering::Relaxed);
-        let event = self.read(coalesced)?;
-        if u64::from(event.seq) == self.sent_seq.load(Ordering::Relaxed) {
-            self.carried.store(coalesced, Ordering::Relaxed);
+        let word = self.word.load(Ordering::Acquire);
+        let seq = word >> 32;
+        let sent = self.sent_seq.load(Ordering::Relaxed);
+        if seq == sent {
             return None;
         }
-        self.sent_seq.store(u64::from(event.seq), Ordering::Relaxed);
-        Some(event)
+        self.sent_seq.store(seq, Ordering::Relaxed);
+        // Serial-number arithmetic: right across a wrap
+        let coalesced = seq.wrapping_sub(sent) & u64::from(u32::MAX);
+        self.read(word, coalesced)
     }
 }
 
@@ -426,7 +440,6 @@ impl Ledger {
             start_failures: AtomicU64::new(0),
             writes: AtomicU64::new(0),
             sent_seq: AtomicU64::new(0),
-            carried: AtomicU64::new(0),
             tasks: AtomicUsize::new(0),
             shared: Arc::clone(&self.shared),
         });
@@ -466,7 +479,7 @@ impl Ledger {
         self.cells()
             .iter()
             .filter(|cell| Arc::strong_count(cell) > 1)
-            .filter_map(|cell| cell.read(0))
+            .filter_map(|cell| cell.read(cell.word.load(Ordering::Acquire), 0))
             .collect()
     }
 
@@ -649,6 +662,37 @@ mod tests {
             u64::from(WRITES)
         );
         assert_eq!(events.last().unwrap().seq, WRITES, "the last write arrives");
+    }
+
+    #[test]
+    fn test_every_write_is_counted_when_writes_stop_in_the_middle_of_a_drain() {
+        // Bursts that end while the drain runs: the last write's count may land after its
+        // word was sent, and must still be in the sum
+        let ledger = Ledger::new();
+        let mut rx = ledger.subscribe();
+        let cell = ledger.enter(&"a".into());
+        let mut written = 0u64;
+        let mut events = Vec::new();
+        for _ in 0..2000 {
+            let writer = {
+                let cell = Arc::clone(&cell);
+                std::thread::spawn(move || {
+                    for n in 1..=20 {
+                        cell.record(K::Failed, n);
+                    }
+                })
+            };
+            while !writer.is_finished() {
+                ledger.drain();
+                events.extend(received(&mut rx));
+            }
+            writer.join().unwrap();
+            written += 20;
+            ledger.drain();
+            events.extend(received(&mut rx));
+        }
+        assert_eq!(events.iter().map(|e| e.coalesced).sum::<u64>(), written);
+        assert_eq!(u64::from(events.last().unwrap().seq), written);
     }
 
     #[test]
