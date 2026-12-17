@@ -36,14 +36,17 @@ impl NodeBase {
 
     /// Take new metadata and error limit (the id never changes in place).
     pub fn apply(&mut self, config: &BaseNodeConfig) {
-        self.metadata = Arc::new(
-            config
-                .metadata
-                .iter()
-                .map(|(k, v)| (Arc::from(k.as_str()), MetaValue::Str(Arc::from(v.as_str()))))
-                .collect(),
-        );
-        self.max_consecutive_errors = config.max_consecutive_errors;
+        self.apply_update(&BaseUpdate::new(config));
+    }
+
+    /// Take base settings prepared on the control side, allocating nothing: the metadata
+    /// `Arc` is replaced only if the metadata changed, so a node that keeps it in a
+    /// [`crate::FrameHeader`] keeps sharing it.
+    pub fn apply_update(&mut self, update: &BaseUpdate) {
+        if *self.metadata != *update.metadata {
+            self.metadata = Arc::clone(&update.metadata);
+        }
+        self.max_consecutive_errors = update.max_consecutive_errors;
     }
 
     /// The node's id.
@@ -67,6 +70,32 @@ impl NodeBase {
     }
 }
 
+/// A node's base settings, built from a [`BaseNodeConfig`] on the control side so that
+/// applying them on the show thread allocates nothing ([`NodeBase::apply_update`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BaseUpdate {
+    /// The metadata frames carry.
+    pub metadata: Arc<Metadata>,
+    /// The error limit, or `None` for the runtime's default.
+    pub max_consecutive_errors: Option<u32>,
+}
+
+impl BaseUpdate {
+    /// From the parsed base settings.
+    pub fn new(config: &BaseNodeConfig) -> Self {
+        Self {
+            metadata: Arc::new(
+                config
+                    .metadata
+                    .iter()
+                    .map(|(k, v)| (Arc::from(k.as_str()), MetaValue::Str(Arc::from(v.as_str()))))
+                    .collect(),
+            ),
+            max_consecutive_errors: config.max_consecutive_errors,
+        }
+    }
+}
+
 /// A node's changed settings, checked and ready to apply ([`prepare_update`]).
 pub enum PreparedUpdate {
     /// Replace the node with this one, already built from the new settings: at commit the
@@ -75,8 +104,8 @@ pub enum PreparedUpdate {
     Restart(Box<dyn Node>),
     /// Apply in place with [`commit_update`].
     InPlace {
-        /// The base settings.
-        base: BaseNodeConfig,
+        /// The base settings, ready to apply.
+        base: BaseUpdate,
         /// The node's own, as its type's reload check returned them.
         own: Box<dyn Any + Send>,
     },
@@ -121,7 +150,10 @@ pub fn prepare_update(
     };
     Ok(match plan {
         UpdatePlan::Restart => PreparedUpdate::Restart((new_type.build)(new)?),
-        UpdatePlan::InPlace(own) => PreparedUpdate::InPlace { base, own },
+        UpdatePlan::InPlace(own) => PreparedUpdate::InPlace {
+            base: BaseUpdate::new(&base),
+            own,
+        },
     })
 }
 
@@ -139,9 +171,11 @@ pub fn check_update(node: &dyn Node, prepared: &PreparedUpdate) -> Result<(), No
 
 /// Apply settings [`prepare_update`] accepted in place: the node's own, then the base ones
 /// (Python's `_apply_base_config` in `update_config`). Runs on the show thread between
-/// ticks; it moves values in, and drops the ones they replace there (a reload is not the
-/// steady state).
-pub fn commit_update(node: &mut dyn Node, base: &BaseNodeConfig, own: Box<dyn Any + Send>) {
+/// ticks and allocates nothing; the values it replaces are dropped there. That free at a
+/// reload's tick boundary is accepted (owner's rule is the steady state; a reload is not
+/// one). A node that keeps the metadata in a [`crate::FrameHeader`] refreshes it on its
+/// next pull when [`NodeBase::metadata_arc`] changed (an `Arc::ptr_eq` check).
+pub fn commit_update(node: &mut dyn Node, base: &BaseUpdate, own: Box<dyn Any + Send>) {
     node.apply_update(own);
-    node.base_mut().apply(base);
+    node.base_mut().apply_update(base);
 }
