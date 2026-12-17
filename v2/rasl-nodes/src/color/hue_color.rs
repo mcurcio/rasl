@@ -64,6 +64,11 @@ impl HueColorNode {
 impl Node for HueColorNode {
     node_accessors!();
 
+    /// Pure: A function of this tick's inputs.
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     /// `sums` and `slots` have one row count when both are known; `out` follows `sums`.
     fn output_counts(
         &self,

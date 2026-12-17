@@ -364,3 +364,179 @@ pub mod alloc {
         CALLS.with(Cell::get) - before
     }
 }
+
+/// Run a future to completion on this thread, without a runtime: for starting a node in a
+/// test whose `start` does not wait on I/O or a timer (a pure node's).
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::task::{Context, Poll, Wake, Waker};
+
+    struct Unpark(std::thread::Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut cx = Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(value) => return value,
+            Poll::Pending => std::thread::park(),
+        }
+    }
+}
+
+/// The payloads one pull published, by output port (`None`: nothing published on it).
+type Published = BTreeMap<String, Option<rasl_signal::Payload>>;
+
+/// Whether two payloads are the same: same type, tags and shape, and the same bits in every
+/// element (so a NaN equals itself and `-0.0` does not equal `0.0`).
+fn same_payload(a: &rasl_signal::Payload, b: &rasl_signal::Payload) -> bool {
+    match (a.as_matrix(), b.as_matrix()) {
+        (Some(a), Some(b)) => {
+            std::ptr::eq(a.payload_type(), b.payload_type())
+                && a.tags() == b.tags()
+                && a.data().dim() == b.data().dim()
+                && a.data()
+                    .iter()
+                    .zip(b.data())
+                    .all(|(x, y)| x.to_bits() == y.to_bits())
+        }
+        _ => a == b,
+    }
+}
+
+/// Check that a node keeps the [`TimeModel::Pure`](crate::TimeModel::Pure) promise: that
+/// its payloads at `t` depend only on `t`, its settings and that tick's inputs.
+///
+/// `make` builds a node and the ports to pull it on (as [`TestIo::for_node`], with any
+/// widths or carried types the node needs); `inputs` sets the input frames for time `t`
+/// (the same frames for the same `t`). The check starts every node it makes with a
+/// [`test_context`] in which every port is wired, then:
+///
+/// 1. for each of `times`, pulls a fresh node once at that `t`: the reference;
+/// 2. pulls one node at every time in ascending order, then again in a shuffled order
+///    (fixed, so a failure repeats), and the reverse order;
+///
+/// and asserts that every pull published, on every output, the same payload as the
+/// reference at its `t` (bit for bit), or nothing where the reference published nothing.
+/// Headers are not compared: each pass stamps a different `wall_time` (a different base
+/// plus `t`), and `tick` and `dt` follow the pass's own order, so a node that reads them
+/// for its payloads fails.
+///
+/// # Panics
+/// If a node does not declare `Pure`, a start or a pull fails, or a payload differs; the
+/// message names the pass, `t` and the port.
+pub fn assert_pure(
+    mut make: impl FnMut() -> (Box<dyn Node>, TestIo),
+    mut inputs: impl FnMut(f64, &mut TestIo),
+    times: &[f64],
+) {
+    assert!(!times.is_empty(), "assert_pure needs at least one time");
+    let mut started = || {
+        let (mut node, io) = make();
+        assert_eq!(
+            node.time_model(),
+            crate::TimeModel::Pure,
+            "node {:?} ({}) does not declare TimeModel::Pure",
+            node.id(),
+            node.type_name()
+        );
+        let wiring = Wiring {
+            inputs: node.inputs().names().map(Arc::from).collect(),
+            outputs: node.outputs().names().map(Arc::from).collect(),
+        };
+        let ctx = test_context(node.id(), wiring);
+        if let Err(e) = block_on(node.start(&ctx)) {
+            panic!("node {:?} failed to start: {e}", node.id());
+        }
+        (node, io)
+    };
+    let mut pull_at =
+        |node: &mut dyn Node, io: &mut TestIo, tick: TickContext, pass: &str| -> Published {
+            inputs(tick.t, io);
+            let before: BTreeMap<String, usize> = node
+                .outputs()
+                .names()
+                .map(|p| (p.to_string(), io.written(p).len()))
+                .collect();
+            if let Err(e) = pull(node, &tick, io) {
+                panic!("{pass}: pull at t = {} failed: {e}", tick.t);
+            }
+            before
+                .into_iter()
+                .map(|(port, n)| {
+                    let payload = io.written(&port).get(n).map(|f| f.payload().clone());
+                    (port, payload)
+                })
+                .collect()
+        };
+
+    // 1. the reference: a fresh node per time, pulled once
+    let reference: Vec<Published> = times
+        .iter()
+        .map(|&t| {
+            let (mut node, mut io) = started();
+            let tick = TickContext {
+                tick: 0,
+                t,
+                dt: 0.0,
+                wall_time: 1000.0 + t,
+            };
+            pull_at(node.as_mut(), &mut io, tick, "fresh")
+        })
+        .collect();
+
+    // 2. one used node: ascending, shuffled, then reversed
+    let mut ascending: Vec<usize> = (0..times.len()).collect();
+    ascending.sort_by(|&a, &b| times[a].total_cmp(&times[b]));
+    let mut shuffled = ascending.clone();
+    let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+    for i in (1..shuffled.len()).rev() {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        #[allow(clippy::cast_possible_truncation)]
+        let j = (state % (i as u64 + 1)) as usize;
+        shuffled.swap(i, j);
+    }
+    let reversed: Vec<usize> = ascending.iter().rev().copied().collect();
+    let (mut node, mut io) = started();
+    let mut tick = 0;
+    let mut last_t = 0.0;
+    for (pass, order, base) in [
+        ("ascending", &ascending, 5000.0),
+        ("shuffled", &shuffled, 9000.0),
+        ("reversed", &reversed, 13000.0),
+    ] {
+        for &i in order {
+            let t = times[i];
+            let ctx = TickContext {
+                tick,
+                t,
+                dt: (t - last_t).abs(),
+                wall_time: base + t,
+            };
+            tick += 1;
+            last_t = t;
+            let got = pull_at(node.as_mut(), &mut io, ctx, pass);
+            for (port, expected) in &reference[i] {
+                let actual = got.get(port).and_then(Option::as_ref);
+                let same = match (expected, actual) {
+                    (Some(e), Some(a)) => same_payload(e, a),
+                    (None, None) => true,
+                    _ => false,
+                };
+                assert!(
+                    same,
+                    "node {:?} is not pure: {pass} pull at t = {t} on {port:?} made\n  {:?}\nwhere a fresh node made\n  {:?}",
+                    node.id(),
+                    actual,
+                    expected
+                );
+            }
+        }
+    }
+}

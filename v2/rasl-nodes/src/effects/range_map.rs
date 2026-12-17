@@ -101,6 +101,11 @@ impl RangeMapNode {
 impl Node for RangeMapNode {
     node_accessors!();
 
+    /// Pure: Maps this tick's input by fixed ranges.
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());

@@ -489,6 +489,11 @@ impl SacnUniverseNode {
 
 #[async_trait::async_trait]
 impl Node for SacnUniverseNode {
+    /// External: Sends to and receives from the network.
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::External
+    }
+
     fn base(&self) -> &NodeBase {
         &self.base
     }

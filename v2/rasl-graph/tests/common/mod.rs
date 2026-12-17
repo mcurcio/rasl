@@ -34,6 +34,7 @@ pub struct Mock {
     outputs: PortSpecs<OutputPortSpec>,
     hook: Option<Hook>,
     validate: Option<Validate>,
+    time: rasl_graph::TimeModel,
 }
 
 impl Mock {
@@ -53,7 +54,14 @@ impl Mock {
             outputs: PortSpecs::new(outputs),
             hook: None,
             validate: None,
+            time: rasl_graph::TimeModel::Stateful,
         }
+    }
+
+    /// Give the node a time model (Stateful by default).
+    pub fn time(mut self, model: rasl_graph::TimeModel) -> Self {
+        self.time = model;
+        self
     }
 
     /// Python's `_Ported`: one output `out` and one input `in` (plain matrices by default).
@@ -128,6 +136,9 @@ impl Node for Mock {
             Some(f) => f(incoming),
             None => Ok(()),
         }
+    }
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        self.time
     }
     fn as_any(&self) -> &dyn Any {
         self

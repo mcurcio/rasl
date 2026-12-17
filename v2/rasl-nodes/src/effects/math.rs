@@ -193,6 +193,11 @@ fn align(a: Array2<f32>, b: Array2<f32>) -> (Array2<f32>, Array2<f32>) {
 impl Node for MathNode {
     node_accessors!();
 
+    /// Pure: Element-wise on this tick's inputs.
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = *update
             .downcast::<MathConfig>()

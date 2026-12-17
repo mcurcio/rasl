@@ -7,7 +7,7 @@
 mod common;
 
 use common::fixtures::{build, fixtures_dir, graphs, read_json};
-use rasl_graph::PLAN_DUMP_FORMAT;
+use rasl_graph::{python_comparable, PLAN_DUMP_FORMAT};
 
 #[test]
 fn test_plan_dumps_match_python_for_every_fixture_graph() {
@@ -18,7 +18,12 @@ fn test_plan_dumps_match_python_for_every_fixture_graph() {
     for (name, graph) in &graphs {
         let expected = read_json(&dir.join(format!("{name}.json")));
         assert_eq!(expected["format"], PLAN_DUMP_FORMAT);
-        let got = build(graph).plan_dump(name);
+        let dump = build(graph).plan_dump(name);
+        assert!(
+            dump["describe"]["time"].is_object(),
+            "{name}: no describe.time"
+        );
+        let got = python_comparable(&dump);
         if got != expected {
             mismatched.push(format!(
                 "{name}:\n  rust   {}\n  python {}",

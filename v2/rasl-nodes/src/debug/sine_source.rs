@@ -164,6 +164,11 @@ impl SineSourceNode {
 impl Node for SineSourceNode {
     node_accessors!();
 
+    /// External: Pushes from its own clock.
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::External
+    }
+
     fn has_pull(&self) -> bool {
         false
     }

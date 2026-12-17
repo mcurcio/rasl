@@ -1,0 +1,31 @@
+//! Every device node type follows the outside world: each declares `TimeModel::External`, so a
+//! plan never offers to seek what it feeds or reads.
+
+use rasl_graph::{get_node_type, node_registry, TimeModel};
+use serde_json::json;
+
+/// Link the device node types in.
+use rasl_devices as _;
+
+#[test]
+fn every_device_node_type_is_external() {
+    let cases = [
+        ("DdpSinkNode", json!({"id": "n", "target": "192.0.2.1"})),
+        ("GoveeLightNode", json!({"id": "n", "host": "192.0.2.1"})),
+        ("LifxSinkNode", json!({"id": "n", "target": "192.0.2.1"})),
+        ("SacnUniverseNode", json!({"id": "n", "universe": 1})),
+    ];
+    for (name, ty) in node_registry() {
+        if *name == ty.name {
+            assert!(
+                cases.iter().any(|(n, _)| n == name),
+                "device node type {name} is not checked here"
+            );
+        }
+    }
+    for (name, settings) in cases {
+        let node = (get_node_type(name).unwrap().build)(&settings)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(node.time_model(), TimeModel::External, "{name}");
+    }
+}

@@ -16,6 +16,17 @@ use crate::routing::{EdgeOp, InputPortProgram};
 /// The format version `tools/parity/plans.py` writes.
 pub const PLAN_DUMP_FORMAT: u64 = 1;
 
+/// A Rust plan dump without what Python's has no counterpart for, to compare with a dump
+/// `tools/parity/plans.py` wrote: today `describe.time` (each node's time model and each
+/// output's seekability, which only Rust nodes declare).
+pub fn python_comparable(dump: &Value) -> Value {
+    let mut dump = dump.clone();
+    if let Some(Value::Object(describe)) = dump.get_mut("describe") {
+        describe.remove("time");
+    }
+    dump
+}
+
 fn slice(value: Option<Slice>) -> Value {
     value.map_or(Value::Null, |s| json!([s.start, s.end]))
 }

@@ -248,6 +248,11 @@ impl WaveformNode {
 impl Node for WaveformNode {
     node_accessors!();
 
+    /// Pure: A wave of `frequency_hz * tick.t`, offset and sped by this tick's inputs.
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     /// Fills the output's buffer in place (Python's `acquire`/`commit`): nothing allocates.
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let cycles = self.frequency_hz * tick.t;

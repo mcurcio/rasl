@@ -7,6 +7,7 @@ pub mod error;
 pub mod io;
 pub mod registry;
 pub mod tick;
+pub mod time;
 pub mod wiring;
 
 use std::any::Any;
@@ -24,6 +25,7 @@ use self::context::NodeContext;
 use self::error::NodeError;
 use self::io::PortIo;
 use self::tick::TickContext;
+use self::time::TimeModel;
 use self::wiring::Wiring;
 
 /// An input port's size, as [`Node::output_counts`] is given it (Python's `InputSize`).
@@ -203,6 +205,15 @@ pub trait Node: Send + 'static {
     /// settings.
     fn apply_update(&mut self, update: Box<dyn Any + Send>) {
         let _ = update;
+    }
+
+    /// How this node's payloads depend on time ([`TimeModel`]): Stateful by default, which
+    /// promises nothing. A node that declares [`TimeModel::Pure`] proves it in its tests
+    /// with [`crate::testing::assert_pure`]. The graph builder reads it once, at build, for
+    /// the plan's [`seekability`](crate::ExecutionPlan::seekability); the show thread never
+    /// calls it.
+    fn time_model(&self) -> TimeModel {
+        TimeModel::Stateful
     }
 
     /// Whether a change in which ports the plan connects needs a restart.

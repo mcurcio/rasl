@@ -99,6 +99,11 @@ impl SlotSumNode {
 impl Node for SlotSumNode {
     node_accessors!();
 
+    /// Pure: Sums this tick's input per slot.
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn output_counts(
         &self,
         inputs: &BTreeMap<String, InputSize>,

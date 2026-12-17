@@ -161,6 +161,11 @@ fn shown(payload: &Payload) -> String {
 impl Node for ConsoleSinkNode {
     node_accessors!();
 
+    /// External: Writes to the console.
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::External
+    }
+
     fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
         Some(self.fps)
     }

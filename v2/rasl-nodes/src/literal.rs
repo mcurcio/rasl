@@ -441,6 +441,11 @@ impl LiteralNode {
 impl Node for LiteralNode {
     node_accessors!();
 
+    /// Pure: A constant payload.
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     /// Write the constant payload to `out`, stamped with the tick's wall time.
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         io.write(

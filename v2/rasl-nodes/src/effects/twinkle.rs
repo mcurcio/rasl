@@ -198,6 +198,11 @@ impl TwinkleEffectNode {
 impl Node for TwinkleEffectNode {
     node_accessors!();
 
+    /// Pure: Per-pixel draws from a fixed seed, enveloped by `tick.t`.
+    fn time_model(&self) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
