@@ -46,6 +46,16 @@ pub fn header(
     }
 }
 
+/// Ready `header`, which a node keeps, for this pull's commit: the timestamp, and the
+/// node's metadata when a reload changed it (an `Arc` handle: nothing is copied or
+/// allocated).
+pub fn stamp(header: &mut rasl_graph::FrameHeader, base: &NodeBase, timestamp: f64) {
+    header.timestamp = timestamp;
+    if !Arc::ptr_eq(&header.metadata, base.metadata_arc()) {
+        header.metadata = Arc::clone(base.metadata_arc());
+    }
+}
+
 /// Element `i` of `np.resize(values.ravel()[:n], n)`: the first `n` values, repeated in
 /// order (0 when there are none), without building the array.
 pub fn resized_at(values: &Array2<f32>, i: usize, n: usize) -> f32 {
@@ -410,16 +420,17 @@ pub mod testing {
         Refused(rasl_graph::NodeConfigError),
     }
 
-    /// Reload `node`, of the registered type `type_name`, with `config` the way the runtime
-    /// does: prepare (building the replacement of a node that restarts), then commit an
-    /// in-place update.
+    /// Reload `node`, of the registered type `type_name` and running with the settings
+    /// `old`, with `new`, the way the runtime does: prepare from the old and new settings
+    /// (building the replacement of a node that restarts), then commit an in-place update.
     pub fn reload(
         type_name: &str,
         node: &mut dyn rasl_graph::Node,
-        config: &serde_json::Value,
+        old: &serde_json::Value,
+        new: &serde_json::Value,
     ) -> Reloaded {
         let node_type = rasl_graph::get_node_type(type_name).expect("a registered type");
-        match rasl_graph::prepare_update(node, node_type, config) {
+        match rasl_graph::prepare_update(node_type, old, node_type, new) {
             Err(e) => Reloaded::Refused(e),
             Ok(rasl_graph::PreparedUpdate::Restart(_)) => Reloaded::Restart,
             Ok(rasl_graph::PreparedUpdate::InPlace { base, own }) => {

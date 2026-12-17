@@ -179,7 +179,7 @@ mod tests {
         let mut io = TestIo::for_node(&node);
         io.set("table", frame(1.0, MatrixPayload::new(table)));
         io.set("slots", frame(0.5, m(slots)));
-        node.pull(&tick(0, 0.0, 0.025), &mut io)?;
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.025), &mut io)?;
         Ok(io.last("sums").unwrap().clone())
     }
 
@@ -371,7 +371,7 @@ mod tests {
                 ]),
             ),
         );
-        node.pull(&tick(0, 0.0, 0.025), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.025), &mut io).unwrap();
         let out = io.last("sums").unwrap();
         let p = out.payload().as_matrix().unwrap();
         assert!(std::ptr::eq(p.payload_type(), &MATRIX)); // a plain matrix: sums are no table
@@ -404,14 +404,14 @@ mod tests {
         );
         let mut io = TestIo::for_node(&node);
         io.set("table", frame(2.0, measure(&cells(&[(RED, 10)]))));
-        node.pull(&tick(0, 0.0, 0.025), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.025), &mut io).unwrap();
         assert!(io.last("sums").is_none()); // no slots yet
         io.set(
             "slots",
             frame(5.0, m(&[&[1.0, 29.5 / 360.0, 22.0 / 360.0]])),
         );
         for n in 1..4 {
-            node.pull(&tick(n, n as f64, 0.025), &mut io).unwrap();
+            rasl_graph::testing::pull(&mut node, &tick(n, n as f64, 0.025), &mut io).unwrap();
             assert_eq!(io.last("sums").unwrap().timestamp(), 5.0); // the newer of the two
         }
         assert_eq!(io.written("sums").len(), 3); // written on every pull
@@ -419,7 +419,7 @@ mod tests {
             "table",
             frame(7.0, measure(&cells(&[(RED, 5), ([0.0, 0.0, 0.0], 5)]))),
         );
-        node.pull(&tick(4, 4.0, 0.025), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(4, 4.0, 0.025), &mut io).unwrap();
         let out = io.last("sums").unwrap();
         assert_eq!(out.timestamp(), 7.0);
         assert!((data(out)[[0, 0]] - 0.5).abs() <= 1e-6);

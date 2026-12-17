@@ -99,15 +99,10 @@ impl PropagateNode {
 impl Node for PropagateNode {
     node_accessors!();
 
-    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-        let c = parse::<PropagateConfig>(config)?;
-        Ok(UpdatePlan::InPlace(Box::new(c)))
-    }
-
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = *update
             .downcast::<PropagateConfig>()
-            .expect("prepare_update gives a PropagateConfig");
+            .expect("update gives a PropagateConfig");
         self.spread = c.spread.seconds();
         self.reverse = c.reverse;
         self.trim();
@@ -154,12 +149,20 @@ impl Node for PropagateNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): every change is taken in place.
+fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    Ok(UpdatePlan::InPlace(Box::new(parse::<PropagateConfig>(
+        new,
+    )?)))
+}
+
 register_node!(NodeType::new(
     "PropagateNode",
     NodeKind::Transform,
     PropagateNode::build,
     schema::<PropagateConfig>
 )
+.with_update(update)
 .with_aliases(&["Propagate"]));
 
 #[cfg(test)]
@@ -196,17 +199,17 @@ mod tests {
                 .set("input", frame(self.pulls as f64, MatrixPayload::new(input)));
             let dt = if self.pulls > 0 { self.dt } else { 0.0 };
             let t = self.pulls as f64 * self.dt;
-            self.node
-                .pull(
-                    &TickContext {
-                        tick: self.pulls,
-                        t,
-                        dt,
-                        wall_time: 0.0,
-                    },
-                    &mut self.io,
-                )
-                .unwrap();
+            rasl_graph::testing::pull(
+                &mut self.node,
+                &TickContext {
+                    tick: self.pulls,
+                    t,
+                    dt,
+                    wall_time: 0.0,
+                },
+                &mut self.io,
+            )
+            .unwrap();
             self.pulls += 1;
             data(self.io.last("out").unwrap()).clone()
         }
@@ -298,6 +301,7 @@ mod tests {
             reload(
                 "PropagateNode",
                 &mut d.node,
+                &with_id("pr", json!({"spread": "4s"})),
                 &with_id("pr", json!({"spread": "1s"}))
             ),
             Reloaded::Applied
@@ -350,7 +354,7 @@ mod tests {
                 dt: if n > 0 { DT } else { 0.0 },
                 wall_time: 10.0 + n as f64,
             };
-            node.pull(&t, &mut io).unwrap();
+            rasl_graph::testing::pull(&mut node, &t, &mut io).unwrap();
             stamps.push(io.last("out").unwrap().timestamp());
         }
         assert_eq!(stamps, [10.0, 11.0, 12.0]);
@@ -376,7 +380,7 @@ mod tests {
                 dt: if n > 0 { DT } else { 0.0 },
                 wall_time: 0.0,
             };
-            node.pull(&t, &mut io).unwrap();
+            rasl_graph::testing::pull(&mut node, &t, &mut io).unwrap();
             if io.written("out").len() == before {
                 Vec::new()
             } else {
@@ -397,7 +401,7 @@ mod tests {
     fn test_propagate_no_frame_writes_nothing() {
         let mut node = PropagateNode::new(&parse(&with_id("pr", json!({"spread": "1s"}))).unwrap());
         let mut io = TestIo::for_node(&node);
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         assert!(io.last("out").is_none());
     }
 

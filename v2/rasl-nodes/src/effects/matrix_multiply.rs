@@ -132,7 +132,7 @@ mod tests {
         );
         let mut io = TestIo::for_node(&node);
         io.set("input", frame(0.0, input));
-        node.pull(&tick(0, 0.0, 0.0), &mut io)?;
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io)?;
         Ok(io.last("out").unwrap().clone())
     }
 

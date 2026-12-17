@@ -213,19 +213,10 @@ impl BandsNode {
 impl Node for BandsNode {
     node_accessors!();
 
-    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-        // The output's size is fixed when the graph is built
-        let c = BandsConfig::parse(config)?;
-        if c.count as usize != self.count {
-            return Ok(UpdatePlan::Restart);
-        }
-        Ok(UpdatePlan::InPlace(Box::new(c)))
-    }
-
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = *update
             .downcast::<BandsConfig>()
-            .expect("prepare_update gives a BandsConfig");
+            .expect("update gives a BandsConfig");
         self.apply_settings(&c);
     }
 
@@ -268,12 +259,24 @@ impl Node for BandsNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): a change of `count` restarts the node
+/// (Python's `restart_on_change`); any other change is taken in place.
+fn update(old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    // The output's size is fixed when the graph is built
+    let (o, c) = (BandsConfig::parse(old)?, BandsConfig::parse(new)?);
+    if c.count != o.count {
+        return Ok(UpdatePlan::Restart);
+    }
+    Ok(UpdatePlan::InPlace(Box::new(c)))
+}
+
 register_node!(NodeType::new(
     "BandsNode",
     NodeKind::Transform,
     BandsNode::build,
     schema::<BandsConfig>
 )
+.with_update(update)
 .with_aliases(&["Bands"]));
 
 #[cfg(test)]
@@ -345,7 +348,7 @@ mod tests {
                 dt,
                 wall_time: self.t,
             };
-            self.node.pull(&t, &mut self.io).unwrap();
+            rasl_graph::testing::pull(&mut self.node, &t, &mut self.io).unwrap();
             self.pulls += 1;
             if self.io.written("out").len() == before {
                 return None;
@@ -540,6 +543,7 @@ mod tests {
         let outcome = reload(
             "BandsNode",
             &mut d.node,
+            &with_id("b", json!({"count": 100, "blend": 0.0, "drift": 20.0})),
             &with_id("b", json!({"count": 100, "blend": 0.0, "drift": 0.0})),
         );
         assert!(matches!(outcome, Reloaded::Applied));
@@ -615,6 +619,7 @@ mod tests {
         let outcome = reload(
             "BandsNode",
             &mut d.node,
+            &with_id("b", json!({"count": 10})),
             &with_id("b", json!({"count": 11})),
         );
         assert!(matches!(outcome, Reloaded::Restart));

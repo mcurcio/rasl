@@ -268,11 +268,11 @@ mod tests {
         let mut node = SharesNode::new(&parse(&with_id("shares", json!({"rest": "off"}))).unwrap());
         let mut io = TestIo::for_node(&node);
         io.set("parts", frame(4.0, col(&[0.5, 0.2])));
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         assert!(io.last("shares").is_none() && io.last("uncounted").is_none());
         io.set("off", frame(2.0, col(&[0.1])));
         for n in 1..3 {
-            node.pull(&tick(n, 0.0, 0.0), &mut io).unwrap();
+            rasl_graph::testing::pull(&mut node, &tick(n, 0.0, 0.0), &mut io).unwrap();
             let shares = io.last("shares").unwrap();
             let uncounted = io.last("uncounted").unwrap();
             assert_eq!((shares.timestamp(), uncounted.timestamp()), (4.0, 4.0));
@@ -327,14 +327,14 @@ mod tests {
             frame(0.0, MatrixPayload::new(Array2::zeros((2, 2)))),
         );
         io.set("off", frame(0.0, col(&[0.1])));
-        let e = node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap_err();
+        let e = rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap_err();
         assert!(e.message.contains("Shares shares: parts are k x 1"), "{e}");
         io.set(
             "parts",
             frame(0.0, MatrixPayload::new(Array2::zeros((2, 1)))),
         );
         io.set("off", frame(0.0, MatrixPayload::new(Array2::zeros((2, 1)))));
-        let e = node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap_err();
+        let e = rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap_err();
         assert!(e.message.contains("Shares shares: off is 1 x 1"), "{e}");
     }
 
@@ -345,7 +345,12 @@ mod tests {
         assert!(parse::<SharesConfig>(&with_id("s", json!({"rest": "all"}))).is_err());
         let mut node = SharesNode::new(&c);
         assert!(matches!(
-            reload("SharesNode", &mut node, &with_id("s", json!({}))),
+            reload(
+                "SharesNode",
+                &mut node,
+                &with_id("s", json!({})),
+                &with_id("s", json!({"rest": "off"}))
+            ),
             Reloaded::Restart
         ));
     }

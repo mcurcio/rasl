@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use chrono::{Datelike, NaiveDateTime, Timelike};
-use rasl_graph::mailbox::{mailbox, MailboxReader};
+use rasl_graph::mailbox::{mailbox, Bell, MailboxReader};
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
     NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
@@ -19,7 +19,7 @@ use rasl_graph::{
 use rasl_signal::BOOL;
 use serde::Deserialize;
 
-use crate::support::{header, node_accessors, parse, schema, NodeBase};
+use crate::support::{header, node_accessors, parse, schema, stamp, NodeBase};
 
 const SUNDAY_AS_SEVEN: u32 = 7;
 
@@ -244,7 +244,8 @@ pub struct CronNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
+    /// The header of every frame it commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
     clock: Clock,
     fields: Fields,
     matched: Option<MailboxReader<bool>>,
@@ -276,7 +277,12 @@ impl CronNode {
                     .count(CountSpec::Fixed(1))
                     .components(1),
             )]),
-            topic: format!("cron.{}", base.id).into(),
+            header: header(
+                &NodeBase::new(base),
+                &format!("cron.{}", base.id).into(),
+                0.0,
+                &BOOL,
+            ),
             clock,
             fields: Fields {
                 minutes: expand_field(&fields[0], 0, 59).map_err(bad)?,
@@ -301,7 +307,8 @@ impl Node for CronNode {
 
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         let (clock, fields) = (Arc::clone(&self.clock), self.fields.clone());
-        let (mut matched, reader) = mailbox(fields.matches(clock()));
+        // The writer is the clock task, not the show thread: it rings at once
+        let (mut matched, reader) = mailbox(fields.matches(clock()), &Bell::immediate());
         self.matched = Some(reader);
         ctx.start_background(async move {
             loop {
@@ -321,10 +328,8 @@ impl Node for CronNode {
         io.acquire("out", 1)?
             .buf
             .fill(if matched { 1.0 } else { 0.0 });
-        io.commit(
-            "out",
-            header(&self.base, &self.topic, tick.wall_time, &BOOL),
-        )
+        stamp(&mut self.header, &self.base, tick.wall_time);
+        io.commit("out", &self.header)
     }
 }
 
@@ -355,7 +360,7 @@ mod tests {
         let config: CronConfig = parse(&with_id("c", json!({ "schedule": schedule }))).unwrap();
         let mut node = CronNode::with_clock(&config, Arc::new(move || when)).unwrap();
         let mut io = TestIo::for_node(&node);
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         data(io.last("out").unwrap())[[0, 0]] == 1.0
     }
 
@@ -525,7 +530,7 @@ mod tests {
         // start: the pull itself does not read the clock
         late.store(true, Ordering::SeqCst);
         let mut io = TestIo::for_node(&node);
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         assert_eq!(data(io.last("out").unwrap())[[0, 0]], 1.0);
     }
 

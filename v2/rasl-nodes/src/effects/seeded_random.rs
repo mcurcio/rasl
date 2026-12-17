@@ -12,7 +12,7 @@ use rasl_signal::rng::Generator;
 use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{check, header, node_accessors, parse, schema, NodeBase};
+use crate::support::{check, header, node_accessors, parse, schema, stamp, NodeBase};
 
 /// The distribution of the values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema, Default)]
@@ -137,7 +137,8 @@ pub struct SeededRandomNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
+    /// The header of every frame it commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
     values: Arc<Array2<f32>>,
 }
 
@@ -156,11 +157,16 @@ impl SeededRandomNode {
                     .count(CountSpec::Fixed(n))
                     .components(1),
             )]),
-            topic: config
-                .topic
-                .clone()
-                .unwrap_or_else(|| format!("seeded_random.{}", base.id))
-                .into(),
+            header: header(
+                &NodeBase::new(base),
+                &config
+                    .topic
+                    .clone()
+                    .unwrap_or_else(|| format!("seeded_random.{}", base.id))
+                    .into(),
+                0.0,
+                &MATRIX,
+            ),
             values: Arc::new(values),
         }
     }
@@ -183,10 +189,8 @@ impl Node for SeededRandomNode {
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let mut out = io.acquire("out", self.values.nrows())?.buf;
         out.assign(&*self.values);
-        io.commit(
-            "out",
-            header(&self.base, &self.topic, tick.wall_time, &MATRIX),
-        )
+        stamp(&mut self.header, &self.base, tick.wall_time);
+        io.commit("out", &self.header)
     }
 }
 
@@ -316,7 +320,7 @@ mod tests {
     fn writes_the_values_every_pull() {
         let mut n = node(json!({"output_channels": 3}));
         let mut io = rasl_graph::testing::TestIo::for_node(&n);
-        n.pull(&tick(0, 1.5, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut n, &tick(0, 1.5, 0.0), &mut io).unwrap();
         let out = io.last("out").unwrap();
         assert_eq!(data(out).dim(), (3, 1));
         assert_eq!(out.topic(), "seeded_random.rand");

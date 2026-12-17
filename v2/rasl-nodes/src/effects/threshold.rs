@@ -159,15 +159,10 @@ impl ThresholdNode {
 impl Node for ThresholdNode {
     node_accessors!();
 
-    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-        let c = ThresholdConfig::parse(config)?;
-        Ok(UpdatePlan::InPlace(Box::new(c)))
-    }
-
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = *update
             .downcast::<ThresholdConfig>()
-            .expect("prepare_update gives a ThresholdConfig");
+            .expect("update gives a ThresholdConfig");
         self.apply_settings(&c);
     }
 
@@ -225,12 +220,18 @@ impl Node for ThresholdNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): every change is taken in place.
+fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    Ok(UpdatePlan::InPlace(Box::new(ThresholdConfig::parse(new)?)))
+}
+
 register_node!(NodeType::new(
     "ThresholdNode",
     NodeKind::Transform,
     ThresholdNode::build,
     schema::<ThresholdConfig>
 )
+.with_update(update)
 .with_aliases(&["Threshold"]));
 
 #[cfg(test)]
@@ -245,6 +246,7 @@ mod tests {
     /// Pulls one node on a clock that moves by `DT`, stamping each new frame with it.
     struct Driver {
         node: ThresholdNode,
+        config: serde_json::Value,
         io: TestIo,
         t: f64,
         pulls: u64,
@@ -261,6 +263,7 @@ mod tests {
             let io = TestIo::for_node(&node);
             Self {
                 node,
+                config,
                 io,
                 t: 0.0,
                 pulls: 0,
@@ -279,8 +282,7 @@ mod tests {
                 self.io.set("input", frame(self.t, input));
             }
             let dt = if self.pulls > 0 { DT } else { 0.0 };
-            self.node
-                .pull(&tick(self.pulls, self.t, dt), &mut self.io)
+            rasl_graph::testing::pull(&mut self.node, &tick(self.pulls, self.t, dt), &mut self.io)
                 .unwrap();
             self.pulls += 1;
             let out = self.io.last("below").unwrap();
@@ -302,9 +304,10 @@ mod tests {
                 .unwrap()
                 .extend(settings.as_object().unwrap().clone());
             assert!(matches!(
-                reload("ThresholdNode", &mut self.node, &config),
+                reload("ThresholdNode", &mut self.node, &self.config, &config),
                 Reloaded::Applied
             ));
+            self.config = config;
         }
     }
 

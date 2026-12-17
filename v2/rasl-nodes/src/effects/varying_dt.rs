@@ -149,8 +149,7 @@ fn final_output(make: Make, times: &[f64]) -> Array2<f64> {
     let mut previous = 0.0;
     for (n, &t) in times.iter().enumerate() {
         feed(&mut io, t);
-        node.pull(&tick(n as u64, t, t - previous), &mut io)
-            .unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick(n as u64, t, t - previous), &mut io).unwrap();
         previous = t;
     }
     data(io.last(port).expect("written")).mapv(f64::from)
@@ -208,7 +207,7 @@ fn frame_steps_at(hz: u32, rate: f32) -> Array2<f64> {
         io.set("input", frame(picture as f64 * 0.025, col(&[value; 3])));
         io.set("rate", frame(0.0, col(&[rate])));
         let dt = if n == 0 { 0.0 } else { 1.0 / f64::from(hz) };
-        node.pull(&tick(u64::from(n), t, dt), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick(u64::from(n), t, dt), &mut io).unwrap();
     }
     data(io.last("output").expect("written")).mapv(f64::from)
 }

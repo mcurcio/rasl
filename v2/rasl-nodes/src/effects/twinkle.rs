@@ -293,7 +293,7 @@ mod tests {
         if let Some(ty) = carries {
             io.set_carries("out", ty);
         }
-        node.pull(&tick(0, t, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick(0, t, 0.0), &mut io).unwrap();
         io.last("out")
             .unwrap()
             .payload()
