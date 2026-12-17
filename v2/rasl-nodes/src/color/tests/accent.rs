@@ -108,7 +108,11 @@ fn test_min_saturation_sets_which_faint_tint_may_be_the_accent() {
     )
     .unwrap();
     assert!(matches!(
-        reload(&mut n, &json!({"id": "accent", "min_saturation": 0.3})),
+        reload(
+            "AccentNode",
+            &mut n,
+            &json!({"id": "accent", "min_saturation": 0.3})
+        ),
         Reloaded::Applied
     ));
     let held = pull(&mut n, &mut io, None, 0.0, 1).unwrap();

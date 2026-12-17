@@ -233,6 +233,36 @@ fn test_output_counts_agree_or_refuse() {
     );
 }
 
+/// tests/graph/test_counts.py `TestNodeRules`: a filled port takes no count, so the out count
+/// is the one wired input's; two wired inputs of different counts are refused on the later port.
+#[test]
+fn test_compose_inputs_share_one_count() {
+    let size = |count| InputSize {
+        count: Some(count),
+        components: Some(1),
+    };
+    let n = node(json!({
+        "id": "c", "ports": ["hue", "saturation"], "output_type": "array",
+        "fill": {"saturation": 1},
+    }));
+    let counts = n
+        .output_counts(&BTreeMap::from([("hue".into(), size(5))]))
+        .unwrap();
+    assert_eq!(counts["out"].count, Some(5));
+
+    let n = node(json!({"id": "c", "ports": ["hue", "saturation"], "output_type": "array"}));
+    let error = n
+        .output_counts(&BTreeMap::from([
+            ("hue".into(), size(5)),
+            ("saturation".into(), size(3)),
+        ]))
+        .unwrap_err();
+    assert_eq!(error.port, "saturation");
+    assert!(error
+        .message
+        .contains("'saturation' has 3, but 'hue' has 5"));
+}
+
 #[test]
 fn test_output_type_resolves_names() {
     assert!(std::ptr::eq(

@@ -1242,7 +1242,10 @@ fn test_a_reload_takes_new_settings_at_once_and_keeps_the_slots() {
         v.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
-        assert!(matches!(reload(d.node(), &v), Reloaded::Applied));
+        assert!(matches!(
+            reload("SlotPickerNode", d.node(), &v),
+            Reloaded::Applied
+        ));
     };
     reload(&mut d, json!({"stickiness": 2.0}));
     assert_eq!(d.node().held(), held); // same slots, the new stickiness

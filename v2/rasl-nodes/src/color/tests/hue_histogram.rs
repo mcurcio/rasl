@@ -159,7 +159,11 @@ fn test_a_reload_takes_a_new_min_saturation_from_the_next_picture_on() {
     )
     .unwrap();
     assert!(matches!(
-        reload(&mut n, &json!({"id": "hist", "min_saturation": 0.02})),
+        reload(
+            "HueHistogramNode",
+            &mut n,
+            &json!({"id": "hist", "min_saturation": 0.02})
+        ),
         Reloaded::Applied
     ));
     let again = pull(&mut n, &mut io, None, 0.0, 1).unwrap();
