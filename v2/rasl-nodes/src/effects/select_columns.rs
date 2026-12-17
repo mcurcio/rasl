@@ -160,7 +160,7 @@ mod tests {
         let mut node = node(columns);
         let mut io = TestIo::for_node(&node);
         io.set("input", frame(3.0, payload));
-        node.pull(&tick(0, 0.0, 0.0), &mut io)?;
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io)?;
         Ok(io.last("out").unwrap().clone())
     }
 
@@ -247,6 +247,7 @@ mod tests {
             reload(
                 "SelectColumnsNode",
                 &mut node(&[0]),
+                &with_id("pick", json!({"columns": [0]})),
                 &with_id("pick", json!({"columns": [1]}))
             ),
             Reloaded::Restart

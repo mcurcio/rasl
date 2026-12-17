@@ -166,7 +166,7 @@ mod tests {
         input: MatrixPayload,
     ) -> Result<rasl_signal::Frame, NodeError> {
         io.set("input", frame(0.0, input));
-        node.pull(&tick(0, 0.0, 0.0), io)?;
+        rasl_graph::testing::pull(&mut *node, &tick(0, 0.0, 0.0), io)?;
         Ok(io.last("out").unwrap().clone())
     }
 

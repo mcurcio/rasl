@@ -220,7 +220,7 @@ mod tests {
     }
 
     fn pulled(node: &mut CrossfadeNode, io: &mut TestIo, dt: f64) -> Frame {
-        node.pull(&tick(0, 0.0, dt), io).unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick(0, 0.0, dt), io).unwrap();
         io.last("out").unwrap().clone()
     }
 
@@ -339,7 +339,7 @@ mod tests {
             0.0,
             true,
         );
-        let error = node.pull(&tick(0, 0.0, 0.1), &mut io).unwrap_err();
+        let error = rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.1), &mut io).unwrap_err();
         assert!(error.to_string().contains("matching count"), "{error}");
     }
 

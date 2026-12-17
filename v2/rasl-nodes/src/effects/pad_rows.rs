@@ -144,7 +144,7 @@ mod tests {
         let mut node = PadRowsNode::new(&PadRowsConfig::parse(&config).unwrap());
         let mut io = TestIo::for_node(&node);
         io.set("input", frame(6.0, payload));
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         io.last("out").unwrap().clone()
     }
 

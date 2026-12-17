@@ -1,7 +1,6 @@
 //! `tests/nodes/test_hue_histogram_node.py`.
 
 use rasl_graph::testing::TestIo;
-use rasl_graph::Node;
 use serde_json::json;
 
 use super::*;
@@ -31,7 +30,7 @@ fn pull(
         io.set("input", frame(stamp, p));
     }
     let before = io.written("out").len();
-    n.pull(&tick_at(tick, 100.0 + tick as f64), io).unwrap();
+    rasl_graph::testing::pull(n, &tick_at(tick, 100.0 + tick as f64), io).unwrap();
     (io.written("out").len() > before).then(|| io.last("out").unwrap().clone())
 }
 
@@ -98,7 +97,7 @@ fn test_a_plain_matrix_is_clipped_with_nan_read_as_0_and_another_shape_is_refuse
         "input",
         frame(0.0, MatrixPayload::new(Array2::zeros((10, 4)))),
     );
-    assert!(c.pull(&tick_at(0, 0.0), &mut io_c).is_err());
+    assert!(rasl_graph::testing::pull(&mut c, &tick_at(0, 0.0), &mut io_c).is_err());
 }
 
 #[test]
@@ -162,6 +161,7 @@ fn test_a_reload_takes_a_new_min_saturation_from_the_next_picture_on() {
         reload(
             "HueHistogramNode",
             &mut n,
+            &json!({"id": "hist"}),
             &json!({"id": "hist", "min_saturation": 0.02})
         ),
         Reloaded::Applied

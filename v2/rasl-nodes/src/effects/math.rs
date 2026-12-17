@@ -193,16 +193,10 @@ fn align(a: Array2<f32>, b: Array2<f32>) -> (Array2<f32>, Array2<f32>) {
 impl Node for MathNode {
     node_accessors!();
 
-    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-        // Math holds no state, and its output's count and width do not depend on its settings
-        let c = MathConfig::parse(config)?;
-        Ok(UpdatePlan::InPlace(Box::new(c)))
-    }
-
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = *update
             .downcast::<MathConfig>()
-            .expect("prepare_update gives a MathConfig");
+            .expect("update gives a MathConfig");
         self.config = c;
     }
 
@@ -282,12 +276,19 @@ impl Node for MathNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): every change is taken in place.
+fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    // Math holds no state, and its output's count and width do not depend on its settings
+    Ok(UpdatePlan::InPlace(Box::new(MathConfig::parse(new)?)))
+}
+
 register_node!(NodeType::new(
     "MathNode",
     NodeKind::Transform,
     MathNode::build,
     schema::<MathConfig>
 )
+.with_update(update)
 .with_aliases(&["Math"]));
 
 #[cfg(test)]
@@ -326,7 +327,7 @@ mod tests {
         if let Some(ty) = carries {
             io.set_carries("out", ty);
         }
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         io.last("out")
             .map(|f| f.payload().as_matrix().unwrap().clone())
     }
@@ -564,9 +565,18 @@ mod tests {
     #[test]
     fn test_a_reload_takes_every_setting_in_place() {
         let mut node = math(json!({"operation": "multiply", "constant_b": 1.0, "clamp": false}));
+        let first = with_id(
+            "m",
+            json!({"operation": "multiply", "constant_b": 1.0, "clamp": false}),
+        );
+        let second = with_id(
+            "m",
+            json!({"operation": "lerp", "constant_b": 2.0, "mix": 0.25, "clamp": true, "metadata": {"k": "v"}}),
+        );
         let outcome = reload(
             "MathNode",
             &mut node,
+            &first,
             &with_id(
                 "m",
                 json!({"operation": "lerp", "constant_b": 2.0, "mix": 0.25, "clamp": true, "metadata": {"k": "v"}}),
@@ -585,6 +595,7 @@ mod tests {
         reload(
             "MathNode",
             &mut node,
+            &second,
             &with_id(
                 "m",
                 json!({"operation": "subtract", "constant_a": 0.9, "clamp": false}),

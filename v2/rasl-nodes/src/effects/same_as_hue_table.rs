@@ -58,7 +58,7 @@ fn feed(
             dt: if n > 0 { 0.1 } else { 0.0 },
             wall_time: at * 0.1,
         };
-        node.pull(&tick, &mut io).unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick, &mut io).unwrap();
     }
     io.last(port).unwrap().clone()
 }

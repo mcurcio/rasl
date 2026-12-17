@@ -1,7 +1,6 @@
 //! `tests/nodes/test_hue_stats_node.py`.
 
 use rasl_graph::testing::TestIo;
-use rasl_graph::Node;
 
 use super::*;
 use crate::color::hue_stats::HueStatsNode;
@@ -29,7 +28,7 @@ fn node() -> (HueStatsNode, TestIo) {
 
 fn pull(n: &mut HueStatsNode, io: &mut TestIo, table: &MatrixPayload, stamp: f64) {
     io.set("input", frame(stamp, table.clone()));
-    n.pull(&tick_at(0, 50.0), io).unwrap();
+    rasl_graph::testing::pull(n, &tick_at(0, 50.0), io).unwrap();
 }
 
 fn value(io: &TestIo, port: &str) -> f32 {
@@ -43,7 +42,7 @@ fn table_of(data: Array2<f32>) -> MatrixPayload {
 #[test]
 fn test_each_output_is_the_tables_reading_stamped_with_its_timestamp() {
     let (mut n, mut io) = node();
-    n.pull(&tick_at(0, 50.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &tick_at(0, 50.0), &mut io).unwrap();
     assert!(SINGLES
         .iter()
         .chain(["hues"].iter())

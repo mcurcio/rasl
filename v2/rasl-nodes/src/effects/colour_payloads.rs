@@ -28,7 +28,8 @@ fn pulled(
     for (name, at, payload) in inputs {
         io.set(name, Frame::new("t", *at, payload.clone()));
     }
-    node.pull(
+    rasl_graph::testing::pull(
+        node,
         &TickContext {
             tick: 0,
             t: 0.0,

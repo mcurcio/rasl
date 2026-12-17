@@ -87,7 +87,7 @@ mod unknown_settings {
                 .err()
                 .unwrap_or_else(|| panic!("{name} built"));
             assert_eq!(e.field.as_deref(), Some("no_such_setting"), "{name}: {e}");
-            let Reloaded::Refused(e) = reload(name, node.as_mut(), &typo) else {
+            let Reloaded::Refused(e) = reload(name, node.as_mut(), &good, &typo) else {
                 panic!("{name}: reload took a setting it does not have")
             };
             assert_eq!(e.field.as_deref(), Some("no_such_setting"), "{name}: {e}");

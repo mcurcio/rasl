@@ -163,15 +163,10 @@ impl EnergyNode {
 impl Node for EnergyNode {
     node_accessors!();
 
-    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-        let c = EnergyConfig::parse(config)?;
-        Ok(UpdatePlan::InPlace(Box::new(c)))
-    }
-
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = *update
             .downcast::<EnergyConfig>()
-            .expect("prepare_update gives a EnergyConfig");
+            .expect("update gives a EnergyConfig");
         self.apply_settings(&c);
     }
 
@@ -217,12 +212,18 @@ impl Node for EnergyNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): every change is taken in place.
+fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    Ok(UpdatePlan::InPlace(Box::new(EnergyConfig::parse(new)?)))
+}
+
 register_node!(NodeType::new(
     "EnergyNode",
     NodeKind::Transform,
     EnergyNode::build,
     schema::<EnergyConfig>
 )
+.with_update(update)
 .with_aliases(&["Energy"]));
 
 #[cfg(test)]
@@ -283,8 +284,7 @@ mod tests {
                 self.io.set("input", frame(self.t, MatrixPayload::new(a)));
             }
             let dt = if self.pulls > 0 { self.dt } else { 0.0 };
-            self.node
-                .pull(&tick(self.pulls, self.t, dt), &mut self.io)
+            rasl_graph::testing::pull(&mut self.node, &tick(self.pulls, self.t, dt), &mut self.io)
                 .unwrap();
             self.pulls += 1;
             let energy = self.io.last("energy").unwrap();
@@ -417,7 +417,12 @@ mod tests {
         let (before, _) = d.v(1.0);
         let settings = json!({"id": "en", "smoothing": "1s", "cut_hold": "2s", "gain": 8.0});
         assert!(matches!(
-            reload("EnergyNode", &mut d.node, &settings),
+            reload(
+                "EnergyNode",
+                &mut d.node,
+                &json!({"id": "en", "smoothing": "1s", "cut_hold": "2s"}),
+                &settings
+            ),
             Reloaded::Applied
         ));
         let (energy, cut) = d.v(1.0);
@@ -449,8 +454,12 @@ mod tests {
             let t = 0.02 * n as f64;
             let values = Array2::from_elem((4, 3), (n % 2) as f32);
             io.set("input", frame(t, MatrixPayload::new(values)));
-            node.pull(&tick(n, t, if n > 0 { 0.02 } else { 0.0 }), &mut io)
-                .unwrap();
+            rasl_graph::testing::pull(
+                &mut node,
+                &tick(n, t, if n > 0 { 0.02 } else { 0.0 }),
+                &mut io,
+            )
+            .unwrap();
             seen.push((
                 data(io.last("energy").unwrap())[[0, 0]],
                 data(io.last("cut").unwrap())[[0, 0]] == 1.0,

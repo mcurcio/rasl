@@ -20,7 +20,6 @@ use crate::ports::group::PortSpecs;
 use crate::ports::spec::{InputPortSpec, OutputPortSpec};
 
 pub use self::base::NodeBase;
-use self::config::{ConfigValue, NodeConfigError};
 use self::context::NodeContext;
 use self::error::NodeError;
 use self::io::PortIo;
@@ -60,14 +59,15 @@ pub struct PlanWarning {
     pub message: String,
 }
 
-/// What a node will do with changed settings, decided before anything changes
-/// ([`Node::prepare_update`]).
+/// What a node will do with changed settings, decided before anything changes, on the
+/// control side ([`NodeType::with_update`](crate::NodeType::with_update)).
 pub enum UpdatePlan {
     /// The node cannot take them in place: the runtime rebuilds and restarts it (also
     /// Python's `restart_on_change`).
     Restart,
     /// The node takes them in place: [`Node::apply_update`] gets this value, which only the
-    /// node reads (its parsed settings, typically).
+    /// node reads (its parsed settings, typically), built on the control side so the show
+    /// thread only moves it in.
     InPlace(Box<dyn Any + Send>),
 }
 
@@ -99,7 +99,7 @@ pub trait Node: Send + 'static {
     /// [`config::BaseNodeConfig`]).
     fn base(&self) -> &NodeBase;
 
-    /// The same, for [`base::update_node`] to re-apply on a reload.
+    /// The same, for [`base::commit_update`] to re-apply on a reload.
     fn base_mut(&mut self) -> &mut NodeBase;
 
     /// The node's id, unique in its graph.
@@ -146,10 +146,12 @@ pub trait Node: Send + 'static {
     /// Compute: read inputs from `io` and write outputs to it.
     ///
     /// Runs on the show thread, which is real-time: in the steady state a pull does not
-    /// block, make a system call (no I/O, no sleeping, no lock that can wait) or allocate.
-    /// Fill outputs through [`PortIo::acquire`] and [`PortIo::commit`], keep working memory
-    /// in the node, and hand anything for the network to an I/O task through
-    /// [`crate::mailbox`]. A pull may allocate when a shape changes.
+    /// block, lock, make a system call (no I/O, no sleeping) or allocate or free. Fill
+    /// outputs through [`PortIo::acquire`] and [`PortIo::commit`] with a [`io::FrameHeader`]
+    /// built once, keep working memory in the node (sized in `start` or on a shape change),
+    /// and hand anything for the network to an I/O task through a [`crate::mailbox`] made
+    /// in `start`. A pull may allocate when a shape changes; [`PortIo::write`] allocates a
+    /// frame per pull. Check a node with [`crate::testing::alloc`].
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let _ = (tick, io);
         Ok(())
@@ -178,26 +180,11 @@ pub trait Node: Send + 'static {
         Ok(())
     }
 
-    /// Decide what to do with changed settings on a config reload, changing nothing: parse
-    /// and check them, and say whether they can be taken in place. A reload prepares every
-    /// node first and applies only if all are ready, so a refused reload leaves every node
-    /// as it was (as Python's does). Return [`UpdatePlan::Restart`] when a setting the node
-    /// cannot take in place changed, compared after parsing (Python's `restart_on_change`:
-    /// `"1000ms"` and `"1s"` are equal). The default restarts.
-    ///
-    /// The runtime calls this through [`base::prepare_update`], which also checks the base
-    /// settings; `config` holds every setting, and the node reads its own with
-    /// [`config::parse_node_config`].
-    ///
-    /// # Errors
-    /// [`NodeConfigError`] if the settings are refused.
-    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-        let _ = config;
-        Ok(UpdatePlan::Restart)
-    }
-
-    /// Take the settings [`Node::prepare_update`] accepted, keeping state. Cannot fail; the
-    /// runtime calls it through [`base::commit_update`], which then applies the base
+    /// Take the settings the node type's update check ([`crate::NodeType::with_update`]) accepted,
+    /// keeping state. Cannot fail. Runs on the show thread between two ticks: only move the
+    /// prepared values in (no parsing, building or I/O; those belong in the check, which
+    /// runs on the control side). The runtime calls it through [`base::commit_update`],
+    /// which then applies the base
     /// settings.
     fn apply_update(&mut self, update: Box<dyn Any + Send>) {
         let _ = update;

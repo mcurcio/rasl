@@ -24,7 +24,7 @@ fn colors(sums: Array2<f32>, slots: Array2<f32>) -> Result<Frame, rasl_graph::No
     let mut io = TestIo::for_node(&n);
     io.set("sums", Frame::new("s", 2.0, MatrixPayload::new(sums)));
     io.set("slots", Frame::new("k", 3.0, MatrixPayload::new(slots)));
-    n.pull(&tick_at(0, 0.0), &mut io)?;
+    rasl_graph::testing::pull(&mut n, &tick_at(0, 0.0), &mut io)?;
     Ok(io.last("out").unwrap().clone())
 }
 

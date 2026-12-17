@@ -2,7 +2,6 @@
 //! `nodes/effects/waveform.py`.
 
 use std::f64::consts::PI;
-use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
@@ -13,7 +12,8 @@ use rasl_signal::MATRIX;
 use serde::Deserialize;
 
 use crate::support::{
-    check, header, matrix_of, mod_f32, mod_f64, node_accessors, parse, resized_at, schema, NodeBase,
+    check, header, matrix_of, mod_f32, mod_f64, node_accessors, parse, resized_at, schema, stamp,
+    NodeBase,
 };
 
 /// The attack-decay value of one phase in [0, 1]: a fast rise over `attack_ratio`, then a
@@ -162,7 +162,8 @@ pub struct WaveformNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
+    /// The header of every frame it commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
     channels: usize,
     shape: WaveShape,
     frequency_hz: f64,
@@ -187,11 +188,16 @@ impl WaveformNode {
                     .components(1)
                     .count(CountSpec::Fixed(channels)),
             )]),
-            topic: config
-                .topic
-                .clone()
-                .unwrap_or_else(|| format!("waveform.{}", base.id))
-                .into(),
+            header: header(
+                &NodeBase::new(base),
+                &config
+                    .topic
+                    .clone()
+                    .unwrap_or_else(|| format!("waveform.{}", base.id))
+                    .into(),
+                0.0,
+                &MATRIX,
+            ),
             channels,
             shape: config.shape,
             frequency_hz: config.frequency_hz,
@@ -258,10 +264,8 @@ impl Node for WaveformNode {
         for (i, v) in out.iter_mut().enumerate() {
             *v = self.value(i, cycles, speeds, offsets);
         }
-        io.commit(
-            "out",
-            header(&self.base, &self.topic, tick.wall_time, &MATRIX),
-        )
+        stamp(&mut self.header, &self.base, tick.wall_time);
+        io.commit("out", &self.header)
     }
 }
 
@@ -297,7 +301,7 @@ mod tests {
     }
 
     fn pull(node: &mut WaveformNode, io: &mut TestIo, t: f64) -> Vec<f32> {
-        node.pull(&tick(0, t, 0.0), io).unwrap();
+        rasl_graph::testing::pull(&mut *node, &tick(0, t, 0.0), io).unwrap();
         flat(io.last("out").unwrap())
     }
 

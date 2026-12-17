@@ -70,14 +70,14 @@ impl NodeBase {
 /// A node's changed settings, checked and ready to apply ([`prepare_update`]).
 pub enum PreparedUpdate {
     /// Replace the node with this one, already built from the new settings: at commit the
-    /// runtime stops the old node and starts this one. Built while preparing, so settings
-    /// the node type refuses fail the reload before anything changes.
+    /// runtime stops the old node and starts this one. Built while preparing, on the control
+    /// side, so settings the node type refuses fail the reload before anything changes.
     Restart(Box<dyn Node>),
     /// Apply in place with [`commit_update`].
     InPlace {
         /// The base settings.
         base: BaseNodeConfig,
-        /// The node's own, as its [`Node::prepare_update`] returned them.
+        /// The node's own, as its type's reload check returned them.
         own: Box<dyn Any + Send>,
     },
 }
@@ -94,33 +94,41 @@ impl std::fmt::Debug for PreparedUpdate {
     }
 }
 
-/// Check a running node's changed settings, changing nothing: the base settings, then the
-/// node's ([`Node::prepare_update`]); a node that restarts is built anew from them by
-/// `node_type` (the type the new config names) here, so every refusal comes before any
-/// commit. The runtime prepares every node of a reload before it commits any, and never
-/// calls the node's methods directly.
+/// Check a running node's changed settings on the control side, changing nothing and never
+/// touching the node: the base settings, then the node type's reload check
+/// ([`NodeType::update`]) on the settings the node runs with (`old`, of type `old_type`)
+/// and the new ones (`new`, of `new_type`). A node whose id or type changes, or whose check
+/// says so, restarts, and is built anew from `new` here, so every refusal comes before any
+/// commit. The runtime prepares every node of a reload before it commits any; on the show
+/// thread it then only commits ([`commit_update`]) or swaps nodes.
 ///
 /// # Errors
-/// [`NodeConfigError`] if the base settings, the node or the node type refuse them.
+/// [`NodeConfigError`] if the base settings, the check or the node type refuse them.
 pub fn prepare_update(
-    node: &dyn Node,
-    node_type: &NodeType,
-    config: &ConfigValue,
+    old_type: &NodeType,
+    old: &ConfigValue,
+    new_type: &NodeType,
+    new: &ConfigValue,
 ) -> Result<PreparedUpdate, NodeConfigError> {
-    let base: BaseNodeConfig = parse_node_config::<serde::de::IgnoredAny>(config)?.0;
-    let plan = if base.id == node.id() {
-        node.prepare_update(config)?
+    let base: BaseNodeConfig = parse_node_config::<serde::de::IgnoredAny>(new)?.0;
+    let old_id = parse_node_config::<serde::de::IgnoredAny>(old)
+        .ok()
+        .map(|(old_base, _)| old_base.id);
+    let plan = if old_type.name == new_type.name && old_id.as_deref() == Some(&*base.id) {
+        (new_type.update)(old, new)?
     } else {
         UpdatePlan::Restart
     };
     Ok(match plan {
-        UpdatePlan::Restart => PreparedUpdate::Restart((node_type.build)(config)?),
+        UpdatePlan::Restart => PreparedUpdate::Restart((new_type.build)(new)?),
         UpdatePlan::InPlace(own) => PreparedUpdate::InPlace { base, own },
     })
 }
 
 /// Apply settings [`prepare_update`] accepted in place: the node's own, then the base ones
-/// (Python's `_apply_base_config` in `update_config`).
+/// (Python's `_apply_base_config` in `update_config`). Runs on the show thread between
+/// ticks; it moves values in, and drops the ones they replace there (a reload is not the
+/// steady state).
 pub fn commit_update(node: &mut dyn Node, base: &BaseNodeConfig, own: Box<dyn Any + Send>) {
     node.apply_update(own);
     node.base_mut().apply(base);

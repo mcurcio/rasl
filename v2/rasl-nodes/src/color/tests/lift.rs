@@ -4,7 +4,6 @@
 use std::str::FromStr;
 
 use rasl_graph::testing::TestIo;
-use rasl_graph::Node;
 use serde_json::json;
 
 use super::*;
@@ -45,7 +44,7 @@ fn lift(input: Option<MatrixPayload>, level: Option<f32>, stamp: f64) -> Option<
             Frame::new("l", stamp, MatrixPayload::new(Array2::from_elem((1, 1), l))),
         );
     }
-    node.pull(&tick_at(0, 7.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &tick_at(0, 7.0), &mut io).unwrap();
     io.last("out").cloned()
 }
 
@@ -245,7 +244,7 @@ fn test_a_newer_level_alone_stamps_the_output_with_the_levels_timestamp() {
         "level",
         Frame::new("l", 3.5, MatrixPayload::new(Array2::from_elem((1, 1), 0.5))),
     );
-    node.pull(&tick_at(0, 7.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &tick_at(0, 7.0), &mut io).unwrap();
     assert_eq!(io.last("out").unwrap().timestamp(), 3.5);
 }
 
@@ -276,7 +275,7 @@ fn test_nothing_is_written_without_an_input_frame_and_a_level_of_two_values_is_r
         "level",
         Frame::new("l", 0.0, MatrixPayload::new(Array2::from_elem((2, 1), 0.5))),
     );
-    let error = node.pull(&tick_at(0, 7.0), &mut io).unwrap_err();
+    let error = rasl_graph::testing::pull(&mut node, &tick_at(0, 7.0), &mut io).unwrap_err();
     assert!(error.message.contains("one value"), "{}", error.message);
 }
 

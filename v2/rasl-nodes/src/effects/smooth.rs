@@ -301,16 +301,10 @@ fn clip(d: f32, limit: f32) -> f32 {
 impl Node for SmoothNode {
     node_accessors!();
 
-    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-        // Taken in place, keeping the smoothed state
-        let c = SmoothConfig::parse(config)?;
-        Ok(UpdatePlan::InPlace(Box::new(c)))
-    }
-
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = *update
             .downcast::<SmoothConfig>()
-            .expect("prepare_update gives a SmoothConfig");
+            .expect("update gives a SmoothConfig");
         self.apply_settings(&c);
     }
 
@@ -394,12 +388,19 @@ impl Node for SmoothNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): every change is taken in place.
+fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    // Taken in place, keeping the smoothed state
+    Ok(UpdatePlan::InPlace(Box::new(SmoothConfig::parse(new)?)))
+}
+
 register_node!(NodeType::new(
     "SmoothNode",
     NodeKind::Transform,
     SmoothNode::build,
     schema::<SmoothConfig>
 )
+.with_update(update)
 .with_aliases(&["Smooth"])
 .with_plan_warnings(SmoothNode::plan_warnings));
 
@@ -431,7 +432,7 @@ mod tests {
         }
 
         fn pull_at(&mut self, tick: TickContext) -> Result<Frame, NodeError> {
-            self.node.pull(&tick, &mut self.io)?;
+            rasl_graph::testing::pull(&mut self.node, &tick, &mut self.io)?;
             Ok(self.io.last("output").unwrap().clone())
         }
 

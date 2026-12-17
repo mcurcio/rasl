@@ -169,10 +169,15 @@ impl PortIo for Ports {
     fn write(&mut self, port: &str, frame: Frame) -> Result<(), NodeError> {
         self.inner.write(port, frame)
     }
-    fn acquire(&mut self, port: &str, rows: usize) -> Result<Acquired<'_>, NodeError> {
-        self.inner.acquire(port, rows)
+    fn acquire_with(
+        &mut self,
+        port: &str,
+        rows: usize,
+        components: Option<usize>,
+    ) -> Result<Acquired<'_>, NodeError> {
+        self.inner.acquire_with(port, rows, components)
     }
-    fn commit(&mut self, port: &str, header: FrameHeader) -> Result<(), NodeError> {
+    fn commit(&mut self, port: &str, header: &FrameHeader) -> Result<(), NodeError> {
         self.inner.commit(port, header)
     }
     fn previous(&self, port: &str) -> Option<ndarray::ArrayView2<'_, f32>> {
@@ -209,6 +214,7 @@ impl<N: Node> Stage<N> {
     fn run(&mut self, tick: &TickContext, out: &str) -> Option<Frame> {
         let before = self.io.inner.written(out).len();
         self.node.pull(tick, &mut self.io).unwrap();
+        self.io.inner.publish();
         (self.io.inner.written(out).len() > before)
             .then(|| self.io.inner.last(out).unwrap().clone())
     }
@@ -1244,12 +1250,13 @@ fn test_a_reload_takes_new_settings_at_once_and_keeps_the_slots() {
     approx(&col0(&shares), &over(&[74.0, 50.0, 0.0], 124.0), 0.0);
     let held = d.node().held().to_vec();
     let reload = |d: &mut Pair, extra: serde_json::Value| {
-        let mut v = json!({"id": "pick", "count": 2, "extras": 1, "metadata": {"a": "1"}});
+        let old = json!({"id": "pick", "count": 2, "extras": 1, "metadata": {"a": "1"}});
+        let mut v = old.clone();
         v.as_object_mut()
             .unwrap()
             .extend(extra.as_object().unwrap().clone());
         assert!(matches!(
-            reload("SlotPickerNode", d.node(), &v),
+            reload("SlotPickerNode", d.node(), &old, &v),
             Reloaded::Applied
         ));
     };

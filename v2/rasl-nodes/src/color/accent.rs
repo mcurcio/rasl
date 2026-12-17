@@ -135,17 +135,10 @@ impl AccentNode {
 impl Node for AccentNode {
     node_accessors!();
 
-    /// Taken in place: the accent found so far is kept.
-    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-        Ok(UpdatePlan::InPlace(Box::new(MinSaturationConfig::parse(
-            config,
-        )?)))
-    }
-
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = update
             .downcast::<MinSaturationConfig>()
-            .expect("prepare_update gives a MinSaturationConfig");
+            .expect("the reload check gives a MinSaturationConfig");
         self.min_saturation = c.min_saturation;
     }
 
@@ -172,10 +165,19 @@ impl Node for AccentNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]) of Accent and HueHistogram: every setting is
+/// taken in place, so the accent or the table found so far is kept.
+pub(crate) fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    Ok(UpdatePlan::InPlace(Box::new(MinSaturationConfig::parse(
+        new,
+    )?)))
+}
+
 register_node!(NodeType::new(
     "AccentNode",
     NodeKind::Transform,
     AccentNode::build,
     schema::<MinSaturationConfig>
 )
-.with_aliases(&["Accent"]));
+.with_aliases(&["Accent"])
+.with_update(update));

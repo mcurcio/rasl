@@ -25,7 +25,7 @@ serde_json.workspace = true
 serde_path_to_error.workspace = true
 triple_buffer.workspace = true
 rtrb.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+atomic-waker.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

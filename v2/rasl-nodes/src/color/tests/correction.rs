@@ -3,7 +3,6 @@
 //! config and belong with S4/S8.
 
 use rasl_graph::testing::TestIo;
-use rasl_graph::Node;
 use serde_json::json;
 
 use super::*;
@@ -18,7 +17,7 @@ fn correct(payload: MatrixPayload, settings: serde_json::Value) -> MatrixPayload
     let mut node = ColorCorrectionNode::new(&ColorCorrectionConfig::parse(&config).unwrap());
     let mut io = TestIo::for_node(&node);
     io.set("input", frame(0.0, payload));
-    node.pull(&tick_at(0, 0.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &tick_at(0, 0.0), &mut io).unwrap();
     let out = io
         .last("out")
         .unwrap()

@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rasl_graph::{
     register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
+    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
 use rasl_signal::MatrixPayload;
 
@@ -65,17 +65,10 @@ impl HueHistogramNode {
 impl Node for HueHistogramNode {
     node_accessors!();
 
-    /// Taken in place: the table measured so far is kept.
-    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-        Ok(UpdatePlan::InPlace(Box::new(MinSaturationConfig::parse(
-            config,
-        )?)))
-    }
-
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = update
             .downcast::<MinSaturationConfig>()
-            .expect("prepare_update gives a MinSaturationConfig");
+            .expect("the reload check gives a MinSaturationConfig");
         self.min_saturation = c.min_saturation;
     }
 
@@ -119,4 +112,5 @@ register_node!(NodeType::new(
     HueHistogramNode::build,
     settings_schema
 )
-.with_aliases(&["HueHistogram"]));
+.with_aliases(&["HueHistogram"])
+.with_update(crate::color::accent::update));

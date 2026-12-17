@@ -138,7 +138,7 @@ fn test_interleaves_inputs_and_fills_in_port_order() {
     }));
     let mut io = TestIo::for_node(&n);
     io.set("hue", frame(2.0, col(&[0.1, 0.2])));
-    n.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &tick(0, 0.0, 0.0), &mut io).unwrap();
     let out = io.last("out").unwrap();
     assert_eq!(out.timestamp(), 2.0);
     assert_eq!(out.topic(), "t");
@@ -154,11 +154,11 @@ fn test_length_is_kept_and_inputs_cut_or_padded() {
     let mut n = node(json!({"id": "c", "ports": ["a", "b"]}));
     let mut io = TestIo::for_node(&n);
     io.set("a", frame(1.0, col(&[1.0, 2.0])));
-    n.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &tick(0, 0.0, 0.0), &mut io).unwrap();
     // Later frames: a longer `a` is cut to 2, a shorter `b` leaves 0 below it.
     io.set("a", frame(2.0, col(&[3.0, 4.0, 5.0])));
     io.set("b", frame(3.0, col(&[9.0])));
-    n.pull(&tick(1, 0.0, 0.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &tick(1, 0.0, 0.0), &mut io).unwrap();
     let out = io.last("out").unwrap();
     assert_eq!(out.timestamp(), 3.0, "the last frame read is b's");
     assert_eq!(
@@ -179,7 +179,7 @@ fn test_all_filled_uses_output_channels_and_own_frame() {
         dt: 0.0,
         wall_time: 7.5,
     };
-    n.pull(&t, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &t, &mut io).unwrap();
     let out = io.last("out").unwrap();
     assert_eq!(out.topic(), "compose.c");
     assert_eq!(out.timestamp(), 7.5);
@@ -193,7 +193,7 @@ fn test_all_filled_uses_output_channels_and_own_frame() {
 fn test_nothing_is_written_before_a_length_is_known() {
     let mut n = node(json!({"id": "c", "ports": ["a"]}));
     let mut io = TestIo::for_node(&n);
-    n.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut n, &tick(0, 0.0, 0.0), &mut io).unwrap();
     assert!(io.written("out").is_empty());
 }
 
@@ -319,7 +319,7 @@ fn a_payload_the_output_type_refuses_surfaces_its_own_error() {
     let mut io = TestIo::for_node(&n);
     io.set("a", frame(1.0, col(&[1.0])));
     io.set("b", frame(1.0, col(&[1.0])));
-    let error = n.pull(&tick(0, 0.0, 0.0), &mut io).unwrap_err();
+    let error = rasl_graph::testing::pull(&mut n, &tick(0, 0.0, 0.0), &mut io).unwrap_err();
     assert!(
         !error.to_string().contains("Failed to instantiate"),
         "{error}"

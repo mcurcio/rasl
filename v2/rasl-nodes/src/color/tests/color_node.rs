@@ -6,7 +6,6 @@ use serde_json::json;
 
 use super::*;
 use crate::color::color_node::{ColorConfig, ColorNode};
-use rasl_graph::Node;
 
 fn pull(model: &str, payload: MatrixPayload) -> MatrixPayload {
     let mut node =
@@ -14,7 +13,7 @@ fn pull(model: &str, payload: MatrixPayload) -> MatrixPayload {
             .unwrap();
     let mut io = TestIo::for_node(&node);
     io.set("color", frame(0.0, payload));
-    node.pull(&tick_at(0, 0.0), &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &tick_at(0, 0.0), &mut io).unwrap();
     io.last("color")
         .unwrap()
         .payload()

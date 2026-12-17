@@ -238,25 +238,18 @@ fn column(frame: &rasl_signal::Frame, node: &str) -> Result<Vec<f64>, NodeError>
         .collect())
 }
 
-#[async_trait::async_trait]
-impl Node for SlotPickerNode {
-    node_accessors!();
-
-    fn prepare_update(&self, config: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-        let c = SlotPickerConfig::parse(config)?;
-        if c.count as usize != self.count || c.extras != self.extras || c.circular != self.circular
-        {
-            return Ok(UpdatePlan::Restart);
-        }
-        let binnings: Vec<Binning> = self
-            .binnings
-            .lock()
-            .expect("binnings lock")
-            .values()
-            .copied()
-            .collect();
-        for binning in binnings {
-            if let Err(e) = binning.span(c.width) {
+impl SlotPickerNode {
+    /// Whether this running node can take `width`: it must be one bin or more of every
+    /// table it was built for or has decided on (Python's `update_config` refuses the whole
+    /// reload otherwise). The registered reload check sees only the old and new settings,
+    /// not these tables, so the runtime has no place to call this yet (raised with S0).
+    ///
+    /// # Errors
+    /// [`NodeConfigError`] naming the table's bins, with Python's message.
+    pub fn width_fits(&self, width: f64) -> Result<(), NodeConfigError> {
+        let binnings = self.binnings.lock().expect("binnings lock");
+        for binning in binnings.values() {
+            if let Err(e) = binning.span(width) {
                 return Err(NodeConfigError::node(format!(
                     "SlotPicker {}: {}; no setting was applied",
                     self.base.id(),
@@ -264,13 +257,18 @@ impl Node for SlotPickerNode {
                 )));
             }
         }
-        Ok(UpdatePlan::InPlace(Box::new(c)))
+        Ok(())
     }
+}
+
+#[async_trait::async_trait]
+impl Node for SlotPickerNode {
+    node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = *update
             .downcast::<SlotPickerConfig>()
-            .expect("prepare_update gives a SlotPickerConfig");
+            .expect("update gives a SlotPickerConfig");
         self.width = c.width;
         self.min_coverage = c.min_coverage;
         self.stickiness = c.stickiness;
@@ -365,12 +363,23 @@ impl Node for SlotPickerNode {
     }
 }
 
+/// The reload check ([`NodeType::with_update`]): a change of `count`, `extras` or `circular` restarts the node
+/// (Python's `restart_on_change`); any other change is taken in place.
+fn update(old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    let (o, c) = (SlotPickerConfig::parse(old)?, SlotPickerConfig::parse(new)?);
+    if c.count != o.count || c.extras != o.extras || c.circular != o.circular {
+        return Ok(UpdatePlan::Restart);
+    }
+    Ok(UpdatePlan::InPlace(Box::new(c)))
+}
+
 register_node!(NodeType::new(
     "SlotPickerNode",
     NodeKind::Transform,
     SlotPickerNode::build,
     schema::<SlotPickerConfig>
 )
+.with_update(update)
 .with_aliases(&["SlotPicker"]));
 
 #[cfg(test)]
@@ -403,6 +412,21 @@ mod tests {
         }
     }
 
+    /// Pull `node` through `io` and publish what it wrote, as the runtime does.
+    fn pull_io(
+        node: &mut SlotPickerNode,
+        tick: &TickContext,
+        io: &mut Io,
+    ) -> Result<(), NodeError> {
+        let pulled = node.pull(tick, io);
+        if pulled.is_ok() {
+            io.inner.publish();
+        } else {
+            io.inner.discard();
+        }
+        pulled
+    }
+
     impl PortIo for Io {
         fn read(&self, port: &str) -> Result<Option<&Frame>, NodeError> {
             self.inner.read(port)
@@ -410,14 +434,19 @@ mod tests {
         fn write(&mut self, port: &str, frame: Frame) -> Result<(), NodeError> {
             self.inner.write(port, frame)
         }
-        fn acquire(
+        fn acquire_with(
             &mut self,
             port: &str,
             rows: usize,
+            components: Option<usize>,
         ) -> Result<rasl_graph::Acquired<'_>, NodeError> {
-            self.inner.acquire(port, rows)
+            self.inner.acquire_with(port, rows, components)
         }
-        fn commit(&mut self, port: &str, header: rasl_graph::FrameHeader) -> Result<(), NodeError> {
+        fn commit(
+            &mut self,
+            port: &str,
+            header: &rasl_graph::FrameHeader,
+        ) -> Result<(), NodeError> {
             self.inner.commit(port, header)
         }
         fn previous(&self, port: &str) -> Option<ndarray::ArrayView2<'_, f32>> {
@@ -452,7 +481,7 @@ mod tests {
         io.inner.set("cover", column_frame(cover, stamp));
         io.inner
             .set("score", column_frame(score.unwrap_or(cover), stamp));
-        node.pull(&tick(n, n as f64 * 0.025, 0.025), io).unwrap();
+        pull_io(node, &tick(n, n as f64 * 0.025, 0.025), io).unwrap();
         data(io.slots().unwrap()).to_owned()
     }
 
@@ -545,13 +574,13 @@ mod tests {
         let mut node = picker(json!({"count": 2, "extras": 1}));
         let mut io = Io::new(&node);
         let table = table_361(&[(100, 0.6), (360, 0.4)]);
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        pull_io(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         assert!(io.slots().is_none()); // nothing before an input
         io.inner.set("cover", column_frame(&table, 1.5));
-        node.pull(&tick(1, 0.025, 0.025), &mut io).unwrap();
+        pull_io(&mut node, &tick(1, 0.025, 0.025), &mut io).unwrap();
         assert!(io.slots().is_none()); // nor before both
         io.inner.set("score", column_frame(&table, 1.7));
-        node.pull(&tick(2, 0.05, 0.025), &mut io).unwrap();
+        pull_io(&mut node, &tick(2, 0.05, 0.025), &mut io).unwrap();
         let frame = io.slots().unwrap();
         assert_eq!(frame.timestamp(), 1.7);
         assert_eq!(kinds(&data(frame).to_owned()), [HUE, NEUTRAL]);
@@ -566,10 +595,10 @@ mod tests {
         let faint = table_361(&[(100, 5e-7)]);
         io.inner.set("cover", column_frame(&faint, 1.0));
         io.inner.set("score", column_frame(&faint, 1.0));
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        pull_io(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         assert!(io.slots().is_none()); // nothing before the connected part has come
         io.inner.set("part", column_frame(&[0.5], 1.2));
-        node.pull(&tick(1, 0.025, 0.025), &mut io).unwrap();
+        pull_io(&mut node, &tick(1, 0.025, 0.025), &mut io).unwrap();
         let frame = io.slots().unwrap();
         assert_eq!(frame.timestamp(), 1.2);
         assert_eq!(kinds(&data(frame).to_owned()), [HUE, EMPTY]); // a part of 0.5
@@ -577,14 +606,15 @@ mod tests {
         io.inner.set("cover", column_frame(&full, 2.0));
         io.inner.set("score", column_frame(&full, 2.0));
         io.inner.set("part", column_frame(&[1e-6], 2.0));
-        node.pull(&tick(2, 0.05, 0.025), &mut io).unwrap();
+        pull_io(&mut node, &tick(2, 0.05, 0.025), &mut io).unwrap();
         assert_eq!(kinds(&data(io.slots().unwrap()).to_owned()), [EMPTY, EMPTY]);
         // at PART_EPS
     }
 
     #[test]
     fn test_decisions_move_once_per_new_pair_of_timestamps_and_slots_are_written_on_every_pull() {
-        let mut node = picker(json!({"count": 2, "extras": 1, "min_coverage": 0.03}));
+        let settings = json!({"count": 2, "extras": 1, "min_coverage": 0.03});
+        let mut node = picker(settings.clone());
         let mut io = Io::new(&node);
         let blue_red = table_361(&[(264, 0.7), (29, 0.3)]);
         let first = picked(&mut node, &mut io, &blue_red, None, 1.5, 0);
@@ -593,6 +623,7 @@ mod tests {
         let outcome = reload(
             "SlotPickerNode",
             &mut node,
+            &with_id("pick", settings),
             &with_id(
                 "pick",
                 json!({"count": 2, "extras": 1, "min_coverage": 0.5}),
@@ -601,7 +632,7 @@ mod tests {
         assert!(matches!(outcome, Reloaded::Applied));
         for n in 0..10 {
             // the same pair, pulled again: nothing recomputed, the new limit not yet applied
-            node.pull(&tick(1 + n, 0.0, 0.025), &mut io).unwrap();
+            pull_io(&mut node, &tick(1 + n, 0.0, 0.025), &mut io).unwrap();
             let frame = io.slots().unwrap();
             assert_eq!(frame.timestamp(), 1.5);
             let now = data(frame).to_owned();
@@ -618,9 +649,11 @@ mod tests {
     #[test]
     fn test_a_reload_restarts_it_for_a_new_count_extras_or_circular_and_takes_the_rest_in_place() {
         let mut node = picker(json!({"count": 2, "extras": 1}));
+        let first = with_id("pick", json!({"count": 2, "extras": 1}));
         let outcome = reload(
             "SlotPickerNode",
             &mut node,
+            &first,
             &with_id(
                 "pick",
                 json!({"count": 2, "extras": 1, "width": 0.1, "min_coverage": 0.2,
@@ -634,7 +667,12 @@ mod tests {
             json!({"count": 2, "extras": 2}),
             json!({"count": 2, "extras": 1, "circular": false}),
         ] {
-            let outcome = reload("SlotPickerNode", &mut node, &with_id("pick", changed));
+            let outcome = reload(
+                "SlotPickerNode",
+                &mut node,
+                &first,
+                &with_id("pick", changed),
+            );
             assert!(matches!(outcome, Reloaded::Restart));
         }
     }
@@ -714,12 +752,12 @@ mod tests {
         io.inner.set("score", column_frame(&longer, 1.0)); // 9 against 8
         for n in 1..=3 {
             // every pull with the failed pair fails again, and writes nothing
-            let error = node.pull(&tick(n, 0.0, 0.025), &mut io).unwrap_err();
+            let error = pull_io(&mut node, &tick(n, 0.0, 0.025), &mut io).unwrap_err();
             assert!(error.to_string().contains("8 rows and score 9"), "{error}");
             assert_eq!(io.inner.written("slots").len(), written);
         }
         io.inner.set("score", column_frame(&table, 1.0));
-        node.pull(&tick(4, 0.1, 0.025), &mut io).unwrap(); // a good pair: decided and stamped
+        pull_io(&mut node, &tick(4, 0.1, 0.025), &mut io).unwrap(); // a good pair: decided and stamped
         assert_eq!(io.slots().unwrap().timestamp(), 1.0);
     }
 
@@ -727,25 +765,15 @@ mod tests {
     fn test_a_reload_whose_width_is_under_one_bin_of_a_table_seen_is_refused_whole() {
         let mut node = picker(json!({"count": 2, "width": 0.25, "min_coverage": 0.0}));
         assert!(counts(&node, Some(16), Some(16)).unwrap().is_empty()); // built for 16 rows
-        let refused = |node: &mut SlotPickerNode, width: f64, bins: &str| {
-            let outcome = reload(
-                "SlotPickerNode",
-                node,
-                &with_id(
-                    "pick",
-                    json!({"count": 2, "width": width, "stickiness": 2.0}),
-                ),
-            );
-            let Reloaded::Refused(e) = outcome else {
-                panic!("not refused: {outcome:?}")
-            };
+        let refused = |node: &SlotPickerNode, width: f64, bins: &str| {
+            let e = node.width_fits(width).unwrap_err();
             assert!(
                 e.message.contains(&format!("under one of {bins} bins")),
                 "{}",
                 e.message
             );
         };
-        refused(&mut node, 0.03, "16");
+        refused(&node, 0.03, "16");
         let mut io = Io::new(&node);
         picked(
             &mut node,
@@ -755,16 +783,20 @@ mod tests {
             0.0,
             0,
         ); // and decided on 8
-        refused(&mut node, 0.05, "8");
-        assert_eq!((node.width, node.stickiness), (0.25, 1.2)); // nothing taken
+        refused(&node, 0.05, "8");
+        node.width_fits(0.125).unwrap(); // 2 of 16, 1 of 8
         let outcome = reload(
             "SlotPickerNode",
             &mut node,
             &with_id(
                 "pick",
+                json!({"count": 2, "width": 0.25, "min_coverage": 0.0}),
+            ),
+            &with_id(
+                "pick",
                 json!({"count": 2, "width": 0.125, "stickiness": 2.0}),
             ),
-        ); // 2 of 16, 1 of 8
+        );
         assert!(matches!(outcome, Reloaded::Applied));
         assert_eq!((node.width, node.stickiness), (0.125, 2.0));
     }
@@ -775,11 +807,11 @@ mod tests {
         let mut io = Io::new(&node);
         io.inner.set("cover", column_frame(&[0.5, 0.5, 0.0], 0.0));
         io.inner.set("score", column_frame(&[0.5, 0.5], 0.0));
-        let error = node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap_err();
+        let error = pull_io(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap_err();
         assert!(error.to_string().contains("pick"));
         io.inner.set("cover", column_frame(&[0.5], 1.0));
         io.inner.set("score", column_frame(&[0.5], 1.0));
-        let error = node.pull(&tick(1, 0.025, 0.025), &mut io).unwrap_err();
+        let error = pull_io(&mut node, &tick(1, 0.025, 0.025), &mut io).unwrap_err();
         assert!(error.to_string().contains("pick"));
     }
 

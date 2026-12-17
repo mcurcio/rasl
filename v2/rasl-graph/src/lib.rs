@@ -56,14 +56,14 @@ pub use node::{
         NodeConfigError, BASE_SETTINGS,
     },
     context::{
-        BackgroundTask, ClockFn, EndOfTick, Lease, NodeContext, PushBatchError, PushSink, Pusher,
-        ResourceError, ResourceKey, Resources,
+        BackgroundTask, ClockFn, EndOfTick, Lease, NodeContext, PushBatchError, PushRefusal,
+        PushSink, Pusher, ResourceError, ResourceKey, Resources,
     },
     error::NodeError,
     io::{Acquired, FrameHeader, PortIo},
     registry::{
-        get_node_type, list_node_types, node_registry, NodeKind, NodeType, PlanView,
-        PlanWarningsFn, PositionalFn,
+        get_node_type, list_node_types, node_registry, restart_on_update, NodeKind, NodeType,
+        PlanView, PlanWarningsFn, PositionalFn, UpdateFn,
     },
     tick::TickContext,
     wiring::Wiring,

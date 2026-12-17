@@ -3,7 +3,6 @@
 //! for any picture.
 
 use rasl_graph::testing::TestIo;
-use rasl_graph::Node;
 use serde_json::json;
 
 use super::*;
@@ -33,7 +32,7 @@ fn pull(
         io.set("input", frame(stamp, p));
     }
     let before = io.written("out").len();
-    node.pull(&tick_at(tick, 40.0 + tick as f64), io).unwrap();
+    rasl_graph::testing::pull(node, &tick_at(tick, 40.0 + tick as f64), io).unwrap();
     (io.written("out").len() > before).then(|| io.last("out").unwrap().clone())
 }
 
@@ -111,6 +110,7 @@ fn test_min_saturation_sets_which_faint_tint_may_be_the_accent() {
         reload(
             "AccentNode",
             &mut n,
+            &json!({"id": "accent"}),
             &json!({"id": "accent", "min_saturation": 0.3})
         ),
         Reloaded::Applied
@@ -201,7 +201,7 @@ fn test_the_accent_is_as_read_clipped_with_nan_as_0_and_any_model_works() {
         "input",
         frame(0.0, MatrixPayload::new(Array2::zeros((4, 2)))),
     );
-    assert!(n.pull(&tick_at(0, 0.0), &mut io).is_err());
+    assert!(rasl_graph::testing::pull(&mut n, &tick_at(0, 0.0), &mut io).is_err());
 }
 
 #[test]

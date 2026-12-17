@@ -174,7 +174,7 @@ impl Node for ConsoleSinkNode {
             input_port = %self.input_port,
             fps = self.fps,
         );
-        let (log, mut reader) = queue::<Logged>(LOG_QUEUE);
+        let (log, mut reader) = queue::<Logged>(LOG_QUEUE, ctx.bell());
         let label = self.label.clone();
         let include_metadata = self.include_metadata;
         ctx.start_background(async move {

@@ -1,7 +1,6 @@
 //! `tests/nodes/test_hue_distance_node.py`.
 
 use rasl_graph::testing::TestIo;
-use rasl_graph::Node;
 
 use super::*;
 use crate::color::hue_distance::HueDistanceNode;
@@ -20,7 +19,7 @@ fn node() -> (HueDistanceNode, TestIo) {
 
 fn run(n: &mut HueDistanceNode, io: &mut TestIo) -> Option<Frame> {
     let before = io.written("out").len();
-    n.pull(&tick_at(0, 9.0), io).unwrap();
+    rasl_graph::testing::pull(n, &tick_at(0, 9.0), io).unwrap();
     (io.written("out").len() > before).then(|| io.last("out").unwrap().clone())
 }
 

@@ -152,7 +152,7 @@ async fn test_matrix_literal_node_writes_its_payload_every_pull() {
             dt: 0.0,
             wall_time: 5.0,
         };
-        node.pull(&t, &mut io).unwrap();
+        rasl_graph::testing::pull(node.as_mut(), &t, &mut io).unwrap();
     }
     assert_eq!(io.written("out").len(), 2);
     let frame = io.last("out").unwrap();

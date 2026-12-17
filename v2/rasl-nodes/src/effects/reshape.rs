@@ -168,7 +168,7 @@ mod tests {
     fn pull(node: &mut ReshapeNode, input: MatrixPayload) -> Result<rasl_signal::Frame, NodeError> {
         let mut io = TestIo::for_node(node);
         io.set("input", frame(0.0, input));
-        node.pull(&tick(0, 0.0, 0.0), &mut io)?;
+        rasl_graph::testing::pull(&mut *node, &tick(0, 0.0, 0.0), &mut io)?;
         Ok(io.last("output").unwrap().clone())
     }
 
@@ -207,7 +207,7 @@ mod tests {
     fn test_reshape_no_frame_writes_nothing() {
         let mut node = node(3);
         let mut io = TestIo::for_node(&node);
-        node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
         assert!(io.last("output").is_none());
     }
 
