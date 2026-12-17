@@ -12,12 +12,12 @@
 //! is read as the type's model (as sRGB for the generic type), and a generic colour is retyped
 //! only into its own model's type ("convert it with a Color node" otherwise).
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use ndarray::{Array1, Array2, ArrayView1, Axis};
 use rasl_signal::{
-    register_payload_type, MatrixPayload, Payload, PayloadCoercionError, PayloadError, PayloadKind,
-    PayloadType, Tags, MATRIX,
+    register_payload_type, MatrixPayload, MixError, Payload, PayloadCoercionError, PayloadError,
+    PayloadKind, PayloadType, Tags, MATRIX,
 };
 
 use crate::error::ColorError;
@@ -31,6 +31,7 @@ use crate::{convert, convert_finite};
 /// built with [`new_generic_color`].
 pub static COLOR: PayloadType = PayloadType {
     coerced_type: Some(color_coerced_type),
+    mix: Some(color_mix),
     from_data: Some(color_from_data),
     ..PayloadType::plain(
         "ColorPayload",
@@ -48,6 +49,8 @@ macro_rules! model_type {
             from_data: Some(model_from_data),
             model: Some($model),
             to_model: Some(convert_into),
+            to_model_into: Some(convert_model_into),
+            mix: Some(color_mix),
             ..PayloadType::plain(
                 $class,
                 "color",
@@ -188,6 +191,47 @@ pub fn model_of(payload: &MatrixPayload) -> Option<Model> {
         .or_else(|| model_of_type(payload.payload_type()))
 }
 
+/// [`MixFn`](rasl_signal::MixFn) for every colour type: both colours in their model
+/// ([`model_of`]; an untagged [`COLOR`] payload is sRGB, as it is read everywhere else),
+/// blended by [`crate::mix_into`], so hues go the short way round as the Crossfade node
+/// blends them.
+///
+/// # Errors
+/// [`MixError::Models`] when the two colours are in different models, and
+/// [`MixError::Width`] when their width is not their model's.
+fn color_mix(
+    a: &MatrixPayload,
+    b: &MatrixPayload,
+    w: f32,
+    out: ndarray::ArrayViewMut2<'_, f32>,
+) -> Result<(), MixError> {
+    let (ma, mb) = (
+        model_of(a).unwrap_or(Model::Srgb),
+        model_of(b).unwrap_or(Model::Srgb),
+    );
+    if ma != mb {
+        return Err(MixError::Models {
+            a: ma.name(),
+            b: mb.name(),
+        });
+    }
+    if ma.components() != a.channels() {
+        return Err(MixError::Width {
+            model: ma.name(),
+            width: ma.components(),
+            columns: a.channels(),
+        });
+    }
+    // Shapes and width are checked, so this cannot refuse
+    crate::mix_into(a.data().view(), b.data().view(), w, Some(ma), out).map_err(|_| {
+        MixError::Width {
+            model: ma.name(),
+            width: ma.components(),
+            columns: a.channels(),
+        }
+    })
+}
+
 /// The encoding label a type's constructor gives when none is named: `hsbk`, `linear` and
 /// `rec709_rgb_prime` for those models' types, else `srgb`.
 pub fn default_encoding(ty: &'static PayloadType) -> &'static str {
@@ -199,7 +243,30 @@ pub fn default_encoding(ty: &'static PayloadType) -> &'static str {
     }
 }
 
-fn tags(model: Model, encoding: &str) -> Tags {
+/// A model's labels with `encoding`. The labels of every model with each encoding a type
+/// gives by default, or a model's own name, are made once and shared (an `Arc` handle each:
+/// nothing allocates); any other encoding makes new ones.
+pub fn tags(model: Model, encoding: &str) -> Tags {
+    static SHARED: OnceLock<Vec<(Model, &'static str, Tags)>> = OnceLock::new();
+    let shared = SHARED.get_or_init(|| {
+        let mut encodings = vec!["srgb", "hsbk", "linear", "rec709_rgb_prime"];
+        for m in Model::ALL {
+            if !encodings.contains(&m.name()) {
+                encodings.push(m.name());
+            }
+        }
+        Model::ALL
+            .iter()
+            .flat_map(|&m| encodings.iter().map(move |&e| (m, e, new_tags(m, e))))
+            .collect()
+    });
+    shared
+        .iter()
+        .find(|(m, e, _)| *m == model && *e == encoding)
+        .map_or_else(|| new_tags(model, encoding), |(_, _, t)| t.clone())
+}
+
+fn new_tags(model: Model, encoding: &str) -> Tags {
     Tags {
         model: Some(Arc::from(model.name())),
         encoding: Some(Arc::from(encoding)),
@@ -293,6 +360,35 @@ fn convert_into(
     color: &MatrixPayload,
 ) -> Result<MatrixPayload, PayloadError> {
     to_model(color, target).map_err(|e| PayloadError(e.message().to_string()))
+}
+
+/// [`convert_into`] into `out` (the contract's `ToModelIntoFn`): `None` when [`to_model`]
+/// would hand `color` back as it is, else `out` resized to k x the target's width and filled
+/// with [`crate::convert_into`] (the conversion [`to_model`] makes), and the target's tags.
+fn convert_model_into(
+    target: &'static PayloadType,
+    color: &MatrixPayload,
+    out: &mut Array2<f32>,
+) -> Result<Option<Tags>, PayloadError> {
+    let error = |e: ColorError| PayloadError(e.message().to_string());
+    let target_model = target_model(target, "ColorPayload.to_model()").map_err(error)?;
+    let Some(model) = model_of(color) else {
+        return Err(error(ColorError::type_error(format!(
+            "to_model converts colours, not a {}",
+            color.payload_type().class_name
+        ))));
+    };
+    if model == target_model && color.payload_type().is_a(target) {
+        return Ok(None);
+    }
+    let shape = (color.count(), target_model.components());
+    if out.dim() != shape {
+        let (mut values, _) = std::mem::take(out).into_raw_vec_and_offset();
+        values.resize(shape.0 * shape.1, 0.0);
+        *out = Array2::from_shape_vec(shape, values).expect("sized above");
+    }
+    crate::convert_into(color.view(), model, target_model, out.view_mut()).map_err(error)?;
+    Ok(Some(tags(target_model, default_encoding(target))))
 }
 
 /// The generic type from bare data: an sRGB payload, the one reading of a plain matrix as a
@@ -415,6 +511,61 @@ pub fn as_model(
     }
     let converted = convert_finite(color.view(), model, target_model)?;
     new_color(target, converted, None)
+}
+
+/// The data [`as_model`] gives for `payload` as `target`'s colours, read without building a
+/// payload: the payload's own rows when they need no conversion, else converted into
+/// `scratch` (resized only when it must grow) and read from there. The same values, bit for
+/// bit, and the same errors. A payload that is neither a colour nor a plain matrix takes
+/// [`as_model`] itself (which allocates).
+///
+/// # Errors
+/// As [`as_model`].
+pub fn as_model_rows<'a>(
+    payload: &'a Payload,
+    target: &'static PayloadType,
+    scratch: &'a mut Array2<f32>,
+) -> Result<ndarray::ArrayView2<'a, f32>, ColorError> {
+    let target_model = target_model(target, "as_model")?;
+    let read = payload.as_matrix().and_then(|m| {
+        let ty = m.payload_type();
+        if is_color(ty) {
+            Some((m, ty, model_of(m).expect("a colour has a model")))
+        } else if std::ptr::eq(ty, &MATRIX) && m.channels() == 3 {
+            // A plain k x 3 matrix is an sRGB colour (coerce_color)
+            Some((m, &RGB, Model::Srgb))
+        } else {
+            None
+        }
+    });
+    let Some((matrix, ty, model)) = read else {
+        let converted = as_model(payload, target)?;
+        let data = converted.data();
+        if scratch.dim() != data.dim() {
+            *scratch = Array2::zeros(data.dim());
+        }
+        scratch.assign(data);
+        return Ok(scratch.view());
+    };
+    let as_is =
+        ty.is_a(target) || (model == target_model && matrix.data().iter().all(|v| v.is_finite()));
+    if as_is {
+        return Ok(matrix.data().view());
+    }
+    let shape = (matrix.count(), target_model.components());
+    if scratch.dim() != shape {
+        let (mut values, _) = std::mem::take(scratch).into_raw_vec_and_offset();
+        values.resize(shape.0 * shape.1, 0.0);
+        *scratch = Array2::from_shape_vec(shape, values).expect("sized above");
+    }
+    convert::convert_rows_into(
+        matrix.data().view(),
+        model,
+        target_model,
+        scratch.view_mut(),
+        true,
+    )?;
+    Ok(scratch.view())
 }
 
 /// The colours of `payload` as rows of `target`'s model, k x the model's width: the data of

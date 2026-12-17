@@ -60,7 +60,7 @@ def outcome(text: str) -> dict[str, object]:
     return {
         "nodes": [node.path_id for node in expansion.nodes],
         "ui": [ui.enabled, ui.host, ui.port],
-        "runtime": [runtime.max_consecutive_errors, runtime.debug_frames],
+        "runtime": [runtime.max_consecutive_errors, runtime.debug_frames, str(runtime.transition)],
     }
 
 

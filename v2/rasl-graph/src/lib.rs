@@ -45,7 +45,7 @@ pub use graph_input::GraphInputNode;
 pub use node_map::NodeMap;
 pub use order::EdgeKey;
 pub use plan::{ExecutionPlan, NodeShape};
-pub use plan_dump::PLAN_DUMP_FORMAT;
+pub use plan_dump::{python_comparable, PLAN_DUMP_FORMAT};
 pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp};
 
 pub use edge::{Edge, Slice};
@@ -56,8 +56,9 @@ pub use node::{
         NodeConfigError, BASE_SETTINGS,
     },
     context::{
-        BackgroundTask, ClockFn, EndOfTick, Lease, NodeContext, PushBatchError, PushRefusal,
-        PushSink, Pusher, ResourceError, ResourceKey, Resources,
+        BackgroundTask, ClockFn, EndOfTick, JitterMode, JitterSpec, Lease, NodeContext,
+        PushBatchError, PushRefusal, PushSink, PushStamp, Pusher, ResourceError, ResourceKey,
+        Resources,
     },
     error::NodeError,
     io::{Acquired, FrameHeader, PortIo},
@@ -65,7 +66,8 @@ pub use node::{
         get_node_type, list_node_types, node_registry, restart_on_update, NodeKind, NodeType,
         PlanView, PlanWarningsFn, PositionalFn, UpdateFn,
     },
-    tick::TickContext,
+    tick::{ClockId, ClockInput, ClockSpec, ShowTime, TickContext},
+    time::{Seekability, TimeModel},
     wiring::Wiring,
     InputCountError, InputSize, Node, OutputSize, PlanWarning, UpdatePlan,
 };

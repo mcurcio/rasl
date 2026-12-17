@@ -52,12 +52,7 @@ fn feed(
         for (name, payload) in extra {
             io.set(name, Frame::new("x", at, payload.clone()));
         }
-        let tick = TickContext {
-            tick: n as u64,
-            t: at * 0.1,
-            dt: if n > 0 { 0.1 } else { 0.0 },
-            wall_time: at * 0.1,
-        };
+        let tick = TickContext::new(n as u64, at * 0.1, if n > 0 { 0.1 } else { 0.0 }, at * 0.1);
         rasl_graph::testing::pull(&mut *node, &tick, &mut io).unwrap();
     }
     io.last(port).unwrap().clone()

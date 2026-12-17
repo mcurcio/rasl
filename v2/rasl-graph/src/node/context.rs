@@ -41,6 +41,62 @@ pub trait PushSink: Send + Sync {
     /// # Errors
     /// The batch back, if the sink has no room for another batch.
     fn push_all(&self, frames: Vec<(usize, Frame)>) -> Result<(), Vec<(usize, Frame)>>;
+
+    /// [`PushSink::push_all`] for a batch one sender's packet released, stamped with that
+    /// packet's sequence number and arrival time, for a slot with a jitter buffer
+    /// ([`JitterSpec`]) to schedule. A sink without jitter buffers ignores the stamp (the
+    /// default).
+    ///
+    /// # Errors
+    /// The batch back, if the sink has no room for another batch.
+    fn push_all_stamped(
+        &self,
+        frames: Vec<(usize, Frame)>,
+        stamp: PushStamp,
+    ) -> Result<(), Vec<(usize, Frame)>> {
+        let _ = stamp;
+        self.push_all(frames)
+    }
+}
+
+/// When the packet that released a batch was sent and arrived: its sender's sequence
+/// number (8 bits, wrapping, as sACN's), its arrival on the runtime's clock (seconds), and
+/// which sender it was. A jitter buffer estimates the sender's timeline from these, and
+/// starts a new timeline when the sender changes (an sACN priority takeover: sequence
+/// numbers belong to each source).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PushStamp {
+    /// The releasing packet's sequence number.
+    pub seq: u8,
+    /// When it arrived, on the runtime's clock (the clock a tick's `t` is on).
+    pub arrival: f64,
+    /// Which sender: any value that differs between senders (for sACN a hash of the
+    /// source's CID).
+    pub source: u64,
+}
+
+/// How a jitter buffer plays a stream out ([`JitterSpec::mode`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum JitterMode {
+    /// Each frame is published as it falls due and held until the next (the default:
+    /// DMX channels with discrete meanings must never be interpolated).
+    #[default]
+    Hold,
+    /// Between two frames the output is their blend
+    /// ([`rasl_signal::PayloadType::mix_into`]); a type with no mix holds.
+    Linear,
+}
+
+/// A jitter buffer on a node's pushed outputs ([`crate::Node::push_jitter`]): stamped
+/// batches ([`Pusher::push_all_stamped`]) are held and published at the sender's even
+/// timeline plus `delay`, so uneven arrival becomes even playout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JitterSpec {
+    /// Seconds behind the sender's timeline, above 0 and at most 1.
+    pub delay: f64,
+    /// Hold or blend between frames.
+    pub mode: JitterMode,
 }
 
 /// Writes frames to a pushed output from outside `pull` (an I/O task, as data arrives).
@@ -111,6 +167,42 @@ impl Pusher {
                     .zip(refused.into_iter().map(|(_, f)| f))
                     .collect(),
             })
+    }
+}
+
+impl Pusher {
+    /// [`Pusher::push_all`] for the frames one received packet released, with that
+    /// packet's [`PushStamp`]: a jitter buffer on the pushers' outputs schedules the batch
+    /// by it; without one it is the same as [`Pusher::push_all`].
+    ///
+    /// # Errors
+    /// As [`Pusher::push_all`].
+    pub fn push_all_stamped(
+        frames: Vec<(Pusher, Frame)>,
+        stamp: PushStamp,
+    ) -> Result<(), PushBatchError> {
+        let Some((first, _)) = frames.first() else {
+            return Ok(());
+        };
+        let sink = Arc::clone(&first.sink);
+        if frames.iter().any(|(p, _)| !Arc::ptr_eq(&p.sink, &sink)) {
+            return Err(PushBatchError {
+                reason: PushRefusal::MixedRuntimes,
+                frames,
+            });
+        }
+        let pushers: Vec<Pusher> = frames.iter().map(|(p, _)| p.clone()).collect();
+        sink.push_all_stamped(
+            frames.into_iter().map(|(p, f)| (p.slot, f)).collect(),
+            stamp,
+        )
+        .map_err(|refused| PushBatchError {
+            reason: PushRefusal::Full,
+            frames: pushers
+                .into_iter()
+                .zip(refused.into_iter().map(|(_, f)| f))
+                .collect(),
+        })
     }
 }
 

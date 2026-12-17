@@ -14,7 +14,8 @@ use rasl_units::Duration;
 use serde::Deserialize;
 
 use crate::support::{
-    clone_payload_like, matrix_of, node_accessors, parse, schema, MakeFrame, NodeBase,
+    clone_payload_like, header, keeps_type, matrix_of, node_accessors, parse, retag, schema, stamp,
+    Eased, MakeFrame, NodeBase,
 };
 
 /// Settings of a Propagate node.
@@ -42,18 +43,26 @@ pub struct PropagateNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     topic: Arc<str>,
-    spread: f64,
+    /// Seconds; eases over a reload's transition ([`Eased`]), so the rows' delays glide.
+    spread: Eased,
     reverse: bool,
     now: f64,
     started: bool,
-    /// The input at each pull, oldest first; frames share their data.
-    history: VecDeque<(f64, Arc<Array2<f32>>)>,
+    /// The input at each pull, oldest first, as copies: holding the input's own buffer
+    /// would keep it from its output, which would then allocate a new one every tick.
+    history: VecDeque<(f64, Array2<f32>)>,
+    /// Copies let go of, refilled before any new one is made.
+    spare: Vec<Array2<f32>>,
+    /// Whether the history has been sized for the spread at the pull rate seen (done once
+    /// per shape, at the first pull with a time step).
+    sized: bool,
     /// `i / (N - 1)` per row.
     weights: Vec<f64>,
+    header: rasl_graph::FrameHeader,
 }
 
 /// numpy's `searchsorted(times, value, side="right")`: how many times are at or before `value`.
-fn after(times: &VecDeque<(f64, Arc<Array2<f32>>)>, value: f64) -> usize {
+fn after(times: &VecDeque<(f64, Array2<f32>)>, value: f64) -> usize {
     times.partition_point(|(t, _)| *t <= value)
 }
 
@@ -65,12 +74,20 @@ impl PropagateNode {
             inputs: PortSpecs::new([("input", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX).same_as(&["input"]))]),
             topic: format!("propagate.{}", config.base.id).into(),
-            spread: config.spread.seconds(),
+            spread: Eased::new(config.spread.seconds()),
             reverse: config.reverse,
             now: 0.0,
             started: false,
             history: VecDeque::new(),
+            spare: Vec::new(),
+            sized: false,
             weights: Vec::new(),
+            header: header(
+                &NodeBase::new(&config.base),
+                &format!("propagate.{}", config.base.id).into(),
+                0.0,
+                &MATRIX,
+            ),
         }
     }
 
@@ -88,22 +105,35 @@ impl PropagateNode {
         if self.history.is_empty() {
             return;
         }
-        let keep_from = after(&self.history, self.now - self.spread) as i64 - 1;
+        let keep_from = after(&self.history, self.now - self.spread.value()) as i64 - 1;
         if keep_from > 0 {
-            self.history.drain(..keep_from as usize);
+            let spare = &mut self.spare;
+            spare.extend(self.history.drain(..keep_from as usize).map(|(_, d)| d));
         }
     }
 }
+
+/// The most frames the history is sized for ahead of time (beyond that it grows as needed).
+const MAX_PRESIZED: usize = 4096;
+
+/// The most bytes of history made ahead of time in one pull (16 MiB), so a long spread on a
+/// wide input is not one burst of hundreds of megabytes on the show thread; beyond it the
+/// history grows a frame per pull as needed.
+const MAX_PRESIZED_BYTES: usize = 16 << 20;
 
 #[async_trait::async_trait]
 impl Node for PropagateNode {
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        self.apply_update_eased(update, 0.0);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
         let c = *update
             .downcast::<PropagateConfig>()
             .expect("update gives a PropagateConfig");
-        self.spread = c.spread.seconds();
+        self.spread.retarget(c.spread.seconds(), seconds);
         self.reverse = c.reverse;
         self.trim();
     }
@@ -113,6 +143,7 @@ impl Node for PropagateNode {
             self.now += tick.dt;
         }
         self.started = true;
+        let spread = self.spread.at(tick.t);
 
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
@@ -120,7 +151,9 @@ impl Node for PropagateNode {
         let payload = matrix_of(&frame, self.base.id())?;
         let shape = payload.data().dim();
         if self.history.front().is_none_or(|(_, d)| d.dim() != shape) {
+            self.spare.clear();
             self.history.clear();
+            self.sized = false;
             let rows = shape.0;
             self.weights = if rows > 1 {
                 (0..rows).map(|i| i as f64 / (rows - 1) as f64).collect()
@@ -128,24 +161,59 @@ impl Node for PropagateNode {
                 vec![0.0; rows]
             };
         }
-        self.history
-            .push_back((self.now, Arc::clone(payload.shared_data())));
+        if !self.sized && tick.dt > 0.0 {
+            // Every frame the spread can reach at this pull rate, made now rather than one
+            // per pull for the first `spread` seconds: the history then only recycles. A
+            // longer spread or a faster rate later grows it again (a bounded ramp).
+            self.sized = true;
+            let reach = self.spread.value().max(self.spread.target()) / tick.dt;
+            let frame_bytes = (shape.0 * shape.1 * std::mem::size_of::<f32>()).max(1);
+            let frames = (reach.ceil() as usize)
+                .saturating_add(2)
+                .min(MAX_PRESIZED)
+                .min(MAX_PRESIZED_BYTES / frame_bytes);
+            let have = self.history.len() + self.spare.len();
+            self.history.reserve(frames);
+            self.spare.reserve(frames);
+            for _ in have..frames {
+                self.spare.push(Array2::zeros(shape));
+            }
+        }
+        let mut copy = self.spare.pop().unwrap_or_else(|| Array2::zeros(shape));
+        copy.assign(payload.data());
+        self.history.push_back((self.now, copy));
         self.trim();
 
         let rows = shape.0;
-        let mut out = Array2::<f32>::zeros(shape);
+        if !keeps_type(payload, shape.1) {
+            let mut out = Array2::<f32>::zeros(shape);
+            self.pick_rows(spread, out.view_mut());
+            let out = clone_payload_like(payload, out);
+            return io.write("out", self.base.frame(&self.topic, tick.wall_time, out));
+        }
+        // clone_payload_like's type and labels, the node's own topic and metadata
+        stamp(&mut self.header, &self.base, tick.wall_time);
+        retag(&mut self.header, payload);
+        let out = io.acquire_with("out", rows, Some(shape.1))?.buf;
+        self.pick_rows(spread, out);
+        io.commit("out", &self.header)
+    }
+}
+
+impl PropagateNode {
+    /// Each row from the frame `spread` times its weight ago.
+    fn pick_rows(&self, spread: f64, mut out: ndarray::ArrayViewMut2<'_, f32>) {
+        let rows = out.nrows();
         for row in 0..rows {
             let w = if self.reverse {
                 self.weights[rows - 1 - row]
             } else {
                 self.weights[row]
             };
-            let target = self.now - self.spread * w;
+            let target = self.now - spread * w;
             let pick = (after(&self.history, target) as i64 - 1).max(0) as usize;
             out.row_mut(row).assign(&self.history[pick].1.row(row));
         }
-        let out = clone_payload_like(payload, out);
-        io.write("out", self.base.frame(&self.topic, tick.wall_time, out))
     }
 }
 
@@ -163,6 +231,7 @@ register_node!(NodeType::new(
     schema::<PropagateConfig>
 )
 .with_update(update)
+.with_continuous(&["spread"])
 .with_aliases(&["Propagate"]));
 
 #[cfg(test)]
@@ -201,12 +270,7 @@ mod tests {
             let t = self.pulls as f64 * self.dt;
             rasl_graph::testing::pull(
                 &mut self.node,
-                &TickContext {
-                    tick: self.pulls,
-                    t,
-                    dt,
-                    wall_time: 0.0,
-                },
+                &TickContext::new(self.pulls, t, dt, 0.0),
                 &mut self.io,
             )
             .unwrap();
@@ -348,12 +412,12 @@ mod tests {
         io.set("input", frame(6.0, MatrixPayload::new(level(5, 1.0))));
         let mut stamps = Vec::new();
         for n in 0..3u64 {
-            let t = TickContext {
-                tick: n,
-                t: n as f64 * DT,
-                dt: if n > 0 { DT } else { 0.0 },
-                wall_time: 10.0 + n as f64,
-            };
+            let t = TickContext::new(
+                n,
+                n as f64 * DT,
+                if n > 0 { DT } else { 0.0 },
+                10.0 + n as f64,
+            );
             rasl_graph::testing::pull(&mut node, &t, &mut io).unwrap();
             stamps.push(io.last("out").unwrap().timestamp());
         }
@@ -374,12 +438,7 @@ mod tests {
                 }
             }
             let before = io.written("out").len();
-            let t = TickContext {
-                tick: n,
-                t: n as f64 * DT,
-                dt: if n > 0 { DT } else { 0.0 },
-                wall_time: 0.0,
-            };
+            let t = TickContext::new(n, n as f64 * DT, if n > 0 { DT } else { 0.0 }, 0.0);
             rasl_graph::testing::pull(&mut node, &t, &mut io).unwrap();
             if io.written("out").len() == before {
                 Vec::new()

@@ -494,6 +494,7 @@ version = "0.0.0"
 dependencies = [
  "approx",
  "async-trait",
+ "base64",
  "crc32fast",
  "getrandom",
  "inventory",
@@ -580,6 +581,7 @@ dependencies = [
  "async-trait",
  "libc",
  "ndarray",
+ "rasl-color",
  "rasl-graph",
  "rasl-signal",
  "rasl-units",

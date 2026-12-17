@@ -12,7 +12,7 @@ pub(crate) mod oklab;
 pub(crate) mod rgb;
 pub(crate) mod xyz;
 
-use ndarray::{Array2, ArrayView2};
+use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
 use crate::error::ColorError;
 use crate::models::{clamp_row, Model};
@@ -54,6 +54,55 @@ pub fn convert(
     if from == to {
         return Ok(data.to_owned());
     }
+    let mut out = Array2::<f32>::zeros((data.nrows(), to.components()));
+    convert_into(data, from, to, out.view_mut())?;
+    Ok(out)
+}
+
+/// [`convert`] into `out` (one row per row of `data`, `to`'s components), allocating nothing:
+/// the same values, bit for bit. When the two models are the same, `data` copied.
+///
+/// # Errors
+/// [`ColorError::Value`] if `data` does not have `from`'s number of columns, or `out` is not
+/// `data`'s rows by `to`'s components.
+pub fn convert_into(
+    data: ArrayView2<'_, f32>,
+    from: Model,
+    to: Model,
+    out: ArrayViewMut2<'_, f32>,
+) -> Result<(), ColorError> {
+    convert_rows_into(data, from, to, out, false)
+}
+
+/// [`convert_into`]; with `finite`, a row holding NaN or inf is not converted but given back
+/// as NaN ([`crate::convert_finite`]'s rule).
+pub(crate) fn convert_rows_into(
+    data: ArrayView2<'_, f32>,
+    from: Model,
+    to: Model,
+    mut out: ArrayViewMut2<'_, f32>,
+    finite: bool,
+) -> Result<(), ColorError> {
+    if out.dim() != (data.nrows(), to.components()) {
+        return Err(ColorError::value(format!(
+            "Expected an output of {} x {}, got {} x {}",
+            data.nrows(),
+            to.components(),
+            out.nrows(),
+            out.ncols()
+        )));
+    }
+    let bad = |row: &ndarray::ArrayView1<'_, f32>| finite && !row.iter().all(|v| v.is_finite());
+    if from == to {
+        for (row, mut target) in data.rows().into_iter().zip(out.rows_mut()) {
+            if bad(&row) {
+                target.fill(f32::NAN);
+            } else {
+                target.assign(&row);
+            }
+        }
+        return Ok(());
+    }
     let channels = data.ncols();
     if channels != from.components() {
         return Err(ColorError::value(format!(
@@ -61,28 +110,37 @@ pub fn convert(
             from.components()
         )));
     }
-    let width = to.components();
-    let mut out = Array2::<f32>::zeros((data.nrows(), width));
-    let mut src = vec![0.0_f32; channels];
+    let mut src = [0.0_f32; 4];
     for (row, mut target) in data.rows().into_iter().zip(out.rows_mut()) {
+        if bad(&row) {
+            target.fill(f32::NAN);
+            continue;
+        }
         for (s, v) in src.iter_mut().zip(row.iter()) {
             *s = *v;
         }
-        let converted = convert_row(&src, from, to);
-        for (t, v) in target.iter_mut().zip(converted.iter()) {
+        let (converted, n) = convert_row(&src[..channels], from, to);
+        for (t, v) in target.iter_mut().zip(converted[..n].iter()) {
             *t = *v;
         }
     }
-    Ok(out)
+    Ok(())
+}
+
+/// One converted pixel: up to four components, and how many there are.
+pub(crate) type Row = ([f32; 4], usize);
+
+fn row3(v: [f32; 3]) -> Row {
+    ([v[0], v[1], v[2], 0.0], 3)
 }
 
 /// One pixel (`from`'s components, `from != to`) in `to`'s components.
-pub(crate) fn convert_row(p: &[f32], from: Model, to: Model) -> Vec<f32> {
+pub(crate) fn convert_row(p: &[f32], from: Model, to: Model) -> Row {
     if from == Model::Hsbk {
         let srgb = hsbk::hsbk_to_srgb([p[0], p[1], p[2], p[3]]);
         return match to {
-            Model::Srgb => srgb.to_vec(),
-            Model::Rgbw => vec![srgb[0], srgb[1], srgb[2], 0.0],
+            Model::Srgb => row3(srgb),
+            Model::Rgbw => ([srgb[0], srgb[1], srgb[2], 0.0], 4),
             _ => convert_row(&srgb, Model::Srgb, to),
         };
     }
@@ -90,16 +148,19 @@ pub(crate) fn convert_row(p: &[f32], from: Model, to: Model) -> Vec<f32> {
         let srgb = match from {
             Model::Srgb | Model::Rgbw => rgb3(p),
             _ => {
-                let v = convert_row(p, from, Model::Srgb);
+                let (v, _) = convert_row(p, from, Model::Srgb);
                 [v[0], v[1], v[2]]
             }
         };
-        return hsbk::srgb_to_hsbk(srgb).to_vec();
+        return (hsbk::srgb_to_hsbk(srgb), 4);
     }
     let (values, n) = direct(p, from, to).unwrap_or_else(|| from_xyz(to_xyz(p, from), to));
-    let mut row: Vec<f32> = values[..n].iter().map(|&v| v as f32).collect();
-    clamp_row(&mut row, to);
-    row
+    let mut row = [0.0_f32; 4];
+    for (r, v) in row.iter_mut().zip(&values[..n]) {
+        *r = *v as f32;
+    }
+    clamp_row(&mut row[..n], to);
+    (row, n)
 }
 
 /// The hand-written conversion for this pair of models, in float32 input; `None` if there is none.

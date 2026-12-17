@@ -33,6 +33,22 @@ impl Device {
         buf
     }
 
+    /// The next datagram and who sent it.
+    pub fn recv_from(&self) -> (Vec<u8>, SocketAddr) {
+        let mut buf = vec![0u8; 2048];
+        let (n, from) = self
+            .sock
+            .recv_from(&mut buf)
+            .expect("a datagram within a second");
+        buf.truncate(n);
+        (buf, from)
+    }
+
+    /// Send a datagram to `to`.
+    pub fn send_to(&self, packet: &[u8], to: SocketAddr) {
+        self.sock.send_to(packet, to).expect("send");
+    }
+
     /// `n` datagrams.
     pub fn recv_n(&self, n: usize) -> Vec<Vec<u8>> {
         (0..n).map(|_| self.recv()).collect()
@@ -245,12 +261,7 @@ impl Resources for Registry {
 }
 
 /// A tick for tests.
-pub(crate) const TICK: TickContext = TickContext {
-    tick: 0,
-    t: 0.0,
-    dt: 0.0,
-    wall_time: 0.0,
-};
+pub(crate) const TICK: TickContext = TickContext::new(0, 0.0, 0.0, 0.0);
 
 /// A runtime's push slots for tests: every push and batch, by port name.
 #[derive(Default)]

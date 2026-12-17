@@ -140,7 +140,21 @@ impl RunPlan {
                 )
             })
             .collect();
+        let node_time = nodes
+            .iter()
+            .filter_map(|(id, _)| {
+                let shape = plan.shape(id)?;
+                Some((
+                    Arc::clone(id),
+                    NodeTime {
+                        model: shape.time_model,
+                        rebases: shape.rebases_show_time,
+                    },
+                ))
+            })
+            .collect();
         let run = Self {
+            node_time,
             nodes: nodes.iter().map(|(id, _)| Arc::clone(id)).collect(),
             topological_order: std::mem::take(&mut plan.topological_order),
             adjacency: std::mem::take(&mut plan.adjacency),
@@ -148,6 +162,9 @@ impl RunPlan {
             output_types: std::mem::take(&mut plan.output_types),
             input_programs,
             settings,
+            clocks: std::mem::take(&mut plan.clocks),
+            node_clocks: std::mem::take(&mut plan.node_clocks),
+            clock_inputs: std::mem::take(&mut plan.clock_inputs),
         };
         (run, nodes)
     }
@@ -180,6 +197,28 @@ pub struct RunPlan {
     /// Each node's settings, where known (the config layer records them). A node without
     /// any cannot take new settings: an update giving it some is refused.
     pub settings: BTreeMap<Arc<str>, NodeSettings>,
+    /// The show clocks the plan declares (time model), by [`rasl_graph::ClockId`] - 1: a
+    /// clock's id is its index here plus one, the root being 0.
+    pub clocks: Vec<crate::clocks::ClockSpec>,
+    /// The declared clock each node runs on; a node not listed is on the root clock.
+    pub node_clocks: BTreeMap<Arc<str>, rasl_graph::ClockId>,
+    /// The clocks whose rate follows a node's output live (time model T7).
+    pub clock_inputs: Vec<rasl_graph::ClockInput>,
+    /// How each node depends on time, as a node built fresh from its settings says (not
+    /// the running object, whose phase a rebase may have moved): what a plan update that
+    /// moves it to another show clock does with it. A node not listed is Stateful and is
+    /// rebuilt.
+    pub node_time: BTreeMap<Arc<str>, NodeTime>,
+}
+
+/// How a node depends on show time, for a plan update that moves it to another clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NodeTime {
+    /// Its time model ([`rasl_graph::Node::time_model`]).
+    pub model: rasl_graph::TimeModel,
+    /// Whether it rebases its show time in place
+    /// ([`rasl_graph::Node::rebases_show_time`]).
+    pub rebases: bool,
 }
 
 impl fmt::Debug for RunPlan {
@@ -205,6 +244,48 @@ impl RunPlan {
             adjacency,
             ..Self::default()
         }
+    }
+
+    /// Declare a show clock named `name` inside `parent` (`None` for the root) at `rate`,
+    /// and return the plan with its id (the clock's index plus one).
+    pub fn with_clock(
+        mut self,
+        name: &str,
+        parent: Option<rasl_graph::ClockId>,
+        rate: f64,
+    ) -> (Self, rasl_graph::ClockId) {
+        self.clocks.push(crate::clocks::ClockSpec {
+            name: Arc::from(name),
+            parent: parent.unwrap_or(rasl_graph::ClockId::ROOT),
+            rate,
+        });
+        let id = rasl_graph::ClockId(u16::try_from(self.clocks.len()).unwrap_or(u16::MAX));
+        (self, id)
+    }
+
+    /// Put `node` on `clock`.
+    pub fn on_clock(mut self, node: &str, clock: rasl_graph::ClockId) -> Self {
+        if clock.is_root() {
+            self.node_clocks.remove(node);
+        } else {
+            self.node_clocks.insert(Arc::from(node), clock);
+        }
+        self
+    }
+
+    /// The name of the clock `node` runs on, `None` for the root.
+    pub fn clock_name(&self, node: &str) -> Option<&str> {
+        let id = self.clock_of(node);
+        let i = usize::from(id.0).checked_sub(1)?;
+        self.clocks.get(i).map(|c| &*c.name)
+    }
+
+    /// The clock `node` runs on.
+    pub fn clock_of(&self, node: &str) -> rasl_graph::ClockId {
+        self.node_clocks
+            .get(node)
+            .copied()
+            .unwrap_or(rasl_graph::ClockId::ROOT)
     }
 
     /// Add an edge, fed by a [`SimpleInput`] program unless the port already has one, which
@@ -374,6 +455,10 @@ impl InputProgram for SimpleInput {
     }
 }
 
+/// The longest transition a reload may ask for, in seconds (an hour): longer would leave a
+/// node fading, and its output dependent on when the reload came, for good.
+pub const MAX_TRANSITION_S: f64 = 3600.0;
+
 /// A new plan for a running runtime, and how it differs from the running one (Python's
 /// `PlanUpdate`). A node id appears in at most one of `added`, `removed`, `restarted`,
 /// `updated` and `rerouted`.
@@ -401,6 +486,15 @@ pub struct PlanUpdate {
     pub changes: Vec<String>,
     /// The changes among them that have no effect until a restart.
     pub ignored: Vec<String>,
+    /// The reload's transition, in seconds (0 to [`MAX_TRANSITION_S`]; default 0), measured
+    /// on tick time. It drives two things: a running node that takes new settings in place and
+    /// eases them moves to them over this time ([`rasl_graph::Node::apply_update_eased`]), and
+    /// a sink the update keeps, whose input it changes, fades from the last frame it was given
+    /// to the new graph's output over it (crossfade on reload). 0 applies every change and
+    /// switches at once. A fade already running goes on with its own length unless the reload
+    /// changes that setting's value: a reload that changes only the transition, or sends the
+    /// same value at 0 s, does not cut it short (a node restart does).
+    pub transition: f64,
 }
 
 impl fmt::Debug for PlanUpdate {
@@ -415,6 +509,7 @@ impl fmt::Debug for PlanUpdate {
                 &self.updated.iter().map(|u| &u.id).collect::<Vec<_>>(),
             )
             .field("rerouted", &self.rerouted)
+            .field("transition", &self.transition)
             .finish()
     }
 }

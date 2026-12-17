@@ -45,6 +45,11 @@ impl GraphInputNode {
 
 #[async_trait::async_trait]
 impl Node for GraphInputNode {
+    /// Pure: Passes this tick's input on.
+    fn time_model(&self, _wiring: &crate::Wiring) -> crate::TimeModel {
+        crate::TimeModel::Pure
+    }
+
     fn base(&self) -> &NodeBase {
         &self.base
     }

@@ -6,7 +6,7 @@
     "error": "config:1:1: rasl/graph-syntax: A 'graph' line takes a block, and at most one name: 'graph { ... }' or 'graph Name { ... }'\ngraph one two { }\n^^^^^\nconfig:2:1: rasl/graph-syntax: A 'graph' line takes a block, and at most one name: 'graph { ... }' or 'graph Name { ... }'\ngraph;\n^^^^^"
   },
   "included_file": {
-    "error": "more.conf:3:5: rasl/unknown-directive: Unknown directive 'nodez' in a graph block: it holds only 'node' lines\n    nodez X b;\n    ^^^^^\n  via extension include at config:4:1"
+    "error": "more.conf:3:5: rasl/unknown-directive: Unknown directive 'nodez' in a graph block: it holds only 'node' and 'clock' lines\n    nodez X b;\n    ^^^^^\n  via extension include at config:4:1"
   },
   "knobly_e1003_unicode.xfail": {
     "error": "config:1:3: E1003: unexpected character: \"\\u00e9\"\nx é;\n  ^"
@@ -46,7 +46,8 @@
     ],
     "runtime": [
       0,
-      true
+      true,
+      "0s"
     ]
   },
   "settings_port": {
@@ -56,13 +57,40 @@
     "error": "config:2:5: rasl/settings: 'debug_frames' must be true or false, got 'maybe'\n    debug_frames maybe;\n    ^^^^^^^^^^^^"
   },
   "settings_unknown": {
-    "error": "config:3:5: rasl/settings: Unknown runtime setting 'speed' (known: max_consecutive_errors, debug_frames)\n    speed 2;\n    ^^^^^"
+    "error": "config:3:5: rasl/settings: Unknown runtime setting 'speed' (known: max_consecutive_errors, debug_frames, transition)\n    speed 2;\n    ^^^^^"
   },
   "snippet_graph": {
     "error": "config:1:16: rasl/graph-type-place: graph Kit is made by a @use of a snippet; a named graph is written at the top level of the root file or of a file included once\n@snippet kit { graph Kit { node Waveform w; output out w; } }\n               ^^^^^\n  via use kit at config:2:1"
   },
   "tabs_and_unicode": {
-    "error": "config:3:37: rasl/unknown-directive: Unknown directive 'group' in a graph block: it holds only 'node' lines\n\tnode Waveform w { label \"héllo\"; } group g;\n\t                                   ^^^^^"
+    "error": "config:3:37: rasl/unknown-directive: Unknown directive 'group' in a graph block: it holds only 'node' and 'clock' lines\n\tnode Waveform w { label \"héllo\"; } group g;\n\t                                   ^^^^^"
+  },
+  "transition_bare": {
+    "error": "config:2:5: rasl/settings: 'transition': a duration needs a unit, such as 0.5ms or 0.5s (got '0.5')\n    transition 0.5;\n    ^^^^^^^^^^"
+  },
+  "transition_negative": {
+    "error": "config:2:5: rasl/settings: 'transition': a duration cannot be negative (got '-1s')\n    transition -1s;\n    ^^^^^^^^^^"
+  },
+  "transition_ok": {
+    "nodes": [
+      "w"
+    ],
+    "ui": [
+      false,
+      "127.0.0.1",
+      8080
+    ],
+    "runtime": [
+      10,
+      false,
+      "750ms"
+    ]
+  },
+  "transition_too_long": {
+    "error": "config:2:5: rasl/settings: 'transition' must be at most 3600s, got '2h'\n    transition 2h;\n    ^^^^^^^^^^"
+  },
+  "transition_unreadable": {
+    "error": "config:2:5: rasl/settings: 'transition': cannot read 'soon' as a number with a unit\n    transition soon;\n    ^^^^^^^^^^"
   },
   "type_clash": {
     "error": "config:2:1: rasl/type-name-clash: graph A is also written at config:1\ngraph A { node Waveform v; }\n^^^^^"
@@ -96,14 +124,15 @@
     ],
     "runtime": [
       10,
-      false
+      false,
+      "0s"
     ]
   },
   "unicode_earlier_line": {
     "error": "config:2:16: rasl/settings: 'port' must be a whole number from 1 to 65535, got 'ñ€'\nui { host \"x\"; port \"ñ€\"; }\n               ^^^^"
   },
   "unknown_directive": {
-    "error": "config:3:5: rasl/unknown-directive: Unknown directive 'group' in a graph block: it holds only 'node' lines\n    group g;\n    ^^^^^"
+    "error": "config:3:5: rasl/unknown-directive: Unknown directive 'group' in a graph block: it holds only 'node' and 'clock' lines\n    group g;\n    ^^^^^"
   },
   "use_via": {
     "error": "config:2:20: rasl/node-id: Node id 'bad/id' holds '/': rasl names the nodes inside a node of a graph type '<node>/<inner>', so a written id may not hold it\n@snippet one $id { node Waveform $id; }\n                   ^^^^\n  via use one at config:4:5"

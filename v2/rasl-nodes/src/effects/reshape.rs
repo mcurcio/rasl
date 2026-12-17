@@ -13,7 +13,9 @@ use rasl_graph::{
 use rasl_signal::{MatrixPayload, PayloadType, MATRIX};
 use serde::Deserialize;
 
-use crate::support::{check, matrix_of, node_accessors, parse, schema, NodeBase};
+use crate::support::{
+    blank_header, check, like, matrix_of, node_accessors, parse, plain, schema, NodeBase,
+};
 
 /// Settings of a Reshape node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -53,6 +55,8 @@ pub struct ReshapeNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     components: usize,
+    /// The header of each commit, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl ReshapeNode {
@@ -65,8 +69,10 @@ impl ReshapeNode {
             .same_as(&["input"])
             .components(components);
         output.keeps = Some(Keeps::Family("color".into()));
+        let base = NodeBase::new(&config.base);
         Self {
-            base: NodeBase::new(&config.base),
+            header: blank_header(&base, &MATRIX),
+            base,
             inputs: PortSpecs::new([("input", input)]),
             outputs: PortSpecs::new([("output", output)]),
             components,
@@ -81,6 +87,11 @@ impl ReshapeNode {
 #[async_trait::async_trait]
 impl Node for ReshapeNode {
     node_accessors!();
+
+    /// Pure: Reshapes this tick's input.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
 
     fn output_counts(
         &self,
@@ -116,30 +127,47 @@ impl Node for ReshapeNode {
             return Ok(());
         };
         let payload = matrix_of(&frame, self.base.id())?;
-        let values: Vec<f32> = payload.data().iter().copied().collect();
-        if !values.len().is_multiple_of(self.components) {
+        let len = payload.data().len();
+        if !len.is_multiple_of(self.components) {
             return Err(NodeError::new(format!(
                 "Reshape {}: {} values is not a multiple of {} components",
                 self.base.id(),
-                values.len(),
+                len,
                 self.components
             )));
         }
-        let rows = values.len() / self.components;
-        let regrouped =
-            Array2::from_shape_vec((rows, self.components), values).expect("a multiple");
+        let rows = len / self.components;
         // The plan's carried type; where the runtime does not know it, what same_as would carry
         let carried = io.carries("output").or_else(|| {
             let ty = payload.payload_type();
             (payload.channels() == self.components).then_some(ty)
         });
-        let out = match carried {
-            Some(ty) if is_model_colour(ty) => {
-                MatrixPayload::of_type(ty, regrouped, payload.tags().clone())?
+        let colour = carried.filter(|ty| is_model_colour(ty));
+        if colour.is_some_and(|ty| ty.validate.is_some()) {
+            // A type that checks its values: built whole, as Python does
+            let values: Vec<f32> = payload.data().iter().copied().collect();
+            let regrouped =
+                Array2::from_shape_vec((rows, self.components), values).expect("a multiple");
+            let out = MatrixPayload::of_type(
+                colour.expect("checked"),
+                regrouped,
+                payload.tags().clone(),
+            )?;
+            return io.write("output", frame.with_payload(out));
+        }
+        // Regrouped row-major into the output's buffer
+        match colour {
+            Some(ty) => {
+                like(&mut self.header, &frame, payload);
+                self.header.payload_type = ty;
             }
-            _ => MatrixPayload::new(regrouped),
-        };
-        io.write("output", frame.with_payload(out))
+            None => plain(&mut self.header, &frame),
+        }
+        let mut out = io.acquire_with("output", rows, Some(self.components))?.buf;
+        for (slot, &v) in out.iter_mut().zip(payload.data().iter()) {
+            *slot = v;
+        }
+        io.commit("output", &self.header)
     }
 }
 

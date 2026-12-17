@@ -4,16 +4,18 @@
 use std::sync::Arc;
 
 use ndarray::Array2;
-use rasl_color::{color_rows, new_color, COLOR, OKLAB};
+use rasl_color::payloads::{as_model_rows, default_encoding, tags};
+use rasl_color::{Model, COLOR, OKLAB};
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
     NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
-use rasl_signal::MATRIX;
+use rasl_signal::{Frame, MATRIX};
 use serde::Deserialize;
 
 use crate::support::{
-    check, matrix_of, mod_f64, node_accessors, parse, schema, sum_f64, MakeFrame, NodeBase,
+    check, header, matrix_of, mod_f64, node_accessors, parse, schema, stamp, sum_f64, Eased,
+    NodeBase,
 };
 
 fn one() -> i64 {
@@ -75,18 +77,35 @@ pub struct BandsNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
     count: usize,
     repeat: f64,
-    blend: f64,
+    /// Eases over a reload's transition ([`Eased`]); the other settings step.
+    blend: Eased,
     drift: f64,
     min_share: f64,
     /// Lights, 0 <= offset < count.
     offset: f64,
+    scratch: Scratch,
+    /// The header of each commit (OKLab, as `new_color` tags it), kept so a pull allocates
+    /// nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 /// Per light: its band, and the mix weights toward the previous and the next band.
-struct Layout {
+/// Working arrays a pull refills, kept so it allocates nothing once they have grown.
+#[derive(Default)]
+struct Scratch {
+    /// The colours as OKLab rows, when they are not OKLab already.
+    lab: Array2<f32>,
+    weights: Vec<f64>,
+    raw: Vec<f64>,
+    frac: Vec<f64>,
+    keep: Vec<usize>,
+    kept: Vec<f64>,
+    widths: Vec<f64>,
+    ends: Vec<f64>,
+    starts: Vec<f64>,
+    pos: Vec<f64>,
     band: Vec<usize>,
     prev: Vec<f64>,
     next: Vec<f64>,
@@ -96,8 +115,12 @@ impl BandsNode {
     /// A node with these settings.
     pub fn new(config: &BandsConfig) -> Self {
         let count = config.count as usize;
+        let base = NodeBase::new(&config.base);
+        let topic: Arc<str> = format!("bands.{}", config.base.id).into();
+        let mut header = header(&base, &topic, 0.0, &OKLAB);
+        header.tags = tags(Model::Oklab, default_encoding(&OKLAB));
         let mut node = Self {
-            base: NodeBase::new(&config.base),
+            base,
             inputs: PortSpecs::new([
                 (
                     "colors",
@@ -110,21 +133,22 @@ impl BandsNode {
                 "out",
                 OutputPortSpec::new(&OKLAB).count(CountSpec::Fixed(count)),
             )]),
-            topic: format!("bands.{}", config.base.id).into(),
             count,
             repeat: 1.0,
-            blend: 0.0,
+            blend: Eased::new(config.blend),
             drift: 0.0,
             min_share: 0.0,
             offset: 0.0,
+            scratch: Scratch::default(),
+            header,
         };
-        node.apply_settings(config);
+        node.apply_settings(config, 0.0);
         node
     }
 
-    fn apply_settings(&mut self, config: &BandsConfig) {
+    fn apply_settings(&mut self, config: &BandsConfig, seconds: f64) {
         self.repeat = config.repeat as f64;
-        self.blend = config.blend;
+        self.blend.retarget(config.blend, seconds);
         self.drift = config.drift;
         self.min_share = config.min_share;
     }
@@ -133,58 +157,130 @@ impl BandsNode {
         Ok(Box::new(Self::new(&BandsConfig::parse(value)?)))
     }
 
-    /// The kept bands and their widths (summing to 1), or `None` if no share counts.
-    fn bands(&self, shares: &[f64]) -> Option<(Vec<usize>, Vec<f64>)> {
-        let raw: Vec<f64> = shares
-            .iter()
-            .map(|&v| if v.is_finite() { v.max(0.0) } else { 0.0 })
-            .collect();
-        let total = sum_f64(&raw);
-        if total <= 0.0 {
-            return None;
-        }
-        let frac: Vec<f64> = raw.iter().map(|v| v / total).collect();
-        let mut keep: Vec<usize> = (0..frac.len())
-            .filter(|&i| frac[i] >= self.min_share)
-            .collect();
-        let kept: Vec<f64> = keep.iter().map(|&i| frac[i]).collect();
-        if keep.is_empty() || sum_f64(&kept) <= 0.0 {
-            // np.argmax: the first largest
-            let best = (0..frac.len()).fold(0, |b, i| if frac[i] > frac[b] { i } else { b });
-            keep = vec![best];
-        }
-        let widths: Vec<f64> = keep.iter().map(|&i| frac[i]).collect();
-        let sum = sum_f64(&widths);
-        Some((keep, widths.iter().map(|w| w / sum).collect()))
+    /// The pull's work, with its scratch arrays lent out of the node.
+    fn mix_into(
+        &mut self,
+        colors: &Frame,
+        shares: &Frame,
+        tick: &TickContext,
+        io: &mut dyn PortIo,
+        s: &mut Scratch,
+    ) -> Result<(), NodeError> {
+        let mut lab_scratch = std::mem::take(&mut s.lab);
+        let result = (|| {
+            let lab = as_model_rows(colors.payload(), &OKLAB, &mut lab_scratch)
+                .map_err(|e| NodeError::new(format!("Bands {}: {e}", self.base.id())))?;
+            s.weights.clear();
+            s.weights.extend(
+                matrix_of(shares, self.base.id())?
+                    .data()
+                    .iter()
+                    .map(|&v| f64::from(v)),
+            );
+            let k = lab.nrows().min(s.weights.len());
+            if k == 0 {
+                return Ok(());
+            }
+            let weights = std::mem::take(&mut s.weights);
+            let kept_any = Self::bands_into(self.min_share, &weights[..k], s);
+            s.weights = weights;
+            if !kept_any {
+                return Ok(());
+            }
+            self.layout_into(s);
+            let kept = s.keep.len();
+            // OKLab 0 (black) for a NaN or inf value
+            let row = |b: usize, j: usize| {
+                let v = lab[[s.keep[b], j]];
+                f64::from(if v.is_finite() { v } else { 0.0 })
+            };
+            let mut mixed = io.acquire_with("out", self.count, Some(3))?.buf;
+            for (i, mut out) in mixed.rows_mut().into_iter().enumerate() {
+                let (b, wp, wn) = (s.band[i], s.prev[i], s.next[i]);
+                let (bp, bn) = ((b + kept - 1) % kept, (b + 1) % kept);
+                for j in 0..3 {
+                    out[j] =
+                        ((1.0 - wp - wn) * row(b, j) + wp * row(bp, j) + wn * row(bn, j)) as f32;
+                }
+            }
+            stamp(&mut self.header, &self.base, tick.wall_time);
+            io.commit("out", &self.header)
+        })();
+        s.lab = lab_scratch;
+        result
     }
 
-    fn layout(&self, widths: &[f64]) -> Layout {
+    /// The kept bands and their widths (summing to 1) into `s.keep` and `s.widths`, or
+    /// `false` if no share counts.
+    fn bands_into(min_share: f64, shares: &[f64], s: &mut Scratch) -> bool {
+        s.raw.clear();
+        s.raw.extend(
+            shares
+                .iter()
+                .map(|&v| if v.is_finite() { v.max(0.0) } else { 0.0 }),
+        );
+        let total = sum_f64(&s.raw);
+        if total <= 0.0 {
+            return false;
+        }
+        s.frac.clear();
+        s.frac.extend(s.raw.iter().map(|v| v / total));
+        s.keep.clear();
+        s.keep
+            .extend((0..s.frac.len()).filter(|&i| s.frac[i] >= min_share));
+        s.kept.clear();
+        s.kept.extend(s.keep.iter().map(|&i| s.frac[i]));
+        if s.keep.is_empty() || sum_f64(&s.kept) <= 0.0 {
+            // np.argmax: the first largest
+            let frac = &s.frac;
+            let best = (0..frac.len()).fold(0, |b, i| if frac[i] > frac[b] { i } else { b });
+            s.keep.clear();
+            s.keep.push(best);
+        }
+        s.widths.clear();
+        s.widths.extend(s.keep.iter().map(|&i| s.frac[i]));
+        let sum = sum_f64(&s.widths);
+        for w in &mut s.widths {
+            *w /= sum;
+        }
+        true
+    }
+
+    /// Each light's band and its shares of the bands before and after, from `s.widths`,
+    /// into `s.band`, `s.prev` and `s.next`.
+    fn layout_into(&self, s: &mut Scratch) {
         let n = self.count;
-        let k = widths.len();
-        let mut ends: Vec<f64> = widths
-            .iter()
-            .scan(0.0, |acc, &w| {
-                *acc += w;
-                Some(*acc)
-            })
-            .collect();
-        let starts: Vec<f64> = ends.iter().zip(widths).map(|(e, w)| e - w).collect();
-        ends[k - 1] = 1.0;
+        let k = s.widths.len();
+        s.ends.clear();
+        let mut acc = 0.0;
+        for &w in &s.widths {
+            acc += w;
+            s.ends.push(acc);
+        }
+        s.starts.clear();
+        s.starts
+            .extend(s.ends.iter().zip(&s.widths).map(|(e, w)| e - w));
+        s.ends[k - 1] = 1.0;
         let scale = self.repeat / n as f64;
-        let pos: Vec<f64> = (0..n)
-            .map(|i| mod_f64((i as f64 + 0.5 - self.offset) * scale, 1.0)) // within one copy
-            .collect();
+        s.pos.clear();
+        s.pos.extend(
+            (0..n).map(|i| mod_f64((i as f64 + 0.5 - self.offset) * scale, 1.0)), // within one copy
+        );
         // searchsorted(ends, pos, side="right"): how many ends are at or below pos
-        let band: Vec<usize> = pos
-            .iter()
-            .map(|&p| ends.partition_point(|&e| e <= p).min(k - 1))
-            .collect();
-        if k == 1 || self.blend <= 0.0 {
-            return Layout {
-                band,
-                prev: vec![0.0; n],
-                next: vec![0.0; n],
-            };
+        s.band.clear();
+        let ends = &s.ends;
+        s.band.extend(
+            s.pos
+                .iter()
+                .map(|&p| ends.partition_point(|&e| e <= p).min(k - 1)),
+        );
+        let blend = self.blend.value();
+        s.prev.clear();
+        s.next.clear();
+        if k == 1 || blend <= 0.0 {
+            s.prev.resize(n, 0.0);
+            s.next.resize(n, 0.0);
+            return;
         }
         let weight = |distance: f64, half: f64| {
             // Share of the neighbour at `distance` from an edge: 0.5 at the edge, 0 at `half`
@@ -195,67 +291,52 @@ impl BandsNode {
             };
             0.5 * (1.0 - s * s * (3.0 - 2.0 * s))
         };
-        let mut prev = Vec::with_capacity(n);
-        let mut next = Vec::with_capacity(n);
-        for (&b, &p) in band.iter().zip(&pos) {
+        let widths = &s.widths;
+        for (&b, &p) in s.band.iter().zip(&s.pos) {
             let before = widths[(b + k - 1) % k];
             let after = widths[(b + 1) % k];
-            let half_lo = 0.5 * self.blend * widths[b].min(before);
-            let half_hi = 0.5 * self.blend * widths[b].min(after);
-            prev.push(weight(p - starts[b], half_lo));
-            next.push(weight(ends[b] - p, half_hi));
+            let half_lo = 0.5 * blend * widths[b].min(before);
+            let half_hi = 0.5 * blend * widths[b].min(after);
+            s.prev.push(weight(p - s.starts[b], half_lo));
+            s.next.push(weight(s.ends[b] - p, half_hi));
         }
-        Layout { band, prev, next }
     }
 }
 
 #[async_trait::async_trait]
 impl Node for BandsNode {
+    /// Yes, and there is nothing to shift: its drift integrates `show.dt`, which the
+    /// runtime keeps continuous across a move to another clock.
+    fn rebases_show_time(&self) -> bool {
+        true
+    }
+
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        self.apply_update_eased(update, 0.0);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
         let c = *update
             .downcast::<BandsConfig>()
             .expect("update gives a BandsConfig");
-        self.apply_settings(&c);
+        self.apply_settings(&c, seconds);
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        self.offset = mod_f64(self.offset + self.drift * tick.dt, self.count as f64);
+        // Drift follows the node's show clock (time model): on the root clock show.dt is dt
+        self.offset = mod_f64(self.offset + self.drift * tick.show.dt, self.count as f64);
+        self.blend.at(tick.t);
         let (Some(colors), Some(shares)) =
             (io.read("colors")?.cloned(), io.read("shares")?.cloned())
         else {
             return Ok(());
         };
-        let lab = color_rows(colors.payload(), &OKLAB)
-            .map_err(|e| NodeError::new(format!("Bands {}: {e}", self.base.id())))?
-            .mapv(|v| if v.is_finite() { v } else { 0.0 }); // OKLab 0: black
-        let weights: Vec<f64> = matrix_of(&shares, self.base.id())?
-            .data()
-            .iter()
-            .map(|&v| f64::from(v))
-            .collect();
-        let k = lab.nrows().min(weights.len());
-        if k == 0 {
-            return Ok(());
-        }
-        let Some((keep, widths)) = self.bands(&weights[..k]) else {
-            return Ok(());
-        };
-        let layout = self.layout(&widths);
-        let kept = keep.len();
-        let row = |b: usize, j: usize| f64::from(lab[[keep[b], j]]);
-        let mut mixed = Array2::<f32>::zeros((self.count, 3));
-        for (i, mut out) in mixed.rows_mut().into_iter().enumerate() {
-            let (b, wp, wn) = (layout.band[i], layout.prev[i], layout.next[i]);
-            let (bp, bn) = ((b + kept - 1) % kept, (b + 1) % kept);
-            for j in 0..3 {
-                out[j] = ((1.0 - wp - wn) * row(b, j) + wp * row(bp, j) + wn * row(bn, j)) as f32;
-            }
-        }
-        let payload = new_color(&OKLAB, mixed, None)
-            .map_err(|e| NodeError::new(format!("Bands {}: {e}", self.base.id())))?;
-        io.write("out", self.base.frame(&self.topic, tick.wall_time, payload))
+        let mut s = std::mem::take(&mut self.scratch);
+        let result = self.mix_into(&colors, &shares, tick, io, &mut s);
+        self.scratch = s;
+        result
     }
 }
 
@@ -277,6 +358,7 @@ register_node!(NodeType::new(
     schema::<BandsConfig>
 )
 .with_update(update)
+.with_continuous(&["blend", "drift"])
 .with_aliases(&["Bands"]));
 
 #[cfg(test)]
@@ -284,7 +366,7 @@ mod tests {
     use super::*;
     use crate::support::testing::*;
     use ndarray::{array, Axis};
-    use rasl_color::{convert, Model, RGB};
+    use rasl_color::{color_rows, convert, new_color, Model, RGB};
     use rasl_graph::testing::TestIo;
     use rasl_signal::{MatrixPayload, Payload, PayloadType};
     use serde_json::json;
@@ -342,12 +424,7 @@ mod tests {
         fn pull_lab(&mut self, dt: f64) -> Option<Array2<f32>> {
             self.t += dt;
             let before = self.io.written("out").len();
-            let t = TickContext {
-                tick: self.pulls,
-                t: self.t,
-                dt,
-                wall_time: self.t,
-            };
+            let t = TickContext::new(self.pulls, self.t, dt, self.t);
             rasl_graph::testing::pull(&mut self.node, &t, &mut self.io).unwrap();
             self.pulls += 1;
             if self.io.written("out").len() == before {

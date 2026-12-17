@@ -940,6 +940,7 @@ mod test_port_publishing {
         *during.lock().unwrap() = None;
         ticker.tick(0.04).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(
             log.lock().unwrap().read,
             vec![
@@ -978,6 +979,7 @@ mod test_port_publishing {
         *during.lock().unwrap() = None;
         ticker.tick(0.04).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         // Every reader in a tick sees the same pushed frame
         let want = vec![
             Some(vec![1.0, 1.0]),
@@ -1002,6 +1004,7 @@ mod test_port_publishing {
             ticker.tick(f64::from(n) * 0.02).await.unwrap();
         }
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(
             log.lock().unwrap().read,
             vec![Some(vec![1.0]), Some(vec![2.0]), Some(vec![3.0])]
@@ -1034,6 +1037,7 @@ mod test_port_publishing {
             ticker.tick(f64::from(n) * 0.02).await.unwrap();
         }
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         // Tick 1's pull failed, so the reader was not pulled; tick 2 reads tick 2's frame
         assert_eq!(
             log.lock().unwrap().read,
@@ -1055,6 +1059,7 @@ mod test_port_publishing {
         assert_eq!(latest(ticker.runtime, "src", "out"), Some(vec![1.0, 1.0]));
         ticker.tick(0.02).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(
             log.lock().unwrap().read.last().unwrap(),
             &Some(vec![2.0, 2.0])
@@ -1079,6 +1084,7 @@ mod test_port_publishing {
         src_pusher.push(matrix_frame(2.0, 2));
         ticker.tick(0.02).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(
             log.lock().unwrap().read.last().unwrap(),
             &Some(vec![2.0, 2.0])
@@ -1145,6 +1151,7 @@ mod test_start_retries {
             &Some(vec![4.0, 4.0])
         );
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
     }
 
     #[tokio::test]
@@ -1165,6 +1172,7 @@ mod test_start_retries {
         ticker.runtime.apply_update(update).await.unwrap();
         assert!(ticker.runtime.unstarted().is_empty() && ticker.runtime.start_retries.is_empty());
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -1185,6 +1193,7 @@ mod test_start_retries {
             handle.stop();
         });
         rt.run().await.unwrap();
+        rasl_runtime::testing::assert_released(&rt).await;
         stopper.await.unwrap();
         assert!(rt.rate_drivers().is_empty());
         assert_eq!(ll.lock().unwrap().starts, 2);
@@ -1216,6 +1225,7 @@ mod test_feedback_ports {
             ticker.tick(f64::from(n) * 0.02).await.unwrap();
         }
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         let f = |v: &[f32]| v.iter().map(|x| Some(*x)).collect::<Vec<_>>();
         // c runs every tick, after b: it reads b's frame of the same tick
         assert_eq!(cl.lock().unwrap().seen, f(&[0.0, 1.0, 2.0, 3.0, 4.0]));
@@ -1245,6 +1255,7 @@ mod test_feedback_ports {
             ticker.tick(f64::from(n) * 0.02).await.unwrap();
         }
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         let log = sl.lock().unwrap();
         let f = |v: &[f32]| v.iter().map(|x| Some(*x)).collect::<Vec<_>>();
         assert_eq!(log.seen, f(&[0.0, 1.0, 2.0, 3.0, 4.0])); // src ran earlier in each tick
@@ -1270,6 +1281,7 @@ mod test_feedback_ports {
             ticker.tick(f64::from(n) * 0.02).await.unwrap();
         }
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(
             ol.lock().unwrap().seen,
             vec![Some(0.0), Some(1.0), Some(2.0)]
@@ -1298,6 +1310,7 @@ mod test_outputs_carry_the_plans_types {
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         ticker.tick(0.0).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(carried.lock().unwrap().as_slice(), &["MatrixPayload"]);
     }
 
@@ -1343,6 +1356,7 @@ mod test_outputs_carry_the_plans_types {
             "MatrixPayload"
         );
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(
             carried.lock().unwrap().as_slice(),
             &["LevelsPayload", "MatrixPayload"]

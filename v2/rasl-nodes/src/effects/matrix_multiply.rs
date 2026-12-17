@@ -10,7 +10,7 @@ use rasl_signal::MATRIX;
 use serde::Deserialize;
 
 use crate::support::{
-    check, clone_payload_like, matrix_of, node_accessors, parse, schema, NodeBase,
+    check, clone_payload_like, keeps_type, like, matrix_of, node_accessors, parse, schema, NodeBase,
 };
 
 /// Settings of a MatrixMultiply node.
@@ -57,6 +57,8 @@ pub struct MatrixMultiplyNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     matrix: Array2<f32>,
+    /// The header of the frame each pull commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl MatrixMultiplyNode {
@@ -65,6 +67,10 @@ impl MatrixMultiplyNode {
         let n = config.matrix.len();
         let flat: Vec<f32> = config.matrix.iter().flatten().map(|&v| v as f32).collect();
         Self {
+            header: crate::support::blank_header(
+                &NodeBase::new(&config.base),
+                &rasl_signal::MATRIX,
+            ),
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([("input", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX).same_as(&["input"]))]),
@@ -92,6 +98,11 @@ fn matmul(data: &Array2<f32>, matrix: &Array2<f32>) -> Array2<f32> {
 impl Node for MatrixMultiplyNode {
     node_accessors!();
 
+    /// Pure: This tick's input times a fixed matrix.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
@@ -103,6 +114,21 @@ impl Node for MatrixMultiplyNode {
                 self.matrix.nrows(),
                 payload.channels()
             )));
+        }
+        let k = self.matrix.ncols();
+        if keeps_type(payload, k) {
+            // Into the output's buffer: matmul's sums, in the same order
+            like(&mut self.header, &frame, payload);
+            let data = payload.data();
+            let (rows, n) = data.dim();
+            let mut out = io.acquire_with("out", rows, Some(k))?.buf;
+            for r in 0..rows {
+                for j in 0..k {
+                    out[[r, j]] =
+                        (0..n).fold(0.0f32, |acc, i| acc + data[[r, i]] * self.matrix[[i, j]]);
+                }
+            }
+            return io.commit("out", &self.header);
         }
         let out = matmul(payload.data(), &self.matrix);
         io.write("out", frame.with_payload(clone_payload_like(payload, out)))

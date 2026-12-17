@@ -11,12 +11,7 @@ use rasl_runtime::Runtime;
 
 fn tick(n: u64) -> TickContext {
     let t = n as f64 * 0.02;
-    TickContext {
-        tick: n,
-        t,
-        dt: 0.0,
-        wall_time: t,
-    }
+    TickContext::new(n, t, 0.0, t)
 }
 
 fn latest(rt: &Runtime, node: &str) -> Option<Vec<f32>> {
@@ -65,6 +60,7 @@ async fn test_a_batch_across_pushers_is_published_at_one_tick_start() {
         (Some(vec![6.0]), Some(vec![5.0]))
     );
     rt.stop_nodes().await;
+    rasl_runtime::testing::assert_released(&rt).await;
 }
 
 #[tokio::test]
@@ -92,6 +88,7 @@ async fn test_a_batch_mixing_runtimes_is_refused_whole() {
             "nothing of a refused batch is pushed"
         );
         rt.stop_nodes().await;
+        rasl_runtime::testing::assert_released(rt).await;
     }
 }
 
@@ -113,6 +110,7 @@ async fn test_a_push_source_an_update_adds_reaches_the_graph() {
     rt.tick(&tick(1), &["reader"]).await;
     assert_eq!(latest(&rt, "src"), Some(vec![9.0]));
     rt.stop_nodes().await;
+    rasl_runtime::testing::assert_released(&rt).await;
 }
 
 #[tokio::test]
@@ -141,4 +139,5 @@ async fn test_a_restarted_push_source_publishes_through_its_new_pusher_only() {
         "the stopped node's push goes nowhere"
     );
     rt.stop_nodes().await;
+    rasl_runtime::testing::assert_released(&rt).await;
 }

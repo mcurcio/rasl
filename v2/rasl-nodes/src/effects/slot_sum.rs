@@ -9,11 +9,11 @@ use rasl_graph::{
     NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, OutputSize, PortIo, PortSpecs,
     TickContext,
 };
-use rasl_signal::bins::{slot_sums, Binning, SLOTS_LAYOUT, SLOT_COLUMNS};
-use rasl_signal::{MatrixPayload, MATRIX};
+use rasl_signal::bins::{slot_sums_into, Binning, SLOTS_LAYOUT, SLOT_COLUMNS};
+use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{check, matrix_of, node_accessors, parse, schema, MakeFrame, NodeBase};
+use crate::support::{check, header, matrix_of, node_accessors, parse, schema, stamp, NodeBase};
 
 fn yes() -> bool {
     true
@@ -54,16 +54,27 @@ pub struct SlotSumNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
     extras: i64,
     circular: bool,
+    /// The sums in float64, then written as float32; reused.
+    sums: Array2<f64>,
+    /// The table rows of one slot; reused.
+    rows: Vec<usize>,
+    /// The header of every commit (a plain matrix), kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl SlotSumNode {
     /// A node with these settings.
     pub fn new(config: &SlotSumConfig) -> Self {
+        let base = NodeBase::new(&config.base);
+        let topic: Arc<str> = format!("slot_sum.{}", config.base.id).into();
+        let header = header(&base, &topic, 0.0, &MATRIX);
         Self {
-            base: NodeBase::new(&config.base),
+            base,
+            sums: Array2::zeros((0, 0)),
+            rows: Vec::new(),
+            header,
             inputs: PortSpecs::new([
                 (
                     "table",
@@ -84,7 +95,6 @@ impl SlotSumNode {
                     "k x C: each slot's table rows summed column by column (zeros for none)",
                 ),
             )]),
-            topic: format!("slot_sum.{}", config.base.id).into(),
             extras: config.extras,
             circular: config.circular,
         }
@@ -98,6 +108,11 @@ impl SlotSumNode {
 #[async_trait::async_trait]
 impl Node for SlotSumNode {
     node_accessors!();
+
+    /// Pure: Sums this tick's input per slot.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
 
     fn output_counts(
         &self,
@@ -131,20 +146,35 @@ impl Node for SlotSumNode {
         else {
             return Ok(());
         };
-        let values = matrix_of(&table, self.base.id())?.data().mapv(f64::from);
-        let slot_rows = matrix_of(&slots, self.base.id())?.data().mapv(f64::from);
+        let values = matrix_of(&table, self.base.id())?.data();
+        let slot_rows = matrix_of(&slots, self.base.id())?.data();
         let fail = |e: rasl_signal::bins::BinsError| {
             NodeError::new(format!("SlotSum {}: {}", self.base.id(), e.0))
         };
         let binning =
             Binning::from_rows(values.nrows() as i64, self.extras, self.circular).map_err(fail)?;
-        let sums = slot_sums(values.view(), slot_rows.view(), &binning).map_err(fail)?;
-        let stamp = table.timestamp().max(slots.timestamp());
-        let out: Array2<f32> = sums.mapv(|v| v as f32);
-        io.write(
-            "sums",
-            self.base.frame(&self.topic, stamp, MatrixPayload::new(out)),
+        let shape = (slot_rows.nrows(), values.ncols());
+        if self.sums.dim() != shape {
+            self.sums = Array2::zeros(shape);
+        }
+        slot_sums_into(
+            slot_rows.dim(),
+            |j, c| f64::from(slot_rows[[j, c]]),
+            values.dim(),
+            |r, c| f64::from(values[[r, c]]),
+            &binning,
+            self.sums.view_mut(),
+            &mut self.rows,
         )
+        .map_err(fail)?;
+        stamp(
+            &mut self.header,
+            &self.base,
+            table.timestamp().max(slots.timestamp()),
+        );
+        let mut out = io.acquire_with("sums", shape.0, Some(shape.1))?.buf;
+        out.zip_mut_with(&self.sums, |o, &v| *o = v as f32);
+        io.commit("sums", &self.header)
     }
 }
 
@@ -161,6 +191,7 @@ mod tests {
     use super::*;
     use crate::support::testing::*;
     use rasl_graph::testing::TestIo;
+    use rasl_signal::MatrixPayload;
     use serde_json::json;
 
     const NAN: f32 = f32::NAN;

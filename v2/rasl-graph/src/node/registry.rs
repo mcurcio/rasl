@@ -95,6 +95,12 @@ pub struct NodeType {
     pub plan_warnings: Option<PlanWarningsFn>,
     /// The reload check; by default [`restart_on_update`].
     pub update: UpdateFn,
+    /// The settings an in-place update changes without a jump in the node's output (it
+    /// eases them over the update's transition, or they act only through time, such as a
+    /// smoothing time constant). A change to any other setting taken in place steps, so a
+    /// reload with a transition crossfades the sinks below the node instead. None by
+    /// default: every in-place change counts as a step.
+    pub continuous: &'static [&'static str],
 }
 
 impl NodeType {
@@ -109,6 +115,7 @@ impl NodeType {
             positional: None,
             plan_warnings: None,
             update: restart_on_update,
+            continuous: &[],
         }
     }
 
@@ -116,6 +123,36 @@ impl NodeType {
     pub const fn with_update(mut self, check: UpdateFn) -> Self {
         self.update = check;
         self
+    }
+
+    /// With the settings an in-place update changes without a jump ([`NodeType::continuous`]).
+    pub const fn with_continuous(mut self, settings: &'static [&'static str]) -> Self {
+        self.continuous = settings;
+        self
+    }
+
+    /// Whether changing `old` to `new` in place steps the node's output: a setting outside
+    /// [`NodeType::continuous`] differs between them, or a continuous one is set on one side
+    /// only (there is no value to ease from or to, such as a Math constant added or removed).
+    pub fn steps(&self, old: &ConfigValue, new: &ConfigValue) -> bool {
+        let empty = serde_json::Map::new();
+        let (old, new) = (
+            old.as_object().unwrap_or(&empty),
+            new.as_object().unwrap_or(&empty),
+        );
+        // A continuous setting left out takes its schema default; with none it is unset
+        let schema = (self.schema)();
+        let default = |k: &str| schema.pointer(&format!("/properties/{k}/default")).cloned();
+        let set = |side: &serde_json::Map<String, ConfigValue>, k: &str| {
+            side.get(k)
+                .cloned()
+                .or_else(|| default(k))
+                .is_some_and(|v| !v.is_null())
+        };
+        old.keys().chain(new.keys()).any(|k| {
+            old.get(k) != new.get(k)
+                && (!self.continuous.contains(&k.as_str()) || set(old, k) != set(new, k))
+        })
     }
 
     /// With other names configs may use.

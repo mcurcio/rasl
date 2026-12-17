@@ -167,12 +167,7 @@ async fn a_node_builds_from_the_registry_and_pulls() {
     let mut io = TestIo::for_node(node.as_ref());
     let input = MatrixPayload::new(Array2::from_shape_vec((2, 1), vec![1.0, 0.25]).unwrap());
     io.set("data", Frame::new("t", 0.0, input));
-    let tick = TickContext {
-        tick: 0,
-        t: 0.0,
-        dt: 0.0,
-        wall_time: 0.0,
-    };
+    let tick = TickContext::new(0, 0.0, 0.0, 0.0);
     pull(node.as_mut(), &tick, &mut io).unwrap();
     let out = io.last("data").unwrap().payload().as_matrix().unwrap();
     assert_eq!(out.flatten(), vec![2.0, 0.5]);
@@ -251,12 +246,7 @@ fn the_base_settings_reach_the_node_and_its_frames_and_a_reload_reapplies_them()
         "data",
         Frame::new("t", 0.0, MatrixPayload::new(Array2::zeros((1, 1)))),
     );
-    let tick = TickContext {
-        tick: 0,
-        t: 0.0,
-        dt: 0.0,
-        wall_time: 0.0,
-    };
+    let tick = TickContext::new(0, 0.0, 0.0, 0.0);
     pull(node.as_mut(), &tick, &mut io).unwrap();
     let out = io.last("data").unwrap();
     assert_eq!(
@@ -306,7 +296,7 @@ fn reload(node: &mut dyn Node, old: &ConfigValue, config: ConfigValue) {
     let prepared = prepare_update(ty, old, ty, &config).unwrap();
     check_update(node, &prepared).unwrap();
     match prepared {
-        PreparedUpdate::InPlace { base, own } => commit_update(node, &base, own),
+        PreparedUpdate::InPlace { base, own } => commit_update(node, &base, own, 0.0),
         PreparedUpdate::Restart(_) => panic!("expected an in-place update"),
     }
 }
@@ -338,12 +328,7 @@ fn a_running_pull_allocates_and_frees_nothing() {
     let mut io = TestIo::for_node(node.as_ref());
     let input = MatrixPayload::new(Array2::from_elem((170, 3), 0.5));
     io.set("data", Frame::new("t", 0.0, input));
-    let tick = TickContext {
-        tick: 0,
-        t: 0.0,
-        dt: 0.0,
-        wall_time: 0.0,
-    };
+    let tick = TickContext::new(0, 0.0, 0.0, 0.0);
     // TestIo keeps every published frame; publish as a runtime does, keeping only the latest
     let mut published = None;
     let mut run = |n: usize, io: &mut TestIo| {

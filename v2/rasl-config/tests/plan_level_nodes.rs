@@ -529,12 +529,7 @@ fn test_in_a_plan_hue_distance_refuses_the_smooth_output_naming_both_ends() {
         let at = n as f64;
         io.set("input", Frame::new("t", at, t));
         io.set("rate", Frame::new("x", at, rates()));
-        let tick = TickContext {
-            tick: n as u64,
-            t: at * 0.1,
-            dt: if n == 0 { 0.0 } else { 0.1 },
-            wall_time: at * 0.1,
-        };
+        let tick = TickContext::new(n as u64, at * 0.1, if n == 0 { 0.0 } else { 0.1 }, at * 0.1);
         pull(smooth.as_mut(), &tick, &mut io).unwrap_or_else(|e| panic!("{e}"));
     }
     let out = io.last("output").expect("an output").clone();
@@ -675,12 +670,12 @@ async fn test_it_passes_on_the_rows_its_outside_connect_fills() {
     runtime.stop_after(0.2);
     runtime.run().await.unwrap_or_else(|e| panic!("{e}"));
     runtime.executor_mut().observer = None;
-    let failed: Vec<(&String, &Option<String>)> = runtime
+    let failed: Vec<(String, Option<String>)> = runtime
         .monitor()
         .get_all_stats()
         .iter()
         .filter(|(_, s)| s.failure_count > 0)
-        .map(|(id, s)| (id, &s.last_error))
+        .map(|(id, s)| (id.to_string(), s.last_error.clone()))
         .collect();
     assert!(failed.is_empty(), "{failed:?}");
     let seen = seen.lock().expect("seen");

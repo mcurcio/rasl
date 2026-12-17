@@ -10,6 +10,11 @@ use rasl_signal::{Frame, MatrixPayload, Payload, MATRIX};
 
 pub use rasl_graph::NodeBase;
 
+pub mod fade;
+pub use fade::Eased;
+pub mod phase;
+pub use phase::Phase;
+
 /// Frames a node makes: its own topic, and the metadata from its base settings.
 pub trait MakeFrame {
     /// A frame with `topic`, `timestamp` and `payload`, carrying the node's metadata.
@@ -54,6 +59,119 @@ pub fn stamp(header: &mut rasl_graph::FrameHeader, base: &NodeBase, timestamp: f
     if !Arc::ptr_eq(&header.metadata, base.metadata_arc()) {
         header.metadata = Arc::clone(base.metadata_arc());
     }
+}
+
+/// Ready `header`, which a node keeps, to commit a frame that carries `frame`'s topic,
+/// timestamp and metadata (what `frame.with_payload(..)` keeps): `Arc` handles only, so
+/// nothing is copied or allocated.
+pub fn stamp_from(header: &mut rasl_graph::FrameHeader, frame: &Frame) {
+    header.timestamp = frame.timestamp();
+    if !Arc::ptr_eq(&header.topic, frame.topic_arc()) {
+        header.topic = Arc::clone(frame.topic_arc());
+    }
+    if !Arc::ptr_eq(&header.metadata, frame.metadata_arc()) {
+        header.metadata = Arc::clone(frame.metadata_arc());
+    }
+}
+
+/// A header a node keeps for its commits, before its first pull: its own metadata, an
+/// empty topic, untagged, of type `ty`. [`stamp_from`] or [`stamp`] fill it in each pull.
+pub fn blank_header(
+    base: &NodeBase,
+    ty: &'static rasl_signal::PayloadType,
+) -> rasl_graph::FrameHeader {
+    rasl_graph::FrameHeader {
+        topic: Arc::from(""),
+        timestamp: 0.0,
+        payload_type: ty,
+        tags: rasl_signal::Tags::default(),
+        metadata: Arc::clone(base.metadata_arc()),
+    }
+}
+
+/// Set `header`'s type and labels to `payload`'s (what `clone_payload_like` keeps for a
+/// payload of the same shape), replacing a label only when it is another one: `Arc`
+/// handles only, so nothing allocates.
+pub fn retag(header: &mut rasl_graph::FrameHeader, payload: &MatrixPayload) {
+    header.payload_type = payload.payload_type();
+    let tags = payload.tags();
+    let same = |a: &Option<Arc<str>>, b: &Option<Arc<str>>| match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        (None, None) => true,
+        _ => false,
+    };
+    if !same(&header.tags.model, &tags.model) {
+        header.tags.model = tags.model.clone();
+    }
+    if !same(&header.tags.encoding, &tags.encoding) {
+        header.tags.encoding = tags.encoding.clone();
+    }
+}
+
+/// Whether [`clone_payload_like`] surely keeps `payload`'s own type (and labels) for data
+/// `cols` wide: a type with no check of its own (or `BoolPayload`'s, which refuses nothing),
+/// unless it is a colour model's fixed-width type given another width (which it regroups or
+/// refuses). A type with its own check (a hue table's shape) may refuse the data, and
+/// `clone_payload_like` then takes a parent type: `false`.
+pub fn keeps_type(payload: &MatrixPayload, cols: usize) -> bool {
+    let ty = payload.payload_type();
+    let checked = ty.validate.is_some() && !std::ptr::eq(ty, &rasl_signal::BOOL);
+    !checked
+        && !(ty.domain == "color" && ty.model.is_some() && ty.components.is_some_and(|w| w != cols))
+}
+
+/// The type `clone_payload_like(payload, values.clone())` gives, without the copy: the
+/// first type of `payload`'s ancestry that takes `values` as they are (no reshape; its
+/// check, run on `scratch`, a reused copy, passes), down to a plain matrix. A normalising
+/// type (`BoolPayload`) takes any values: a commit normalises them in the buffer, as
+/// `of_type` does in its copy. `None` when a type would reshape `values` (a colour type of
+/// another width): only the copy can say then.
+pub fn type_like(
+    payload: &MatrixPayload,
+    values: &Array2<f32>,
+    scratch: &mut Array2<f32>,
+) -> Option<&'static rasl_signal::PayloadType> {
+    for ty in payload.payload_type().ancestry() {
+        if ty.kind != rasl_signal::PayloadKind::Matrix {
+            break;
+        }
+        if ty.domain == "color"
+            && ty.model.is_some()
+            && ty.components.is_some_and(|w| w != values.ncols())
+        {
+            return None;
+        }
+        let Some(validate) = ty.validate else {
+            return Some(ty);
+        };
+        if std::ptr::eq(ty, &rasl_signal::BOOL) {
+            return Some(ty);
+        }
+        if scratch.dim() != values.dim() {
+            *scratch = Array2::zeros(values.dim());
+        }
+        scratch.assign(values);
+        if validate(ty, scratch).is_ok() {
+            return Some(ty);
+        }
+    }
+    Some(&MATRIX)
+}
+
+/// Ready `header` for `clone_payload_like(payload, ..)` of data that keeps its type
+/// ([`keeps_type`]), carried as `frame.with_payload(..)`: `frame`'s stamp, `payload`'s
+/// type and labels. Nothing allocates.
+pub fn like(header: &mut rasl_graph::FrameHeader, frame: &Frame, payload: &MatrixPayload) {
+    stamp_from(header, frame);
+    retag(header, payload);
+}
+
+/// Ready `header` for a plain matrix (`MatrixPayload::new`) carried as
+/// `frame.with_payload(..)`.
+pub fn plain(header: &mut rasl_graph::FrameHeader, frame: &Frame) {
+    stamp_from(header, frame);
+    header.payload_type = &MATRIX;
+    header.tags = rasl_signal::Tags::default();
 }
 
 /// Element `i` of `np.resize(values.ravel()[:n], n)`: the first `n` values, repeated in
@@ -430,6 +548,17 @@ pub mod testing {
         old: &serde_json::Value,
         new: &serde_json::Value,
     ) -> Reloaded {
+        reload_eased(type_name, node, old, new, 0.0)
+    }
+
+    /// [`reload`] with a transition of `seconds` ([`rasl_graph::Node::apply_update_eased`]).
+    pub fn reload_eased(
+        type_name: &str,
+        node: &mut dyn rasl_graph::Node,
+        old: &serde_json::Value,
+        new: &serde_json::Value,
+        seconds: f64,
+    ) -> Reloaded {
         let node_type = rasl_graph::get_node_type(type_name).expect("a registered type");
         match rasl_graph::prepare_update(node_type, old, node_type, new) {
             Err(e) => Reloaded::Refused(e),
@@ -440,7 +569,7 @@ pub mod testing {
                 match prepared {
                     rasl_graph::PreparedUpdate::Restart(_) => Reloaded::Restart,
                     rasl_graph::PreparedUpdate::InPlace { base, own } => {
-                        rasl_graph::commit_update(node, &base, own);
+                        rasl_graph::commit_update(node, &base, own, seconds);
                         Reloaded::Applied
                     }
                 }
@@ -459,12 +588,7 @@ pub mod testing {
 
     /// A tick.
     pub fn tick(n: u64, t: f64, dt: f64) -> TickContext {
-        TickContext {
-            tick: n,
-            t,
-            dt,
-            wall_time: t,
-        }
+        TickContext::new(n, t, dt, t)
     }
 
     /// A plain matrix from rows.

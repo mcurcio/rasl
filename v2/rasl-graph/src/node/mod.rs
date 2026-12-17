@@ -7,6 +7,7 @@ pub mod error;
 pub mod io;
 pub mod registry;
 pub mod tick;
+pub mod time;
 pub mod wiring;
 
 use std::any::Any;
@@ -24,6 +25,7 @@ use self::context::NodeContext;
 use self::error::NodeError;
 use self::io::PortIo;
 use self::tick::TickContext;
+use self::time::TimeModel;
 use self::wiring::Wiring;
 
 /// An input port's size, as [`Node::output_counts`] is given it (Python's `InputSize`).
@@ -203,6 +205,55 @@ pub trait Node: Send + 'static {
     /// settings.
     fn apply_update(&mut self, update: Box<dyn Any + Send>) {
         let _ = update;
+    }
+
+    /// [`Node::apply_update`] with the reload's transition time, `seconds` (0 or more,
+    /// finite): a node that eases a setting moves from what it shows now to the new value
+    /// over that time, measured against [`TickContext::t`] from its next pull, instead of
+    /// stepping (fade-on-set). The runtime calls this one, through [`base::commit_update`];
+    /// the same show-thread rules as `apply_update` hold. At 0 s a node must do exactly what
+    /// `apply_update` does, so implement `apply_update` as this at 0 s. The default ignores
+    /// the time.
+    fn apply_update_eased(&mut self, update: Box<dyn Any + Send>, seconds: f64) {
+        let _ = seconds;
+        self.apply_update(update);
+    }
+
+    /// How this node's payloads depend on time ([`TimeModel`]), given which of its ports the
+    /// plan connects (`wiring`): Stateful by default, which promises nothing. Pure is
+    /// relative to the node's own show clock (`tick.show.t`). A node that declares
+    /// [`TimeModel::Pure`] proves it in its tests with [`crate::testing::assert_pure`]. The
+    /// graph builder reads it once, at build, for the plan's
+    /// [`seekability`](crate::ExecutionPlan::seekability); the show thread never calls it.
+    fn time_model(&self, wiring: &crate::Wiring) -> TimeModel {
+        let _ = wiring;
+        TimeModel::Stateful
+    }
+
+    /// Whether this node survives a plan update that moves it to a show clock showing
+    /// another time, keeping its state: by [`Node::rebase_show_time`] when its state is
+    /// anchored in show time, or as it is when its state follows only the wall clock (time
+    /// model decision 2, as Matt narrowed it on 2026-12-17). False by default: a Stateful
+    /// node is then restarted, and a Pure or External one keeps running as it is. Read
+    /// once, at build, like [`Node::time_model`].
+    fn rebases_show_time(&self) -> bool {
+        false
+    }
+
+    /// The plan moved this node to another show clock: the show time it would have read
+    /// as `from` reads `to` from now on (both at the same wall instant, the swap's last
+    /// tick). A node whose state is anchored in show time (an integrated phase) shifts its
+    /// anchors by `to - from`, so its output stays continuous. Called on the show thread at
+    /// the swap, only when [`Node::rebases_show_time`] said so; must not allocate.
+    fn rebase_show_time(&mut self, from: f64, to: f64) {
+        let _ = (from, to);
+    }
+
+    /// A jitter buffer for this node's pushed outputs, or `None` (the default): their
+    /// stamped batches are then published at the next tick start, latest wins. Read once,
+    /// when the runtime makes the node's push slots; a change needs a restart.
+    fn push_jitter(&self) -> Option<crate::JitterSpec> {
+        None
     }
 
     /// Whether a change in which ports the plan connects needs a restart.

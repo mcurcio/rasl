@@ -7,7 +7,7 @@
 //! writes slots and [`slot_rows`] reads them; [`pick`] and [`assign`] are the slot decision
 //! and [`slot_sums`] the segment sum that reads it. All arithmetic is float64, as in Python.
 
-use ndarray::{Array2, ArrayView2};
+use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
 /// A part at or under this counts as none.
 pub const PART_EPS: f64 = 1e-6;
@@ -178,21 +178,20 @@ impl Binning {
         -half..(span as i64 - half)
     }
 
-    /// The bins `centre + offsets`: wrapped (circular), or those inside the bins (linear).
-    fn near(&self, centre: i64, offsets: std::ops::Range<i64>) -> Vec<usize> {
+    /// The bins `centre + offsets` into `out` (cleared first): wrapped (circular), or those
+    /// inside the bins (linear).
+    fn near_into(&self, centre: i64, offsets: std::ops::Range<i64>, out: &mut Vec<usize>) {
         let n = self.bins as i64;
-        offsets
-            .map(|o| centre + o)
-            .filter_map(|b| {
-                if self.circular {
-                    Some(b.rem_euclid(n) as usize)
-                } else if (0..n).contains(&b) {
-                    Some(b as usize)
-                } else {
-                    None
-                }
-            })
-            .collect()
+        out.clear();
+        out.extend(offsets.map(|o| centre + o).filter_map(|b| {
+            if self.circular {
+                Some(b.rem_euclid(n) as usize)
+            } else if (0..n).contains(&b) {
+                Some(b as usize)
+            } else {
+                None
+            }
+        }));
     }
 
     /// The bins of the window `span(width)` bins wide centred on `bin(centre)`, in order.
@@ -200,11 +199,27 @@ impl Binning {
     /// # Errors
     /// As [`Binning::span`], or if `centre` is not finite.
     pub fn rows(&self, centre: f64, width: f64) -> Result<Vec<usize>, BinsError> {
+        let mut out = Vec::new();
+        self.rows_into(centre, width, &mut out)?;
+        Ok(out)
+    }
+
+    /// [`Binning::rows`] into `out` (cleared first).
+    ///
+    /// # Errors
+    /// As [`Binning::rows`].
+    pub fn rows_into(
+        &self,
+        centre: f64,
+        width: f64,
+        out: &mut Vec<usize>,
+    ) -> Result<(), BinsError> {
         if !centre.is_finite() {
             return Err(BinsError(format!("a centre is finite, got {}", r(centre))));
         }
         let span = self.span(width)?;
-        Ok(self.near(self.bin(centre) as i64, Self::offsets(span)))
+        self.near_into(self.bin(centre) as i64, Self::offsets(span), out);
+        Ok(())
     }
 
     /// Bins between `a` and `b`: the short way round (circular) or `|a - b|` (linear).
@@ -223,6 +238,22 @@ impl Binning {
     /// # Errors
     /// If `values` is not `bins` long or `span` is not in 1..bins.
     pub fn window_sums(&self, values: &[f64], span: i64) -> Result<Vec<f64>, BinsError> {
+        let mut out = Vec::new();
+        self.window_sums_into(values, span, &mut out, &mut Vec::new())?;
+        Ok(out)
+    }
+
+    /// [`Binning::window_sums`] into `out`, through `padded` (both reused).
+    ///
+    /// # Errors
+    /// As [`Binning::window_sums`].
+    pub fn window_sums_into(
+        &self,
+        values: &[f64],
+        span: i64,
+        out: &mut Vec<f64>,
+        padded: &mut Vec<f64>,
+    ) -> Result<(), BinsError> {
         if values.len() != self.bins {
             return Err(BinsError(format!(
                 "window sums take {} values, one per bin, got {}",
@@ -233,38 +264,38 @@ impl Binning {
         self.check_span(span)?;
         let span = span as usize;
         let (before, after) = (span / 2, span - span / 2 - 1);
+        let ones = |_| 1.0;
         if self.circular {
-            let padded: Vec<f64> = values[self.bins - before..]
-                .iter()
-                .chain(values)
-                .chain(&values[..after])
-                .copied()
-                .collect();
-            return Ok(convolve_valid(&padded, &vec![1.0; span]));
+            padded.clear();
+            padded.extend_from_slice(&values[self.bins - before..]);
+            padded.extend_from_slice(values);
+            padded.extend_from_slice(&values[..after]);
+            out.clear();
+            convolve_valid_into(padded, span, ones, out);
+            return Ok(());
         }
-        let mut sums = vec![f64::NEG_INFINITY; self.bins];
-        let valid = convolve_valid(values, &vec![1.0; span]);
-        sums[before..self.bins - after].copy_from_slice(&valid);
-        Ok(sums)
+        padded.clear();
+        convolve_valid_into(values, span, ones, padded);
+        out.clear();
+        out.resize(self.bins, f64::NEG_INFINITY);
+        out[before..self.bins - after].copy_from_slice(padded);
+        Ok(())
     }
 }
 
-/// numpy's `convolve(a, v, mode="valid")` for `len(a) >= len(v)`: output k is
-/// `sum_j a[k + j] * v[len(v) - 1 - j]`, summed in that order.
-fn convolve_valid(a: &[f64], v: &[f64]) -> Vec<f64> {
-    let m = v.len();
+/// numpy's `convolve(a, v, mode="valid")` for `len(a) >= len(v)`, with the kernel `v(0..m)`,
+/// appended to `out`: output k is `sum_j a[k + j] * v(m - 1 - j)`, summed in that order.
+fn convolve_valid_into(a: &[f64], m: usize, v: impl Fn(usize) -> f64, out: &mut Vec<f64>) {
     if a.len() < m {
-        return Vec::new();
+        return;
     }
-    (0..=a.len() - m)
-        .map(|k| {
-            let mut acc = 0.0;
-            for j in 0..m {
-                acc += a[k + j] * v[m - 1 - j];
-            }
-            acc
-        })
-        .collect()
+    out.extend((0..=a.len() - m).map(|k| {
+        let mut acc = 0.0;
+        for j in 0..m {
+            acc += a[k + j] * v(m - 1 - j);
+        }
+        acc
+    }));
 }
 
 /// Python's `round()` of a float: half to even.
@@ -287,27 +318,36 @@ pub fn slot_kind(slot: &[f64]) -> SlotKind {
 
 /// The table rows one slots row names; empty for an empty or malformed slot. Never fails.
 pub fn slot_rows(slot: &[f64], binning: &Binning, extras: usize) -> Vec<usize> {
+    let mut out = Vec::new();
+    slot_rows_into(slot, binning, extras, &mut out);
+    out
+}
+
+/// [`slot_rows`] into `out` (cleared first).
+pub fn slot_rows_into(slot: &[f64], binning: &Binning, extras: usize, out: &mut Vec<usize>) {
+    out.clear();
     let kind = slot_kind(slot);
     let centre = slot[SlotCol::Centre as usize];
     if kind == SlotKind::Empty || !centre.is_finite() {
-        return Vec::new();
+        return;
     }
     if kind == SlotKind::Extra {
         let index = py_round(centre);
-        return if index >= 0.0 && index < extras as f64 {
-            vec![binning.bins + index as usize]
-        } else {
-            Vec::new()
-        };
+        if index >= 0.0 && index < extras as f64 {
+            out.push(binning.bins + index as usize);
+        }
+        return;
     }
     let width = slot[SlotCol::Width as usize];
     if !(width.is_finite() && (0.0..1.0).contains(&centre) && width > 0.0 && width <= 1.0) {
-        return Vec::new();
+        return;
     }
     if py_round(width * binning.bins as f64) < 1.0 {
-        return Vec::new();
+        return;
     }
-    binning.rows(centre, width).unwrap_or_default()
+    if binning.rows_into(centre, width, out).is_err() {
+        out.clear();
+    }
 }
 
 /// The slots matrix of what each slot row holds: `held.len()` x 3, float32.
@@ -319,11 +359,35 @@ pub fn encode_slots(
     binning: &Binning,
     span: i64,
 ) -> Result<Array2<f32>, BinsError> {
-    let width = binning.width(span)?;
     let mut slots = Array2::from_elem((held.len(), SLOT_COLUMNS), f32::NAN);
-    for (j, row) in held.iter().enumerate() {
+    encode_slots_into(held.iter().copied(), binning, span, slots.view_mut())?;
+    Ok(slots)
+}
+
+/// [`encode_slots`] into `slots` (one row per held row, 3 wide).
+///
+/// # Errors
+/// As [`encode_slots`]; also if `slots` is not k x 3 for k held rows.
+pub fn encode_slots_into(
+    held: impl ExactSizeIterator<Item = Option<i64>>,
+    binning: &Binning,
+    span: i64,
+    mut slots: ArrayViewMut2<'_, f32>,
+) -> Result<(), BinsError> {
+    let width = binning.width(span)?;
+    if slots.dim() != (held.len(), SLOT_COLUMNS) {
+        return Err(BinsError(format!(
+            "slots for {} held rows are ({}, {SLOT_COLUMNS}), got ({}, {})",
+            held.len(),
+            held.len(),
+            slots.nrows(),
+            slots.ncols()
+        )));
+    }
+    slots.fill(f32::NAN);
+    for (j, row) in held.enumerate() {
         slots[[j, SlotCol::Kind as usize]] = SlotKind::Empty as u8 as f32;
-        let Some(row) = *row else { continue };
+        let Some(row) = row else { continue };
         if row < 0 {
             return Err(BinsError(format!("a held row is 0 or more, got {row}")));
         }
@@ -336,7 +400,7 @@ pub fn encode_slots(
             slots[[j, 1]] = (row as usize - binning.bins) as f32;
         }
     }
-    Ok(slots)
+    Ok(())
 }
 
 /// Each slot's rows of `table` summed column by column: k x C, zeros for an empty slot.
@@ -348,31 +412,64 @@ pub fn slot_sums(
     slots: ArrayView2<'_, f64>,
     binning: &Binning,
 ) -> Result<Array2<f64>, BinsError> {
-    let (rows, cols) = table.dim();
+    let mut sums = Array2::zeros((slots.nrows(), table.ncols()));
+    slot_sums_into(
+        slots.dim(),
+        |j, c| slots[[j, c]],
+        table.dim(),
+        |r, c| table[[r, c]],
+        binning,
+        sums.view_mut(),
+        &mut Vec::new(),
+    )?;
+    Ok(sums)
+}
+
+/// [`slot_sums`] over values read where they are (`slot(j, c)`, `table(row, c)`, so a
+/// float32 matrix is read as float64 without a copy), into `sums` (k x C, overwritten);
+/// `rows` is reused.
+///
+/// # Errors
+/// As [`slot_sums`]; also if `sums` is not k x C.
+pub fn slot_sums_into(
+    (slots, slot_cols): (usize, usize),
+    slot: impl Fn(usize, usize) -> f64,
+    (rows, cols): (usize, usize),
+    table: impl Fn(usize, usize) -> f64,
+    binning: &Binning,
+    mut sums: ArrayViewMut2<'_, f64>,
+    picked: &mut Vec<usize>,
+) -> Result<(), BinsError> {
     if rows < binning.bins {
         return Err(BinsError(format!(
             "a table of {} bins is R x C with R >= {}, got ({rows}, {cols})",
             binning.bins, binning.bins
         )));
     }
-    if slots.ncols() != SLOT_COLUMNS {
+    if slot_cols != SLOT_COLUMNS {
         return Err(BinsError(format!(
-            "slots are k x {SLOT_COLUMNS}, got ({}, {})",
-            slots.nrows(),
-            slots.ncols()
+            "slots are k x {SLOT_COLUMNS}, got ({slots}, {slot_cols})"
+        )));
+    }
+    if sums.dim() != (slots, cols) {
+        return Err(BinsError(format!(
+            "slot sums are ({slots}, {cols}), got ({}, {})",
+            sums.nrows(),
+            sums.ncols()
         )));
     }
     let extras = rows - binning.bins;
-    let mut sums = Array2::zeros((slots.nrows(), cols));
-    for (j, slot) in slots.rows().into_iter().enumerate() {
-        let slot: Vec<f64> = slot.to_vec();
-        for row in slot_rows(&slot, binning, extras) {
+    sums.fill(0.0);
+    for j in 0..slots {
+        let row = [slot(j, 0), slot(j, 1), slot(j, 2)];
+        slot_rows_into(&row, binning, extras, picked);
+        for &r in picked.iter() {
             for c in 0..cols {
-                sums[[j, c]] += table[[row, c]];
+                sums[[j, c]] += table(r, c);
             }
         }
     }
-    Ok(sums)
+    Ok(())
 }
 
 /// One slot [`pick`] chose.
@@ -412,14 +509,88 @@ pub fn pick(
     shown: &[Option<usize>],
     part: Option<f64>,
 ) -> Result<Vec<Candidate>, BinsError> {
-    let cover: Vec<f64> = cover
-        .iter()
-        .map(|&v| if v.is_nan() { v } else { v.max(0.0) })
-        .collect();
-    let score: Vec<f64> = score
-        .iter()
-        .map(|&v| if v.is_nan() { v } else { v.max(0.0) })
-        .collect();
+    let mut chosen = Vec::new();
+    pick_into(
+        cover,
+        score,
+        binning,
+        rules,
+        shown,
+        part,
+        &mut PickScratch::default(),
+        &mut chosen,
+    )?;
+    Ok(chosen)
+}
+
+/// Working arrays [`pick_into`] and [`assign_into`] reuse, so a decision allocates nothing
+/// once they have grown.
+#[derive(Debug, Clone, Default)]
+pub struct PickScratch {
+    cover: Vec<f64>,
+    score: Vec<f64>,
+    win_cover: Vec<f64>,
+    slice_score: Vec<f64>,
+    centred: Vec<f64>,
+    padded: Vec<f64>,
+    rank: Vec<f64>,
+    usable: Vec<bool>,
+    blocked: Vec<bool>,
+    picked: Vec<(f64, usize, Option<usize>)>,
+    windows: Vec<(usize, usize)>,
+    near: Vec<usize>,
+    candidates: Vec<f64>,
+    freed: Vec<usize>,
+    own: Vec<usize>,
+}
+
+/// [`pick`] into `chosen` (cleared first), its working arrays in `s`.
+///
+/// # Errors
+/// As [`pick`].
+#[allow(clippy::too_many_arguments)]
+pub fn pick_into(
+    cover: &[f64],
+    score: &[f64],
+    binning: &Binning,
+    rules: PickRules,
+    shown: &[Option<usize>],
+    part: Option<f64>,
+    s: &mut PickScratch,
+    chosen: &mut Vec<Candidate>,
+) -> Result<(), BinsError> {
+    chosen.clear();
+    let mut cover_c = std::mem::take(&mut s.cover);
+    let mut score_c = std::mem::take(&mut s.score);
+    cover_c.clear();
+    cover_c.extend(
+        cover
+            .iter()
+            .map(|&v| if v.is_nan() { v } else { v.max(0.0) }),
+    );
+    score_c.clear();
+    score_c.extend(
+        score
+            .iter()
+            .map(|&v| if v.is_nan() { v } else { v.max(0.0) }),
+    );
+    let result = pick_clipped(&cover_c, &score_c, binning, rules, shown, part, s, chosen);
+    s.cover = cover_c;
+    s.score = score_c;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pick_clipped(
+    cover: &[f64],
+    score: &[f64],
+    binning: &Binning,
+    rules: PickRules,
+    shown: &[Option<usize>],
+    part: Option<f64>,
+    s: &mut PickScratch,
+    chosen: &mut Vec<Candidate>,
+) -> Result<(), BinsError> {
     if cover.len() != score.len() {
         return Err(BinsError(format!(
             "cover and score are on the same rows, got {} and {}",
@@ -444,57 +615,62 @@ pub fn pick(
     }
     let whole = part.unwrap_or_else(|| cover.iter().sum());
     if whole <= PART_EPS {
-        return Ok(Vec::new());
+        return Ok(());
     }
-    let mut chosen = select(
-        &cover,
-        &score,
+    select(
+        cover,
+        score,
         binning,
         rules.span,
         rules.min_coverage,
         rules.stickiness,
         shown,
         rules.count,
+        s,
+        chosen,
     )?;
     if chosen.is_empty() {
-        chosen = select(
-            &cover,
-            &score,
+        select(
+            cover,
+            score,
             binning,
             rules.span,
             0.0,
             rules.stickiness,
             shown,
             1,
+            s,
+            chosen,
         )?;
     }
-    Ok(chosen)
+    Ok(())
 }
 
-/// `values` convolved with the triangle `half + 1 - |j|`, wrapping when circular.
-fn triangle_sums(values: &[f64], binning: &Binning, span: usize) -> Vec<f64> {
+/// `values` convolved with the triangle `half + 1 - |j|`, wrapping when circular, into
+/// `out` through `padded`.
+fn triangle_sums_into(
+    values: &[f64],
+    binning: &Binning,
+    span: usize,
+    out: &mut Vec<f64>,
+    padded: &mut Vec<f64>,
+) {
     let half = span / 2;
-    let kernel: Vec<f64> = (-(half as i64)..=half as i64)
-        .map(|j| (half as i64 + 1 - j.abs()) as f64)
-        .collect();
+    let kernel = |i: usize| (half as i64 + 1 - (i as i64 - half as i64).abs()) as f64;
     let bins = binning.bins;
-    let padded: Vec<f64> = if binning.circular {
+    padded.clear();
+    if binning.circular {
+        // The ring of whole copies of values, from `tiles * bins - half` on
         let tiles = half.div_ceil(bins) + 1;
-        let ring: Vec<f64> = values
-            .iter()
-            .copied()
-            .cycle()
-            .take(bins * (2 * tiles + 1))
-            .collect();
         let start = tiles * bins - half;
-        ring[start..start + bins + 2 * half].to_vec()
+        padded.extend((0..bins + 2 * half).map(|i| values[(start + i) % bins]));
     } else {
-        std::iter::repeat_n(0.0, half)
-            .chain(values.iter().copied())
-            .chain(std::iter::repeat_n(0.0, half))
-            .collect()
-    };
-    convolve_valid(&padded, &kernel)
+        padded.extend(std::iter::repeat_n(0.0, half));
+        padded.extend_from_slice(values);
+        padded.extend(std::iter::repeat_n(0.0, half));
+    }
+    out.clear();
+    convolve_valid_into(padded, 2 * half + 1, kernel, out);
 }
 
 /// numpy's `argmax`: the first index of the largest value (NaN wins, as in numpy).
@@ -521,40 +697,60 @@ fn select(
     sticky: f64,
     shown: &[Option<usize>],
     limit: usize,
-) -> Result<Vec<Candidate>, BinsError> {
+    s: &mut PickScratch,
+    chosen: &mut Vec<Candidate>,
+) -> Result<(), BinsError> {
     let bins = binning.bins;
-    let win_cover = binning.window_sums(&cover[..bins], span as i64)?;
-    let slice_score = binning.window_sums(&score[..bins], span as i64)?;
-    let centred = triangle_sums(&score[..bins], binning, span);
-    let top = centred
+    binning.window_sums_into(&cover[..bins], span as i64, &mut s.win_cover, &mut s.padded)?;
+    binning.window_sums_into(
+        &score[..bins],
+        span as i64,
+        &mut s.slice_score,
+        &mut s.padded,
+    )?;
+    triangle_sums_into(&score[..bins], binning, span, &mut s.centred, &mut s.padded);
+    let (win_cover, slice_score) = (&s.win_cover, &s.slice_score);
+    let top = s
+        .centred
         .iter()
         .copied()
         .fold(f64::NEG_INFINITY, f64::max)
         .max(EPS);
-    let rank: Vec<f64> = slice_score
-        .iter()
-        .zip(&centred)
-        .map(|(s, c)| s * (1.0 + TIE * c / top))
-        .collect();
-    let usable: Vec<bool> = win_cover.iter().map(|&c| c > EPS).collect();
-    let mut blocked = vec![false; bins];
+    s.rank.clear();
+    s.rank.extend(
+        slice_score
+            .iter()
+            .zip(&s.centred)
+            .map(|(sc, c)| sc * (1.0 + TIE * c / top)),
+    );
+    let rank = &s.rank;
+    s.usable.clear();
+    s.usable.extend(win_cover.iter().map(|&c| c > EPS));
+    let usable = &s.usable;
+    s.blocked.clear();
+    s.blocked.resize(bins, false);
+    let blocked = &mut s.blocked;
     let close = 1 - span as i64..span as i64;
 
-    let mut picked: Vec<(f64, usize, Option<usize>)> = Vec::new();
-    let mut windows: Vec<(usize, usize)> = shown
-        .iter()
-        .enumerate()
-        .filter_map(|(j, row)| row.filter(|&r| r < bins).map(|r| (j, r)))
-        .collect();
+    let picked = &mut s.picked;
+    picked.clear();
+    let windows = &mut s.windows;
+    windows.clear();
+    windows.extend(
+        shown
+            .iter()
+            .enumerate()
+            .filter_map(|(j, row)| row.filter(|&r| r < bins).map(|r| (j, r))),
+    );
     windows.sort_by(|a, b| {
         slice_score[b.1]
             .partial_cmp(&slice_score[a.1])
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    for (j, old) in windows {
-        let near: Vec<usize> = (0..bins)
-            .filter(|&b| usable[b] && !blocked[b] && binning.gap(b, old) <= span)
-            .collect();
+    let near = &mut s.near;
+    for &(j, old) in windows.iter() {
+        near.clear();
+        near.extend((0..bins).filter(|&b| usable[b] && !blocked[b] && binning.gap(b, old) <= span));
         let mut centre = old;
         if !near.is_empty() {
             let best = near[argmax(near.iter().map(|&b| rank[b])).expect("not empty")];
@@ -566,27 +762,29 @@ fn select(
             continue;
         }
         picked.push((slice_score[centre] * sticky, centre, Some(j)));
-        for b in binning.near(centre as i64, close.clone()) {
+        binning.near_into(centre as i64, close.clone(), near);
+        for &b in near.iter() {
             blocked[b] = true;
         }
     }
 
-    let mut candidates: Vec<f64> = (0..bins)
-        .map(|b| {
-            if usable[b] && !blocked[b] && win_cover[b] >= floor {
-                rank[b]
-            } else {
-                f64::NEG_INFINITY
-            }
-        })
-        .collect();
+    let candidates = &mut s.candidates;
+    candidates.clear();
+    candidates.extend((0..bins).map(|b| {
+        if usable[b] && !blocked[b] && win_cover[b] >= floor {
+            rank[b]
+        } else {
+            f64::NEG_INFINITY
+        }
+    }));
     for _ in 0..limit {
         let centre = argmax(candidates.iter().copied()).expect("bins >= 1");
         if candidates[centre] == f64::NEG_INFINITY {
             break;
         }
         picked.push((slice_score[centre], centre, None));
-        for b in binning.near(centre as i64, close.clone()) {
+        binning.near_into(centre as i64, close.clone(), near);
+        for &b in near.iter() {
             candidates[b] = f64::NEG_INFINITY;
         }
     }
@@ -599,11 +797,14 @@ fn select(
         }
     }
     picked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-    Ok(picked
-        .into_iter()
-        .take(limit)
-        .map(|(_, row, held)| Candidate { row, held })
-        .collect())
+    chosen.clear();
+    chosen.extend(
+        picked
+            .iter()
+            .take(limit)
+            .map(|&(_, row, held)| Candidate { row, held }),
+    );
+    Ok(())
 }
 
 /// What each slot row holds now: kept slots stay, new ones take rows their kind freed.
@@ -615,6 +816,28 @@ pub fn assign(
     shown: &[Option<usize>],
     binning: &Binning,
 ) -> Result<Vec<Option<usize>>, BinsError> {
+    let mut rows = Vec::new();
+    assign_into(
+        chosen,
+        shown,
+        binning,
+        &mut rows,
+        &mut PickScratch::default(),
+    )?;
+    Ok(rows)
+}
+
+/// [`assign`] into `rows` (replaced), its working arrays in `s`.
+///
+/// # Errors
+/// As [`assign`].
+pub fn assign_into(
+    chosen: &[Candidate],
+    shown: &[Option<usize>],
+    binning: &Binning,
+    rows: &mut Vec<Option<usize>>,
+    s: &mut PickScratch,
+) -> Result<(), BinsError> {
     if chosen.len() > shown.len() {
         return Err(BinsError(format!(
             "{} slots chosen for {} slot rows",
@@ -622,7 +845,8 @@ pub fn assign(
             shown.len()
         )));
     }
-    let mut rows: Vec<Option<usize>> = vec![None; shown.len()];
+    rows.clear();
+    rows.resize(shown.len(), None);
     for slot in chosen {
         let Some(held) = slot.held else { continue };
         if held >= shown.len() {
@@ -637,19 +861,26 @@ pub fn assign(
         rows[held] = Some(slot.row);
     }
     let bins = binning.bins;
-    let mut freed: Vec<usize> = (0..shown.len())
-        .filter(|&j| shown[j].is_some() && rows[j].is_none())
-        .collect();
+    let freed = &mut s.freed;
+    freed.clear();
+    // Room for every slot row at once, so a scene that frees more rows than any before
+    // does not grow these mid-show
+    freed.reserve(shown.len());
+    s.own.reserve(shown.len());
+    freed.extend((0..shown.len()).filter(|&j| shown[j].is_some() && rows[j].is_none()));
+    let own = &mut s.own;
     for slot in chosen {
         if slot.held.is_some() {
             continue;
         }
         let window = slot.row < bins;
-        let own: Vec<usize> = freed
-            .iter()
-            .copied()
-            .filter(|&j| (shown[j].expect("freed rows held") < bins) == window)
-            .collect();
+        own.clear();
+        own.extend(
+            freed
+                .iter()
+                .copied()
+                .filter(|&j| (shown[j].expect("freed rows held") < bins) == window),
+        );
         let new = if !own.is_empty() {
             let new = if window {
                 *own.iter()
@@ -672,5 +903,5 @@ pub fn assign(
         };
         rows[new] = Some(slot.row);
     }
-    Ok(rows)
+    Ok(())
 }

@@ -3,7 +3,7 @@
 
 use ndarray::Array2;
 use rasl_color::payloads::model_of;
-use rasl_color::{difference, wrap_hues, Model};
+use rasl_color::{difference, difference_at, wrap_hue, wrap_hues, Model};
 use rasl_graph::node::registry::PlanView;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeError,
@@ -15,7 +15,8 @@ use rasl_units::Duration;
 use serde::Deserialize;
 
 use crate::support::{
-    check, clone_payload_like, matrix_of, node_accessors, np_resize, parse, schema, NodeBase,
+    check, clone_payload_like, like, matrix_of, node_accessors, np_resize, parse, schema,
+    type_like, NodeBase,
 };
 
 /// When the output moves.
@@ -99,6 +100,20 @@ pub struct SmoothNode {
     out_stamp: Option<f64>,
     /// `steps frame`: tick time since the last new input frame, seconds.
     since: f64,
+    /// This pull's rates and reset mask, and the output's header: kept so a pull
+    /// allocates nothing.
+    rates: Vec<f32>,
+    mask: Vec<bool>,
+    /// A copy of the state that a checked type's check runs on.
+    checked: Array2<f32>,
+    header: rasl_graph::FrameHeader,
+}
+
+/// The rate this pull reads: one for all, or one per value (in `SmoothNode::rates`).
+#[derive(Clone, Copy)]
+enum RateNow {
+    One(f64),
+    Each,
 }
 
 impl SmoothNode {
@@ -134,6 +149,10 @@ impl SmoothNode {
             last_stamp: None,
             out_stamp: None,
             since: 0.0,
+            rates: Vec::new(),
+            mask: Vec::new(),
+            checked: Array2::zeros((0, 0)),
+            header: crate::support::blank_header(&NodeBase::new(&config.base), &MATRIX),
         };
         node.apply_settings(config);
         node
@@ -299,6 +318,13 @@ fn clip(d: f32, limit: f32) -> f32 {
 
 #[async_trait::async_trait]
 impl Node for SmoothNode {
+    /// Yes, and there is nothing to shift: it reads only the wall clock (`tick.t`, `dt`),
+    /// never show time, so a move to another show clock leaves it as it is (Matt,
+    /// 2026-12-17: keep it running rather than restart it).
+    fn rebases_show_time(&self) -> bool {
+        true
+    }
+
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
@@ -312,6 +338,218 @@ impl Node for SmoothNode {
         if self.steps == Steps::Frame {
             self.since += tick.dt;
         }
+        let Some(frame) = io.read("input")?.cloned() else {
+            return Ok(());
+        };
+        let payload = matrix_of(&frame, self.base.id())?;
+        let model = model_of(payload);
+        let cols = payload.channels();
+        let reshapes = payload.payload_type().ancestry().any(|ty| {
+            ty.domain == "color" && ty.model.is_some() && ty.components.is_some_and(|w| w != cols)
+        });
+        if reshapes || model.is_some_and(|m| m.components() != cols) {
+            return self.pull_general(tick, io);
+        }
+        self.pull_in_place(tick, &frame, payload, model, io)
+    }
+}
+
+impl SmoothNode {
+    /// The pull with the state updated where it is and copied into the output's buffer:
+    /// the same numbers, bit for bit, as [`SmoothNode::pull_general`], allocating nothing
+    /// but a new state (a frame of a new shape or model).
+    fn pull_in_place(
+        &mut self,
+        tick: &TickContext,
+        frame: &Frame,
+        payload: &rasl_signal::MatrixPayload,
+        model: Option<Model>,
+        io: &mut dyn PortIo,
+    ) -> Result<(), NodeError> {
+        let data = payload.data();
+        let rate = self.read_rate_into(&*io, data.len())?;
+
+        let initialized = match &mut self.state {
+            Some(s) if s.dim() == data.dim() && self.model == model => false,
+            Some(s) if s.len() == data.len() && self.model == model => {
+                // Another shape of the same size: refilled where it is
+                let (values, _) = std::mem::take(s).into_raw_vec_and_offset();
+                *s = Array2::from_shape_vec(data.dim(), values).expect("same size");
+                s.assign(data);
+                true
+            }
+            _ => {
+                self.state = Some(data.clone());
+                self.model = model;
+                true
+            }
+        };
+        let new = Some(frame.timestamp()) != self.last_stamp;
+        self.last_stamp = Some(frame.timestamp());
+
+        let mut reset_applied = false;
+        if Self::reset_mask_into(io.read("reset")?, data.len(), &mut self.mask) {
+            let state = self.state.as_mut().expect("a state");
+            for ((s, &d), &m) in state.iter_mut().zip(data.iter()).zip(&self.mask) {
+                if m {
+                    *s = d;
+                }
+            }
+            reset_applied = true;
+        }
+
+        let step = match self.steps {
+            Steps::Tick => tick.dt,
+            Steps::Frame => {
+                let step = self.since;
+                if new || initialized {
+                    self.since = 0.0;
+                }
+                step
+            }
+        };
+
+        let mut moved_alone = false; // steps tick: the output moved with no new input frame
+        if (initialized && !reset_applied) || (self.steps == Steps::Frame && !new) {
+            // The state as it is
+        } else {
+            let moved = self.blend_in_place(data, step, rate)?;
+            if !new {
+                moved_alone = moved;
+            }
+        }
+
+        // A new input frame's stamp is passed on; an output that moved on its own is stamped
+        // with the tick's time, so a reader that waits for a new stamp sees it
+        if new || self.out_stamp.is_none() {
+            self.out_stamp = Some(frame.timestamp());
+        } else if moved_alone {
+            self.out_stamp = Some(tick.wall_time);
+        }
+        like(&mut self.header, frame, payload);
+        self.header.timestamp = self.out_stamp.expect("set above");
+        let state = self.state.as_ref().expect("a state");
+        if payload.payload_type().validate.is_some() {
+            // A checked type (a hue table) holds the state only if it passes the check
+            self.header.payload_type = type_like(payload, state, &mut self.checked)
+                .expect("no colour type of another width reaches the in-place pull");
+        }
+        let mut out = io
+            .acquire_with("output", state.nrows(), Some(state.ncols()))?
+            .buf;
+        out.assign(state);
+        io.commit("output", &self.header)
+    }
+
+    /// [`SmoothNode::read_rate`] into `self.rates`, allocating only when the rates outgrow
+    /// it.
+    fn read_rate_into(&mut self, io: &dyn PortIo, size: usize) -> Result<RateNow, NodeError> {
+        let Some(frame) = io.read("rate")? else {
+            return Ok(RateNow::One(0.0));
+        };
+        let raw = matrix_of(frame, self.base.id())?.data();
+        if raw.len() == 1 {
+            return Ok(RateNow::One(f64::from(
+                *raw.iter().next().expect("one value"),
+            )));
+        }
+        if raw.len() != size {
+            return Err(NodeError::new(format!(
+                "Smooth's rate has {} values; it takes 1 (for all) or {size} (one per value)",
+                raw.len()
+            )));
+        }
+        self.rates.clear();
+        self.rates.extend(raw.iter().copied());
+        Ok(RateNow::Each)
+    }
+
+    /// [`SmoothNode::reset_mask`] into `mask`: whether anything is selected.
+    fn reset_mask_into(frame: Option<&Frame>, length: usize, mask: &mut Vec<bool>) -> bool {
+        let Some(raw) = frame
+            .and_then(|f| f.payload().as_matrix())
+            .map(|m| m.data())
+        else {
+            return false;
+        };
+        let n = raw.len();
+        match n {
+            0 => false,
+            1 if *raw.iter().next().expect("one value") == 0.0 => false,
+            1 => {
+                mask.clear();
+                mask.resize(length, true);
+                true
+            }
+            _ => {
+                // np.resize: the values repeated in order to `length`
+                mask.clear();
+                mask.extend(raw.iter().cycle().take(length).map(|&v| v != 0.0));
+                mask.iter().any(|&m| m)
+            }
+        }
+    }
+
+    /// [`SmoothNode::blend`] on the state where it is; whether any value changed (as
+    /// `!=` reads it: a NaN always has).
+    fn blend_in_place(
+        &mut self,
+        target: &Array2<f32>,
+        dt: f64,
+        rate: RateNow,
+    ) -> Result<bool, NodeError> {
+        let model = self.model;
+        let state = self.state.as_mut().expect("a state");
+        let unchanged = |state: &Array2<f32>| state.iter().any(|v| v.is_nan());
+        if self.bypass_epsilon > 0.0 {
+            let mut most = 0.0f32;
+            for ((idx, &s), &t) in state.indexed_iter().zip(target.iter()) {
+                let d = difference_at(t, s, model, idx.1);
+                most = if most.is_nan() || d.is_nan() {
+                    f32::NAN
+                } else {
+                    most.max(d.abs())
+                };
+            }
+            if f64::from(most) <= self.bypass_epsilon {
+                return Ok(unchanged(state));
+            }
+        }
+        let alpha = match rate {
+            RateNow::Each => None,
+            RateNow::One(rate) => {
+                let alpha = share(dt, self.tau, rate);
+                if alpha <= 0.0 {
+                    return Ok(unchanged(state));
+                }
+                Some(alpha)
+            }
+        };
+        let limit = (self.slew > 0.0).then(|| (dt / self.slew) as f32);
+        let mut moved = false;
+        for (k, ((idx, s), &t)) in state.indexed_iter_mut().zip(target.iter()).enumerate() {
+            let mut d = difference_at(t, *s, model, idx.1);
+            match alpha {
+                None => d *= share(dt, self.tau, f64::from(self.rates[k])) as f32,
+                Some(alpha) if alpha < 1.0 => d *= alpha as f32,
+                Some(_) => {}
+            }
+            if let Some(limit) = limit {
+                d = clip(d, limit);
+            }
+            let mut v = *s + d;
+            if model.is_some_and(|m| m.hue_columns().contains(&idx.1)) {
+                v = wrap_hue(v);
+            }
+            moved |= v != *s || v.is_nan();
+            *s = v;
+        }
+        Ok(moved)
+    }
+
+    /// The pull with new arrays: for a frame whose type a copy would change (a hue table's
+    /// check, a colour of another width). `since` has been advanced already.
+    fn pull_general(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
@@ -401,6 +639,7 @@ register_node!(NodeType::new(
     schema::<SmoothConfig>
 )
 .with_update(update)
+.with_continuous(&["smooth_period", "slew_period"])
 .with_aliases(&["Smooth"])
 .with_plan_warnings(SmoothNode::plan_warnings));
 

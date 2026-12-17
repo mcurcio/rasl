@@ -9,6 +9,7 @@
 //!   another crate (`rasl-color`) adds types without this crate knowing them.
 //! - [`smoothing::share`]: how far an exponential filter moves in a step.
 //! - [`rng`]: numpy-compatible random numbers (PCG64, SeedSequence, Generator methods).
+//! - [`timewarp`]: show clocks in closed form (eased rates and their exact integrals).
 //! - [`bins`]: positions as fractions of a range, the bins of a table, and slots of bins.
 
 pub mod bins;
@@ -19,18 +20,19 @@ pub mod matrix;
 pub mod payload;
 pub mod rng;
 pub mod smoothing;
+pub mod timewarp;
 
 pub use clock::monotonic;
 pub use counter::RollingCounter;
 pub use frame::{Frame, MetaValue, Metadata};
 pub use matrix::{MatrixPayload, Tags};
 pub use payload::{
-    get_payload_type, list_payload_types, payload_registry, Payload, PayloadCoercionError,
-    PayloadDescriptor, PayloadError, PayloadKind, PayloadRegistration, PayloadType, ToModelFn,
-    BOOL, COUNTER, FRAME_PAYLOAD, LEVELS, MATRIX,
+    get_payload_type, list_payload_types, mix_linear, payload_registry, MixError, MixFn, Payload,
+    PayloadCoercionError, PayloadDescriptor, PayloadError, PayloadKind, PayloadRegistration,
+    PayloadType, ToModelFn, ToModelIntoFn, BOOL, COUNTER, FRAME_PAYLOAD, LEVELS, MATRIX,
 };
 pub use rng::RngError;
-pub use smoothing::share;
+pub use smoothing::{quintic, share};
 
 #[doc(hidden)]
 pub use inventory as __inventory;

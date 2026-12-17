@@ -9,6 +9,7 @@ use rasl_signal::{Frame, PayloadType};
 use tokio::task::AbortHandle;
 
 use crate::clock::Clock;
+use crate::ledger::{Ledger, NodeCell, NodeEventKind};
 use crate::plan::{PortKey, RunPlan};
 use crate::push::PushHub;
 use crate::resources::ResourceRegistry;
@@ -44,10 +45,15 @@ impl OutSlot {
     }
 
     /// Whether a frame of `ty` may be committed here (`OutputPortSpec::accepts_payload_type`,
-    /// with the produced type resolved beforehand).
+    /// with the produced type resolved beforehand), or `ty` is the type the plan carries
+    /// here (an output that keeps its input's model, such as a twinkle's, carries a type
+    /// its spec does not name).
     pub(crate) fn accepts(&self, ty: &'static PayloadType) -> bool {
         self.produces
             .is_none_or(|produced| produced.is_compatible_with(ty))
+            || self
+                .carries
+                .is_some_and(|carried| std::ptr::eq(carried, ty))
     }
 }
 
@@ -69,6 +75,18 @@ pub(crate) struct NodePorts {
 impl NodePorts {
     fn for_node(id: &Arc<str>, node: &dyn Node, hub: &PushHub) -> Self {
         let pull_less = !node.has_pull();
+        let pushed: Vec<PortKey> = node
+            .outputs()
+            .iter()
+            .filter(|(_, spec)| pull_less || spec.pushed)
+            .map(|(name, _)| (Arc::clone(id), name.into()))
+            .collect();
+        // A jitter buffer is one group over all the node's pushed outputs
+        let mut group = match node.push_jitter() {
+            Some(spec) if !pushed.is_empty() => hub.allocate_group(pushed, spec).into_iter(),
+            _ => Vec::new().into_iter(),
+        };
+        let jittered = group.len() > 0;
         Self {
             inputs: node
                 .inputs()
@@ -87,7 +105,13 @@ impl NodePorts {
                     let pushed = pull_less || spec.pushed;
                     OutSlot {
                         name: name.into(),
-                        push_slot: pushed.then(|| hub.allocate(key.clone())),
+                        push_slot: pushed.then(|| {
+                            if jittered {
+                                group.next().expect("one group slot per pushed output")
+                            } else {
+                                hub.allocate(key.clone())
+                            }
+                        }),
                         key,
                         pushed,
                         carries: spec.produces.resolve(),
@@ -117,10 +141,16 @@ pub struct NodeRuntime {
     pub(crate) ctx: Option<NodeContext>,
     /// The tick time the node last ran at (its start time before its first run).
     pub last_invoke_time: f64,
+    /// The show time it last ran at, on [`NodeRuntime::show_clock`]; NaN before its first.
+    pub(crate) last_show: f64,
+    /// The clock it last ran on.
+    pub(crate) show_clock: rasl_graph::ClockId,
     /// Its background tasks; aborted when it stops.
     background: Arc<Mutex<Vec<AbortHandle>>>,
     /// Set once the node is stopped, so stopping it again does nothing.
     pub stopped: bool,
+    /// Its account in the runtime's ledger: its latest event and live background tasks.
+    pub(crate) cell: Arc<NodeCell>,
 }
 
 impl std::fmt::Debug for NodeRuntime {
@@ -149,16 +179,30 @@ impl Drop for NodeRuntime {
 }
 
 impl NodeRuntime {
-    pub(crate) fn new(id: &Arc<str>, node: Box<dyn Node>, hub: &PushHub) -> Self {
+    pub(crate) fn new(id: &Arc<str>, node: Box<dyn Node>, hub: &PushHub, ledger: &Ledger) -> Self {
         let ports = NodePorts::for_node(id, node.as_ref(), hub);
         Self {
             node,
             ports,
             ctx: None,
             last_invoke_time: 0.0,
+            last_show: f64::NAN,
+            show_clock: rasl_graph::ClockId::ROOT,
             background: Arc::default(),
             stopped: false,
+            cell: ledger.enter(id),
         }
+    }
+
+    /// Which object of its id this is: a restart makes a new object with a higher instance
+    /// ([`crate::NodeEvent::instance`]).
+    pub fn instance(&self) -> u64 {
+        self.cell.instance()
+    }
+
+    /// Record that `kind` happened to the node, for the runtime's event subscribers.
+    pub(crate) fn record(&self, kind: NodeEventKind, consecutive_failures: u32) {
+        self.cell.record(kind, consecutive_failures);
     }
 
     /// The node's push slots.
@@ -247,6 +291,7 @@ pub(crate) async fn start_node(
         .get_mut(id)
         .ok_or_else(|| NodeError::new(format!("no node {id:?}")))?;
     let background = Arc::clone(&runtime.background);
+    let cell = Arc::clone(&runtime.cell);
     let node_id = Arc::clone(id);
     let pushers: HashMap<Arc<str>, Pusher> = runtime
         .ports
@@ -260,9 +305,12 @@ pub(crate) async fn start_node(
         Arc::clone(resources) as Arc<dyn rasl_graph::Resources>,
         plan.wiring(id),
         move |task| {
-            // A panicking background task is logged; it ends only that task
+            // A panicking background task is logged; it ends only that task. The task is
+            // counted until its future is dropped (finished, or aborted at stop)
             let node_id = Arc::clone(&node_id);
+            let counted = cell.task_started();
             let task = async move {
+                let _counted = counted;
                 if let Err(message) = crate::panic::catch_async(task).await {
                     tracing::error!(node_id = %node_id, error = %message, "node_task_panicked");
                 }
@@ -280,6 +328,7 @@ pub(crate) async fn start_node(
     crate::panic::catch_async(runtime.node.start(&ctx))
         .await
         .unwrap_or_else(|m| Err(crate::executor::panicked(&m)))?;
+    runtime.record(NodeEventKind::Started, 0);
     tracing::debug!(node_id = %id, "node_started");
     Ok(())
 }
@@ -299,6 +348,7 @@ pub(crate) async fn stop_node(nodes: &mut NodeMap, id: &str) {
     let stopped = crate::panic::catch_async(runtime.node.stop(&ctx))
         .await
         .unwrap_or_else(|m| Err(crate::executor::panicked(&m)));
+    runtime.record(NodeEventKind::Stopped, 0);
     match stopped {
         Ok(()) => tracing::debug!(node_id = %id, "node_stopped"),
         Err(e) => tracing::warn!(node_id = %id, error = %e, "node_stop_failed"),

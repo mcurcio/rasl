@@ -6,6 +6,8 @@ pub mod bands;
 mod colour_payloads;
 pub mod cron;
 pub mod crossfade;
+pub mod cue_stack;
+pub mod cycle;
 pub mod energy;
 pub mod math;
 pub mod matrix_multiply;

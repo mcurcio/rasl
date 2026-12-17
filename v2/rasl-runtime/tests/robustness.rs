@@ -74,6 +74,7 @@ mod test_node_objects {
         assert_eq!(ticker.runtime.plan().node_order().len(), 1);
         ticker.tick(0.02).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(log.lock().unwrap().ticks.len(), 2);
     }
 
@@ -90,6 +91,7 @@ mod test_node_objects {
         assert!(why.contains("an object not expected for a"), "{why}");
         ticker.tick(0.0).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         let log = a_log.lock().unwrap();
         // The running `a` was neither replaced nor stopped before the end of the run
         assert_eq!((log.starts, log.ticks.len()), (1, 1));
@@ -150,6 +152,7 @@ mod test_panics {
         }
         assert!(ticker.runtime.executor().disabled.contains("bad"));
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
     }
 
     #[tokio::test]
@@ -179,6 +182,7 @@ mod test_panics {
         );
         ticker.tick(0.0).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(log.lock().unwrap().ticks.len(), 1);
     }
 
@@ -196,6 +200,7 @@ mod test_panics {
         assert_eq!(ticker.runtime.unstarted(), vec!["added"]);
         ticker.tick(0.0).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
     }
 }
 
@@ -256,6 +261,7 @@ mod test_reloads {
         update.updated = vec![settings("a", "brighter")];
         let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(
             why,
             "node a has new settings but its current settings are not known"
@@ -276,6 +282,7 @@ mod test_reloads {
         );
         assert_eq!(ticker.runtime.plan().settings["b"].config["mode"], "start");
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
     }
 
     #[tokio::test]
@@ -288,8 +295,46 @@ mod test_reloads {
         update.updated = vec![settings("a", "brighter")];
         ticker.runtime.apply_update(update).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(applied.lock().unwrap()[0]["mode"], "brighter");
         assert_eq!(log.lock().unwrap().starts, 1);
+    }
+
+    #[tokio::test]
+    async fn test_a_running_node_gets_the_updates_transition_and_zero_by_default() {
+        let (p, a, b) = two_sinks();
+        let transitions = Arc::clone(&a.transitions);
+        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let ticker = Ticker::start(&mut rt).await.unwrap();
+        let mut update = PlanUpdate::new(p.clone());
+        update.updated = vec![settings("a", "brighter")];
+        ticker.runtime.apply_update(update).await.unwrap();
+        let mut update = PlanUpdate::new(p);
+        update.updated = vec![settings("a", "dimmer")];
+        update.transition = 0.75;
+        ticker.runtime.apply_update(update).await.unwrap();
+        ticker.finish().await;
+        assert_eq!(*transitions.lock().unwrap(), vec![0.0, 0.75]);
+    }
+
+    #[tokio::test]
+    async fn test_a_transition_below_zero_or_not_finite_is_refused_and_applies_nothing() {
+        for bad in [-0.5, f64::NAN, f64::INFINITY, 3600.5, 1e300] {
+            let (p, a, b) = two_sinks();
+            let applied = Arc::clone(&a.applied);
+            let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+            let ticker = Ticker::start(&mut rt).await.unwrap();
+            let mut update = PlanUpdate::new(p);
+            update.updated = vec![settings("a", "brighter")];
+            update.transition = bad;
+            let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+            ticker.finish().await;
+            assert!(
+                why.starts_with("transition must be 0 to 3600 seconds"),
+                "{why}"
+            );
+            assert!(applied.lock().unwrap().is_empty());
+        }
     }
 
     #[tokio::test]
@@ -302,6 +347,7 @@ mod test_reloads {
         update.updated = vec![settings("a", "brighter"), settings("b", "refuse")];
         let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(why, "node b: refused");
         assert!(applied.lock().unwrap().is_empty());
     }
@@ -317,6 +363,7 @@ mod test_reloads {
         ticker.runtime.apply_update(update).await.unwrap();
         let rates = ticker.runtime.rate_drivers().clone();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(old.lock().unwrap().stops, 1);
         let built = BUILT.lock().unwrap();
         let fresh = built.iter().find(|l| l.lock().unwrap().starts == 1);
@@ -346,6 +393,7 @@ mod test_reloads {
         assert_eq!(why, "node a: no such mode");
         assert_eq!(log.lock().unwrap().stops, 0);
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
     }
 
     #[tokio::test]
@@ -358,6 +406,7 @@ mod test_reloads {
         update.updated = vec![settings("a", "brighter"), settings("b", "busy")];
         let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(why, "node b: not now");
         assert!(applied.lock().unwrap().is_empty(), "a committed nothing");
     }
@@ -371,6 +420,7 @@ mod test_reloads {
         update.updated = vec![settings("b", "panic")];
         let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(why, "node b: panicked: prepare exploded");
     }
 }
@@ -386,6 +436,7 @@ mod test_update_races {
         handle.stop();
         let done = handle.request_update(PlanUpdate::new(p)).unwrap();
         rt.run().await.unwrap();
+        rasl_runtime::testing::assert_released(&rt).await;
         assert!(
             done.await.is_err(),
             "the update's receiver ends with the run"
@@ -413,6 +464,7 @@ mod test_update_races {
         update.nodes = vec![("added".into(), added.boxed().1)];
         ticker.runtime.apply_update(update).await.unwrap();
         ticker.finish().await;
+        rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(*answer.lock().unwrap(), Some(true));
     }
 }
@@ -458,6 +510,7 @@ async fn test_a_source_that_fails_its_type_check_publishes_nothing() {
     ticker.tick(0.02).await.unwrap();
     let kept = values(ticker.runtime.node_runtime("sink").unwrap().input("in"));
     ticker.finish().await;
+    rasl_runtime::testing::assert_released(&rt).await;
     assert_eq!(kept, Some(vec![7.0, 7.0]));
     // The failed fill failed the sink's pull: it ran once
     assert_eq!(log.lock().unwrap().ticks.len(), 1);

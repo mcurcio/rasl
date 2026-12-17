@@ -18,9 +18,12 @@ use rasl_graph::{commit_update, Node, NodeError, TickContext};
 use tokio::sync::{oneshot, Notify};
 
 use crate::clock::{Clock, SystemClock};
+use crate::clocks::{check_clocks, ClockCommand, ClockControl, ClockError};
 use crate::diagnostics::TimingStats;
 use crate::events::event_rings;
 use crate::executor::{panicked, Executor};
+use crate::fade::Fades;
+use crate::ledger::{Ledger, NodeEvent, NodeEventKind};
 use crate::lifecycle::{bind_ports, start_node, stop_all, stop_node, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
@@ -32,7 +35,7 @@ use crate::show::{
     derive, Cmd, Lookup, PrepareOutcome, Prepared, Ret, Retired, Show, ShowExit, ShowMode,
     ShowThreadOptions, Stats, Swap,
 };
-use crate::timing::{RateError, Rates};
+use crate::timing::{DueTimes, RateError, Rates};
 use crate::trash::{trash, TrashBin};
 /// A node a plan update could not start is retried after this many seconds, doubling after
 /// each failure up to [`START_RETRY_MAX_SECONDS`] (owner, 2026-11-21, rasl-blc).
@@ -83,6 +86,9 @@ pub enum RuntimeError {
     /// [`ShowMode::Inline`] runs only.
     #[error("an executor observer is set; observers run only with ShowMode::Inline")]
     Observer,
+    /// The plan's show clocks are refused.
+    #[error(transparent)]
+    Clocks(#[from] ClockError),
     /// The show thread could not be started, or panicked.
     #[error("show thread: {0}")]
     ShowThread(String),
@@ -155,6 +161,8 @@ struct Shared {
     applying: AtomicBool,
     stop: AtomicBool,
     wake: Notify,
+    /// Clock rate commands waiting for the control side, in order.
+    clock_commands: Mutex<Vec<(String, ClockCommand)>>,
 }
 
 impl Shared {
@@ -172,6 +180,7 @@ impl Shared {
 pub struct RuntimeHandle {
     shared: Arc<Shared>,
     stats: Arc<Mutex<MailboxReader<Stats>>>,
+    ledger: Arc<Ledger>,
 }
 
 impl std::fmt::Debug for RuntimeHandle {
@@ -207,6 +216,26 @@ impl RuntimeHandle {
         Ok(rx)
     }
 
+    /// Move the show clock named `clock` ([`ClockCommand`]): set its rate, start it or stop
+    /// it, each eased over wall seconds. Applied by the control side at its next turn,
+    /// from a moment just ahead of now (20 ms on the show thread), so show time stays
+    /// continuous unless the control side is late by more than that lead: then a stepped
+    /// `SetRate` or `Stop` jumps show time by the rate change times the lateness (eased
+    /// commands start at the rate showing, so their error is tiny). A command holds until
+    /// a plan update changes that clock.
+    ///
+    /// # Errors
+    /// [`ClockError::NoSuchClock`] when the running plan declares no such clock (checked
+    /// when the command is applied, so it is only logged; this call does not fail).
+    pub fn clock(&self, clock: &str, command: ClockCommand) {
+        self.shared
+            .clock_commands
+            .lock()
+            .expect("clock commands lock")
+            .push((clock.to_owned(), command));
+        self.shared.wake.notify_one();
+    }
+
     /// Stop the run at the next tick boundary: every node is stopped and every resource closed.
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::SeqCst);
@@ -230,6 +259,23 @@ impl RuntimeHandle {
     pub fn stats(&self) -> Stats {
         self.stats.lock().expect("stats lock").latest().0.clone()
     }
+
+    /// Subscribe to what happens to the nodes from now on ([`NodeEvent`]: each node's state,
+    /// its latest transition and its counts). Coalesced: every [`Runtime::EVENT_INTERVAL`]
+    /// the control side sends one event for each node that changed, so a node failing every
+    /// tick costs one message per interval. A receiver that falls more than 1024 events
+    /// behind loses the oldest and is told how many (`RecvError::Lagged`); it can then read
+    /// [`RuntimeHandle::node_states`] again. Subscribe first, then read the states, to miss
+    /// nothing.
+    pub fn events(&self) -> tokio::sync::broadcast::Receiver<NodeEvent> {
+        self.ledger.subscribe()
+    }
+
+    /// Every node object's state now (those not yet freed that have started or tried to),
+    /// as events with `coalesced` 0: what a client draws before the events that follow.
+    pub fn node_states(&self) -> Vec<NodeEvent> {
+        self.ledger.snapshot()
+    }
 }
 
 /// Runs a plan until stopped.
@@ -241,18 +287,18 @@ impl RuntimeHandle {
 pub struct Runtime {
     /// The show, here whenever it is not running on its own thread (always, outside
     /// [`Runtime::run`]).
-    show: Option<Box<Show>>,
+    pub(crate) show: Option<Box<Show>>,
     /// The running plan, as the control side knows it (the show holds the same).
     plan: Arc<RunPlan>,
     /// Nodes a plan update added or restarted whose start failed: kept here, not pulled,
     /// and retried ([`Runtime::unstarted`]).
-    unstarted: NodeMap,
+    pub(crate) unstarted: NodeMap,
     /// Nodes a plan update could not start, and when to try each again.
     pub start_retries: BTreeMap<String, StartRetry>,
-    resources: Arc<ResourceRegistry>,
+    pub(crate) resources: Arc<ResourceRegistry>,
     clock: Arc<dyn Clock>,
     shared: Arc<Shared>,
-    hub: Arc<PushHub>,
+    pub(crate) hub: Arc<PushHub>,
     /// The show's bell, which nodes' mailboxes and queues mark ([`rasl_graph::mailbox`]).
     bell: Bell,
     /// Its relay, while no relay thread runs it: inline, it is called after each tick.
@@ -265,6 +311,20 @@ pub struct Runtime {
     mode: ShowMode,
     stop_after: Option<f64>,
     stop_at: Option<f64>,
+    /// How many fades the show held after the last swap ([`crate::fade`]).
+    fades_live: usize,
+    /// The show clocks' rate curves and published schedules ([`crate::clocks`]).
+    clocks: ClockControl,
+    /// The monotonic time the run's tick time counts from (the scheduler's `t0`).
+    t0: f64,
+    /// Every node object made for this runtime, with its latest event and live tasks.
+    pub(crate) ledger: Arc<Ledger>,
+    /// When the ledger's events were last sent, on the runtime's clock.
+    events_at: f64,
+    /// Every bell this runtime gave its nodes, one per run (a run on the show thread closes
+    /// its bell and makes the next), for the leak check to count the mailboxes left on them.
+    /// The first also carries the trash's mailbox, which lives as long as the runtime.
+    pub(crate) bells: Vec<Bell>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -325,10 +385,24 @@ impl Runtime {
             plan.node_order().iter().map(|id| &**id),
             nodes.iter().map(|(id, _)| &**id),
         )?;
+        check_clocks(&plan.clocks, &plan.node_clocks)?;
+        crate::clocks::check_clock_inputs(&plan.clocks, &plan.clock_inputs)?;
+        for input in &plan.clock_inputs {
+            if !plan.node_order().contains(&input.node) {
+                let clock = &plan.clocks[usize::from(input.clock.0) - 1].name;
+                return Err(ClockError::InputNode {
+                    clock: clock.to_string(),
+                    node: input.node.to_string(),
+                }
+                .into());
+            }
+        }
+        let (clocks, show_clocks) = ClockControl::new(&plan.clocks, &plan.clock_inputs);
         let hub = PushHub::new();
+        let ledger = Ledger::with_clock(Arc::clone(&clock));
         let mut map = NodeMap::new();
         for (id, node) in nodes {
-            let runtime = NodeRuntime::new(&id, node, &hub);
+            let runtime = NodeRuntime::new(&id, node, &hub, &ledger);
             map.insert(id, runtime);
         }
         let empty = NodeMap::new();
@@ -345,11 +419,21 @@ impl Runtime {
         pushes.add(hub.take_new());
         let (bell, relay) = Bell::relayed();
         let (trash, trash_bin) = trash(&bell);
-        let executor = Executor::new(options.max_consecutive_errors, pushes, trash);
+        let mut executor = Executor::new(options.max_consecutive_errors, pushes, trash);
+        // Every node has its statistics entry from the start, and so does every slot of the
+        // statistics buffer (cloned from these below): a slot the control side frees late
+        // never makes the show thread allocate to fill it
+        executor
+            .monitor
+            .seed(plan.node_order().iter().map(|id| &**id));
         let resources = Arc::new(ResourceRegistry::with_clock(Arc::clone(&clock)));
         // Nobody waits on the statistics (they are read when asked for): an immediate bell
         // with no waiter costs the show one atomic operation
-        let (stats_tx, stats_rx) = mailbox(Stats::default(), &Bell::immediate());
+        let initial = Stats {
+            monitor: executor.monitor.clone(),
+            ..Stats::default()
+        };
+        let (stats_tx, stats_rx) = mailbox(initial, &Bell::immediate());
         let show = Show::new(
             Arc::clone(&plan),
             map,
@@ -360,6 +444,9 @@ impl Runtime {
             stats_tx,
             bell.clone(),
         );
+        let mut show = show;
+        show.executor.clocks = show_clocks;
+        show.executor.clock_inputs = plan.clock_inputs.clone();
         Ok(Self {
             show: Some(Box::new(show)),
             plan,
@@ -369,7 +456,7 @@ impl Runtime {
             clock,
             shared: Arc::default(),
             hub,
-            bell,
+            bell: bell.clone(),
             relay: Some(Arc::new(relay)),
             relay_thread: None,
             stats: Arc::new(Mutex::new(stats_rx)),
@@ -377,6 +464,12 @@ impl Runtime {
             mode: options.show,
             stop_after: None,
             stop_at: None,
+            fades_live: 0,
+            clocks,
+            t0: 0.0,
+            ledger,
+            events_at: f64::NEG_INFINITY,
+            bells: vec![bell],
         })
     }
 
@@ -413,7 +506,83 @@ impl Runtime {
         RuntimeHandle {
             shared: Arc::clone(&self.shared),
             stats: Arc::clone(&self.stats),
+            ledger: Arc::clone(&self.ledger),
         }
+    }
+
+    /// How often, in clock seconds, the nodes' latest events go out to subscribers
+    /// ([`RuntimeHandle::events`]).
+    pub const EVENT_INTERVAL: f64 = 0.1;
+
+    /// Subscribe to the nodes' events, as [`RuntimeHandle::events`].
+    pub fn events(&self) -> tokio::sync::broadcast::Receiver<NodeEvent> {
+        self.ledger.subscribe()
+    }
+
+    /// Send every node's latest event since the last time, now, without waiting for
+    /// [`Runtime::EVENT_INTERVAL`]. A run does it by itself; this is for tests and tools
+    /// that drive ticks themselves. Returns how many events went out.
+    pub fn publish_events(&mut self) -> usize {
+        self.events_at = self.clock.now();
+        self.ledger.drain()
+    }
+
+    /// Send the nodes' latest events if [`Runtime::EVENT_INTERVAL`] has passed.
+    fn publish_events_due(&mut self) {
+        self.apply_clock_commands();
+        if self.clock.now() - self.events_at >= Self::EVENT_INTERVAL {
+            self.publish_events();
+        }
+    }
+
+    /// Apply the clock commands sent through the handle, in order, and free the clock
+    /// schedules the show has let go of. Control side.
+    pub fn apply_clock_commands(&mut self) {
+        if self.clocks.holding() {
+            // Held while a plan update in flight keeps a moved node running because two
+            // clocks agreed: a command before the swap could make them disagree
+            return;
+        }
+        let commands = std::mem::take(
+            &mut *self
+                .shared
+                .clock_commands
+                .lock()
+                .expect("clock commands lock"),
+        );
+        for (name, command) in commands {
+            if let Err(e) = self.clock_command(&name, command) {
+                tracing::warn!(error = %e, "clock_command_refused");
+            }
+        }
+        self.clocks.prune();
+    }
+
+    /// Apply one clock command now, from the wall time `tick.t` of this moment. Unlike the
+    /// commands sent through [`RuntimeHandle::clock`], it does not wait for a plan update in
+    /// flight; it is for tools and tests that drive the runtime themselves.
+    ///
+    /// # Errors
+    /// [`ClockError::NoSuchClock`] when the plan declares no clock named `name`.
+    pub fn clock_command(&mut self, name: &str, command: ClockCommand) -> Result<(), ClockError> {
+        let id = self
+            .clocks
+            .id(name)
+            .ok_or_else(|| ClockError::NoSuchClock(name.to_owned()))?;
+        let now = self.wall_now();
+        self.clocks.command(id, command, now);
+        Ok(())
+    }
+
+    /// The wall clock now, as `tick.t` counts it (seconds since the scheduler started).
+    fn wall_now(&self) -> f64 {
+        (self.clock.now() - self.t0).max(0.0)
+    }
+
+    /// The show clocks' schedules the show runs on ([`ClockSet::at`] gives a clock's time):
+    /// while a plan update's new clocks wait for the swap, still the ones they replace.
+    pub fn clock_set(&self) -> Arc<crate::clocks::ClockSet> {
+        Arc::clone(self.clocks.shown())
     }
 
     /// The plan now running. A plan update replaces it at a tick boundary.
@@ -519,10 +688,26 @@ impl Runtime {
                 start_node(&plan, &mut show.nodes, id, &resources, &clock, &hub, &bell).await
             {
                 self.stop_nodes().await;
+                if let Some(runtime) = self.show().nodes.get(id) {
+                    runtime.record(NodeEventKind::StartFailed, 0);
+                }
                 return Err(RuntimeError::Start {
                     node: id.to_string(),
                     source,
                 });
+            }
+        }
+        // A node disabled in an earlier run stays disabled (as in Python): its state says so,
+        // not the Started it was just given
+        let show = self.show();
+        for id in &show.executor.disabled {
+            if let Some(runtime) = show.nodes.get(id.as_str()) {
+                let streak = show
+                    .executor
+                    .monitor
+                    .get_stats(id)
+                    .map_or(0, |s| s.consecutive_failures);
+                runtime.cell.restate(NodeEventKind::Disabled, streak);
             }
         }
         Ok(())
@@ -537,6 +722,8 @@ impl Runtime {
         let ringer = BellRinger::start(self.bell.clone(), self.relay.clone());
         stop_all(&plan, &mut self.show_mut().nodes).await;
         self.resources.close_all().await;
+        let resources = Arc::clone(&self.resources);
+        self.show_mut().release_end_ticks(&resources);
         ringer.stop();
     }
 
@@ -557,6 +744,12 @@ impl Runtime {
         if let Some(show) = self.show.as_mut() {
             show.bell = bell.clone();
         }
+        // Keep the first (it carries the trash's mailbox) and any with a mailbox still alive
+        // (a leak the check should see); a bell with none can be let go
+        let mut first = true;
+        self.bells
+            .retain(|b| std::mem::take(&mut first) || b.live_mailboxes() > 0);
+        self.bells.push(bell.clone());
         self.bell = bell;
         self.relay = Some(Arc::new(relay));
     }
@@ -582,8 +775,17 @@ impl Runtime {
         if matches!(self.mode, ShowMode::Thread(_)) && self.show().executor.observer.is_some() {
             return Err(RuntimeError::Observer);
         }
-        self.start_nodes().await?;
+        if let Err(e) = self.start_nodes().await {
+            // The failed start and the stops that undid the others go out all the same
+            self.publish_events();
+            return Err(e);
+        }
         self.stop_at = self.stop_after.map(|s| self.show().scheduler.t0 + s);
+        self.t0 = self.show().scheduler.t0;
+        self.clocks.lead = match self.mode {
+            ShowMode::Inline => 0.0,
+            ShowMode::Thread(_) => CLOCK_LEAD,
+        };
         let ran = match self.mode.clone() {
             ShowMode::Inline => {
                 self.run_inline().await;
@@ -599,6 +801,8 @@ impl Runtime {
             self.resources.close_all().await;
         }
         self.end_relay_thread().await;
+        // The nodes' last events (their stops) go out before the run returns
+        self.publish_events();
         // A run stops once; a later run starts afresh
         self.shared.stop.store(false, Ordering::SeqCst);
         ran
@@ -660,6 +864,7 @@ impl Runtime {
             self.show_mut().tick_due(target, &sinks, &mut due);
             self.wake_marked();
             self.empty_trash();
+            self.publish_events_due();
         }
     }
 
@@ -692,6 +897,7 @@ impl Runtime {
             if !self.start_retries.is_empty() {
                 self.retry_starts().await;
             }
+            self.publish_events_due();
         }
     }
 
@@ -743,6 +949,7 @@ impl Runtime {
         let mut flight = Flight::default();
         while !thread.is_finished() {
             events.drain();
+            self.publish_events_due();
             self.trash.empty();
             reported_at = self.report_timing(reported_at);
             while let Ok(ret) = rets.pop() {
@@ -759,8 +966,10 @@ impl Runtime {
                         started: std::time::Instant::now(),
                         summary: None,
                     };
-                    match crate::prepare::check(&self.plan, update) {
-                        Ok(checked) => {
+                    let now = self.wall_now();
+                    match crate::prepare::check(&self.plan, update, &self.clocks, now) {
+                        Ok((checked, kept_moved)) => {
+                            self.clocks.hold_commands(kept_moved);
                             let unstarted = std::mem::take(&mut self.unstarted);
                             queued.push_back(Cmd::Prepare(Box::new(checked), unstarted));
                             flight.update = Some(in_flight);
@@ -829,10 +1038,15 @@ impl Runtime {
                         nodes,
                         slots: Vec::new(),
                         spent: None,
+                        fades_live: None,
                     })
                     .await;
                 }
                 self.plan = Arc::clone(&show.plan);
+                // An update the show never swapped in is over: the clocks are the ones the
+                // show stopped on, and commands flow again
+                self.clocks.settle(show.executor.clocks.generation());
+                self.shared.applying.store(false, Ordering::SeqCst);
                 let mut show = show;
                 show.reports = true;
                 self.show = Some(Box::new(show));
@@ -859,6 +1073,7 @@ impl Runtime {
                 } => {
                     self.unstarted = unstarted;
                     drop(checked);
+                    self.clocks.hold_commands(false);
                     if let Some(update) = flight.update.take() {
                         self.finish_update(update, Err(why));
                     }
@@ -866,6 +1081,7 @@ impl Runtime {
                 PrepareOutcome::Ready(prepared) if flight.stop_sent => {
                     // The run stops first: the update is dropped unapplied
                     self.unstarted = prepared.unstarted;
+                    self.clocks.hold_commands(false);
                     flight.update = None;
                 }
                 PrepareOutcome::Ready(prepared) => {
@@ -877,6 +1093,9 @@ impl Runtime {
                 }
             },
             Ret::Retired(retired) => {
+                // The show took the swap, and its clocks: commands held for it go now
+                self.clocks.commit();
+                self.apply_clock_commands();
                 self.retire(*retired).await;
                 if let Some(update) = flight.update.take() {
                     self.finish_update(update, Ok(()));
@@ -887,6 +1106,7 @@ impl Runtime {
                     nodes,
                     slots: Vec::new(),
                     spent: None,
+                    fades_live: None,
                 })
                 .await;
             }
@@ -913,8 +1133,10 @@ impl Runtime {
             started: std::time::Instant::now(),
             summary: None,
         };
-        let checked = match crate::prepare::check(&self.plan, update) {
-            Ok(checked) => checked,
+        let now = self.wall_now();
+        // Inline, the update is applied before the next command is: nothing to hold
+        let checked = match crate::prepare::check(&self.plan, update, &self.clocks, now) {
+            Ok((checked, _)) => checked,
             Err(why) => {
                 self.finish_update(flight, Err(why));
                 return;
@@ -931,6 +1153,7 @@ impl Runtime {
                 let (swap, summary) = self.start_incoming(*prepared).await;
                 flight.summary = Some(summary);
                 let retired = self.show_mut().swap(swap);
+                self.clocks.commit();
                 self.retire(retired).await;
                 Ok(())
             }
@@ -962,9 +1185,33 @@ impl Runtime {
         let Prepared {
             mut update,
             commits,
+            fades,
             derived,
             mut unstarted,
+            rebased,
         } = prepared;
+        let fades = Fades::new(update.transition, fades, self.fades_live, &update.plan);
+        // New show clocks are worked out now, from the clocks as commands have left them,
+        // and published under a new generation that the show takes at the swap
+        let clocks = (update.plan.clocks != self.plan.clocks
+            || update.plan.clock_inputs != self.plan.clock_inputs)
+            .then(|| {
+                let now = self.wall_now();
+                let at = now + self.clocks.lead();
+                let next = self.clocks.reconfigure(
+                    &update.plan.clocks,
+                    &update.plan.clock_inputs,
+                    update.transition,
+                    at,
+                    now,
+                );
+                for clock in &next.live_dropped {
+                    // It no longer follows a live input and now holds clocks: back to its
+                    // schedule's time
+                    tracing::warn!(clock = %clock, "clock_live_time_dropped");
+                }
+                self.clocks.install(next, &update.plan.clock_inputs)
+            });
         let plan = Arc::new(std::mem::take(&mut update.plan));
         let stopping: Vec<Arc<str>> = update
             .removed
@@ -985,15 +1232,19 @@ impl Runtime {
         self.start_retries
             .retain(|id, _| !stopping.iter().any(|s| &**s == id) && plan.contains(id));
 
-        // Unstarted nodes take their new settings now; running ones at the swap
+        // Unstarted nodes take their new settings now, at once (they have shown nothing to
+        // ease from); running ones at the swap, over the update's transition
         let updated: Vec<Arc<str>> = commits.iter().map(|(id, _, _)| Arc::clone(id)).collect();
         let mut running = Vec::new();
         for (id, base, own) in commits {
             match unstarted.get_mut(&id) {
                 Some(runtime) => {
-                    if let Err(message) = catch(|| commit_update(runtime.node.as_mut(), &base, own))
-                    {
-                        tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
+                    match catch(|| commit_update(runtime.node.as_mut(), &base, own, 0.0)) {
+                        Ok(()) => runtime.record(NodeEventKind::UpdateApplied, 0),
+                        Err(message) => {
+                            runtime.record(NodeEventKind::UpdateFailed, 0);
+                            tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
+                        }
                     }
                     if let Some(retry) = self.start_retries.get_mut(&*id) {
                         retry.due_at = 0.0; // new settings: try again at the next tick
@@ -1006,7 +1257,7 @@ impl Runtime {
         // Make before break: the new nodes start while the old ones still run
         let mut incoming = NodeMap::new();
         for (id, node) in std::mem::take(&mut update.nodes) {
-            let runtime = NodeRuntime::new(&id, node, &self.hub);
+            let runtime = NodeRuntime::new(&id, node, &self.hub, &self.ledger);
             incoming.insert(id, runtime);
         }
         bind_ports(&plan, &mut incoming);
@@ -1041,17 +1292,24 @@ impl Runtime {
             failed,
             stopping,
             commits: running,
+            transition: update.transition,
             updated,
             derived,
             gone_slots,
             // Taken after the new nodes started: pushes from their start on are kept
             new_slots: self.hub.take_new(),
+            fades,
+            clocks,
+            rebased,
         };
         (swap, summary)
     }
 
     /// After a swap: stop the nodes it took out, downstream first, and free them here.
     async fn retire(&mut self, retired: Retired) {
+        if let Some(live) = retired.fades_live {
+            self.fades_live = live;
+        }
         drop(retired.slots);
         drop(retired.spent);
         for (id, runtime) in retired.nodes {
@@ -1088,6 +1346,9 @@ impl Runtime {
             Err(e) => {
                 // Release what the half-started node acquired before the next attempt
                 stop_node(nodes, id).await;
+                if let Some(runtime) = nodes.get(&**id) {
+                    runtime.record(NodeEventKind::StartFailed, 0);
+                }
                 if first {
                     tracing::error!(node_id = %id, error = %e, retry_in_seconds = start_retry_delay(1), "node_start_failed");
                 } else {
@@ -1141,6 +1402,7 @@ impl Runtime {
                     nodes: vec![detached],
                     slots: Vec::new(),
                     spent: None,
+                    fades_live: None,
                 })
                 .await;
             }
@@ -1155,6 +1417,25 @@ impl Runtime {
         }
         self.show_mut().tick(tick, sinks);
         self.wake_marked();
+        self.publish_events_due();
+    }
+
+    /// Run the tick due at `target` for `sinks` as the show thread runs it: its lateness
+    /// and statistics recorded, the nodes pulled, the due times moved on, with the timing
+    /// report left to the control side (as on its own thread). Nothing of the control side
+    /// runs: follow it with [`Runtime::control_turn`]. For tools that measure the show
+    /// thread's own work tick by tick (the steady-state allocation check).
+    pub fn tick_as_show_thread(&mut self, target: f64, sinks: &[String], due: &mut DueTimes) {
+        let show = self.show_mut();
+        show.on_own_thread();
+        show.tick_due(target, sinks, due);
+    }
+
+    /// The control side's turn after a tick: wake the readers the tick marked and send the
+    /// node events due ([`Runtime::tick`] does both).
+    pub fn control_turn(&mut self) {
+        self.wake_marked();
+        self.publish_events_due();
     }
 
     /// Apply a plan update now, as the run loop does between ticks. For tests and tools
@@ -1173,7 +1454,8 @@ impl Runtime {
     /// tests and tools that drive ticks themselves; [`Runtime::tick`] does it too.
     pub fn begin_tick(&mut self) {
         let show = self.show_mut();
-        show.executor.begin_tick(&mut show.nodes);
+        let now = show.clock.now();
+        show.executor.begin_tick(&mut show.nodes, now);
     }
 
     pub(crate) fn nodes_mut(&mut self) -> &mut NodeMap {
@@ -1183,6 +1465,10 @@ impl Runtime {
 
 /// The longest the control side waits without looking at the show thread: a backstop, since
 /// every reply wakes it.
+/// Wall seconds ahead of now that a clock command takes effect when the show runs on its
+/// own thread, so it holds the new schedule before that moment ([`crate::clocks`]).
+const CLOCK_LEAD: f64 = 0.02;
+
 const CONTROL_POLL: Duration = Duration::from_millis(100);
 
 /// While nodes stop, the bell is rung this often.

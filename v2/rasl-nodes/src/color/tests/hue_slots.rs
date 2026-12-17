@@ -466,12 +466,12 @@ impl Pair {
         if self.pulls > 0 {
             self.t += DT;
         }
-        let tick = TickContext {
-            tick: self.pulls,
-            t: self.t,
-            dt: if self.pulls > 0 { DT } else { 0.0 },
-            wall_time: self.t,
-        };
+        let tick = TickContext::new(
+            self.pulls,
+            self.t,
+            if self.pulls > 0 { DT } else { 0.0 },
+            self.t,
+        );
         if let Some(frame) = &frame {
             self.decide.write_table(frame);
             self.slice.write_table(frame);
@@ -1300,12 +1300,7 @@ fn test_a_new_table_of_144_cells_takes_well_under_a_millisecond_through_histogra
         let mut spent = [0.0f64; 2];
         let total = pictures.len() * 4;
         for n in 0..total {
-            let tick = TickContext {
-                tick: n as u64,
-                t: n as f64 * DT,
-                dt: DT,
-                wall_time: n as f64 * DT,
-            };
+            let tick = TickContext::new(n as u64, n as f64 * DT, DT, n as f64 * DT);
             let data = pictures[n % pictures.len()].clone();
             histogram.put("input", Frame::new("t", n as f64, color("srgb", data)));
             let start = Instant::now();

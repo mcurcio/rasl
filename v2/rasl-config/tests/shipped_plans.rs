@@ -12,11 +12,55 @@ use std::path::Path;
 use rasl_devices as _;
 use rasl_nodes as _;
 
+/// Input ports the Rust runtime adds that Python's node types lack (time model T5: phase
+/// from a Cycle), by node type. The comparison leaves them out of Rust's description; every
+/// other port must match.
+const RUST_ONLY_INPUTS: &[(&str, &str)] =
+    &[("WaveformNode", "cycle"), ("TwinkleEffectNode", "cycle")];
+
+/// `dump` without the [`RUST_ONLY_INPUTS`].
+fn without_rust_only_inputs(mut dump: serde_json::Value) -> serde_json::Value {
+    if let Some(nodes) = dump["describe"]["nodes"].as_array_mut() {
+        for node in nodes {
+            let ty = node["type"].as_str().unwrap_or_default().to_string();
+            if let Some(inputs) = node["inputs"].as_array_mut() {
+                inputs.retain(|port| {
+                    !RUST_ONLY_INPUTS
+                        .iter()
+                        .any(|(t, p)| *t == ty && port.as_str() == Some(p))
+                });
+            }
+        }
+    }
+    dump
+}
+
+/// Every node of the plan has a time model in `describe.time`, and every output of it a
+/// seekability (Rust only, so not in Python's dump).
+fn check_time(name: &str, dump: &serde_json::Value) {
+    let time = dump["describe"]["time"].as_object().expect("describe.time");
+    for node in dump["describe"]["nodes"].as_array().expect("nodes") {
+        let id = node["id"].as_str().unwrap();
+        let entry = &time[id];
+        assert!(entry["model"].is_string(), "{name}: {id} has no time model");
+        for port in node["outputs"].as_array().unwrap() {
+            let port = port.as_str().unwrap();
+            assert!(
+                entry["outputs"][port].is_string(),
+                "{name}: {id}.{port} has no seekability"
+            );
+        }
+    }
+}
+
 fn check(name: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = root.join(format!("{name}.conf"));
     let plan = rasl_config::load_config(&config).unwrap_or_else(|e| panic!("{name}: {e}"));
-    let got = plan.plan_dump(&format!("{name}.conf"));
+    // describe.time and the cycle inputs are Rust only
+    let dump = plan.plan_dump(&format!("{name}.conf"));
+    check_time(name, &dump);
+    let got = without_rust_only_inputs(rasl_graph::python_comparable(&dump));
     let expected_path = root.join(format!("v2/parity/plans/{name}.json"));
     let text = std::fs::read_to_string(&expected_path)
         .unwrap_or_else(|e| panic!("{}: {e}", expected_path.display()));
@@ -61,7 +105,10 @@ fn test_every_parity_graph_builds_the_same_plan_as_python() {
     for name in &names {
         let config = root.join(format!("v2/parity/graphs/{name}.conf"));
         let plan = rasl_config::load_config(&config).unwrap_or_else(|e| panic!("{name}: {e}"));
-        let got = plan.plan_dump(&format!("{name}.conf"));
+        // describe.time and the cycle inputs are Rust only
+        let got = without_rust_only_inputs(rasl_graph::python_comparable(
+            &plan.plan_dump(&format!("{name}.conf")),
+        ));
         let expected_path = root.join(format!("v2/parity/plans/graphs/{name}.json"));
         let text = std::fs::read_to_string(&expected_path)
             .unwrap_or_else(|e| panic!("{}: {e}", expected_path.display()));

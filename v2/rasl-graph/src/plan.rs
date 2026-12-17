@@ -9,6 +9,7 @@ use crate::counts::PortKey;
 use crate::edge::Edge;
 use crate::node::config::ConfigValue;
 use crate::node::registry::PlanView;
+use crate::node::time::{Seekability, TimeModel};
 use crate::node::wiring::Wiring;
 use crate::node_map::NodeMap;
 use crate::order::EdgeKey;
@@ -26,6 +27,12 @@ pub struct NodeShape {
     pub inputs: PortSpecs<InputPortSpec>,
     /// Its output ports.
     pub outputs: PortSpecs<OutputPortSpec>,
+    /// How its payloads depend on time ([`Node::time_model`](crate::Node::time_model)), as
+    /// it said at build.
+    pub time_model: TimeModel,
+    /// Whether it follows a move to another show clock in place
+    /// ([`Node::rebases_show_time`](crate::Node::rebases_show_time)), as it said at build.
+    pub rebases_show_time: bool,
 }
 
 /// The compiled graph: nodes, edges, the order to run them in, and how each input port's
@@ -51,8 +58,16 @@ pub struct ExecutionPlan {
     pub output_types: BTreeMap<PortKey, &'static PayloadType>,
     /// The cycle warning (Python's `CycleWarning`), if the graph has cycles.
     pub cycle_warning: Option<String>,
+    /// The show clocks the plan declares, parents first; empty when every node runs on the
+    /// root clock. The `n`-th (from 0) is `ClockId(n + 1)`.
+    pub clocks: Vec<crate::ClockSpec>,
+    /// The clock of each node not on the root clock.
+    pub node_clocks: BTreeMap<Arc<str>, crate::ClockId>,
+    /// The clocks whose rate follows a node's output live.
+    pub clock_inputs: Vec<crate::ClockInput>,
     node_info: BTreeMap<Arc<str>, (String, ConfigValue)>,
     shapes: BTreeMap<Arc<str>, NodeShape>,
+    seekability: BTreeMap<PortKey, Seekability>,
     all_edges: Vec<Edge>,
 }
 
@@ -70,6 +85,23 @@ impl ExecutionPlan {
         cycle_warning: Option<String>,
         all_edges: Vec<Edge>,
     ) -> Self {
+        // Each node's connected ports, for its time model
+        let mut wirings: BTreeMap<Arc<str>, Wiring> = BTreeMap::new();
+        for (source, edges) in &adjacency {
+            for edge in edges {
+                wirings
+                    .entry(Arc::clone(&edge.target))
+                    .or_default()
+                    .inputs
+                    .insert(Arc::clone(&edge.target_port));
+                wirings
+                    .entry(Arc::clone(source))
+                    .or_default()
+                    .outputs
+                    .insert(Arc::clone(&edge.source_port));
+            }
+        }
+        let unwired = Wiring::default();
         let shapes = nodes
             .iter()
             .map(|(id, node)| {
@@ -77,11 +109,15 @@ impl ExecutionPlan {
                     class_name: node.type_name(),
                     inputs: node.inputs().clone(),
                     outputs: node.outputs().clone(),
+                    time_model: node.time_model(wirings.get(id).unwrap_or(&unwired)),
+                    rebases_show_time: node.rebases_show_time(),
                 };
                 (Arc::clone(id), shape)
             })
             .collect();
+        let seekability = seekability(&shapes, &adjacency, &back_edges);
         Self {
+            seekability,
             shapes,
             all_edges,
             nodes,
@@ -93,6 +129,9 @@ impl ExecutionPlan {
             output_counts,
             output_types,
             cycle_warning,
+            clocks: Vec::new(),
+            node_clocks: BTreeMap::new(),
+            clock_inputs: Vec::new(),
             node_info: BTreeMap::new(),
         }
     }
@@ -105,6 +144,28 @@ impl ExecutionPlan {
     /// A node's class name and ports, kept when the nodes are taken.
     pub fn shape(&self, node_id: &str) -> Option<&NodeShape> {
         self.shapes.get(node_id)
+    }
+
+    /// What the plan can promise about each output's frames over time, by `(node, port)`:
+    /// every output of every node. Worked out at build from each node's
+    /// [`TimeModel`] and the edges: an output is as little seekable as its node's own model
+    /// allows, as anything that feeds its node over any edge, and [`Seekability::ForwardOnly`]
+    /// at best when its node reads a back edge; a pushed output is [`Seekability::Live`].
+    pub fn seekability(&self) -> &BTreeMap<PortKey, Seekability> {
+        &self.seekability
+    }
+
+    /// Make `nodes` [`TimeModel::Stateful`] at best (a node on a clock that follows a live
+    /// input runs only forward), and work every output's seekability out again.
+    pub fn set_forward_only<'a>(&mut self, nodes: impl IntoIterator<Item = &'a str>) {
+        for id in nodes {
+            if let Some(shape) = self.shapes.get_mut(id) {
+                if shape.time_model == TimeModel::Pure {
+                    shape.time_model = TimeModel::Stateful;
+                }
+            }
+        }
+        self.seekability = seekability(&self.shapes, &self.adjacency, &self.back_edges);
     }
 
     /// Hand the nodes to the runtime, in insertion order. Everything else the plan answers
@@ -197,8 +258,106 @@ impl ExecutionPlan {
             "nodes": nodes,
             "edges": edges,
             "topological_order": self.topological_order.iter().map(|id| &**id).collect::<Vec<_>>(),
+            "time": self.describe_time(),
         })
     }
+
+    /// `describe`'s `time`: each node's time model and each of its outputs' seekability,
+    /// `{"node": {"model": "pure", "outputs": {"out": "seekable"}}}`. Rust only: Python's
+    /// `describe` has no `time` (see [`crate::plan_dump::python_comparable`]).
+    fn describe_time(&self) -> serde_json::Value {
+        let mut time = serde_json::Map::new();
+        for id in &self.topological_order {
+            let Some(shape) = self.shapes.get(id) else {
+                continue;
+            };
+            let outputs: serde_json::Map<String, serde_json::Value> = shape
+                .outputs
+                .names()
+                .map(|port| {
+                    let level = self
+                        .seekability
+                        .get(&(Arc::clone(id), Arc::from(port)))
+                        .map_or("live", |s| s.as_str());
+                    (port.to_string(), serde_json::json!(level))
+                })
+                .collect();
+            time.insert(
+                id.to_string(),
+                serde_json::json!({"model": shape.time_model.as_str(), "outputs": outputs}),
+            );
+        }
+        serde_json::Value::Object(time)
+    }
+}
+
+/// Every output's [`Seekability`]: the least seekable of its node's own model, a back edge
+/// into its node (forward only), everything that feeds its node, and `Live` for a pushed
+/// output. A fixed point over every edge, back edges included, so a cycle carries what is
+/// upstream of any node on it; levels only rise and there are three, so it ends.
+fn seekability(
+    shapes: &BTreeMap<Arc<str>, NodeShape>,
+    adjacency: &[(Arc<str>, Vec<Edge>)],
+    back_edges: &BTreeSet<EdgeKey>,
+) -> BTreeMap<PortKey, Seekability> {
+    let mut node_level: BTreeMap<&str, Seekability> = shapes
+        .iter()
+        .map(|(id, shape)| (&**id, Seekability::of_model(shape.time_model)))
+        .collect();
+    let edges: Vec<&Edge> = adjacency.iter().flat_map(|(_, e)| e).collect();
+    let pushed = |edge: &Edge| {
+        shapes
+            .get(&edge.source)
+            .and_then(|s| s.outputs.get(&edge.source_port))
+            .is_some_and(|spec| spec.pushed)
+    };
+    for edge in &edges {
+        let key = (
+            Arc::clone(&edge.source),
+            Arc::clone(&edge.source_port),
+            Arc::clone(&edge.target),
+            Arc::clone(&edge.target_port),
+        );
+        if back_edges.contains(&key) {
+            if let Some(level) = node_level.get_mut(&*edge.target) {
+                *level = (*level).max(Seekability::ForwardOnly);
+            }
+        }
+    }
+    loop {
+        let mut changed = false;
+        for edge in &edges {
+            let mut from = node_level
+                .get(&*edge.source)
+                .copied()
+                .unwrap_or(Seekability::Live);
+            if pushed(edge) {
+                from = Seekability::Live;
+            }
+            if let Some(level) = node_level.get_mut(&*edge.target) {
+                if from > *level {
+                    *level = from;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut out = BTreeMap::new();
+    for (id, shape) in shapes {
+        let level = node_level[&**id];
+        for (port, spec) in shape.outputs.iter() {
+            let port_level = if spec.pushed {
+                Seekability::Live
+            } else {
+                level
+            };
+            out.insert((Arc::clone(id), Arc::from(port)), port_level);
+        }
+    }
+    out
 }
 
 impl PlanView for ExecutionPlan {

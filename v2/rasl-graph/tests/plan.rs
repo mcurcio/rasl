@@ -63,12 +63,7 @@ fn test_describe_names_each_node_by_its_class() {
 #[test]
 fn test_graph_input_passes_its_input_frame_on_unchanged() {
     let mut node = GraphInputNode::new("half/level");
-    let tick = TickContext {
-        tick: 0,
-        t: 0.0,
-        dt: 0.0,
-        wall_time: 0.0,
-    };
+    let tick = TickContext::new(0, 0.0, 0.0, 0.0);
     let mut io = TestIo::for_node(&node);
     rasl_graph::testing::pull(&mut node, &tick, &mut io).unwrap();
     assert!(io.written("out").is_empty());

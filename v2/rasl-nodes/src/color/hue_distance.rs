@@ -2,16 +2,17 @@
 
 use std::sync::Arc;
 
-use ndarray::Array2;
 use rasl_graph::{
     register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
     NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
-use rasl_signal::{MatrixPayload, MATRIX};
+use rasl_signal::MATRIX;
 
 use super::PlainConfig;
-use crate::support::{matrix_of, node_accessors, parse, schema, MakeFrame, NodeBase};
-use rasl_color::hue_table::{distance, HUE_TABLE, ROWS, TABLE_LAYOUT};
+use crate::support::{
+    header, matrix_of, node_accessors, parse, schema, stamp as stamp_header, NodeBase,
+};
+use rasl_color::hue_table::{distance_with, DistanceScratch, HUE_TABLE, ROWS, TABLE_LAYOUT};
 
 /// The distance between hue tables `a` and `b` (`hue_table.distance`), 1 x 1 and >= 0,
 /// written on every pull once `a` has a frame, stamped with the newer of the two; 0 while
@@ -20,7 +21,9 @@ pub struct HueDistanceNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
+    scratch: DistanceScratch,
+    /// The header of every commit, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl HueDistanceNode {
@@ -31,8 +34,13 @@ impl HueDistanceNode {
                 .count(CountSpec::Fixed(ROWS))
                 .describe(description)
         };
+        let base = NodeBase::new(&config.base);
+        let topic: Arc<str> = format!("hue_distance.{}", config.base.id).into();
+        let header = header(&base, &topic, 0.0, &MATRIX);
         Self {
-            base: NodeBase::new(&config.base),
+            base,
+            scratch: DistanceScratch::default(),
+            header,
             inputs: PortSpecs::new([
                 (
                     "a",
@@ -56,7 +64,6 @@ impl HueDistanceNode {
                     .count(CountSpec::Fixed(1))
                     .describe("1 x 1, >= 0: the distance; 0 for equal tables"),
             )]),
-            topic: format!("hue_distance.{}", config.base.id).into(),
         }
     }
 
@@ -69,22 +76,29 @@ impl HueDistanceNode {
 impl Node for HueDistanceNode {
     node_accessors!();
 
+    /// Pure: A function of this tick's inputs.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     #[allow(clippy::cast_possible_truncation)]
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let Some(frame) = io.read("a")? else {
+        let Some(frame) = io.read("a")?.cloned() else {
             return Ok(());
         };
         let mut value = 0.0;
         let mut stamp = frame.timestamp();
         if let Some(other) = io.read("b")? {
             stamp = stamp.max(other.timestamp());
-            value = distance(
-                matrix_of(frame, self.base.id())?,
+            value = distance_with(
+                matrix_of(&frame, self.base.id())?,
                 matrix_of(other, self.base.id())?,
+                &mut self.scratch,
             );
         }
-        let payload = MatrixPayload::new(Array2::from_elem((1, 1), value as f32));
-        io.write("out", self.base.frame(&self.topic, stamp, payload))
+        stamp_header(&mut self.header, &self.base, stamp);
+        io.acquire_with("out", 1, Some(1))?.buf[[0, 0]] = value as f32;
+        io.commit("out", &self.header)
     }
 }
 

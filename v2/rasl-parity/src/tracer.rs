@@ -281,10 +281,42 @@ pub fn trace<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
         .enable_all()
         .start_paused(true)
         .build()?;
-    rt.block_on(trace_on(run, out))
+    rt.block_on(trace_on(run, out, None))
 }
 
-async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
+/// Run `run` as [`trace`] does (the same clocks, stimulus and offline devices) but record
+/// nothing: instead, the allocator calls this thread made in each tick as the show thread
+/// runs it ([`rasl_runtime::Runtime::tick_as_show_thread`]: lateness, statistics and due
+/// times included; the control side's turn after it is not counted), one per tick. They count only when
+/// [`rasl_graph::testing::alloc::CountingAllocator`] is the global allocator (else all 0).
+/// Offline device sends, which a running runtime makes on each device's task, are not
+/// counted ([`rasl_graph::testing::alloc::uncounted`]).
+///
+/// # Errors
+/// As [`trace`].
+///
+/// # Panics
+/// Inside a tokio runtime.
+pub fn tick_allocations(run: &Run<'_>) -> Result<Vec<u64>, TracerError> {
+    let _one = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .start_paused(true)
+        .build()?;
+    let mut calls = Vec::with_capacity(usize::try_from(run.ticks).unwrap_or(0));
+    rt.block_on(trace_on(run, std::io::sink(), Some(&mut calls)))?;
+    Ok(calls)
+}
+
+/// The run itself: a trace written to `out`, or, with `calls`, nothing recorded and each
+/// tick's allocator calls pushed there.
+async fn trace_on<W: Write>(
+    run: &Run<'_>,
+    out: W,
+    mut calls: Option<&mut Vec<u64>>,
+) -> Result<W, TracerError> {
     let rules = RunRules::load();
     let recorder = Recorder::default();
     let offline = Arc::new(Offline::new(
@@ -315,7 +347,9 @@ async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
     let order = engine.order();
     let mut runtime =
         engine.into_runtime(Some(Arc::clone(&clock) as Arc<dyn Clock>), ShowMode::Inline)?;
-    runtime.executor_mut().observer = Some(Box::new(recorder.clone()));
+    if calls.is_none() {
+        runtime.executor_mut().observer = Some(Box::new(recorder.clone()));
+    }
 
     let drivers = runtime.rate_drivers().clone();
     let rates: BTreeMap<String, f64> = drivers.iter().cloned().collect();
@@ -384,13 +418,17 @@ async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
             receiver.deliver();
         }
 
-        let tick = TickContext {
-            tick: n as u64,
-            t: target - t0,
-            dt: 0.0,
-            wall_time: target,
-        };
-        runtime.tick(&tick, &sinks).await;
+        if let Some(calls) = calls.as_deref_mut() {
+            // The show thread's own tick, as it runs there (lateness, statistics, due
+            // times), counted alone; then the control side's turn, not counted
+            let before = rasl_graph::testing::alloc::calls();
+            runtime.tick_as_show_thread(target, &sinks, due);
+            calls.push(rasl_graph::testing::alloc::calls() - before);
+            runtime.control_turn();
+        } else {
+            let tick = TickContext::new(n as u64, target - t0, 0.0, target);
+            runtime.tick(&tick, &sinks).await;
+        }
         settle(&runtime).await;
         for receiver in offline.receivers() {
             receiver.drop_idle();
@@ -399,7 +437,9 @@ async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
         if keep {
             write_events(&mut writer, events)?;
         }
-        due.advance(&sinks, target);
+        if calls.is_none() {
+            due.advance(&sinks, target);
+        }
     }
 
     // Stopping the graph: tick == ticks

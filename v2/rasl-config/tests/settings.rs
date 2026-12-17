@@ -52,7 +52,8 @@ fn test_defaults_to_ten() {
         runtime_settings(&tree("graph { }")).unwrap(),
         RuntimeSettings {
             max_consecutive_errors: 10,
-            debug_frames: false
+            debug_frames: false,
+            transition: rasl_units::Duration::from_seconds(0.0).unwrap(),
         }
     );
 }
@@ -87,7 +88,8 @@ fn test_debug_frames_is_off_unless_set_true() {
         runtime_settings(&t).unwrap(),
         RuntimeSettings {
             max_consecutive_errors: 10,
-            debug_frames: true
+            debug_frames: true,
+            transition: rasl_units::Duration::from_seconds(0.0).unwrap(),
         }
     );
     let e = runtime_settings(&tree("runtime { debug_frames yes; }\ngraph { }")).unwrap_err();
@@ -139,5 +141,43 @@ fn test_a_node_can_set_its_own_limit() {
     assert_eq!(
         plan.nodes().get("c").unwrap().max_consecutive_errors(),
         Some(3)
+    );
+}
+
+#[test]
+fn test_transition_is_a_duration_up_to_an_hour() {
+    let seconds = |text: &str| runtime_settings(&tree(text)).unwrap().transition.seconds();
+    assert_eq!(seconds("graph { }"), 0.0);
+    assert_eq!(seconds("runtime { transition 500ms; }\ngraph { }"), 0.5);
+    assert_eq!(seconds("runtime { transition 1h; }\ngraph { }"), 3600.0);
+    for (bad, message) in [
+        (
+            "0.5",
+            "'transition': a duration needs a unit, such as 0.5ms or 0.5s (got '0.5')",
+        ),
+        (
+            "-1s",
+            "'transition': a duration cannot be negative (got '-1s')",
+        ),
+        ("2hz", "'transition': a duration takes a time"),
+        (
+            "soon",
+            "'transition': cannot read 'soon' as a number with a unit",
+        ),
+        ("61min", "'transition' must be at most 3600s, got '61min'"),
+    ] {
+        let e = runtime_settings(&tree(&format!(
+            "runtime {{ transition {bad}; }}\ngraph {{ }}"
+        )))
+        .unwrap_err();
+        assert!(e.to_string().contains(message), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn test_the_transition_bound_is_the_runtimes() {
+    assert_eq!(
+        rasl_config::settings::MAX_TRANSITION_S,
+        rasl_runtime::MAX_TRANSITION_S
     );
 }

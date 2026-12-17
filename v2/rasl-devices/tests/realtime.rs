@@ -17,12 +17,7 @@ use serde_json::json;
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
 
-const TICK: TickContext = TickContext {
-    tick: 0,
-    t: 0.0,
-    dt: 0.0,
-    wall_time: 0.0,
-};
+const TICK: TickContext = TickContext::new(0, 0.0, 0.0, 0.0);
 
 fn wiring(input: &str) -> Wiring {
     Wiring {

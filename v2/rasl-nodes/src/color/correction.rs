@@ -6,11 +6,12 @@ use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeError,
     NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
 };
-use rasl_signal::{MatrixPayload, LEVELS};
+use rasl_signal::LEVELS;
 use serde::Deserialize;
 
-use crate::support::{check, node_accessors, parse, schema, NodeBase};
-use rasl_color::{as_model, COLOR, LINEAR};
+use crate::support::{blank_header, check, node_accessors, parse, schema, stamp_from, NodeBase};
+use rasl_color::payloads::as_model_rows;
+use rasl_color::{COLOR, LINEAR};
 
 /// A `ColorCorrection` node's settings (Python's `ColorCorrectionNode.Config`).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -102,14 +103,21 @@ pub struct ColorCorrectionNode {
     brightness: f64,
     scale: [f32; 3],
     offset: [f32; 3],
+    /// Converted rows, when the input is not already linear; reused.
+    scratch: Array2<f32>,
+    /// The header of each commit (device levels, untagged), kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl ColorCorrectionNode {
     /// A node with these settings.
     #[allow(clippy::cast_possible_truncation)]
     pub fn new(config: &ColorCorrectionConfig) -> Self {
+        let base = NodeBase::new(&config.base);
         Self {
-            base: NodeBase::new(&config.base),
+            header: blank_header(&base, &LEVELS),
+            scratch: Array2::zeros((0, 3)),
+            base,
             inputs: PortSpecs::new([(
                 "input",
                 InputPortSpec::new(&COLOR)
@@ -149,6 +157,13 @@ impl ColorCorrectionNode {
     #[allow(clippy::cast_possible_truncation)]
     pub fn correct(&self, linear: &Array2<f32>) -> Array2<f32> {
         let mut rgb = linear.clone();
+        self.correct_in_place(rgb.view_mut());
+        rgb
+    }
+
+    /// [`Self::correct`] where the rows are: the same values, bit for bit, allocating nothing.
+    #[allow(clippy::cast_possible_truncation)]
+    pub fn correct_in_place(&self, mut rgb: ndarray::ArrayViewMut2<'_, f32>) {
         // Step 2: channel scaling and offset (float32 arrays)
         for mut row in rgb.rows_mut() {
             for c in 0..3 {
@@ -177,7 +192,6 @@ impl ColorCorrectionNode {
             let e = (1.0 / self.gamma) as f32;
             rgb.mapv_inplace(|v| v.powf(e));
         }
-        rgb
     }
 }
 
@@ -185,20 +199,36 @@ impl ColorCorrectionNode {
 impl Node for ColorCorrectionNode {
     node_accessors!();
 
+    /// Pure: Fixed corrections of this tick's input.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     /// Correct the input in linear light and write k x 3 device levels to `out`; nothing
     /// when `input` has no frame.
     ///
     /// # Errors
     /// A plain matrix that is not k x 3.
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let Some(frame) = io.read("input")? else {
+        let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
         };
-        let linear = as_model(frame.payload(), &LINEAR).map_err(NodeError::from_error)?;
-        let levels = self.correct(linear.data());
-        debug_assert_eq!(levels.len_of(Axis(1)), 3);
-        let payload = MatrixPayload::of_type(&LEVELS, levels, Default::default())?;
-        io.write("out", frame.with_payload(payload))
+        // The linear rows (the input's own, or converted into scratch), corrected in the
+        // output's buffer
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let result = (|| {
+            let linear = as_model_rows(frame.payload(), &LINEAR, &mut scratch)
+                .map_err(NodeError::from_error)?;
+            debug_assert_eq!(linear.len_of(Axis(1)), 3);
+            let mut out = io.acquire_with("out", linear.nrows(), Some(3))?.buf;
+            out.assign(&linear);
+            self.correct_in_place(out.view_mut());
+            Ok::<(), NodeError>(())
+        })();
+        self.scratch = scratch;
+        result?;
+        stamp_from(&mut self.header, &frame);
+        io.commit("out", &self.header)
     }
 }
 

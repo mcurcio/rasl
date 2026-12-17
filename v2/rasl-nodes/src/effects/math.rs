@@ -3,9 +3,11 @@
 
 use std::collections::BTreeMap;
 
-use ndarray::{Array2, Zip};
-use rasl_color::payloads::{is_color, model_of_type};
-use rasl_color::{as_model, clamp_to_model, difference, new_color, Model};
+use ndarray::{Array2, ArrayView2, Zip};
+use rasl_color::payloads::{as_model_rows, default_encoding, is_color, model_of_type};
+use rasl_color::{
+    as_model, clamp_to_model, clamp_to_model_in_place, difference, difference_at, new_color, Model,
+};
 use rasl_graph::ports::spec::Keeps;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputCountError, InputPortSpec, InputSize, Node,
@@ -16,7 +18,8 @@ use rasl_signal::{MatrixPayload, Payload, PayloadType, MATRIX};
 use serde::Deserialize;
 
 use crate::support::{
-    check, node_accessors, np_maximum, np_minimum, np_resize, parse, schema, NodeBase,
+    blank_header, check, node_accessors, np_maximum, np_minimum, np_resize, parse, schema,
+    stamp_from, Eased, NodeBase,
 };
 
 /// A Math operation.
@@ -98,6 +101,75 @@ pub struct MathNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     config: MathConfig,
+    /// `mix`, `constant_a` and `constant_b` as this pull uses them: each eases over a
+    /// reload's transition ([`Eased`]); a constant that appears or goes away steps.
+    mix: Eased,
+    constant_a: Option<Eased>,
+    constant_b: Option<Eased>,
+    /// Colours converted to the carried model, and the output's header: kept so a pull
+    /// allocates nothing.
+    scratch_a: Array2<f32>,
+    scratch_b: Array2<f32>,
+    header: rasl_graph::FrameHeader,
+}
+
+/// One operand as the operation reads it: an input's numbers, or a constant.
+#[derive(Clone, Copy)]
+enum Operand<'a> {
+    Rows(ArrayView2<'a, f32>),
+    Constant(f32),
+}
+
+/// How an operand is brought to the output's shape (`align`).
+#[derive(Clone, Copy, PartialEq)]
+enum Fit {
+    /// Its shape already.
+    Same,
+    /// numpy broadcasting: a dimension of 1 repeats.
+    Broadcast,
+    /// `np.resize`: its values repeated in order.
+    Resize,
+}
+
+impl Operand<'_> {
+    fn dim(&self, other: (usize, usize)) -> (usize, usize) {
+        match self {
+            Operand::Rows(v) => v.dim(),
+            Operand::Constant(_) => other,
+        }
+    }
+
+    /// The value at row `r`, column `c` of the output (`cols` wide).
+    #[inline]
+    fn at(&self, fit: Fit, r: usize, c: usize, cols: usize) -> f32 {
+        match (self, fit) {
+            (Operand::Constant(v), _) => *v,
+            (Operand::Rows(v), Fit::Same) => v[[r, c]],
+            (Operand::Rows(v), Fit::Broadcast) => {
+                let (rows, columns) = v.dim();
+                v[[
+                    if rows == 1 { 0 } else { r },
+                    if columns == 1 { 0 } else { c },
+                ]]
+            }
+            (Operand::Rows(v), Fit::Resize) => {
+                let len = v.len();
+                if len == 0 {
+                    return 0.0;
+                }
+                let k = (r * cols + c) % len;
+                v[[k / v.ncols(), k % v.ncols()]]
+            }
+        }
+    }
+}
+
+/// A constant after a reload: eased from the one showing when both are set, else stepped.
+fn retarget(current: &mut Option<Eased>, new: Option<f64>, seconds: f64) {
+    match (current.as_mut(), new) {
+        (Some(eased), Some(v)) => eased.retarget(v, seconds),
+        (_, new) => *current = new.map(Eased::new),
+    }
 }
 
 impl MathNode {
@@ -113,6 +185,12 @@ impl MathNode {
             ]),
             outputs: PortSpecs::new([("out", out)]),
             config: config.clone(),
+            mix: Eased::new(config.mix),
+            constant_a: config.constant_a.map(Eased::new),
+            constant_b: config.constant_b.map(Eased::new),
+            scratch_a: Array2::zeros((0, 0)),
+            scratch_b: Array2::zeros((0, 0)),
+            header: blank_header(&NodeBase::new(&config.base), &MATRIX),
         }
     }
 
@@ -139,7 +217,7 @@ impl MathNode {
             Operation::Max => zip(np_maximum),
             Operation::Screen => zip(|x, y| 1.0 - (1.0 - x) * (1.0 - y)),
             Operation::Lerp => {
-                let mix = self.config.mix as f32;
+                let mix = self.mix.value() as f32;
                 a + &(difference(b.view(), a.view(), model)? * mix)
             }
         })
@@ -160,6 +238,24 @@ fn numbers(
             Ok(Some(as_model(payload, ty)?.data().clone()))
         }
         _ => Ok(Some(matrix.data().clone())),
+    }
+}
+
+/// An operand's numbers as a view: [`numbers`], with a colour converted into `scratch` only
+/// when it must be.
+fn numbers_view<'a>(
+    payload: &'a Payload,
+    model_type: Option<&'static PayloadType>,
+    scratch: &'a mut Array2<f32>,
+) -> Result<Option<ArrayView2<'a, f32>>, rasl_color::ColorError> {
+    let Some(matrix) = payload.as_matrix() else {
+        return Ok(None);
+    };
+    match model_type {
+        Some(ty) if is_color(matrix.payload_type()) => {
+            Ok(Some(as_model_rows(payload, ty, scratch)?))
+        }
+        _ => Ok(Some(matrix.data().view())),
     }
 }
 
@@ -193,10 +289,22 @@ fn align(a: Array2<f32>, b: Array2<f32>) -> (Array2<f32>, Array2<f32>) {
 impl Node for MathNode {
     node_accessors!();
 
+    /// Pure: Element-wise on this tick's inputs.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        self.apply_update_eased(update, 0.0);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
         let c = *update
             .downcast::<MathConfig>()
             .expect("update gives a MathConfig");
+        self.mix.retarget(c.mix, seconds);
+        retarget(&mut self.constant_a, c.constant_a, seconds);
+        retarget(&mut self.constant_b, c.constant_b, seconds);
         self.config = c;
     }
 
@@ -230,10 +338,151 @@ impl Node for MathNode {
         )]))
     }
 
-    fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
+    fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
+        self.mix.at(tick.t);
+        let constant_a = self.constant_a.as_mut().map(|c| c.at(tick.t));
+        let constant_b = self.constant_b.as_mut().map(|c| c.at(tick.t));
         let frame_a = io.read("a")?.cloned();
         let frame_b = io.read("b")?.cloned();
         let model_type = io.carries("out").filter(|ty| model_of_type(ty).is_some());
+        let model = model_type.and_then(model_of_type);
+        let mut scratch_a = std::mem::take(&mut self.scratch_a);
+        let mut scratch_b = std::mem::take(&mut self.scratch_b);
+        let result = self.pull_in_place(
+            [&frame_a, &frame_b],
+            [constant_a, constant_b],
+            model_type,
+            model,
+            [&mut scratch_a, &mut scratch_b],
+            io,
+        );
+        self.scratch_a = scratch_a;
+        self.scratch_b = scratch_b;
+        match result {
+            Ok(Some(())) => Ok(()),
+            Ok(None) => self.pull_general(constant_a, constant_b, frame_a, frame_b, model_type, io),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+impl MathNode {
+    /// The operation computed into the output's buffer, allocating nothing. `Ok(None)` for
+    /// what only [`MathNode::pull_general`] does: a model whose width the output does not
+    /// have (refused or regrouped there).
+    fn pull_in_place(
+        &mut self,
+        frames: [&Option<rasl_signal::Frame>; 2],
+        constants: [Option<f64>; 2],
+        model_type: Option<&'static PayloadType>,
+        model: Option<Model>,
+        scratch: [&mut Array2<f32>; 2],
+        io: &mut dyn PortIo,
+    ) -> Result<Option<()>, NodeError> {
+        let fail =
+            |e: rasl_color::ColorError| NodeError::new(format!("Math {}: {e}", self.base.id()));
+        let [sa, sb] = scratch;
+        let mut a = match frames[0] {
+            Some(f) => numbers_view(f.payload(), model_type, sa).map_err(fail)?,
+            None => None,
+        }
+        .map(Operand::Rows);
+        let mut b = match frames[1] {
+            Some(f) => numbers_view(f.payload(), model_type, sb).map_err(fail)?,
+            None => None,
+        }
+        .map(Operand::Rows);
+        // A constant stands in for an input that is not there, at the other's shape
+        if let (None, Some(c), Some(_)) = (&a, constants[0], &b) {
+            a = Some(Operand::Constant(c as f32));
+        }
+        if let (None, Some(c), Some(_)) = (&b, constants[1], &a) {
+            b = Some(Operand::Constant(c as f32));
+        }
+        // With one input, it is used as both
+        let (a, b) = match (a, b) {
+            (None, None) => return Ok(Some(())),
+            (Some(a), None) => (a, a),
+            (None, Some(b)) => (b, b),
+            (Some(a), Some(b)) => (a, b),
+        };
+        // align(): one shape, broadcast, or the smaller resized to the larger
+        let (da, db) = match (a, b) {
+            (Operand::Constant(_), Operand::Constant(_)) => unreachable!("one input is there"),
+            (Operand::Constant(_), _) => (b.dim((0, 0)), b.dim((0, 0))),
+            (_, Operand::Constant(_)) => (a.dim((0, 0)), a.dim((0, 0))),
+            _ => (a.dim((0, 0)), b.dim((0, 0))),
+        };
+        let fits = |x: usize, y: usize| x == y || x == 1 || y == 1;
+        let ((ra, ca), (rb, cb)) = (da, db);
+        let (shape, fit_a, fit_b) = if da == db {
+            (da, Fit::Same, Fit::Same)
+        } else if fits(ra, rb) && fits(ca, cb) {
+            ((ra.max(rb), ca.max(cb)), Fit::Broadcast, Fit::Broadcast)
+        } else if ra * ca < rb * cb {
+            (db, Fit::Resize, Fit::Same)
+        } else {
+            (da, Fit::Same, Fit::Resize)
+        };
+        if model.is_some_and(|m| m.components() != shape.1) {
+            return Ok(None);
+        }
+        let frame = frames[0]
+            .as_ref()
+            .or(frames[1].as_ref())
+            .expect("one input is there");
+        stamp_from(&mut self.header, frame);
+        match model_type {
+            Some(ty) => {
+                self.header.payload_type = ty;
+                let m = model.expect("a model's type");
+                self.header.tags = rasl_color::payloads::tags(m, default_encoding(ty));
+            }
+            None => {
+                self.header.payload_type = &MATRIX;
+                self.header.tags = rasl_signal::Tags::default();
+            }
+        }
+        let (rows, cols) = shape;
+        let mut out = io.acquire_with("out", rows, Some(cols))?.buf;
+        let mix = self.mix.value() as f32;
+        let op = self.config.operation;
+        for r in 0..rows {
+            for c in 0..cols {
+                let x = a.at(fit_a, r, c, cols);
+                let y = b.at(fit_b, r, c, cols);
+                out[[r, c]] = match op {
+                    Operation::Multiply => x * y,
+                    Operation::Add => x + y,
+                    Operation::Subtract => x - y,
+                    Operation::Min => np_minimum(x, y),
+                    Operation::Max => np_maximum(x, y),
+                    Operation::Screen => 1.0 - (1.0 - x) * (1.0 - y),
+                    Operation::Lerp => x + difference_at(y, x, model, c) * mix,
+                };
+            }
+        }
+        if self.config.clamp {
+            match model {
+                Some(m) => clamp_to_model_in_place(out, m).map_err(fail)?,
+                None => out.mapv_inplace(|v| v.clamp(0.0, 1.0)),
+            }
+        }
+        io.commit("out", &self.header)?;
+        Ok(Some(()))
+    }
+
+    /// The operation as a new array and frame: for an output whose shape a model's type
+    /// regroups or refuses.
+    fn pull_general(
+        &mut self,
+        constant_a: Option<f64>,
+        constant_b: Option<f64>,
+        frame_a: Option<rasl_signal::Frame>,
+        frame_b: Option<rasl_signal::Frame>,
+        model_type: Option<&'static PayloadType>,
+        io: &mut dyn PortIo,
+    ) -> Result<(), NodeError> {
         let fail =
             |e: rasl_color::ColorError| NodeError::new(format!("Math {}: {e}", self.base.id()));
         let mut a = match &frame_a {
@@ -245,10 +494,10 @@ impl Node for MathNode {
             None => None,
         };
         // A constant stands in for an input that is not there, at the other's shape
-        if let (None, Some(c), Some(other)) = (&a, self.config.constant_a, &b) {
+        if let (None, Some(c), Some(other)) = (&a, constant_a, &b) {
             a = Some(Array2::from_elem(other.dim(), c as f32));
         }
-        if let (None, Some(c), Some(other)) = (&b, self.config.constant_b, &a) {
+        if let (None, Some(c), Some(other)) = (&b, constant_b, &a) {
             b = Some(Array2::from_elem(other.dim(), c as f32));
         }
         // With one input, it is used as both
@@ -278,7 +527,8 @@ impl Node for MathNode {
 
 /// The reload check ([`NodeType::with_update`]): every change is taken in place.
 fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-    // Math holds no state, and its output's count and width do not depend on its settings
+    // Math keeps no state but an eased setting's fade, and its output's count and width do
+    // not depend on its settings
     Ok(UpdatePlan::InPlace(Box::new(MathConfig::parse(new)?)))
 }
 
@@ -289,6 +539,7 @@ register_node!(NodeType::new(
     schema::<MathConfig>
 )
 .with_update(update)
+.with_continuous(&["mix", "constant_a", "constant_b"])
 .with_aliases(&["Math"]));
 
 #[cfg(test)]

@@ -14,6 +14,10 @@
 //! nodes still do (rasl-r7t, rasl-c9r); a failing node's own error value (its `String`) and a
 //! panic's message; and plan updates (rasl-s7d). The failing node here fails with a static
 //! message, so a runtime that copied the message on every failure would be caught.
+//!
+//! The third check runs nodes that fail and recover in turn: the events they write for the
+//! control side (`crate::ledger`) cost the tick no allocation either; draining them does,
+//! on the control side, between the measured ticks.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -82,6 +86,8 @@ struct Step {
     hz: Option<f64>,
     names: Vec<&'static str>,
     fails: bool,
+    /// Fails on five ticks, then succeeds on five, in turn.
+    flaky: bool,
     header: FrameHeader,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
@@ -99,6 +105,7 @@ impl Step {
             hz,
             names: vec!["in"],
             fails: false,
+            flaky: false,
             header: FrameHeader {
                 topic: "x".into(),
                 timestamp: 0.0,
@@ -131,7 +138,7 @@ impl Node for Step {
         self.hz
     }
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        if self.fails {
+        if self.fails || (self.flaky && (tick.tick / 5).is_multiple_of(2)) {
             return Err(NodeError::new("failed on purpose"));
         }
         // Read through a borrow: an owned copy of the input would clone its Arcs only, but
@@ -416,6 +423,14 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     for pair in ids[1..].windows(2) {
         plan = plan.connect(Edge::new(pair[0], "out", pair[1], "in"));
     }
+    // b and c run on a show clock whose rate follows a's output live (time model T7)
+    let (with_clock, live) = plan.with_clock("live", None, 0.5);
+    plan = with_clock.on_clock("b", live).on_clock("c", live);
+    plan.clock_inputs.push(rasl_graph::ClockInput {
+        clock: live,
+        node: "a".into(),
+        port: "out".into(),
+    });
     let pusher: Arc<Mutex<Option<Pusher>>> = Arc::default();
     let mut nodes: Vec<(String, Box<dyn Node>)> = vec![(
         "pushed".into(),
@@ -479,5 +494,233 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     stop.store(true, Ordering::Relaxed);
     pushing.join().unwrap();
     assert_eq!(calls, 0, "allocator calls in 300 steady ticks");
+    tokio.block_on(rt.stop_nodes());
+}
+
+/// Ticks `a -> sink` at 100 Hz, replaces `a` by a new source with `transition`, and
+/// returns the allocator calls of the first 100 ticks after the swap (1 s, where the new
+/// source's first buffers and statistics are made and grow), of the 300 after (3 s), and
+/// whether a fade was running at the end of each.
+fn crossfade_run(transition: f64) -> (u64, u64, bool, bool) {
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let clock = SimClock::new();
+    let plan = RunPlan::new(["a", "sink"]).connect(Edge::new("a", "out", "sink", "in"));
+    let nodes: Vec<(String, Box<dyn Node>)> = vec![
+        ("a".into(), Box::new(Step::shaped("a", None, &[]))),
+        (
+            "sink".into(),
+            Box::new(Step::shaped("sink", Some(100.0), &[("in", ROWS, false)])),
+        ),
+    ];
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(clock.clone()) as Arc<dyn Clock>),
+        show: ShowMode::Inline,
+        ..RuntimeOptions::default()
+    };
+    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    tokio.block_on(rt.start_nodes()).unwrap();
+    // As on its own thread: the control side writes the timing report
+    rt.show_mut().on_own_thread();
+    let mut due = rt.show_mut().due_times(false);
+    let mut sinks = crate::timing::DueSinks::default();
+    let mut run = |show: &mut crate::show::Show, ticks: usize| {
+        for _ in 0..ticks {
+            let target = due.next_into(&mut sinks).expect("a driver");
+            clock.advance(target - clock.now());
+            show.tick_due(target, sinks.as_slice(), &mut due);
+        }
+    };
+    run(rt.show_mut(), 50);
+
+    let mut update = crate::plan::PlanUpdate::new(
+        RunPlan::new(["b", "sink"]).connect(Edge::new("b", "out", "sink", "in")),
+    );
+    update.nodes = vec![("b".into(), Box::new(Step::shaped("b", None, &[])))];
+    update.added = vec!["b".into()];
+    update.removed = vec!["a".into()];
+    update.rerouted = vec!["sink".into()];
+    update.transition = transition;
+    tokio.block_on(rt.apply_update(update)).unwrap();
+    rt.empty_trash();
+
+    let show = rt.show_mut();
+    let first = allocations(|| run(show, 100));
+    let fading = show.executor.fades.running > 0;
+    let rest = allocations(|| run(show, 300));
+    let counters = show.counters();
+    let still = show.executor.fades.running > 0;
+    assert_eq!(counters.buffer_fallbacks, 0);
+    assert_eq!(counters.frames_freed_on_show, 0);
+    tokio.block_on(rt.stop_nodes());
+    (first, rest, fading, still)
+}
+
+/// Crossfade on reload: a fade's ticks (its start, every blended fill, its end) allocate
+/// and free nothing on the show; its buffers were sized on the control side at the update.
+/// The first second after the swap allocates for the new source (its first buffers and its
+/// statistics' first samples, rasl-s7a) exactly as much as with no fade; the next three,
+/// in which the 3 s fade runs on and ends, not at all.
+#[test]
+fn test_a_crossfade_after_a_plan_update_allocates_nothing() {
+    let (first, rest, fading, still) = crossfade_run(3.0);
+    assert!(fading, "the sink fades");
+    assert_eq!(
+        rest, 0,
+        "allocator calls in 300 ticks of a fade and its end"
+    );
+    assert!(!still, "the fade ended");
+    let (first_cut, _, fading_cut, _) = crossfade_run(0.0);
+    assert!(!fading_cut, "0 s cuts");
+    assert_eq!(first, first_cut, "the fade's start allocates nothing");
+}
+
+/// The swap's part of a fade, `FadeSet::swap`, allocates and frees nothing in each of its
+/// cases: a fade starting (copying the frame shown), a fade kept across a swap that does
+/// not touch its input, a fade retargeted from the blend it shows, a fade cut (0 s), and
+/// a fade cut for want of room (counted).
+#[test]
+fn test_a_fades_swap_allocates_nothing() {
+    use crate::fade::{FadeTarget, Fades};
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let clock = SimClock::new();
+    let plan = RunPlan::new(["a", "sink"]).connect(Edge::new("a", "out", "sink", "in"));
+    let nodes: Vec<(String, Box<dyn Node>)> = vec![
+        ("a".into(), Box::new(Step::shaped("a", None, &[]))),
+        (
+            "sink".into(),
+            Box::new(Step::shaped("sink", Some(100.0), &[("in", ROWS, false)])),
+        ),
+    ];
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(clock.clone()) as Arc<dyn Clock>),
+        show: ShowMode::Inline,
+        ..RuntimeOptions::default()
+    };
+    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    tokio.block_on(rt.start_nodes()).unwrap();
+    let show = rt.show_mut();
+    let tick = |show: &mut crate::show::Show, n: u64| {
+        let t = n as f64 * 0.01;
+        let tick = TickContext::new(n, t, 0.01, 1000.0 + t);
+        show.tick(&tick, &["sink"]);
+    };
+    for n in 0..5 {
+        tick(show, n);
+    }
+    let target = || {
+        vec![FadeTarget {
+            node: "sink".into(),
+            port: "in".into(),
+            shape: Some((ROWS, 1)),
+            period: 0.01,
+        }]
+    };
+    // Built on the control side, as each swap's are, against the plan it brings
+    let plan = RunPlan::new(["a", "sink"]).connect(Edge::new("a", "out", "sink", "in"));
+    let starting = Fades::new(1.0, target(), 0, &plan);
+    let kept = Fades::new(1.0, Vec::new(), 1, &plan);
+    let retarget = Fades::new(1.0, target(), 1, &plan);
+    let cut = Fades::new(0.0, target(), 1, &plan);
+
+    let mut spent = Vec::new();
+    let mut calls = Vec::new();
+    for (fades, label) in [
+        (starting, "start"),
+        (kept, "keep"),
+        (retarget, "retarget"),
+        (cut, "cut"),
+    ] {
+        let mut out = None;
+        calls.push((
+            label,
+            allocations(|| out = Some(show.executor.fades.swap(fades, &show.nodes, &[]))),
+        ));
+        spent.push(out);
+        let running = show.executor.fades.running;
+        assert_eq!(running, usize::from(label != "cut"), "{label}");
+        tick(show, 5 + calls.len() as u64);
+    }
+    assert!(calls.iter().all(|(_, n)| *n == 0), "{calls:?}");
+    // A swap sized for fewer fades than run (the control side's count was stale) cuts the
+    // one it has no room for, and counts it
+    assert_eq!(show.counters().fades_cut_for_room, 0);
+    spent.push(Some(show.executor.fades.swap(
+        Fades::new(1.0, target(), 0, &plan),
+        &show.nodes,
+        &[],
+    )));
+    tick(show, 20);
+    let no_room = Fades::new(1.0, Vec::new(), 0, &plan);
+    let mut out = None;
+    let n = allocations(|| out = Some(show.executor.fades.swap(no_room, &show.nodes, &[])));
+    spent.push(out);
+    assert_eq!(n, 0);
+    assert_eq!(show.executor.fades.running, 0);
+    assert_eq!(show.counters().fades_cut_for_room, 1);
+    drop(spent);
+    tokio.block_on(rt.stop_nodes());
+}
+
+#[test]
+fn test_events_of_nodes_failing_and_recovering_allocate_nothing_on_the_tick() {
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let clock = SimClock::new();
+    // a feeds the sink (which goes unpulled while a fails); b is a sink itself
+    let ids = ["a", "b", "sink"];
+    let plan = RunPlan::new(ids).connect(Edge::new("a", "out", "sink", "in"));
+    let mut nodes: Vec<(String, Box<dyn Node>)> = Vec::new();
+    for id in ids {
+        let mut step = Step::new(id, (id != "a").then_some(100.0));
+        step.flaky = id != "sink";
+        nodes.push((id.into(), Box::new(step)));
+    }
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(clock.clone()) as Arc<dyn Clock>),
+        show: ShowMode::Inline,
+        ..RuntimeOptions::default()
+    };
+    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    let mut rx = rt.events();
+    tokio.block_on(rt.start_nodes()).unwrap();
+    let show = rt.show_mut();
+    let mut due = show.due_times(false);
+    let mut sinks = crate::timing::DueSinks::default();
+    let mut run = |rt: &mut Runtime, ticks: usize| {
+        let show = rt.show_mut();
+        for _ in 0..ticks {
+            let target = due.next_into(&mut sinks).expect("a driver");
+            clock.advance(target - clock.now());
+            show.tick_due(target, sinks.as_slice(), &mut due);
+        }
+    };
+    // Warm up: statistics reach their size, every node has failed and recovered
+    run(&mut rt, 50);
+    rt.publish_events();
+    let mut calls = 0;
+    let mut sent = 0;
+    // Drained every 7 ticks, so some drains end in a run of failures and some after it
+    for _ in 0..43 {
+        calls += allocations(|| run(&mut rt, 7));
+        sent += rt.publish_events();
+    }
+    assert_eq!(
+        calls, 0,
+        "allocator calls in 301 ticks of failures and recoveries"
+    );
+    assert!(sent >= 43, "{sent} events sent");
+    let kinds: std::collections::HashSet<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .map(|e| e.kind)
+        .collect();
+    assert!(kinds.contains(&crate::NodeEventKind::Failed));
+    assert!(kinds.contains(&crate::NodeEventKind::Recovered));
     tokio.block_on(rt.stop_nodes());
 }

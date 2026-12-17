@@ -53,6 +53,9 @@ struct BellInner {
     closed: AtomicBool,
     relay: OnceLock<Thread>,
     signals: Mutex<Vec<Weak<Signal>>>,
+    /// The signals one wake round holds while it wakes them, reused so a round allocates
+    /// nothing once it has grown.
+    woken: Mutex<Vec<Arc<Signal>>>,
 }
 
 /// How a writer wakes its reader: at once ([`Bell::immediate`]), or through the runtime's
@@ -110,6 +113,14 @@ impl Bell {
         }
     }
 
+    /// How many mailboxes and queues made on this bell still have a writer or a reader
+    /// alive. Counts only a relayed bell's: an immediate bell keeps no list. For leak checks
+    /// (a stopped node should have dropped its own).
+    pub fn live_mailboxes(&self) -> usize {
+        let signals = self.inner.signals.lock().unwrap_or_else(|e| e.into_inner());
+        signals.iter().filter(|s| s.strong_count() > 0).count()
+    }
+
     fn register(&self) -> Arc<Signal> {
         let signal = Arc::new(Signal::default());
         if self.inner.relayed {
@@ -142,11 +153,12 @@ impl BellRelay {
     /// Wake every marked reader, once. [`BellRelay::run`] calls it on every ring; a runtime
     /// that drives the show inline (a test, a simulated clock) may call it itself.
     pub fn wake_marked(&self) {
-        let signals: Vec<Arc<Signal>> = {
+        let mut woken = self.inner.woken.lock().unwrap_or_else(|e| e.into_inner());
+        {
             let signals = self.inner.signals.lock().unwrap_or_else(|e| e.into_inner());
-            signals.iter().filter_map(Weak::upgrade).collect()
-        };
-        for signal in signals {
+            woken.extend(signals.iter().filter_map(Weak::upgrade));
+        }
+        for signal in woken.drain(..) {
             if signal.marked.load(Ordering::Acquire) {
                 signal.wake();
             }

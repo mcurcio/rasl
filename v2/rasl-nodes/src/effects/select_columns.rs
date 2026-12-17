@@ -3,16 +3,15 @@
 
 use std::collections::BTreeMap;
 
-use ndarray::{Array2, Axis};
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, InputCountError, InputPortSpec, InputSize, Node,
     NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, OutputSize, PortIo, PortSpecs,
     TickContext,
 };
-use rasl_signal::{MatrixPayload, MATRIX};
+use rasl_signal::MATRIX;
 use serde::Deserialize;
 
-use crate::support::{check, matrix_of, node_accessors, parse, schema, NodeBase};
+use crate::support::{check, matrix_of, node_accessors, parse, plain, schema, NodeBase};
 
 const OUT: &str = "R x len(columns): the chosen columns";
 
@@ -51,6 +50,8 @@ pub struct SelectColumnsNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     columns: Vec<usize>,
+    /// The header of the frame each pull commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl SelectColumnsNode {
@@ -58,6 +59,10 @@ impl SelectColumnsNode {
     pub fn new(config: &SelectColumnsConfig) -> Self {
         let columns: Vec<usize> = config.columns.iter().map(|&c| c as usize).collect();
         Self {
+            header: crate::support::blank_header(
+                &NodeBase::new(&config.base),
+                &rasl_signal::MATRIX,
+            ),
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([(
                 "input",
@@ -96,6 +101,11 @@ impl SelectColumnsNode {
 impl Node for SelectColumnsNode {
     node_accessors!();
 
+    /// Pure: Picks columns of this tick's input.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn output_counts(
         &self,
         inputs: &BTreeMap<String, InputSize>,
@@ -130,8 +140,15 @@ impl Node for SelectColumnsNode {
                 self.why(data.ncols())
             )));
         }
-        let taken: Array2<f32> = data.select(Axis(1), &self.columns);
-        io.write("out", frame.with_payload(MatrixPayload::new(taken)))
+        // data.select(Axis(1), columns), into the output's buffer: a plain matrix
+        plain(&mut self.header, &frame);
+        let mut out = io
+            .acquire_with("out", data.nrows(), Some(self.columns.len()))?
+            .buf;
+        for (j, &c) in self.columns.iter().enumerate() {
+            out.column_mut(j).assign(&data.column(c));
+        }
+        io.commit("out", &self.header)
     }
 }
 
@@ -147,7 +164,9 @@ register_node!(NodeType::new(
 mod tests {
     use super::*;
     use crate::support::testing::*;
+    use ndarray::{Array2, Axis};
     use rasl_graph::testing::TestIo;
+    use rasl_signal::MatrixPayload;
     use serde_json::json;
 
     fn node(columns: &[i64]) -> SelectColumnsNode {

@@ -11,7 +11,8 @@ use rasl_signal::MATRIX;
 use serde::Deserialize;
 
 use crate::support::{
-    check, clone_payload_like, entropy_seed, matrix_of, node_accessors, parse, schema, NodeBase,
+    check, clone_payload_like, entropy_seed, keeps_type, like, matrix_of, node_accessors, parse,
+    schema, NodeBase,
 };
 
 /// Settings of a RandomMap node.
@@ -56,12 +57,19 @@ pub struct RandomMapNode {
     input_count: Option<usize>,
     mapping: Option<Vec<usize>>,
     rng: Generator,
+    seeded: bool,
+    /// The header of the frame each pull commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl RandomMapNode {
     /// A node with these settings.
     pub fn new(config: &RandomMapConfig) -> Self {
         Self {
+            header: crate::support::blank_header(
+                &NodeBase::new(&config.base),
+                &rasl_signal::MATRIX,
+            ),
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([("input", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX).same_as(&["input"]))]),
@@ -69,6 +77,7 @@ impl RandomMapNode {
             input_count: None,
             mapping: None,
             rng: Generator::new(config.seed.map_or_else(entropy_seed, u128::from)),
+            seeded: config.seed.is_some(),
         }
     }
 
@@ -109,6 +118,16 @@ impl RandomMapNode {
 impl Node for RandomMapNode {
     node_accessors!();
 
+    /// Pure with a `seed`: the mapping is drawn from it at the first pull. Without one it is
+    /// drawn from entropy, so a fresh node draws another: Stateful.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        if self.seeded {
+            rasl_graph::TimeModel::Pure
+        } else {
+            rasl_graph::TimeModel::Stateful
+        }
+    }
+
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());
@@ -131,7 +150,19 @@ impl Node for RandomMapNode {
         }
         self.ensure_mapping(input_count)?;
         let mapping = self.mapping.as_ref().expect("drawn above");
-        let mapped = payload.data().select(Axis(0), mapping);
+        let data = payload.data();
+        if keeps_type(payload, data.ncols()) {
+            // data.select(Axis(0), mapping), into the output's buffer
+            like(&mut self.header, &frame, payload);
+            let mut out = io
+                .acquire_with("out", mapping.len(), Some(data.ncols()))?
+                .buf;
+            for (mut row, &i) in out.rows_mut().into_iter().zip(mapping) {
+                row.assign(&data.row(i));
+            }
+            return io.commit("out", &self.header);
+        }
+        let mapped = data.select(Axis(0), mapping);
         io.write(
             "out",
             frame.with_payload(clone_payload_like(payload, mapped)),

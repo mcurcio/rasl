@@ -34,6 +34,7 @@ async fn test_ticks_run_on_the_show_thread_at_the_sinks_rate() {
     let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
     rt.stop_after(0.3);
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     let ticks = log.lock().unwrap().ticks.len();
     assert!(
         (28..=31).contains(&ticks),
@@ -85,6 +86,7 @@ async fn test_an_update_starts_the_new_node_before_it_stops_the_old_one() {
         handle.stop();
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     driver.await.unwrap();
 
     assert_eq!(
@@ -118,6 +120,7 @@ async fn test_a_refused_update_leaves_the_running_plan() {
         refused
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     assert!(driver.await.unwrap());
     assert!(!rt.plan().contains("ghost"));
     assert!(log.lock().unwrap().ticks.len() >= 5);
@@ -144,6 +147,7 @@ async fn test_pushes_and_statistics_cross_between_the_sides() {
         stats
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     let stats = driver.await.unwrap();
     assert!(log.lock().unwrap().seen.contains(&Some(7.0)));
     let seen = stats
@@ -181,6 +185,7 @@ async fn test_a_push_source_an_update_adds_reaches_the_show() {
         handle.stop();
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     driver.await.unwrap();
     assert!(log.lock().unwrap().seen.contains(&Some(9.0)));
 }
@@ -208,6 +213,7 @@ async fn test_a_node_whose_start_failed_joins_the_show_when_a_retry_starts_it() 
         handle.stop();
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     driver.await.unwrap();
     let log = late_log.lock().unwrap();
     assert_eq!(log.starts, 2);
@@ -236,6 +242,7 @@ async fn test_real_time_settings_are_tried_and_logged_and_the_show_runs_either_w
     let mut rt = Runtime::new(plan(&["sink"], &[]), [sink.boxed()], options).unwrap();
     rt.stop_after(0.05);
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     assert!(log.lock().unwrap().ticks.len() >= 4);
     let seen = seen.lock().unwrap();
     for setting in [
@@ -330,6 +337,7 @@ async fn test_the_show_threads_log_events_reach_the_applications_subscriber() {
     let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
     rt.stop_after(0.05);
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     assert!(
         seen.lock()
             .unwrap()
@@ -364,6 +372,7 @@ async fn test_a_stop_during_an_update_still_stops_the_nodes_it_replaced() {
         handle.request_update(update).unwrap().await.unwrap()
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     assert!(driver.await.unwrap().is_ok(), "the update was applied");
     assert_eq!(
         old_log.lock().unwrap().stops,
@@ -408,6 +417,7 @@ async fn test_more_retried_starts_than_the_queue_holds_all_join_the_show() {
         handle.stop();
     });
     rt.run().await.unwrap();
+    rasl_runtime::testing::assert_released(&rt).await;
     driver.await.unwrap();
     for (id, log) in ids.iter().zip(&logs) {
         let log = log.lock().unwrap();
@@ -417,4 +427,95 @@ async fn test_more_retried_starts_than_the_queue_holds_all_join_the_show() {
         assert_eq!(log.stops, 2, "{id}");
     }
     assert!(rt.unstarted().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_clock_command_sent_during_an_update_applies_to_the_clocks_it_installs() {
+    let (p, one) = plan(&["sink"], &[]).with_clock("one", None, 1.0);
+    let mut rt = threaded(
+        p.on_clock("sink", one),
+        vec![Probe::sink("sink", 100.0).boxed()],
+    );
+    let handle = rt.handle();
+    let new = Probe::new("new");
+    {
+        // Sent while the control side starts the update's new node: after the update took
+        // its clocks, before the show swapped them in. It waits for the swap
+        let sender = rt.handle();
+        *new.on_start.lock().unwrap() = Some(Box::new(move || {
+            sender.clock(
+                "one",
+                rasl_runtime::ClockCommand::SetRate {
+                    rate: 2.0,
+                    seconds: 0.0,
+                },
+            );
+        }));
+    }
+    let (next, _) = plan(&["new", "sink"], &[]).with_clock("one", None, 1.0);
+    let (next, _) = next.with_clock("two", None, 0.5);
+    let mut update = PlanUpdate::new(next.on_clock("sink", one));
+    update.added = vec!["new".into()];
+    update.nodes = vec![("new".into(), new.boxed().1)];
+    let driver = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let applied = handle.request_update(update).unwrap().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        handle.stop();
+        applied
+    });
+    rt.run().await.unwrap();
+    assert!(driver.await.unwrap().is_ok(), "the update was applied");
+    let set = rt.clock_set();
+    assert_eq!(set.len(), 3, "the update's clocks");
+    assert_eq!(set.at(one, 1e6).1, 2.0, "the command reached clock one");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_clock_command_waits_for_an_update_that_kept_a_moved_node() {
+    // `moved` goes from clock one to clock two, both at rate 1 and never eased: the update
+    // keeps it running. A stop on two sent just after the update must wait for the swap.
+    // Applied while the show is still preparing the update (its pulls are slow here), two
+    // would freeze from then while `moved` runs on one until the swap, and go back in show
+    // time there
+    let (p, one) = plan(&["moved"], &[]).with_clock("one", None, 1.0);
+    let (p, two) = p.with_clock("two", None, 1.0);
+    let moved = Probe::sink("moved", 100.0);
+    *moved.during.lock().unwrap() = Some(Box::new(|| {
+        std::thread::sleep(Duration::from_millis(40));
+    }));
+    let log = moved.log.clone();
+    let mut rt = threaded(p.on_clock("moved", one), vec![moved.boxed()]);
+    let handle = rt.handle();
+    // The update's new node starts slowly, so the show runs on the old plan a while
+    let new = Probe::new("new");
+    *new.on_start.lock().unwrap() = Some(Box::new(|| {
+        std::thread::sleep(Duration::from_millis(150));
+    }));
+    let (next, _) = plan(&["new", "moved"], &[]).with_clock("one", None, 1.0);
+    let (next, _) = next.with_clock("two", None, 1.0);
+    let mut update = PlanUpdate::new(next.on_clock("moved", two));
+    update.added = vec!["new".into()];
+    update.nodes = vec![("new".into(), new.boxed().1)];
+    let driver = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let done = handle.request_update(update).unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        handle.clock("two", rasl_runtime::ClockCommand::Stop { seconds: 0.0 });
+        let applied = done.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        handle.stop();
+        applied
+    });
+    rt.run().await.unwrap();
+    assert!(driver.await.unwrap().is_ok(), "the update was applied");
+    let log = log.lock().unwrap();
+    assert_eq!(log.starts, 1, "the moved node was not restarted");
+    for w in log.ticks.windows(2) {
+        assert!(w[1].show.t >= w[0].show.t, "show time went back: {w:?}");
+    }
+    // The stop did reach clock two, after the swap
+    let last = log.ticks.last().unwrap();
+    assert_eq!(last.show.clock, two);
+    assert_eq!(last.show.rate, 0.0);
 }

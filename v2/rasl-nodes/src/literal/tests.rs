@@ -146,12 +146,7 @@ async fn test_matrix_literal_node_writes_its_payload_every_pull() {
     assert_eq!(out.components, Some(4));
     let mut io = TestIo::for_node(node.as_ref());
     for tick in 0..2 {
-        let t = TickContext {
-            tick,
-            t: 0.0,
-            dt: 0.0,
-            wall_time: 5.0,
-        };
+        let t = TickContext::new(tick, 0.0, 0.0, 5.0);
         rasl_graph::testing::pull(node.as_mut(), &t, &mut io).unwrap();
     }
     assert_eq!(io.written("out").len(), 2);

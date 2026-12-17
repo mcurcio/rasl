@@ -40,9 +40,22 @@ import-linter does.
   `deny_unknown_fields`) apart. Reloads are two-phase: `prepare_update` runs the node
   type's check (`NodeType::with_update`) on the old and new settings, and builds any
   restarting node, on the control side; `commit_update` only moves the result in on the
-  show thread. A refused reload changes nothing. Shared resources are held by a
+  show thread. A refused reload changes nothing. A reload may carry a transition
+  (`PlanUpdate::transition`, seconds, default 0): `commit_update` hands it to
+  `Node::apply_update_eased`, and a node that eases a setting moves to it over that time
+  against `tick.t` (`rasl_nodes::support::Eased`); at 0 s every node steps
+  exactly as before. Shared resources are held by a
   `Lease`. `rasl_graph::testing` runs a node without a runtime;
   `rasl-graph/tests/contract.rs` is a worked example.
+- **Time** (`rasl-graph`, Rust only; node contract v2.3, owner 2026-12-17): `Node::time_model`
+  says how a node's payloads depend on time: `Stateful` (the default), `Pure` (a function of
+  `tick.t`, its settings and this tick's inputs, the same for a fresh node and in any order of
+  `t`) or `External` (the outside world). The builder reads it once and works out each
+  output's `Seekability` (`ExecutionPlan::seekability`): `Seekable`, `ForwardOnly` (something
+  stateful upstream, or a back edge) or `Live` (something external upstream, or a pushed
+  output); `describe` shows both under `time`, which `python_comparable` drops for the parity
+  plan dumps. A node that declares `Pure` proves it with `rasl_graph::testing::assert_pure`;
+  `rasl-nodes/tests/time.rs` classifies every node type and holds the proofs.
 - **Real time** (owner, 2026-12-17): `pull` and end-of-tick hooks run on the show thread
   and, in the steady state, never block, lock, make a system call, or allocate or free.
   - Outputs are double-buffered as Python's `OutputPort` (`PortIo::acquire`, `commit`,
@@ -69,6 +82,21 @@ import-linter does.
     - coercing and device-model input ports, and colour sources on a sliced, merged or
       repeated port (five ports in the shipped hyperhdr and family_room plans; rasl-r4a);
     - the first time a node, sink, late sink or tracing callsite is seen.
+- **Node events** (`RuntimeHandle::events`, a tokio broadcast of `NodeEvent`; a snapshot
+  with `RuntimeHandle::node_states`): each node object has a latest-value cell in the
+  runtime's ledger (`rasl-runtime/src/ledger.rs`), written with atomic operations by
+  whoever acts on it (the show thread for failed, recovered, disabled and in-place updates;
+  the control side for started, start failed and stopped). An event is self-contained: the
+  node's state (`NodeState`), its latest transition, its counts by kind, and a per-object
+  sequence number. The control side sends each changed node's event every
+  `Runtime::EVENT_INTERVAL` (0.1 s), with how many transitions it folded together, so a
+  node failing every tick costs one message per interval.
+- **Leak check**: `rasl_runtime::testing::assert_released(&runtime)`, after a run, fails if
+  a node is still started or left unfreed, a background task started through its context
+  is alive, a resource is still held, a push slot has no node, or a mailbox is left on the
+  runtime's bells; `assert_released_since(&runtime, alive_tasks())` also counts tokio tasks
+  against a baseline, for tasks a node or resource spawned itself. Every runtime and device
+  integration test that runs a runtime calls one of them.
 - **Time**: every frame is stamped on one clock, `rasl_signal::monotonic` (the runtime's, which
   `NodeContext::now` and `TickContext::wall_time` read).
 - **Errors**: a message-only error whose text is Python's is a `thiserror` newtype over

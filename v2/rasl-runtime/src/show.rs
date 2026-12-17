@@ -38,16 +38,18 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rasl_graph::mailbox::{Bell, Mailbox};
-use rasl_graph::{commit_update, BaseUpdate, Node, TickContext};
+use rasl_graph::{commit_update, BaseUpdate, ClockId, Node, TickContext};
 
 use crate::clock::Clock;
 use crate::diagnostics::{push_sample, TimingStats};
 use crate::executor::{panicked, Executor, Routing};
+use crate::fade::{fill_shapes, FadeTarget, Fades, SpentFades};
+use crate::ledger::NodeEventKind;
 use crate::lifecycle::{bind_ports, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
 use crate::plan::{PlanUpdate, RunPlan};
-use crate::push::{NewSlot, SlotOutput};
+use crate::push::{NewSlot, SlotEnd};
 use crate::resources::{EndTicks, ResourceRegistry};
 use crate::runtime::UpdateRefused;
 use crate::scheduler::Scheduler;
@@ -125,6 +127,11 @@ pub struct Counters {
     /// Frames the show freed itself because the queue that takes them to the control side
     /// was full ([`crate::trash`]).
     pub frames_freed_on_show: u64,
+    /// Reload crossfades cut at a swap because the show's list of fades had no room for
+    /// them (sized on the control side from the fades it last knew of).
+    pub fades_cut_for_room: u64,
+    /// The jitter buffers on pushed outputs ([`crate::jitter`]), summed.
+    pub jitter: crate::jitter::JitterCounts,
 }
 
 /// Settings a running node takes in place: its id, base settings and own settings.
@@ -142,9 +149,13 @@ pub(crate) struct Prepared {
     pub(crate) update: PlanUpdate,
     /// Settings the running nodes take in place, applied at the swap.
     pub(crate) commits: Vec<Commit>,
+    /// The sink inputs the update changes, with the shape of the frame each holds.
+    pub(crate) fades: Vec<FadeTarget>,
     pub(crate) derived: Derived,
     /// The control side's unstarted nodes, lent for the check.
     pub(crate) unstarted: NodeMap,
+    /// Kept nodes that rebase their show time at the swap.
+    pub(crate) rebased: Vec<Rebase>,
 }
 
 /// An update the control side checked ([`crate::prepare`]): its node objects match its
@@ -153,6 +164,23 @@ pub(crate) struct Checked {
     pub(crate) update: PlanUpdate,
     /// Settings the running nodes take in place, applied at the swap.
     pub(crate) commits: Vec<Commit>,
+    /// The inputs of kept nodes whose upstream the update changes ([`crate::fade`]).
+    pub(crate) fades: Vec<FadeTarget>,
+    /// Kept nodes moved to another show clock that rebase their show time at the swap.
+    pub(crate) rebased: Vec<Rebase>,
+}
+
+/// A kept node the update moves from one show clock to another, which follows the move by
+/// [`rasl_graph::Node::rebase_show_time`] at the swap.
+#[derive(Debug, Clone)]
+pub(crate) struct Rebase {
+    pub(crate) id: Arc<str>,
+    pub(crate) from: ClockId,
+    pub(crate) to: ClockId,
+    /// The `from` clock's time at the swap's last tick, filled in on the show thread.
+    pub(crate) from_s: Option<f64>,
+    /// Whether the show rebased it (it had a last tick and the node is running).
+    pub(crate) done: bool,
 }
 
 /// What [`Show::prepare`] found.
@@ -177,6 +205,8 @@ pub(crate) struct Swap {
     pub(crate) stopping: Vec<Arc<str>>,
     /// Settings running nodes take in place.
     pub(crate) commits: Vec<Commit>,
+    /// The seconds over which they ease to them ([`PlanUpdate::transition`]).
+    pub(crate) transition: f64,
     /// Every node with new settings, running or not: each gets another chance.
     pub(crate) updated: Vec<Arc<str>>,
     pub(crate) derived: Derived,
@@ -185,15 +215,23 @@ pub(crate) struct Swap {
     pub(crate) gone_slots: Vec<usize>,
     /// Push slots made since the last swap, with any frames already pushed to them.
     pub(crate) new_slots: Vec<NewSlot>,
+    /// Sink inputs to fade into the new plan, or to cut ([`crate::fade`]).
+    pub(crate) fades: Fades,
+    /// The new plan's show clocks, when the update changes them.
+    pub(crate) clocks: Option<crate::clocks::ClockSwap>,
+    /// Kept nodes moved to another show clock that rebase their show time here.
+    pub(crate) rebased: Vec<Rebase>,
 }
 
 /// The nodes a swap took out, in the order to stop them (downstream first).
 pub(crate) struct Retired {
     pub(crate) nodes: Vec<(Arc<str>, NodeRuntime)>,
     /// The show's ends of the push slots it stopped reading, to free on the control side.
-    pub(crate) slots: Vec<SlotOutput>,
+    pub(crate) slots: Vec<SlotEnd>,
     /// What the swap replaced or used up, freed on the control side, not the show thread.
     pub(crate) spent: Option<Spent>,
+    /// After a swap, how many fades the show holds (the most a later swap must make room for).
+    pub(crate) fades_live: Option<usize>,
 }
 
 /// What a swap replaced or used up. Never read: it is carried back only to be freed.
@@ -204,6 +242,11 @@ pub(crate) struct Spent {
     pub(crate) stopping: Vec<Arc<str>>,
     pub(crate) updated: Vec<Arc<str>>,
     pub(crate) failed: Vec<Arc<str>>,
+    pub(crate) fades: SpentFades,
+    /// The old plan's show clock tables.
+    pub(crate) clocks: Option<crate::clocks::ClockSwap>,
+    /// The swap's list of rebased nodes.
+    pub(crate) rebased: Vec<Rebase>,
 }
 
 /// From the control side to the show thread.
@@ -310,6 +353,13 @@ impl Show {
         show
     }
 
+    /// After the resources closed, with nothing ticking: let go of the closed ones' hooks.
+    pub(crate) fn release_end_ticks(&mut self, resources: &ResourceRegistry) {
+        if let Some(end_ticks) = self.end_ticks.as_mut() {
+            end_ticks.release_stale(resources);
+        }
+    }
+
     /// Install `derived`, returning what it replaces, to free off the show thread.
     fn install(&mut self, derived: Derived) -> Derived {
         let routing = self.executor.install(derived.routing);
@@ -326,11 +376,16 @@ impl Show {
     /// One tick: pull each due sink and what feeds it, then let the shared resources
     /// finish the tick.
     pub(crate) fn tick<S: AsRef<str>>(&mut self, tick: &TickContext, sinks: &[S]) {
-        self.executor.begin_tick(&mut self.nodes);
+        self.executor.begin_tick(&mut self.nodes, tick.t);
+        self.executor.fades.begin_tick(tick.t);
+        self.executor.clocks.begin_tick(tick.t);
         for sink in sinks {
             let now = self.clock.now();
             self.executor
                 .pull_sink(&mut self.nodes, sink.as_ref(), tick, now);
+        }
+        if !self.executor.clock_inputs.is_empty() {
+            self.executor.read_clock_inputs(&mut self.nodes, tick);
         }
         self.executor.ran_this_tick.clear();
         if let Some(end_ticks) = self.end_ticks.as_mut() {
@@ -360,12 +415,12 @@ impl Show {
 
         // The tick is the moment it was due, not the moment it was reached: nodes see
         // evenly spaced times however the wake-up jitters
-        let tick = TickContext {
-            tick: self.scheduler.tick_count,
-            t: target - self.scheduler.t0,
-            dt: 0.0,
-            wall_time: target,
-        };
+        let tick = TickContext::new(
+            self.scheduler.tick_count,
+            target - self.scheduler.t0,
+            0.0,
+            target,
+        );
         self.tick(&tick, sinks);
         self.scheduler.tick_count += 1;
 
@@ -392,11 +447,15 @@ impl Show {
 
     /// The real-time escape hatches, counted so far.
     pub(crate) fn counters(&self) -> Counters {
+        let (jitter, jitter_fallbacks) = self.executor.pushes.jitter();
         Counters {
+            jitter,
             pushes_superseded: self.executor.pushes.superseded(),
             pushes_deferred: self.executor.pushes.deferred,
             buffer_fallbacks: self.executor.retired_fallbacks
+                + jitter_fallbacks
                 + self.executor.input_fallbacks()
+                + self.executor.fades.fallbacks
                 + self
                     .nodes
                     .values()
@@ -404,6 +463,7 @@ impl Show {
                     .map(|slot| slot.buffers.fallbacks())
                     .sum::<u64>(),
             frames_freed_on_show: self.executor.trash.freed_here(),
+            fades_cut_for_room: self.executor.fades.cut_for_room,
         }
     }
 
@@ -451,13 +511,23 @@ impl Show {
     /// out its rates and routing ([`crate::prepare`] checked it on the control side).
     /// Changes nothing. A refused update goes back whole, to be freed on the control side.
     pub(crate) fn prepare(&self, checked: Checked, unstarted: NodeMap) -> PrepareOutcome {
-        let Checked { update, commits } = checked;
+        let Checked {
+            update,
+            commits,
+            mut fades,
+            rebased,
+        } = checked;
         // Each running node checks its new settings against its state before any commits
         // (`Node::check_update`): one refusal refuses the whole update
         if let Err(why) = self.check_commits(&commits, &unstarted) {
             return PrepareOutcome::Refused {
                 unstarted,
-                checked: Some(Box::new(Checked { update, commits })),
+                checked: Some(Box::new(Checked {
+                    update,
+                    commits,
+                    fades,
+                    rebased,
+                })),
                 why,
             };
         }
@@ -469,15 +539,26 @@ impl Show {
             unstarted: &unstarted,
         };
         match derive(&update.plan, &lookup) {
-            Ok(derived) => PrepareOutcome::Ready(Box::new(Prepared {
-                update,
-                commits,
-                derived,
-                unstarted,
-            })),
+            Ok(derived) => {
+                // Only sinks fade, each at the shape its input holds now
+                fill_shapes(&mut fades, &derived.drivers, &self.nodes);
+                PrepareOutcome::Ready(Box::new(Prepared {
+                    update,
+                    commits,
+                    fades,
+                    derived,
+                    unstarted,
+                    rebased,
+                }))
+            }
             Err(e) => PrepareOutcome::Refused {
                 unstarted,
-                checked: Some(Box::new(Checked { update, commits })),
+                checked: Some(Box::new(Checked {
+                    update,
+                    commits,
+                    fades,
+                    rebased,
+                })),
                 why: UpdateRefused(e.to_string()),
             },
         }
@@ -490,9 +571,13 @@ impl Show {
             let Some(runtime) = self.nodes.get(id).or_else(|| unstarted.get(id)) else {
                 continue;
             };
-            catch(|| runtime.node.check_update(own.as_ref()))
-                .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
-                .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
+            let checked = catch(|| runtime.node.check_update(own.as_ref()))
+                .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))
+                .and_then(|r| r.map_err(|e| UpdateRefused(format!("node {id}: {}", e.message))));
+            if checked.is_err() {
+                runtime.record(NodeEventKind::UpdateRefused, 0);
+            }
+            checked?;
         }
         Ok(())
     }
@@ -506,12 +591,40 @@ impl Show {
             failed,
             stopping,
             commits,
+            transition,
             updated,
             derived,
             gone_slots,
             new_slots,
+            fades,
+            mut clocks,
+            mut rebased,
         } = swap;
         let old_plan = std::mem::replace(&mut self.plan, plan);
+        // A moved node that rebases reads its old clock's time at the last tick, then its
+        // new clock's at the same instant
+        for r in &mut rebased {
+            r.from_s = self.executor.clocks.time_at_last_tick(r.from);
+        }
+        if let Some(clocks) = clocks.as_mut() {
+            // The new plan's clocks, from this tick on; the old tables go back in `clocks`
+            self.executor.clocks.swap(clocks);
+            std::mem::swap(&mut self.executor.clock_inputs, &mut clocks.inputs);
+        }
+        for r in &mut rebased {
+            let (Some(from), Some(runtime)) = (r.from_s, self.nodes.get_mut(&r.id)) else {
+                continue;
+            };
+            let to = self.executor.clocks.time_after_swap(r.to);
+            let node = &mut runtime.node;
+            if let Err(message) = catch(|| node.rebase_show_time(from, to)) {
+                tracing::error!(node_id = %r.id, error = %panicked(&message), "rebase_show_time_panicked");
+            }
+            // Its last show time, read on the new clock: its first `show.dt` there is exact
+            runtime.last_show += to - from;
+            runtime.show_clock = r.to;
+            r.done = true;
+        }
         let mut retired = Vec::new();
         for id in old_plan.topological_order.iter().rev() {
             if stopping.contains(id) {
@@ -527,12 +640,27 @@ impl Show {
             }
         }
 
+        // Inputs the update changes fade from the frame they hold now, before the new plan
+        // binds the ports (which empties a port it disconnects)
+        let fades = self.executor.fades.swap(fades, &self.nodes, &stopping);
+
         // Nothing computed or measured for the old plan may leak into the new one
         let ids = stopping.iter().map(|s| &**s);
         self.executor.forget(ids.clone());
         self.executor.timing.forget(ids.clone());
         self.executor.monitor.forget(ids);
         self.nodes.extend(started);
+        // Clock ids are positions in the plan's list, so an update can renumber them: a
+        // node on the same clock (by name) follows its new id and keeps its last show time;
+        // one moved to another clock and not rebased gets its first `show.dt` there from the
+        // wall dt, as a node new to a clock does
+        for (id, runtime) in &mut self.nodes {
+            if old_plan.clock_name(id) == self.plan.clock_name(id) {
+                runtime.show_clock = self.plan.clock_of(id);
+            } else if !rebased.iter().any(|r| r.done && r.id == *id) {
+                runtime.last_show = f64::NAN;
+            }
+        }
         self.executor
             .unstarted
             .extend(failed.iter().map(|id| id.to_string()));
@@ -548,8 +676,12 @@ impl Show {
         for (id, base, own) in commits {
             if let Some(runtime) = self.nodes.get_mut(&id) {
                 // Applying cannot fail; a panic is logged and the node runs on
-                if let Err(message) = catch(|| commit_update(runtime.node.as_mut(), &base, own)) {
-                    tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
+                match catch(|| commit_update(runtime.node.as_mut(), &base, own, transition)) {
+                    Ok(()) => runtime.record(NodeEventKind::UpdateApplied, 0),
+                    Err(message) => {
+                        runtime.record(NodeEventKind::UpdateFailed, 0);
+                        tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
+                    }
                 }
             }
         }
@@ -572,7 +704,11 @@ impl Show {
                 stopping,
                 updated,
                 failed,
+                fades,
+                clocks,
+                rebased,
             }),
+            fades_live: Some(self.executor.fades.list.len()),
         }
     }
 

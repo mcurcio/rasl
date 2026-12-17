@@ -6,14 +6,14 @@
 //! model, exactly, for the models in [`LIGHT_MODELS`]. [`light_linear`] and [`light_scaled`] are the
 //! one home of how each of those models reads as linear light and scales.
 
-use ndarray::{Array1, Array2, ArrayView2};
+use ndarray::{Array1, Array2, ArrayView2, ArrayViewMut2};
 
 use crate::convert::{oklab, rgb};
 use crate::error::{shape_repr, ColorError};
 use crate::models::Model;
+use crate::np;
 use crate::np::Real;
 use crate::payloads;
-use crate::{convert_finite, np};
 use rasl_signal::{Payload, PayloadType};
 
 /// sRGB values (gamma-encoded) as linear light, unclipped: `v / 12.92` up to 0.04045 (negatives
@@ -96,16 +96,43 @@ pub fn peak_light_rows(model: Model, rows: ArrayView2<'_, f32>) -> Result<Array1
             shape_repr(rows.shape())
         )));
     }
-    if light_linear(model, [0.0; 3]).is_some() {
-        return Ok(Array1::from_iter((0..rows.nrows()).map(|i| {
-            np::max3(light_linear(model, row3(&rows, i)).expect("a light model"))
-        })));
+    let mut out = Array1::zeros(0);
+    peak_light_rows_into(model, rows, &mut out, &mut Array2::zeros((0, 3)))?;
+    Ok(out)
+}
+
+/// [`peak_light_rows`] into `out` (resized to k), a model outside [`LIGHT_MODELS`] converted
+/// through `linear` (reused): the same values, allocating nothing once they have grown.
+///
+/// # Errors
+/// As [`peak_light_rows`].
+pub fn peak_light_rows_into(
+    model: Model,
+    rows: ArrayView2<'_, f32>,
+    out: &mut Array1<f64>,
+    linear: &mut Array2<f32>,
+) -> Result<(), ColorError> {
+    if rows.ncols() != model.components() {
+        return Err(ColorError::value(format!(
+            "{model} values are k x {}, got shape {}",
+            model.components(),
+            shape_repr(rows.shape())
+        )));
     }
-    let linear = convert_finite(rows, model, Model::Linear)?;
+    np::fit1(out, rows.nrows());
+    if light_linear(model, [0.0; 3]).is_some() {
+        for (i, v) in out.iter_mut().enumerate() {
+            *v = np::max3(light_linear(model, row3(&rows, i)).expect("a light model"));
+        }
+        return Ok(());
+    }
+    np::fit2(linear, (rows.nrows(), 3));
+    crate::convert_finite_into(rows, model, Model::Linear, linear.view_mut())?;
     let view = linear.view();
-    Ok(Array1::from_iter(
-        (0..view.nrows()).map(|i| np::max3(row3(&view, i))),
-    ))
+    for (i, v) in out.iter_mut().enumerate() {
+        *v = np::max3(row3(&view, i));
+    }
+    Ok(())
 }
 
 /// The factor [`scale_light_rows`] scales each row's light by: one number, or one per row.
@@ -145,10 +172,38 @@ pub fn scale_light_rows(
             shape_repr(rows.shape())
         )));
     }
+    let mut out = rows.to_owned();
+    scale_light_in_place(model, out.view_mut(), factor)?;
+    Ok(out)
+}
+
+/// [`scale_light_rows`] in place: `rows` (k colours of `model`) scaled where they are,
+/// allocating nothing; the same values, bit for bit.
+///
+/// # Errors
+/// As [`scale_light_rows`]; on an error `rows` is unchanged.
+pub fn scale_light_in_place(
+    model: Model,
+    mut rows: ArrayViewMut2<'_, f32>,
+    factor: Factor<'_>,
+) -> Result<(), ColorError> {
+    if light_scaled(model, [0.0; 3], 1.0).is_none() {
+        let names: Vec<String> = LIGHT_MODELS.iter().map(|m| format!("'{m}'")).collect();
+        return Err(ColorError::type_error(format!(
+            "the light of {model} colours cannot be scaled in {model}: convert them to one of [{}]",
+            names.join(", ")
+        )));
+    }
+    if rows.ncols() != 3 {
+        return Err(ColorError::value(format!(
+            "{model} values are k x 3, got shape {}",
+            shape_repr(rows.shape())
+        )));
+    }
     let k = rows.nrows();
-    let factors: Vec<f64> = match factor {
-        Factor::All(f) => vec![f; k],
-        Factor::PerRow(f) if f.len() == k => f.to_vec(),
+    let negative = match factor {
+        Factor::All(f) => f < 0.0,
+        Factor::PerRow(f) if f.len() == k => f.iter().any(|&f| f < 0.0),
         Factor::PerRow(f) => {
             return Err(ColorError::value(format!(
                 "factor must be one number or one per row ({k}), got shape {}",
@@ -156,17 +211,21 @@ pub fn scale_light_rows(
             )))
         }
     };
-    if factors.iter().any(|&f| f < 0.0) {
+    if negative {
         return Err(ColorError::value("factor must be 0 or more"));
     }
-    let mut out = Array2::<f32>::zeros((k, 3));
-    for (i, &f) in factors.iter().enumerate() {
-        let scaled = light_scaled(model, row3(&rows, i), f).expect("a light model");
+    for i in 0..k {
+        let f = match factor {
+            Factor::All(f) => f,
+            Factor::PerRow(f) => f[i],
+        };
+        let row = [rows[[i, 0]], rows[[i, 1]], rows[[i, 2]]].map(f64::from);
+        let scaled = light_scaled(model, row, f).expect("a light model");
         for (j, v) in scaled.iter().enumerate() {
-            out[[i, j]] = *v as f32;
+            rows[[i, j]] = *v as f32;
         }
     }
-    Ok(out)
+    Ok(())
 }
 
 /// The registered type of each model in [`LIGHT_MODELS`], sorted by model name (linear, oklab,

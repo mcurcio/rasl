@@ -1,19 +1,17 @@
 //! Energy: how fast a picture changes, and when it cuts to a new scene. A port of
 //! `nodes/effects/energy.py`.
 
-use std::sync::Arc;
-
 use ndarray::Array2;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
     NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
-use rasl_signal::{share, MatrixPayload, BOOL, MATRIX};
+use rasl_signal::{share, BOOL, MATRIX};
 use rasl_units::Duration;
 use serde::Deserialize;
 
 use crate::support::{
-    check, matrix_of, mean_f32, node_accessors, parse, schema, MakeFrame, NodeBase,
+    check, header, matrix_of, mean_f32, node_accessors, parse, schema, stamp, Eased, NodeBase,
 };
 
 /// Seconds without a new frame after which the energy heads for 0.
@@ -78,8 +76,8 @@ pub struct EnergyNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    topic: Arc<str>,
-    gain: f64,
+    /// Eases over a reload's transition ([`Eased`]); the other settings step.
+    gain: Eased,
     smoothing: f64,
     cut_level: f64,
     cut_hold: f64,
@@ -90,6 +88,11 @@ pub struct EnergyNode {
     since_frame: f64,
     energy: f64,
     cut_left: f64,
+    /// This frame's differences, and the two outputs' headers: kept so a pull allocates
+    /// nothing.
+    diff: Vec<f32>,
+    energy_header: rasl_graph::FrameHeader,
+    cut_header: rasl_graph::FrameHeader,
 }
 
 impl EnergyNode {
@@ -105,8 +108,20 @@ impl EnergyNode {
                 ),
                 ("cut", OutputPortSpec::new(&BOOL).count(CountSpec::Fixed(1))),
             ]),
-            topic: format!("energy.{}", config.base.id).into(),
-            gain: 0.0,
+            diff: Vec::new(),
+            energy_header: header(
+                &NodeBase::new(&config.base),
+                &format!("energy.{}", config.base.id).into(),
+                0.0,
+                &MATRIX,
+            ),
+            cut_header: header(
+                &NodeBase::new(&config.base),
+                &format!("energy.{}", config.base.id).into(),
+                0.0,
+                &BOOL,
+            ),
+            gain: Eased::new(config.gain),
             smoothing: 0.0,
             cut_level: 0.0,
             cut_hold: 0.0,
@@ -118,12 +133,12 @@ impl EnergyNode {
             energy: 0.0,
             cut_left: 0.0,
         };
-        node.apply_settings(config);
+        node.apply_settings(config, 0.0);
         node
     }
 
-    fn apply_settings(&mut self, config: &EnergyConfig) {
-        self.gain = config.gain;
+    fn apply_settings(&mut self, config: &EnergyConfig, seconds: f64) {
+        self.gain.retarget(config.gain, seconds);
         self.smoothing = config.smoothing.seconds();
         self.cut_level = config.cut_level;
         self.cut_hold = config.cut_hold.seconds();
@@ -135,25 +150,30 @@ impl EnergyNode {
 
     /// Take a new frame's values; set the raw change and return whether it is a cut.
     fn observe(&mut self, values: &Array2<f32>) -> bool {
-        let previous = self.previous.replace(values.clone());
-        let Some(previous) = previous else {
+        // The previous frame is kept in one array, refilled where it is
+        let Some(previous) = self.previous.as_mut() else {
+            self.previous = Some(values.clone());
             self.raw = 0.0;
             return false;
         };
         if previous.dim() != values.dim() {
+            *previous = values.clone();
             self.raw = 0.0;
             return true;
         }
-        let diff: Vec<f32> = values
-            .iter()
-            .zip(previous.iter())
-            .map(|(a, b)| (a - b).abs())
-            .filter(|d| !d.is_nan())
-            .collect();
-        self.raw = if diff.is_empty() {
+        self.diff.clear();
+        self.diff.extend(
+            values
+                .iter()
+                .zip(previous.iter())
+                .map(|(a, b)| (a - b).abs())
+                .filter(|d| !d.is_nan()),
+        );
+        previous.assign(values);
+        self.raw = if self.diff.is_empty() {
             0.0
         } else {
-            f64::from(mean_f32(&diff))
+            f64::from(mean_f32(&self.diff))
         };
         self.raw >= self.cut_level
     }
@@ -164,14 +184,19 @@ impl Node for EnergyNode {
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        self.apply_update_eased(update, 0.0);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
         let c = *update
             .downcast::<EnergyConfig>()
             .expect("update gives a EnergyConfig");
-        self.apply_settings(&c);
+        self.apply_settings(&c, seconds);
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let dt = if self.started { tick.dt } else { 0.0 };
+        let gain = self.gain.at(tick.t);
         self.cut_left = (self.cut_left - dt).max(0.0);
 
         let mut cut = false;
@@ -179,8 +204,7 @@ impl Node for EnergyNode {
             Some(frame) if Some(frame.timestamp()) != self.last_stamp => {
                 self.last_stamp = Some(frame.timestamp());
                 self.since_frame = 0.0;
-                let values = matrix_of(&frame, self.base.id())?.data().clone();
-                cut = self.observe(&values);
+                cut = self.observe(matrix_of(&frame, self.base.id())?.data());
             }
             _ => self.since_frame += dt,
         }
@@ -188,7 +212,7 @@ impl Node for EnergyNode {
         let target = if self.since_frame >= STALE_S {
             0.0
         } else {
-            (self.gain * self.raw).min(1.0)
+            (gain * self.raw).min(1.0)
         };
         if self.smoothing <= 0.0 {
             self.energy = target;
@@ -200,15 +224,16 @@ impl Node for EnergyNode {
         }
         self.started = true;
 
-        let energy = MatrixPayload::new(Array2::from_elem((1, 1), self.energy as f32));
+        // Two 1 x 1 frames, filled in their buffers: the energy, and the cut flag
         let flag = if cut || self.cut_left > 0.0 { 1.0 } else { 0.0 };
-        let cut =
-            MatrixPayload::of_type(&BOOL, Array2::from_elem((1, 1), flag), Default::default())?;
-        io.write(
-            "energy",
-            self.base.frame(&self.topic, tick.wall_time, energy),
-        )?;
-        io.write("cut", self.base.frame(&self.topic, tick.wall_time, cut))
+        stamp(&mut self.energy_header, &self.base, tick.wall_time);
+        stamp(&mut self.cut_header, &self.base, tick.wall_time);
+        io.acquire_with("energy", 1, Some(1))?
+            .buf
+            .fill(self.energy as f32);
+        io.commit("energy", &self.energy_header)?;
+        io.acquire_with("cut", 1, Some(1))?.buf.fill(flag);
+        io.commit("cut", &self.cut_header)
     }
 }
 
@@ -224,6 +249,7 @@ register_node!(NodeType::new(
     schema::<EnergyConfig>
 )
 .with_update(update)
+.with_continuous(&["gain", "smoothing", "cut_hold"])
 .with_aliases(&["Energy"]));
 
 #[cfg(test)]
@@ -231,6 +257,7 @@ mod tests {
     use super::*;
     use crate::support::testing::*;
     use rasl_graph::testing::TestIo;
+    use rasl_signal::MatrixPayload;
     use serde_json::json;
 
     const DT: f64 = 0.25;

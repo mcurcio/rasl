@@ -175,7 +175,15 @@ pub fn check_update(node: &dyn Node, prepared: &PreparedUpdate) -> Result<(), No
 /// reload's tick boundary (whether that is acceptable or the replaced values must go back
 /// to the control side is the owner's call, pending: bead rasl-v22e). A node that keeps the metadata in a [`crate::FrameHeader`] refreshes it on its
 /// next pull when [`NodeBase::metadata_arc`] changed (an `Arc::ptr_eq` check).
-pub fn commit_update(node: &mut dyn Node, base: &BaseUpdate, own: Box<dyn Any + Send>) {
-    node.apply_update(own);
+///
+/// `seconds` is the reload's transition time ([`Node::apply_update_eased`]); 0 applies the
+/// settings at once, as before transitions existed.
+pub fn commit_update(
+    node: &mut dyn Node,
+    base: &BaseUpdate,
+    own: Box<dyn Any + Send>,
+    seconds: f64,
+) {
+    node.apply_update_eased(own, seconds);
     node.base_mut().apply_update(base);
 }

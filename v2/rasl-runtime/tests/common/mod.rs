@@ -26,6 +26,8 @@ pub struct Log {
     pub read: Vec<Option<Vec<f32>>>,
     pub starts: usize,
     pub stops: usize,
+    /// Each `(from, to)` the runtime rebased it by (`Node::rebase_show_time`).
+    pub rebases: Vec<(f64, f64)>,
 }
 
 pub type SharedLog = Arc<Mutex<Log>>;
@@ -72,6 +74,8 @@ pub struct Probe {
     pub start_panics: Arc<AtomicBool>,
     /// Settings it took in place, in order (see [`probe_update`]).
     pub applied: Arc<Mutex<Vec<rasl_graph::ConfigValue>>>,
+    /// The transition, in seconds, each of those came with (`Node::apply_update_eased`).
+    pub transitions: Arc<Mutex<Vec<f64>>>,
     has_pull: bool,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
@@ -98,6 +102,7 @@ impl Probe {
             rate_panics: Arc::default(),
             start_panics: Arc::default(),
             applied: Arc::default(),
+            transitions: Arc::default(),
             has_pull: true,
             inputs: PortSpecs::new([("in", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([(
@@ -212,6 +217,9 @@ impl Node for Probe {
     fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
         &mut self.base
     }
+    fn rebase_show_time(&mut self, from: f64, to: f64) {
+        self.log.lock().unwrap().rebases.push((from, to));
+    }
     fn max_consecutive_errors(&self) -> Option<u32> {
         self.max_errors
     }
@@ -311,6 +319,11 @@ impl Node for Probe {
         self.applied.lock().unwrap().push(*config);
     }
 
+    fn apply_update_eased(&mut self, update: Box<dyn Any + Send>, seconds: f64) {
+        self.transitions.lock().unwrap().push(seconds);
+        self.apply_update(update);
+    }
+
     fn as_any(&self) -> &dyn Any {
         self
     }
@@ -377,10 +390,13 @@ pub fn sim_runtime(
     .unwrap()
 }
 
-/// Run for `seconds` of (paused or simulated) time.
+/// Run for `seconds` of (paused or simulated) time, then check the run released everything
+/// its nodes took, tokio tasks included.
 pub async fn run_for(runtime: &mut Runtime, seconds: f64) {
+    let baseline = rasl_runtime::testing::alive_tasks();
     runtime.stop_after(seconds);
     runtime.run().await.unwrap();
+    rasl_runtime::testing::assert_released_since(runtime, baseline).await;
 }
 
 pub fn approx(a: f64, b: f64) -> bool {

@@ -62,12 +62,7 @@ impl<'a> Ticker<'a> {
             }
         }
         let dt = self.last.map_or(0.0, |last| at - last);
-        let tick = TickContext {
-            tick: self.n,
-            t: at,
-            dt,
-            wall_time,
-        };
+        let tick = TickContext::new(self.n, at, dt, wall_time);
         let drivers: Vec<String> = self
             .runtime
             .rate_drivers()

@@ -12,7 +12,7 @@ use rasl_signal::MATRIX;
 use serde::Deserialize;
 
 use crate::support::{
-    check, clone_payload_like, matrix_of, node_accessors, parse, schema, NodeBase,
+    check, clone_payload_like, keeps_type, like, matrix_of, node_accessors, parse, schema, NodeBase,
 };
 
 /// Settings of a PadRows node.
@@ -60,12 +60,18 @@ pub struct PadRowsNode {
     value: f32,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
+    /// The header of the frame each pull commits, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl PadRowsNode {
     /// A node with these settings.
     pub fn new(config: &PadRowsConfig) -> Self {
         Self {
+            header: crate::support::blank_header(
+                &NodeBase::new(&config.base),
+                &rasl_signal::MATRIX,
+            ),
             base: NodeBase::new(&config.base),
             rows: config.rows as usize,
             value: config.value as f32,
@@ -91,6 +97,11 @@ impl PadRowsNode {
 impl Node for PadRowsNode {
     node_accessors!();
 
+    /// Pure: Pads this tick's input.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn output_counts(
         &self,
         inputs: &BTreeMap<String, InputSize>,
@@ -111,6 +122,17 @@ impl Node for PadRowsNode {
         };
         let payload = matrix_of(&frame, self.base.id())?;
         let data = payload.data();
+        if keeps_type(payload, data.ncols()) {
+            // The rows, then `rows` rows of `value`, into the output's buffer
+            like(&mut self.header, &frame, payload);
+            let mut out = io
+                .acquire_with("out", data.nrows() + self.rows, Some(data.ncols()))?
+                .buf;
+            out.slice_mut(ndarray::s![..data.nrows(), ..]).assign(data);
+            out.slice_mut(ndarray::s![data.nrows().., ..])
+                .fill(self.value);
+            return io.commit("out", &self.header);
+        }
         let extra = Array2::from_elem((self.rows, data.ncols()), self.value);
         let padded = concatenate(Axis(0), &[data.view(), extra.view()]).expect("same widths");
         io.write(

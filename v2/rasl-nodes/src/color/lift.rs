@@ -4,7 +4,10 @@
 use std::sync::Arc;
 
 use ndarray::{Array1, Array2};
-use rasl_color::light::{peak_light, scale_light, srgb_decode, Factor};
+use rasl_color::light::{
+    light_linear, peak_light, scale_light, scale_light_in_place, srgb_decode, Factor,
+};
+use rasl_color::payloads::model_of;
 use rasl_color::{coerce_color, ColorError, COLOR, LIGHT_TYPES};
 use rasl_graph::{
     register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
@@ -13,7 +16,10 @@ use rasl_graph::{
 use rasl_signal::{MatrixPayload, Payload, MATRIX};
 
 use super::PlainConfig;
-use crate::support::{clone_payload_like, node_accessors, schema, MakeFrame, NodeBase};
+use crate::support::{
+    clone_payload_like, header, keeps_type, node_accessors, retag, schema, stamp as stamp_header,
+    MakeFrame, NodeBase,
+};
 
 /// Largest linear channel at or under which a row has no light: float32 rounding of black,
 /// never a colour (Python's `_NO_LIGHT`).
@@ -71,6 +77,10 @@ pub struct LiftNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     topic: Arc<str>,
+    /// Each row's light factor, refilled each pull.
+    factors: Vec<f64>,
+    /// The header of each commit, kept so a pull allocates nothing.
+    header: rasl_graph::FrameHeader,
 }
 
 impl LiftNode {
@@ -81,8 +91,9 @@ impl LiftNode {
              (add a Color node)",
         );
         input.accepts = LIGHT_TYPES.iter().map(|ty| TypeRef::Type(ty)).collect();
+        let base = NodeBase::new(&config.base);
+        let topic: Arc<str> = format!("lift.{}", config.base.id).into();
         Self {
-            base: NodeBase::new(&config.base),
             inputs: PortSpecs::new([
                 ("input", input),
                 (
@@ -98,7 +109,10 @@ impl LiftNode {
                 "out",
                 OutputPortSpec::new(&COLOR).same_as(&["input"]),
             )]),
-            topic: format!("lift.{}", config.base.id).into(),
+            factors: Vec::new(),
+            header: header(&base, &topic, 0.0, &COLOR),
+            topic,
+            base,
         }
     }
 
@@ -110,6 +124,11 @@ impl LiftNode {
 #[async_trait::async_trait]
 impl Node for LiftNode {
     node_accessors!();
+
+    /// Pure: A function of this tick's inputs.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
 
     /// Write the input's colours at `level`; nothing when the input has no frame.
     ///
@@ -134,11 +153,54 @@ impl Node for LiftNode {
             level = f64::from(values.data()[[0, 0]]);
         }
         let color = coerce_color(frame.payload()).map_err(NodeError::from_error)?;
-        let rows = lift(&color, level).map_err(NodeError::from_error)?;
-        let out = self
-            .base
-            .frame(&self.topic, stamp, clone_payload_like(&color, rows));
-        io.write("out", out)
+        let model = model_of(&color).filter(|&m| {
+            light_linear(m, [0.0; 3]).is_some()
+                && color.channels() == m.components()
+                && keeps_type(&color, m.components())
+        });
+        let Some(model) = model else {
+            // A model whose light is reached by converting (or an error): built whole
+            let rows = lift(&color, level).map_err(NodeError::from_error)?;
+            let out = self
+                .base
+                .frame(&self.topic, stamp, clone_payload_like(&color, rows));
+            return io.write("out", out);
+        };
+        // lift(), into the output's buffer: each row's factor from its own light, a row
+        // with NaN or inf (factor 0) read as 0 first
+        let decoded = srgb_decode(if level.is_nan() {
+            0.0
+        } else {
+            level.clamp(0.0, 1.0)
+        });
+        let data = color.data();
+        self.factors.clear();
+        for row in data.rows() {
+            let live = row.iter().all(|v| v.is_finite());
+            let peak = if live {
+                let linear = light_linear(model, [row[0].into(), row[1].into(), row[2].into()])
+                    .expect("a light model");
+                linear[0].max(linear[1]).max(linear[2])
+            } else {
+                0.0
+            };
+            self.factors.push(if live && peak > NO_LIGHT {
+                decoded / peak
+            } else {
+                0.0
+            });
+        }
+        stamp_header(&mut self.header, &self.base, stamp);
+        retag(&mut self.header, &color);
+        let mut out = io
+            .acquire_with("out", data.nrows(), Some(data.ncols()))?
+            .buf;
+        for (slot, &v) in out.iter_mut().zip(data.iter()) {
+            *slot = if v.is_finite() { v } else { 0.0 };
+        }
+        scale_light_in_place(model, out.view_mut(), Factor::PerRow(&self.factors))
+            .map_err(NodeError::from_error)?;
+        io.commit("out", &self.header)
     }
 }
 

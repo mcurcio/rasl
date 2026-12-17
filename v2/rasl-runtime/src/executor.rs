@@ -6,10 +6,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ndarray::ArrayView2;
-use rasl_graph::{Acquired, Edge, FrameHeader, NodeError, PortIo, TickContext};
+use rasl_graph::{Acquired, ClockId, Edge, FrameHeader, NodeError, PortIo, ShowTime, TickContext};
 use rasl_signal::{Frame, PayloadType};
 
+use crate::clocks::ShowClocks;
 use crate::diagnostics::{push_sample, TickTrace, TimingStats};
+use crate::fade::FadeSet;
+use crate::ledger::NodeEventKind;
 use crate::lifecycle::{NodeMap, NodePorts, OutSlot};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
@@ -118,6 +121,8 @@ pub(crate) struct Routing {
     back_edges: usize,
     programs: HashMap<Arc<str>, Programs>,
     pushed_nodes: Vec<Arc<str>>,
+    /// The declared clock of each node on one (the rest are on the root).
+    node_clocks: HashMap<Arc<str>, ClockId>,
 }
 
 impl Routing {
@@ -179,6 +184,11 @@ impl Routing {
             back_edges: plan.back_edges.len(),
             programs,
             pushed_nodes,
+            node_clocks: plan
+                .node_clocks
+                .iter()
+                .map(|(id, clock)| (Arc::clone(id), *clock))
+                .collect(),
         }
     }
 }
@@ -249,6 +259,12 @@ pub struct Executor {
     pub(crate) trash: Trash,
     /// Buffer fallbacks of the nodes swapped out, so the count never falls.
     pub(crate) retired_fallbacks: u64,
+    /// Sink inputs fading from the frame they held before a plan update ([`crate::fade`]).
+    pub(crate) fades: FadeSet,
+    /// Each show clock's time at this tick ([`crate::clocks`]).
+    pub(crate) clocks: ShowClocks,
+    /// The clocks that follow a node's output live, read at the end of every tick.
+    pub(crate) clock_inputs: Vec<rasl_graph::ClockInput>,
 }
 
 impl std::fmt::Debug for Executor {
@@ -287,6 +303,9 @@ impl Executor {
             observer: None,
             trash,
             retired_fallbacks: 0,
+            fades: FadeSet::default(),
+            clocks: ShowClocks::default(),
+            clock_inputs: Vec::new(),
         }
     }
 
@@ -312,7 +331,10 @@ impl Executor {
 
     /// Start a tick: nothing computed in an earlier tick is this tick's, and what pushed
     /// outputs produced since the last tick is published.
-    pub fn begin_tick(&mut self, nodes: &mut NodeMap) {
+    ///
+    /// `now` is the tick's time on the runtime's clock: jitter buffers publish what has
+    /// fallen due by then.
+    pub fn begin_tick(&mut self, nodes: &mut NodeMap, now: f64) {
         self.clear_tick();
         // Outputs published at this tick start, for the observer (only kept when one is set)
         let mut published: Vec<PortKey> = Vec::new();
@@ -334,16 +356,21 @@ impl Executor {
         }
         // The frame a push replaces goes back to its slot, to be freed off this thread
         let latest = &mut self.latest;
+        let trash = &mut self.trash;
         let observing = self.observer.is_some();
-        self.pushes.take(|key, frame| {
-            if observing {
-                published.push(key.clone());
-            }
-            match latest.get_mut(key) {
-                Some(held) => Some(std::mem::replace(held, frame)),
-                None => latest.insert(key.clone(), frame),
-            }
-        });
+        self.pushes.take(
+            now,
+            |key, frame| {
+                if observing {
+                    published.push(key.clone());
+                }
+                match latest.get_mut(key) {
+                    Some(held) => Some(std::mem::replace(held, frame)),
+                    None => latest.insert(key.clone(), frame),
+                }
+            },
+            |frame| trash.discard(frame),
+        );
         // The observer sees what each output publishes: the last frame given to it
         if let Some(observer) = self.observer.as_deref_mut() {
             let mut seen = HashSet::new();
@@ -404,6 +431,32 @@ impl Executor {
             self.previous.get(&key).cloned()
         } else {
             self.latest.get(&key).cloned()
+        }
+    }
+
+    /// At the end of a tick: pull each live rate input's node (if this tick has not), and
+    /// hand the first value of its output to its clock for the next tick (one tick of
+    /// latency, which also defines loops between clocks). Allocates nothing.
+    pub(crate) fn read_clock_inputs(&mut self, nodes: &mut NodeMap, tick: &TickContext) {
+        for i in 0..self.clock_inputs.len() {
+            let (clock, node) = (
+                self.clock_inputs[i].clock,
+                Arc::clone(&self.clock_inputs[i].node),
+            );
+            // A failure is the node's, recorded like any pull's. A node that failed, is
+            // disabled or never started gives its clock no input
+            let pulled = self.pull_node(nodes, &node, tick).is_ok();
+            let live =
+                pulled && !self.disabled.contains(&*node) && !self.unstarted.contains(&*node);
+            let port = Arc::clone(&self.clock_inputs[i].port);
+            let value = self
+                .latest
+                .get(&(node, port))
+                .filter(|_| live)
+                .and_then(|frame| frame.payload().as_matrix())
+                .and_then(|m| m.data().iter().next().copied())
+                .map(f64::from);
+            self.clocks.feed(clock, value);
         }
     }
 
@@ -501,9 +554,19 @@ impl Executor {
         if consecutive == 1 {
             tracing::error!(node_id = %id, error = %error, "pull_failed");
         }
-        let own = nodes.get(id).and_then(|r| r.node.max_consecutive_errors());
+        let runtime = nodes.get(id);
+        let own = runtime.and_then(|r| r.node.max_consecutive_errors());
         let limit = own.or(self.max_consecutive_errors).unwrap_or(0);
-        if limit > 0 && consecutive >= limit {
+        let disabled = limit > 0 && consecutive >= limit;
+        if let Some(runtime) = runtime {
+            let kind = if disabled {
+                NodeEventKind::Disabled
+            } else {
+                NodeEventKind::Failed
+            };
+            runtime.record(kind, consecutive);
+        }
+        if disabled {
             self.disabled.insert(id.to_string());
             tracing::error!(node_id = %id, consecutive_failures = consecutive, threshold = limit, "node_disabled_due_to_errors");
         }
@@ -550,7 +613,15 @@ impl Executor {
                         catch(|| program.populate(&|n, p, b| self.resolve(id, n, p, b)))
                             .unwrap_or_else(|m| Err(panicked(&m)));
                     match populated {
-                        Ok(frame) => {
+                        Ok(mut frame) => {
+                            // A sink input fading after a plan update takes the mix instead
+                            if let Some(f) = frame.as_ref().filter(|_| self.fades.running > 0) {
+                                if let Some(blended) = self.fades.apply(id, port, f, tick.t) {
+                                    if let Some(raw) = frame.replace(blended) {
+                                        self.trash.discard(raw);
+                                    }
+                                }
+                            }
                             if let (Some(observer), Some(f)) =
                                 (self.observer.as_deref_mut(), frame.as_ref())
                             {
@@ -583,7 +654,34 @@ impl Executor {
             // different rates runs whenever any of them is due, so dt varies
             let dt = (tick.wall_time - runtime.last_invoke_time).max(0.0);
             runtime.last_invoke_time = tick.wall_time;
-            let node_tick = TickContext { dt, ..*tick };
+            let clock = self
+                .routing
+                .node_clocks
+                .get(id)
+                .copied()
+                .unwrap_or(ClockId::ROOT);
+            let show = match self.clocks.get(clock) {
+                // The root clock is the wall clock, and its dt today's dt, bit for bit
+                None => ShowTime::root(tick.t, dt),
+                Some((s, rate)) => {
+                    // A node new to this clock has no last show time on it: its first dt
+                    // is its wall dt at the clock's rate now
+                    let show_dt = if runtime.show_clock == clock && runtime.last_show.is_finite() {
+                        (s - runtime.last_show).max(0.0)
+                    } else {
+                        dt * rate
+                    };
+                    ShowTime {
+                        t: s,
+                        dt: show_dt,
+                        rate,
+                        clock,
+                    }
+                }
+            };
+            runtime.last_show = show.t;
+            runtime.show_clock = clock;
+            let node_tick = tick.for_node(dt, show);
             let mut io = NodeIo {
                 ports: &mut runtime.ports,
             };
@@ -606,7 +704,12 @@ impl Executor {
         }
 
         let pull_ms = started.elapsed().as_secs_f64() * 1000.0;
-        self.monitor.record_success(id, pull_ms);
+        let ended = self.monitor.record_success(id, pull_ms);
+        if ended > 0 {
+            if let Some(runtime) = nodes.get(id) {
+                runtime.record(NodeEventKind::Recovered, ended);
+            }
+        }
         self.trace.add_node(id, pull_ms);
         {
             let samples = &mut self.timing.node_duration_samples;

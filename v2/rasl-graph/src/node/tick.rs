@@ -1,15 +1,107 @@
-//! [`TickContext`]: timing for one pull. A port of `graph/node/tick.py`.
+//! [`TickContext`]: timing for one pull. A port of `graph/node/tick.py`, plus the node's show
+//! clock ([`ShowTime`]), which Python does not have.
+
+/// A show clock: the root clock, or one declared in config, by its index in the runtime's
+/// clock table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
+pub struct ClockId(pub u16);
+
+impl ClockId {
+    /// The root show clock, always equal to the wall clock (`tick.t`).
+    pub const ROOT: Self = Self(0);
+
+    /// Whether this is the root clock.
+    pub fn is_root(self) -> bool {
+        self == Self::ROOT
+    }
+}
+
+/// A clock whose rate follows a node's output live (time model T7): the first value of
+/// `node`'s output `port`, read each tick, is the clock's rate relative to its parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClockInput {
+    /// The clock.
+    pub clock: ClockId,
+    /// The node whose output drives it.
+    pub node: std::sync::Arc<str>,
+    /// That node's output port.
+    pub port: std::sync::Arc<str>,
+}
+
+/// A show clock a plan declares (see `rasl_runtime::clocks`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClockSpec {
+    /// Its name, unique in the plan: the clock block's id, a path id inside a graph type.
+    pub name: std::sync::Arc<str>,
+    /// The clock it runs inside: [`ClockId::ROOT`] or a clock declared before it. A plan's
+    /// `n`-th clock (from 0) is `ClockId(n + 1)`.
+    pub parent: ClockId,
+    /// Its rate relative to its parent when the plan starts: show seconds per parent
+    /// second, 0 or more (0 starts it paused).
+    pub rate: f64,
+}
+
+/// A node's show clock at one pull: the time content (phase, motion, envelopes) follows. It
+/// can run slower or faster than the wall clock, pause and ramp; transitions (fades, eases)
+/// stay on the wall clock (`tick.t`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShowTime {
+    /// Seconds of show time. On the root clock this is `tick.t`, bit for bit.
+    pub t: f64,
+    /// Show seconds since this node was last pulled, never negative. On the root clock this
+    /// is `tick.dt` itself. On a declared clock it is the difference of two show times,
+    /// which run from the wall clock (`wall_time`), so a node moved into a `rate 1` clock
+    /// sees the same times as on the root but not always the same `dt` bits.
+    pub dt: f64,
+    /// Show seconds per wall second at this tick, never negative (1 on the root clock).
+    pub rate: f64,
+    /// The clock.
+    pub clock: ClockId,
+}
+
+impl ShowTime {
+    /// The root clock at wall time `t`, `dt` since the node's last pull.
+    pub const fn root(t: f64, dt: f64) -> Self {
+        Self {
+            t,
+            dt,
+            rate: 1.0,
+            clock: ClockId::ROOT,
+        }
+    }
+}
 
 /// Timing for one pull.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TickContext {
     /// Ticks since the scheduler started.
     pub tick: u64,
-    /// Seconds since the scheduler started.
+    /// Seconds since the scheduler started: the wall clock, which never stretches.
     pub t: f64,
     /// Seconds since this node was last pulled; never negative (Python clamps it at 0).
     pub dt: f64,
     /// The runtime's monotonic clock at this tick, seconds ([`crate::NodeContext::now`]); the
     /// clock every frame is stamped on.
     pub wall_time: f64,
+    /// The node's show clock at this tick. A node reads it for what should stretch, shrink
+    /// or pause with its show; on the root clock it equals `t` and `dt`.
+    pub show: ShowTime,
+}
+
+impl TickContext {
+    /// A tick on the root show clock: `show` equals `t` and `dt`.
+    pub const fn new(tick: u64, t: f64, dt: f64, wall_time: f64) -> Self {
+        Self {
+            tick,
+            t,
+            dt,
+            wall_time,
+            show: ShowTime::root(t, dt),
+        }
+    }
+
+    /// This tick with the node's own wall `dt` and show time.
+    pub fn for_node(&self, dt: f64, show: ShowTime) -> Self {
+        Self { dt, show, ..*self }
+    }
 }

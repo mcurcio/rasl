@@ -320,32 +320,62 @@ pub(crate) fn min3<F: Float>(v: [F; 3]) -> F {
 /// `np.sum` of float64 values: numpy's pairwise summation (blocks of 128, eight accumulators), so a
 /// sum matches numpy's to the bit.
 pub(crate) fn sum(values: &[f64]) -> f64 {
-    let n = values.len();
+    sum_by(values.len(), |i| values[i])
+}
+
+/// [`sum`] of the `n` values `at(0)..at(n - 1)`, read where they are (a column of a matrix):
+/// the same pairwise order, so the same bits, without collecting them.
+pub(crate) fn sum_by(n: usize, at: impl Fn(usize) -> f64 + Copy) -> f64 {
+    sum_range(0, n, at)
+}
+
+fn sum_range(from: usize, to: usize, at: impl Fn(usize) -> f64 + Copy) -> f64 {
+    let n = to - from;
     if n < 8 {
         let mut res = 0.0;
-        for &v in values {
-            res += v;
+        for i in from..to {
+            res += at(i);
         }
         res
     } else if n <= 128 {
         let mut r = [0.0; 8];
-        r.copy_from_slice(&values[..8]);
+        for (j, acc) in r.iter_mut().enumerate() {
+            *acc = at(from + j);
+        }
         let mut i = 8;
         while i < n - n % 8 {
             for (j, acc) in r.iter_mut().enumerate() {
-                *acc += values[i + j];
+                *acc += at(from + i + j);
             }
             i += 8;
         }
         let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-        for &v in &values[i..] {
-            res += v;
+        for k in i..n {
+            res += at(from + k);
         }
         res
     } else {
         let half = n / 2;
         let half = half - half % 8;
-        sum(&values[..half]) + sum(&values[half..])
+        sum_range(from, from + half, at) + sum_range(from + half, to, at)
+    }
+}
+
+/// `a` reshaped to `shape`, its memory reused when it is large enough (values unspecified).
+pub(crate) fn fit2<T: Clone + Default>(a: &mut ndarray::Array2<T>, shape: (usize, usize)) {
+    if a.dim() != shape {
+        let (mut values, _) = std::mem::take(a).into_raw_vec_and_offset();
+        values.resize(shape.0 * shape.1, T::default());
+        *a = ndarray::Array2::from_shape_vec(shape, values).expect("sized above");
+    }
+}
+
+/// `a` resized to `n`, its memory reused when it is large enough (values unspecified).
+pub(crate) fn fit1<T: Clone + Default>(a: &mut ndarray::Array1<T>, n: usize) {
+    if a.len() != n {
+        let (mut values, _) = std::mem::take(a).into_raw_vec_and_offset();
+        values.resize(n, T::default());
+        *a = ndarray::Array1::from_vec(values);
     }
 }
 

@@ -20,10 +20,14 @@ mod alloc_check;
 static ALLOCATOR: rasl_graph::testing::alloc::CountingAllocator =
     rasl_graph::testing::alloc::CountingAllocator;
 pub mod clock;
+pub mod clocks;
 pub mod diagnostics;
 mod events;
 pub mod executor;
+mod fade;
 pub mod histogram;
+pub mod jitter;
+mod ledger;
 pub mod lifecycle;
 pub mod monitor;
 mod panic;
@@ -35,19 +39,24 @@ pub mod resources;
 pub mod runtime;
 pub mod scheduler;
 pub mod show;
+pub mod testing;
 pub mod ticking;
 pub mod timing;
 mod trash;
 
 pub use clock::{Clock, SimClock, SystemClock};
+pub use clocks::{
+    check_clock_inputs, check_clocks, ClockCommand, ClockError, ClockSet, ClockSpec, MAX_CLOCKS,
+};
 pub use diagnostics::{TickTrace, TimingStats};
 pub use executor::{Executor, TickObserver};
 pub use histogram::LatencyHistogram;
+pub use ledger::{NodeCounts, NodeEvent, NodeEventKind, NodeState};
 pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{
     edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, NewSettings, NodeObjectsError,
-    NodeSettings, PlanUpdate, PortKey, RunPlan, SimpleInput,
+    NodeSettings, NodeTime, PlanUpdate, PortKey, RunPlan, SimpleInput, MAX_TRANSITION_S,
 };
 pub use resources::ResourceRegistry;
 pub use runtime::{

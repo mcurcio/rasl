@@ -1,0 +1,395 @@
+//! Reload on change: watch the config's files, and turn a change into an update of the
+//! running plan (Python's `rasl.config.watch` and `rasl.config.reload`).
+//!
+//! [`watch`] checks the files the config was loaded from (the root and every file it
+//! includes, and after a failed load every file that load read) every half second. Once
+//! they have stayed the same for one interval it loads the config again off the runtime's
+//! threads, works the update out ([`plan_update`]) and hands it to the runtime, which
+//! applies it between two ticks with the new config's `runtime { transition }`: a kept sink
+//! whose input changes crossfades, and a node that takes new settings in place eases those
+//! that vary continuously. A reload that fails, or that the runtime refuses, changes
+//! nothing: the graph keeps running as it was.
+//!
+//! The update is worked out from the two plans, node by node, by plan id:
+//!
+//! - a node only in the new plan is **added**, one only in the old is **removed**;
+//! - a node whose type changed is **restarted** (a new object is started);
+//! - a node moved to another show clock is left to the runtime, which keeps it running if
+//!   both clocks show the same time at the swap and restarts it otherwise (time model
+//!   decision 2);
+//! - a node whose type restarts when its wiring changes (`restart_on_wiring_change`) is
+//!   **restarted** when the ports it has connected changed, inputs or outputs, whoever's
+//!   `connect` line changed them (as Python);
+//! - a node whose settings changed is **updated**: the runtime gives them to the running
+//!   node in place where its type can take them, else builds and starts a new one;
+//! - a node whose incoming connections alone changed is **rerouted**;
+//! - every other node keeps running untouched.
+//!
+//! A change to the show clocks (a `clock` block added, removed, moved, or its rate or live
+//! input changed) goes to the runtime with the update, which applies the time model's
+//! reload rules (`rasl_runtime::clocks`): a new clock starts at its parent's time, a kept
+//! clock keeps its time, and a config rate edit eases over the transition and ends any
+//! clock command's hold on that clock. A change outside the graphs that only applies at the next start (the `ui` block, `runtime`'s
+//! `max_consecutive_errors` and `debug_frames`) is applied to nothing and logged once as
+//! `config_change_needs_restart` ([`needs_restart`]), as in Python.
+//!
+//! Difference from Python, which compares each node's lines as printed: a node's
+//! positional values are settings here, so changing one updates the node (in place when it
+//! can) where Python restarts it.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rasl_config::settings::{RuntimeSettings, UiSettings};
+use rasl_config::LoadError;
+use rasl_graph::Edge;
+use rasl_runtime::{NewSettings, PlanUpdate, RunPlan, RuntimeHandle};
+
+use crate::engine::Engine;
+
+/// Seconds between looks at the files.
+pub const INTERVAL: Duration = Duration::from_millis(500);
+
+/// Each watched file's modification time and size, or `None` for one that is gone (or a
+/// shipped file, which has no path on disk).
+type Stamps = BTreeMap<PathBuf, Option<(std::time::SystemTime, u64)>>;
+
+fn stamps(paths: &[PathBuf]) -> Stamps {
+    paths
+        .iter()
+        .map(|p| {
+            let stamp = std::fs::metadata(p)
+                .ok()
+                .and_then(|m| Some((m.modified().ok()?, m.len())));
+            (p.clone(), stamp)
+        })
+        .collect()
+}
+
+/// What a running config was started from, for [`watch`].
+#[derive(Debug, Clone)]
+pub struct Started {
+    /// The config's root file.
+    pub path: PathBuf,
+    /// The plan the runtime started with.
+    pub plan: RunPlan,
+    /// The `ui` block it started with.
+    pub ui: UiSettings,
+    /// The `runtime` block it started with.
+    pub runtime: RuntimeSettings,
+    /// Every file it was read from.
+    pub documents: Vec<PathBuf>,
+}
+
+impl Started {
+    /// What `engine` would start with.
+    pub fn of(engine: &Engine) -> Self {
+        Self {
+            path: engine.path.clone(),
+            plan: engine.plan.clone(),
+            ui: engine.ui.clone(),
+            runtime: engine.runtime.clone(),
+            documents: engine.documents.clone(),
+        }
+    }
+}
+
+/// The changes between two loads that apply only when rasl next starts, each as
+/// `changed <block> <setting>` (Python's `PlanUpdate.ignored`): every `ui` setting, and every
+/// `runtime` setting but `transition`, which a reload applies.
+pub fn needs_restart(
+    (old_ui, old_runtime): (&UiSettings, &RuntimeSettings),
+    (new_ui, new_runtime): (&UiSettings, &RuntimeSettings),
+) -> Vec<String> {
+    let mut ignored = Vec::new();
+    let mut note = |changed: bool, what: &str| {
+        if changed {
+            ignored.push(format!("changed {what}"));
+        }
+    };
+    note(old_ui.enabled != new_ui.enabled, "ui");
+    note(old_ui.host != new_ui.host, "ui host");
+    note(old_ui.port != new_ui.port, "ui port");
+    note(
+        old_runtime.max_consecutive_errors != new_runtime.max_consecutive_errors,
+        "runtime max_consecutive_errors",
+    );
+    note(
+        old_runtime.debug_frames != new_runtime.debug_frames,
+        "runtime debug_frames",
+    );
+    ignored
+}
+
+/// The update that turns `running` into `engine`'s plan, with `engine`'s transition, or
+/// `None` when neither a node nor a show clock changes. Takes the node objects the update
+/// starts out of `engine`.
+pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate> {
+    let new = &engine.plan;
+    let clocks_changed = new.clocks != running.clocks || new.clock_inputs != running.clock_inputs;
+    let incoming = |plan: &RunPlan, id: &str| -> Vec<Edge> {
+        let mut edges: Vec<Edge> = plan.edges().filter(|e| &*e.target == id).cloned().collect();
+        edges.sort_by(|a, b| {
+            (&a.target_port, &a.source, &a.source_port).cmp(&(
+                &b.target_port,
+                &b.source,
+                &b.source_port,
+            ))
+        });
+        edges
+    };
+    let mut added = Vec::new();
+    let mut restarted = Vec::new();
+    let mut updated = Vec::new();
+    let mut rerouted = Vec::new();
+    let mut moved = Vec::new();
+    for id in new.node_order() {
+        if !running.contains(id) {
+            added.push(Arc::clone(id));
+            continue;
+        }
+        let (old_settings, new_settings) = (running.settings.get(id), new.settings.get(id));
+        let same_type = match (old_settings, new_settings) {
+            (Some(a), Some(b)) => std::ptr::eq(a.node_type, b.node_type),
+            _ => false,
+        };
+        if !same_type {
+            restarted.push(Arc::clone(id));
+            continue;
+        }
+        // A node moved to another show clock: the runtime keeps or restarts it (decision 2)
+        let to = new.clock_name(id);
+        if running.clock_name(id) != to {
+            moved.push(format!(
+                "moved node \"{id}\" to {}",
+                to.map_or_else(|| "the root clock".to_owned(), |c| format!("clock {c}"))
+            ));
+        }
+        let (old_s, new_s) = (
+            old_settings.expect("same type"),
+            new_settings.expect("same type"),
+        );
+        let rewired = incoming(running, id) != incoming(new, id);
+        let restarts_on_wiring = engine
+            .nodes
+            .iter()
+            .find(|(n, _)| n == id)
+            .is_some_and(|(_, node)| node.restart_on_wiring_change());
+        // Its inputs or outputs, whoever's connect line changed them (Python's reload)
+        if restarts_on_wiring && running.wiring(id) != new.wiring(id) {
+            restarted.push(Arc::clone(id));
+        } else if old_s.config != new_s.config {
+            updated.push(NewSettings {
+                id: Arc::clone(id),
+                node_type: new_s.node_type,
+                config: new_s.config.clone(),
+            });
+        } else if rewired {
+            rerouted.push(Arc::clone(id));
+        }
+    }
+    let removed: Vec<Arc<str>> = running
+        .node_order()
+        .iter()
+        .filter(|id| !new.contains(id))
+        .cloned()
+        .collect();
+    if !clocks_changed
+        && moved.is_empty()
+        && added.is_empty()
+        && removed.is_empty()
+        && restarted.is_empty()
+        && updated.is_empty()
+        && rerouted.is_empty()
+    {
+        return None;
+    }
+    let fresh: Vec<Arc<str>> = added.iter().chain(&restarted).cloned().collect();
+    let nodes = std::mem::take(&mut engine.nodes)
+        .into_iter()
+        .filter(|(id, _)| fresh.iter().any(|f| f == id))
+        .collect();
+    let mut changes = Vec::new();
+    for (kind, ids) in [
+        ("added", &added),
+        ("removed", &removed),
+        ("restarted", &restarted),
+        ("rerouted", &rerouted),
+    ] {
+        changes.extend(ids.iter().map(|id| format!("{kind} node \"{id}\"")));
+    }
+    if clocks_changed {
+        changes.extend(clock_changes(running, new));
+    }
+    changes.extend(moved);
+    // The runtime decides whether a node takes them in place or is rebuilt
+    changes.extend(
+        updated
+            .iter()
+            .map(|u| format!("changed settings of node \"{}\"", u.id)),
+    );
+    Some(PlanUpdate {
+        plan: engine.plan.clone(),
+        nodes,
+        added,
+        removed,
+        restarted,
+        updated,
+        rerouted,
+        changes,
+        ignored: Vec::new(),
+        transition: engine.runtime.transition.seconds(),
+    })
+}
+
+/// What changed between two plans' show clocks, each as `clock <name> <what>`.
+fn clock_changes(running: &RunPlan, new: &RunPlan) -> Vec<String> {
+    let mut changes = Vec::new();
+    for clock in &running.clocks {
+        match new.clocks.iter().find(|c| c.name == clock.name) {
+            None => changes.push(format!("clock {} removed", clock.name)),
+            Some(c) if c.rate != clock.rate => changes.push(format!(
+                "clock {} rate {} to {}",
+                clock.name, clock.rate, c.rate
+            )),
+            Some(c) if c != clock => changes.push(format!("clock {} moved", clock.name)),
+            Some(_) => {}
+        }
+    }
+    for clock in &new.clocks {
+        if !running.clocks.iter().any(|c| c.name == clock.name) {
+            changes.push(format!("clock {} added", clock.name));
+        }
+    }
+    let removed = running
+        .clocks
+        .iter()
+        .any(|c| !new.clocks.iter().any(|n| n.name == c.name));
+    let added = new
+        .clocks
+        .iter()
+        .any(|c| !running.clocks.iter().any(|r| r.name == c.name));
+    if removed && added {
+        // Clocks are matched by name, so a rename reads as both
+        changes.push(
+            "if a clock was renamed, it counts as removed and added: it starts again at its parent's time"
+                .to_owned(),
+        );
+    }
+    if changes.is_empty() {
+        changes.push("changed a clock's live rate input".to_owned());
+    }
+    changes
+}
+
+/// Reload the config `started` was loaded from whenever its files change, until the task
+/// is dropped. A reload that fails or is refused is logged and printed, and changes nothing.
+pub async fn watch(started: Started, handle: RuntimeHandle) {
+    let Started {
+        path,
+        plan: mut running,
+        mut ui,
+        mut runtime,
+        mut documents,
+    } = started;
+    let mut seen = look(&documents).await;
+    loop {
+        tokio::time::sleep(INTERVAL).await;
+        let mut now = look(&documents).await;
+        if now == seen {
+            continue;
+        }
+        // Let the writer finish: wait until nothing changes for one interval
+        loop {
+            tokio::time::sleep(INTERVAL).await;
+            let again = look(&documents).await;
+            if again == now {
+                break;
+            }
+            now = again;
+        }
+        tracing::info!(path = %path.display(), "config_changed");
+        let load = {
+            let path = path.clone();
+            tokio::task::spawn_blocking(move || Engine::load(path)).await
+        };
+        let mut engine = match load {
+            Ok(Ok(engine)) => engine,
+            Ok(Err(e)) => {
+                // Watch what the failed load read too (a new include, broken or not), so
+                // fixing it reloads
+                if let LoadError::Config(error) = &e {
+                    for read in &error.documents {
+                        let read = PathBuf::from(read);
+                        if !documents.contains(&read) {
+                            documents.push(read);
+                        }
+                    }
+                }
+                fail(&e.to_string());
+                seen = settled(look(&documents).await, &now);
+                continue;
+            }
+            Err(e) => {
+                fail(&e.to_string());
+                seen = now;
+                continue;
+            }
+        };
+        // What the reload read is as it was before it started (`now`), so a save that
+        // landed while it ran is still seen as a change; it may have read new files
+        documents = engine.documents.clone();
+        seen = settled(look(&documents).await, &now);
+        for change in needs_restart((&ui, &runtime), (&engine.ui, &engine.runtime)) {
+            tracing::warn!(change, "config_change_needs_restart");
+        }
+        // Each such change is reported once: the next is against this load
+        ui = engine.ui.clone();
+        runtime = engine.runtime.clone();
+        let Some(update) = plan_update(&running, &mut engine) else {
+            tracing::info!(changes = 0, "config_reloaded");
+            continue;
+        };
+        let changes = update.changes.clone();
+        let plan = update.plan.clone();
+        let transition = update.transition;
+        let outcome = match handle.request_update(update) {
+            Ok(rx) => rx.await.map_err(|_| "the runtime stopped".to_owned()),
+            Err(_) => Err("an earlier update is still being applied".to_owned()),
+        };
+        match outcome {
+            Ok(Ok(())) => {
+                running = plan;
+                tracing::info!(changes = changes.len(), detail = ?changes, transition, "config_reloaded");
+            }
+            Ok(Err(refused)) => fail(&refused.to_string()),
+            Err(e) => fail(&e),
+        }
+    }
+}
+
+/// Each file's stamp, looked up off the runtime's worker threads (a hung network mount
+/// stalls only a blocking thread).
+async fn look(paths: &[PathBuf]) -> Stamps {
+    let paths = paths.to_vec();
+    tokio::task::spawn_blocking(move || stamps(&paths))
+        .await
+        .unwrap_or_default()
+}
+
+/// `fresh`, with every file `before` also stamped taking its stamp from `before`.
+fn settled(mut fresh: Stamps, before: &Stamps) -> Stamps {
+    for (p, stamp) in before {
+        if let Some(slot) = fresh.get_mut(p) {
+            *slot = *stamp;
+        }
+    }
+    fresh
+}
+
+fn fail(error: &str) {
+    tracing::error!(error, "config_reload_failed");
+    eprintln!("Config reload failed; the graph keeps running as it was.\n{error}");
+}

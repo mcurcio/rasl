@@ -9,8 +9,9 @@
 //!   the nodes declare ([`crate::connect`]). An input that no outside line fills leaves the
 //!   inner lines that read it unconnected.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use rasl_graph::errors::ConnectError;
 use rasl_graph::{
@@ -170,8 +171,168 @@ pub fn build_plan(tree: &Rendered) -> Result<ExecutionPlan, ConfigError> {
             }
         }
     }
+    set_clocks(&mut plan, &expansion, tree)?;
     log_plan_warnings(&plan, &places, tree);
     Ok(plan)
+}
+
+/// Record the expansion's show clocks on `plan`, and which node runs on which. A clock no
+/// node runs on, directly or through the clocks it holds, is logged as `rasl/empty-clock`.
+///
+/// # Errors
+/// `rasl/clock-depth` for a clock nested deeper than
+/// [`rasl_signal::timewarp::MAX_DEPTH`] clocks (counting graph types' clocks), and
+/// `rasl/clock-count` for more than 255 clocks in all, and `rasl/clock-input` for a live rate
+/// input that names no node or no output of it.
+fn set_clocks(
+    plan: &mut ExecutionPlan,
+    expansion: &Expansion<'_>,
+    tree: &Rendered,
+) -> Result<(), ConfigError> {
+    use rasl_graph::{ClockId, ClockSpec};
+    use rasl_signal::timewarp::MAX_DEPTH;
+    const MAX_CLOCKS: usize = 255;
+
+    let mut ids: BTreeMap<&str, (ClockId, usize)> = BTreeMap::new();
+    for clock in &expansion.clocks {
+        if plan.clocks.len() == MAX_CLOCKS {
+            let message = format!(
+                "clock {} is one too many: a config runs at most {MAX_CLOCKS} clocks",
+                clock.path_id
+            );
+            return Err(config_error(
+                &clock.place,
+                &message,
+                "rasl/clock-count",
+                tree,
+            ));
+        }
+        let (parent, depth) = match &clock.parent {
+            None => (ClockId::ROOT, 1),
+            Some(parent) => {
+                let (id, depth) = ids[parent.as_str()];
+                (id, depth + 1)
+            }
+        };
+        if depth > MAX_DEPTH {
+            let message = format!(
+                "clock {} runs {depth} clocks deep; clocks nest at most {MAX_DEPTH} deep",
+                clock.path_id
+            );
+            return Err(config_error(
+                &clock.place,
+                &message,
+                "rasl/clock-depth",
+                tree,
+            ));
+        }
+        plan.clocks.push(ClockSpec {
+            name: Arc::from(clock.path_id.as_str()),
+            parent,
+            rate: clock.rate,
+        });
+        let id = ClockId(u16::try_from(plan.clocks.len()).expect("at most 255 clocks"));
+        ids.insert(&clock.path_id, (id, depth));
+    }
+    for clock in &expansion.clocks {
+        let Some((node, port, line)) = &clock.input else {
+            continue;
+        };
+        let place = if clock.place == clock.directive {
+            line
+        } else {
+            &clock.place
+        };
+        let fail = |message: String| config_error(place, &message, "rasl/clock-input", tree);
+        let (node_id, port) = match expansion.of_type(node) {
+            Some(of_type) => {
+                let target = match port {
+                    Some(p) => of_type.outputs.iter().find(|(name, _)| name == p),
+                    None => of_type.outputs.first(),
+                };
+                let Some((_, target)) = target else {
+                    return Err(fail(format!(
+                        "clock {}: '{node}' has no output '{}'",
+                        clock.path_id,
+                        port.as_deref().unwrap_or("(default)")
+                    )));
+                };
+                (target.path_id.clone(), target.port.clone())
+            }
+            None if expansion.node(node).is_some() => (node.clone(), port.clone()),
+            None => {
+                return Err(fail(format!(
+                    "clock {}: its rate input names '{node}', which is not a node",
+                    clock.path_id
+                )))
+            }
+        };
+        let outputs = plan.shape(&node_id).map(|shape| &shape.outputs);
+        let port = match port {
+            Some(port) => outputs
+                .filter(|o| o.contains(&port))
+                .map(|_| port.clone())
+                .ok_or_else(|| {
+                    fail(format!(
+                        "clock {}: '{node}' has no output '{port}'",
+                        clock.path_id
+                    ))
+                })?,
+            None => outputs
+                .and_then(|o| o.get_default())
+                .map(|(name, _)| name.to_string())
+                .ok_or_else(|| {
+                    fail(format!(
+                        "clock {}: '{node}' has no default output: name one, '{node}.<port>'",
+                        clock.path_id
+                    ))
+                })?,
+        };
+        plan.clock_inputs.push(rasl_graph::ClockInput {
+            clock: ids[clock.path_id.as_str()].0,
+            node: Arc::from(node_id.as_str()),
+            port: Arc::from(port.as_str()),
+        });
+    }
+    let mut used: BTreeSet<&str> = BTreeSet::new();
+    for node in &expansion.nodes {
+        let Some(clock) = &node.clock else { continue };
+        plan.node_clocks
+            .insert(Arc::from(node.path_id.as_str()), ids[clock.as_str()].0);
+        let mut at = Some(clock.as_str());
+        while let Some(name) = at {
+            if !used.insert(name) {
+                break;
+            }
+            at = expansion
+                .clocks
+                .iter()
+                .find(|c| c.path_id == name)
+                .and_then(|c| c.parent.as_deref());
+        }
+    }
+    // A node on a clock that follows a live input runs only forward
+    let live: BTreeSet<ClockId> = plan.clock_inputs.iter().map(|i| i.clock).collect();
+    if !live.is_empty() {
+        let forward: Vec<Arc<str>> = plan
+            .node_clocks
+            .iter()
+            .filter(|(_, clock)| live.contains(clock))
+            .map(|(node, _)| Arc::clone(node))
+            .collect();
+        plan.set_forward_only(forward.iter().map(|n| &**n));
+    }
+    for clock in &expansion.clocks {
+        if !used.contains(clock.path_id.as_str()) {
+            config_warning(
+                &clock.place,
+                &format!("clock {} holds no nodes", clock.path_id),
+                "rasl/empty-clock",
+                tree,
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Log each node type's plan warnings on its nodes' lines, as `config.warning`.

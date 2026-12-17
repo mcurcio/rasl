@@ -5,23 +5,26 @@
 //! step. `brightness` scales each colour's light by the envelope (fade to black); `whiteness`
 //! lowers OkHSL saturation by it (fade to white).
 
-use std::borrow::Cow;
+use std::sync::Arc;
 
 use ndarray::Array2;
-use rasl_color::light::{scale_light, srgb_decode, Factor, LIGHT_TYPES};
-use rasl_color::payloads::{model_of, new_generic_color, type_of_model};
-use rasl_color::{as_model, new_color, Model, COLOR, OKHSL, RGB};
+use rasl_color::light::{scale_light_in_place, srgb_decode, Factor, LIGHT_TYPES};
+use rasl_color::payloads::{default_encoding, model_of, model_of_type, new_generic_color};
+use rasl_color::{convert_finite_into, Model, COLOR, OKHSL, RGB};
 use rasl_graph::ports::spec::Keeps;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeError,
-    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    register_node, BaseNodeConfig, ConfigValue, FrameHeader, InputPortSpec, Node, NodeConfigError,
+    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
 use rasl_signal::rng::Generator;
-use rasl_signal::{Payload, PayloadType};
+use rasl_signal::{PayloadType, Tags};
 use serde::Deserialize;
 
 use crate::effects::waveform;
-use crate::support::{check, mod_f32, mod_f64, node_accessors, parse, schema, NodeBase};
+use crate::support::{
+    check, matrix_of, mod_f32, mod_f64, node_accessors, parse, resized_at, schema, stamp_from,
+    Eased, NodeBase, Phase,
+};
 
 /// How the envelope changes a colour.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
@@ -51,6 +54,9 @@ fn one() -> f64 {
 fn three() -> f64 {
     3.0
 }
+fn one_harmonic() -> i64 {
+    1
+}
 
 /// Settings of a TwinkleEffect node.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -77,6 +83,10 @@ pub struct TwinkleConfig {
     /// Most speed multiplier, 0.1..10.
     #[serde(default = "three")]
     pub max_speed: f64,
+    /// Envelope cycles per cycle of the `cycle` input, when it is connected: a whole number,
+    /// 1 to 1000, so the envelope stays continuous when the cycle wraps.
+    #[serde(default = "one_harmonic")]
+    pub harmonic: i64,
 }
 
 crate::support::with_base!(TwinkleConfig);
@@ -92,6 +102,7 @@ impl TwinkleConfig {
         check::range("attack_ratio", c.attack_ratio, 0.1, 0.9)?;
         check::range("min_speed", c.min_speed, 0.1, 10.0)?;
         check::range("max_speed", c.max_speed, 0.1, 10.0)?;
+        check::range("harmonic", c.harmonic as f64, 1.0, 1000.0)?;
         Ok(c)
     }
 }
@@ -109,20 +120,39 @@ pub fn attack_decay_wave(phase: &[f32], attack_ratio: f64) -> Vec<f32> {
 /// model, or a plain k x 3 matrix (read as sRGB), is converted to sRGB. The light is scaled by
 /// `srgb_decode(envelope)`, so the largest sRGB channel follows the envelope. Whiteness mode
 /// writes OkHSL.
+///
+/// Each pixel's phase is integrated on the node's show clock ([`Phase`]) at `frequency_hz`
+/// times its speed multiplier, plus its offset: Python's `frac(t · f · speed + offset)` bit
+/// for bit on the root clock with no reload. A reload takes `frequency_hz` and
+/// `attack_ratio` in place (a change of `seed`, `mode`, `min_speed` or `max_speed` restarts
+/// it): over the reload's transition the frequency eases and integrates, keeping every
+/// pixel's phase, and `attack_ratio` eases ([`Eased`]); `harmonic` steps.
+///
+/// With the `cycle` input connected (a Cycle's phases, repeated over the pixels as
+/// `np.resize` does), the node's own frequency and speed multipliers are set aside: pixel
+/// `i`'s phase is `frac(harmonic · cycle_i + offset_i)`, so twinkles fed by one Cycle keep
+/// in step with it, each at its own offset.
 pub struct TwinkleEffectNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     seed: u64,
     mode: TwinkleMode,
-    frequency_hz: f64,
-    attack_ratio: f64,
+    phase: Phase,
+    attack_ratio: Eased,
+    harmonic: f64,
     min_speed: f64,
     max_speed: f64,
     /// Per pixel: phase offsets in [0, 1) and speed multipliers, for `pixels` pixels.
     phase_offsets: Vec<f32>,
     speed_multipliers: Vec<f32>,
     pixels: Option<usize>,
+    /// This pull's envelope and light factors, kept so a pull allocates nothing.
+    envelope: Vec<f32>,
+    factors: Vec<f64>,
+    /// The header of the frame committed, and the output type its tags were made for.
+    header: FrameHeader,
+    header_for: Option<&'static PayloadType>,
 }
 
 impl TwinkleEffectNode {
@@ -138,17 +168,32 @@ impl TwinkleEffectNode {
         };
         Self {
             base: NodeBase::new(&config.base),
-            inputs: PortSpecs::new([("input", InputPortSpec::new(&COLOR))]),
+            inputs: PortSpecs::new([
+                ("input", InputPortSpec::new(&COLOR)),
+                ("cycle", InputPortSpec::new(&rasl_signal::MATRIX)),
+            ])
+            .with_default("input"),
             outputs: PortSpecs::new([("out", out)]),
             seed: config.seed,
             mode: config.mode,
-            frequency_hz: config.frequency_hz,
-            attack_ratio: config.attack_ratio,
+            phase: Phase::new(config.frequency_hz, 0),
+            attack_ratio: Eased::new(config.attack_ratio),
+            harmonic: config.harmonic as f64,
             min_speed: config.min_speed,
             max_speed: config.max_speed,
             phase_offsets: Vec::new(),
             speed_multipliers: Vec::new(),
             pixels: None,
+            envelope: Vec::new(),
+            factors: Vec::new(),
+            header: FrameHeader {
+                topic: Arc::from(""),
+                timestamp: 0.0,
+                payload_type: &RGB,
+                tags: Tags::default(),
+                metadata: Arc::new(rasl_signal::Metadata::default()),
+            },
+            header_for: None,
         }
     }
 
@@ -162,6 +207,7 @@ impl TwinkleEffectNode {
             return;
         }
         self.pixels = Some(pixels);
+        self.phase.resize(pixels);
         self.phase_offsets = Generator::new(u128::from(self.seed)).random_f32_n(pixels);
         // float32 draws times Python floats: numpy casts the floats to float32
         let spread = (self.max_speed - self.min_speed) as f32;
@@ -178,25 +224,101 @@ impl TwinkleEffectNode {
         (&self.phase_offsets, &self.speed_multipliers)
     }
 
-    /// Each pixel's envelope at `t` seconds. The phase is float64 until after the modulo:
-    /// `t` grows for as long as the process runs, and a float32 product loses the fraction.
-    fn envelope(&self, t: f64) -> Vec<f32> {
-        let base_phase = t * self.frequency_hz;
-        let phases: Vec<f32> = self
+    /// Each pixel's envelope at this tick: show time `tick.show.t`, a reload's eases on
+    /// `tick.t`. The phase is float64 until after the modulo: show time grows for as long as
+    /// the process runs, and a float32 product loses the fraction.
+    fn envelope(&mut self, tick: &TickContext, cycle: Option<&Array2<f32>>) {
+        let s = tick.show.t;
+        let attack_ratio = self.attack_ratio.at(tick.t);
+        let speeds = &self.speed_multipliers;
+        let pixels = speeds.len();
+        self.phase.advance(s, tick.t, |i| f64::from(speeds[i]));
+        self.envelope.clear();
+        for (i, (&speed, &offset)) in self
             .speed_multipliers
             .iter()
             .zip(&self.phase_offsets)
-            .map(|(&speed, &offset)| {
-                mod_f64(base_phase * f64::from(speed) + f64::from(offset), 1.0) as f32
-            })
-            .collect();
-        attack_decay_wave(&phases, self.attack_ratio)
+            .enumerate()
+        {
+            let cycles = match cycle {
+                Some(cycle) => self.harmonic * f64::from(resized_at(cycle, i, pixels)),
+                None => self.phase.cycles(i, s, f64::from(speed)),
+            };
+            let phase = mod_f64(cycles + f64::from(offset), 1.0) as f32;
+            // attack_decay_wave: wrapped into 0..1 again, as numpy computes it
+            self.envelope
+                .push(waveform::attack_decay(mod_f32(phase, 1.0), attack_ratio));
+        }
+    }
+
+    /// The header for a frame of type `ty` (the target model's labels, `encoding` the
+    /// input's or the type's own), carrying `frame`'s topic, timestamp and metadata. The
+    /// labels are made again only when the type or the encoding changes.
+    fn header_for(
+        &mut self,
+        ty: &'static PayloadType,
+        encoding: Option<&Arc<str>>,
+        frame: &rasl_signal::Frame,
+    ) -> &FrameHeader {
+        let model = model_of_type(ty).expect("a model's own type");
+        let same_type = self.header_for.is_some_and(|t| std::ptr::eq(t, ty));
+        let same_encoding = match (encoding, self.header.tags.encoding.as_ref()) {
+            (Some(want), Some(have)) => Arc::ptr_eq(want, have) || **want == **have,
+            (None, Some(have)) => **have == *default_encoding(ty),
+            _ => false,
+        };
+        if !same_type || !same_encoding {
+            self.header.payload_type = ty;
+            self.header.tags = Tags {
+                model: Some(Arc::from(model.name())),
+                encoding: Some(
+                    encoding.map_or_else(|| Arc::from(default_encoding(ty)), Arc::clone),
+                ),
+            };
+            self.header_for = Some(ty);
+        }
+        stamp_from(&mut self.header, frame);
+        &self.header
     }
 }
 
 #[async_trait::async_trait]
 impl Node for TwinkleEffectNode {
     node_accessors!();
+
+    fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        self.apply_update_eased(update, 0.0);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
+        let c = update
+            .downcast::<TwinkleConfig>()
+            .expect("the reload check gives a TwinkleConfig");
+        self.phase.retarget(c.frequency_hz, seconds);
+        self.attack_ratio.retarget(c.attack_ratio, seconds);
+        self.harmonic = c.harmonic as f64;
+    }
+
+    /// Yes: its phase is anchored in show time ([`Phase::rebase`]).
+    fn rebases_show_time(&self) -> bool {
+        true
+    }
+
+    /// Shift the phase's anchors so it carries on without a jump on the new clock.
+    fn rebase_show_time(&mut self, from: f64, to: f64) {
+        self.phase.rebase(from, to);
+    }
+
+    /// Pure: per-pixel draws from a fixed seed, enveloped by show time, while no reload has
+    /// moved its phase (or whenever `cycle` is connected); Stateful once one has.
+    fn time_model(&self, wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        let cycle = wiring.inputs.iter().any(|p| &**p == "cycle");
+        if cycle || self.phase.at_start() {
+            rasl_graph::TimeModel::Pure
+        } else {
+            rasl_graph::TimeModel::Stateful
+        }
+    }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")?.cloned() else {
@@ -207,23 +329,34 @@ impl Node for TwinkleEffectNode {
         };
         // A plain matrix is read as sRGB
         let model = model_of(matrix).unwrap_or(Model::Srgb);
-        let encoding: Cow<'_, str> = matrix
-            .tags()
-            .encoding
-            .as_deref()
-            .map_or(Cow::Borrowed("srgb"), |e| Cow::Owned(e.to_string()));
-        let data = matrix.data().clone();
+        let data = matrix.data();
+        // Pixels as the input's rows (a single column too, as Python counts them)
         let pixels = data.nrows();
         if pixels == 0 {
             return Ok(());
         }
-        self.initialize_for_size(pixels);
-        let envelope = self.envelope(tick.t);
-        let fail = |e: rasl_color::ColorError| {
-            NodeError::new(format!("TwinkleEffect {}: {e}", self.base.id()))
+        let fail = |id: &str, e: rasl_color::ColorError| {
+            NodeError::new(format!("TwinkleEffect {id}: {e}"))
         };
-        let colours = new_generic_color(model, data, Some(&encoding)).map_err(fail)?;
-        let out = match self.mode {
+        // A single column is regrouped into colours (new_generic_color's rules, which refuse
+        // any other width): a copy, only for a shape the plan rarely makes
+        let regrouped;
+        let data = if data.ncols() == model.components() {
+            data
+        } else {
+            let encoding = matrix.tags().encoding.as_deref().unwrap_or("srgb");
+            regrouped = new_generic_color(model, data.clone(), Some(encoding))
+                .map_err(|e| fail(self.base.id(), e))?;
+            regrouped.data()
+        };
+        self.initialize_for_size(pixels);
+        let cycle = io.read("cycle")?.cloned();
+        let cycle = match cycle.as_ref() {
+            Some(f) => Some(matrix_of(f, self.base.id())?.data()),
+            None => None,
+        };
+        self.envelope(tick, cycle);
+        match self.mode {
             TwinkleMode::Brightness => {
                 // The plan gives the model: the input's own when its light scales there, else
                 // sRGB. Scaling linear light keeps the hue; srgb_decode(envelope) makes the
@@ -232,32 +365,52 @@ impl Node for TwinkleEffectNode {
                     .carries("out")
                     .filter(|ty| LIGHT_TYPES.iter().any(|t| std::ptr::eq(*t, *ty)))
                     .unwrap_or(&RGB);
-                let colours = as_model(&Payload::Matrix(colours), target).map_err(fail)?;
-                let factors: Vec<f64> = envelope
-                    .iter()
-                    .map(|&e| srgb_decode(f64::from(e)))
-                    .collect();
-                let scaled = scale_light(&Payload::Matrix(colours), Factor::PerRow(&factors))
-                    .map_err(fail)?;
-                new_color(target, scaled, None).map_err(fail)?
+                let target_model = model_of_type(target).expect("a light type has a model");
+                self.factors.clear();
+                self.factors
+                    .extend(self.envelope.iter().map(|&e| srgb_decode(f64::from(e))));
+                let mut out = io.acquire_with("out", data.nrows(), Some(3))?.buf;
+                // as_model: converted (a non-finite row as NaN), then scaled in place
+                convert_finite_into(data.view(), model, target_model, out.view_mut())
+                    .map_err(|e| fail(self.base.id(), e))?;
+                scale_light_in_place(target_model, out, Factor::PerRow(&self.factors))
+                    .map_err(|e| fail(self.base.id(), e))?;
+                let header = self.header_for(target, None, &frame);
+                io.commit("out", header)
             }
             TwinkleMode::Whiteness => {
-                let mut hsl: Array2<f32> = if model == Model::Okhsl {
-                    colours.data().clone()
+                let mut out = io.acquire_with("out", data.nrows(), Some(3))?.buf;
+                if model == Model::Okhsl {
+                    out.assign(data);
                 } else {
-                    as_model(&Payload::Matrix(colours), type_of_model(Model::Okhsl))
-                        .map_err(fail)?
-                        .data()
-                        .clone()
-                };
-                for (mut row, &e) in hsl.rows_mut().into_iter().zip(&envelope) {
+                    convert_finite_into(data.view(), model, Model::Okhsl, out.view_mut())
+                        .map_err(|e| fail(self.base.id(), e))?;
+                }
+                for (mut row, &e) in out.rows_mut().into_iter().zip(&self.envelope) {
                     row[1] *= 1.0 - e;
                 }
-                new_color(&OKHSL, hsl, Some(&encoding)).map_err(fail)?
+                // new_color(OKHSL, .., the input's encoding, else srgb: OKHSL's own)
+                let encoding = matrix.tags().encoding.as_ref();
+                let header = self.header_for(&OKHSL, encoding, &frame);
+                io.commit("out", header)
             }
-        };
-        io.write("out", frame.with_payload(out))
+        }
     }
+}
+
+/// The reload check ([`NodeType::with_update`]): a change of `seed`, `mode`, `min_speed` or
+/// `max_speed` restarts the node (they draw or shape every pixel); `frequency_hz` and
+/// `attack_ratio` are taken in place.
+fn update(old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
+    let (o, c) = (TwinkleConfig::parse(old)?, TwinkleConfig::parse(new)?);
+    if c.seed != o.seed
+        || c.mode != o.mode
+        || c.min_speed != o.min_speed
+        || c.max_speed != o.max_speed
+    {
+        return Ok(UpdatePlan::Restart);
+    }
+    Ok(UpdatePlan::InPlace(Box::new(c)))
 }
 
 register_node!(NodeType::new(
@@ -266,6 +419,8 @@ register_node!(NodeType::new(
     TwinkleEffectNode::build,
     schema::<TwinkleConfig>
 )
+.with_update(update)
+.with_continuous(&["frequency_hz", "attack_ratio"])
 .with_aliases(&["TwinkleEffect"]));
 
 #[cfg(test)]
@@ -273,9 +428,10 @@ mod tests {
     use super::*;
     use crate::support::testing::*;
     use ndarray::array;
-    use rasl_color::{convert, LINEAR, OKLAB};
+    use rasl_color::{as_model, convert, new_color, LINEAR, OKLAB};
     use rasl_graph::testing::TestIo;
     use rasl_signal::MatrixPayload;
+    use rasl_signal::Payload;
     use serde_json::json;
 
     fn twinkle(settings: serde_json::Value) -> TwinkleEffectNode {
@@ -554,7 +710,8 @@ mod tests {
         for (fed, ty) in sources {
             let mut node = twinkle(serde_json::from_str(SEVEN).unwrap());
             let out = run(&mut node, fed.clone(), Some(ty), 0.37);
-            let envelope = node.envelope(0.37);
+            node.envelope(&tick(0, 0.37, 0.0), None);
+            let envelope = node.envelope.clone();
             let model = model_of(&fed).unwrap();
             let srgb_in = convert(fed.data().view(), model, Model::Srgb).unwrap();
             let srgb_out = convert(out.data().view(), model, Model::Srgb).unwrap();
