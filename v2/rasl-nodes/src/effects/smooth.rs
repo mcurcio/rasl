@@ -545,8 +545,7 @@ mod tests {
             settings.insert(field.to_string(), value);
             let error = SmoothConfig::parse(&with_id("smooth", settings.into())).unwrap_err();
             assert!(error.message.contains(message), "{error:?}");
-            // Python also names the field; rasl_graph::parse_config does not yet (bead filed)
-            let _ = field;
+            assert_eq!(error.field.as_deref(), Some(field), "{error:?}");
         }
     }
 
