@@ -161,3 +161,16 @@ jobs:
               run: uv run python -m tools.parity.plans --check
             - name: Test coverage (report only)
               run: uv run python -m tools.parity.coverage
+            - name: Rust toolchain
+              run: |
+                  rustup toolchain install 1.97.0 --profile minimal
+                  rustup default 1.97.0
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: v2
+            - name: Rust traces against the goldens
+              # The Rust runtime traced by the same rules as Python (rasl_parity::tracer) and
+              # compared with every golden: the shipped configs, their long runs and each
+              # node graph
+              working-directory: v2
+              run: cargo test --release --locked -p rasl-parity --test rust_parity -- --ignored

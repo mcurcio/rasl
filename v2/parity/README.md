@@ -79,6 +79,30 @@ time and no network. A Rust candidate trace must be run the same way, with the v
 - **Not traced:** frame timestamps; console output; logs other than a node's error.
   `SineSource` has no golden: it runs on its own wall-clock task.
 
+## Recording a Rust trace
+
+`rasl_parity::tracer` runs a config on the Rust runtime by the run rules: the show inline
+(`ShowMode::Inline`) on a `SimClock`, with tokio's clock paused and moved to each tick (so a
+node task's timer, such as a cron node's minute, wakes on the synthetic clock), and the
+readers each tick's pulls marked woken before the next tick. Its seams change nothing until
+set: `rasl_devices::net::set_offline` (packets recorded, fixed ids, devices send in the pull
+or end of tick, sACN receivers without a socket), `rasl_nodes::effects::cron::set_wall_clock`
+(the tracer adds `MINUTE_WAKE_MARGIN`, the cron task's wake after each minute, so it wakes on
+the tick at the minute as Python's pull reads it), and the executor's `observer`. Its header
+says `"runtime": "rust"`. Give the config as Python's tracer was given it, from the repository
+root: the header names it as given.
+
+```bash
+v2/target/release/rasl-parity trace family_room.conf -o /tmp/family_room.jsonl
+v2/target/release/rasl-parity trace family_room.conf --ticks 12000 --record-every 40 -o /tmp/long.jsonl
+(cd v2 && cargo test --release -p rasl-parity --test rust_parity -- --ignored)   # every golden
+```
+
+A Rust error has no Python class name, so the test compares error rows without the golden's
+`Type: ` prefix (rasl-v22d may give `NodeError` a kind). The Govee golden was recorded before
+mcurcio/rasl PR 32, which the port follows, so its test compares the frames and the colours
+sent rather than the packet bytes (rasl-p9g: regenerate it once PR 32 merges).
+
 ## Comparing
 
 ```bash

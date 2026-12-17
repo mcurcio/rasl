@@ -79,6 +79,25 @@ import-linter does.
   Float32 payload data matches within 4 ULP or 1e-6, float64 within 1e-12, everything else
   exactly. Each crate ports its domain's pytest functions as Rust tests of the same name.
 
+- **App** (`rasl-app`): `engine::Engine` loads a config and builds the runtime that runs it;
+  it is the one place the crates are put together, and it links `rasl-nodes` and
+  `rasl-devices` so their node types are registered. The `rasl` binary ports `rasl.app.cli`
+  and runs the show on its own thread (`ShowMode::Thread`). Not ported yet: the web server
+  (`/health`, the GraphQL APIs, the static UI), reload on change and profiling; asking for
+  the web server without `--headless` is refused, the others are accepted and say so.
+
+## Run
+
+```bash
+cd v2
+cargo run --release --bin rasl -- ../family_room.conf              # until SIGINT or SIGTERM
+cargo run --release --bin rasl -- ../family_room.conf --validate   # load, report, exit
+cargo run --release --bin rasl -- ../family_room.conf --describe   # the graph as JSON
+```
+
+Device output (DDP, sACN, Govee, LIFX) is checked against Python's bytes only; no real light
+has been driven by the Rust port yet.
+
 ## Build and test
 
 ```bash
@@ -86,4 +105,5 @@ cd v2
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo test --release -p rasl-parity --test rust_parity -- --ignored   # every golden trace, end to end
 ```
