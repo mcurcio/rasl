@@ -912,4 +912,64 @@ mod tests {
             assert_eq!(stamps, [7.0; 3]);
         }
     }
+
+    /// A plan of two Waveforms and a Smooth `soft` (`smooth_period` `period`), `x` into its
+    /// rate when `rate`: what Python's RATE_PLAN builds.
+    struct RatePlan {
+        config: serde_json::Value,
+        edges: Vec<rasl_graph::Edge>,
+    }
+
+    impl PlanView for RatePlan {
+        fn node_ids(&self) -> Vec<&str> {
+            vec!["x", "source", "soft"]
+        }
+        fn node_type(&self, node_id: &str) -> Option<&str> {
+            Some(if node_id == "soft" {
+                "Smooth"
+            } else {
+                "Waveform"
+            })
+        }
+        fn node_config(&self, node_id: &str) -> Option<&ConfigValue> {
+            (node_id == "soft").then_some(&self.config)
+        }
+        fn edges(&self) -> &[rasl_graph::Edge] {
+            &self.edges
+        }
+    }
+
+    fn rate_warnings(period: &str, rate: bool) -> Vec<PlanWarning> {
+        let mut edges = vec![rasl_graph::Edge::new("source", "out", "soft", "input")];
+        if rate {
+            edges.push(rasl_graph::Edge::new("x", "out", "soft", "rate"));
+        }
+        let plan = RatePlan {
+            config: json!({"id": "soft", "smooth_period": period}),
+            edges,
+        };
+        SmoothNode::plan_warnings(&plan, &["soft"])
+    }
+
+    #[test]
+    fn test_rate_connected_with_smooth_period_0_is_warned() {
+        let warnings = rate_warnings("0ms", true);
+        assert_eq!(warnings.len(), 1);
+        let warning = &warnings[0];
+        assert_eq!(
+            (warning.node_id.as_str(), warning.code.as_str()),
+            ("soft", "rasl/smooth-rate-unused")
+        );
+        assert_eq!(
+            warning.message,
+            "'soft' has rate connected but smooth_period 0: smoothing is off, so rate does nothing; \
+             give smooth_period a time above 0 for rate to add to 1 / smooth_period"
+        );
+    }
+
+    #[test]
+    fn test_rate_with_a_smooth_period_or_no_rate_is_not_warned() {
+        assert!(rate_warnings("50ms", true).is_empty());
+        assert!(rate_warnings("0ms", false).is_empty());
+    }
 }

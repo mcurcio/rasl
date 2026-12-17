@@ -295,4 +295,129 @@ mod tests {
         assert_eq!((c.extras, c.circular), (0, true));
         assert!(SlotSumConfig::parse(&with_id("s", json!({"extras": -1}))).is_err());
     }
+
+    /// The hue table of a plain N x 3 sRGB picture, read as the nodes read it.
+    fn measure(picture: &[[f32; 3]]) -> MatrixPayload {
+        use rasl_color::hue_table::{measure, read_cells};
+        let rows = Array2::from_shape_vec((picture.len(), 3), picture.concat()).unwrap();
+        let cells = read_cells(&rasl_signal::Payload::Matrix(MatrixPayload::new(rows))).unwrap();
+        measure(&cells, 0.07).unwrap()
+    }
+
+    /// Each colour repeated its number of cells.
+    fn cells(parts: &[([f32; 3], usize)]) -> Vec<[f32; 3]> {
+        parts
+            .iter()
+            .flat_map(|&(c, n)| std::iter::repeat_n(c, n))
+            .collect()
+    }
+
+    /// sRGB rows (clipped) of OKLCH colours at one lightness and chroma, one per hue in degrees.
+    fn lch(lightness: f64, chroma: f64, hues: impl Iterator<Item = f64>) -> Vec<[f32; 3]> {
+        let lab: Vec<f32> = hues
+            .flat_map(|h| {
+                let h = h.to_radians();
+                [
+                    lightness as f32,
+                    (chroma * h.cos()) as f32,
+                    (chroma * h.sin()) as f32,
+                ]
+            })
+            .collect();
+        let lab = Array2::from_shape_vec((lab.len() / 3, 3), lab).unwrap();
+        let srgb = rasl_color::convert(
+            lab.view(),
+            rasl_color::Model::Oklab,
+            rasl_color::Model::Srgb,
+        )
+        .unwrap();
+        srgb.rows()
+            .into_iter()
+            .map(|r| {
+                [
+                    r[0].clamp(0.0, 1.0),
+                    r[1].clamp(0.0, 1.0),
+                    r[2].clamp(0.0, 1.0),
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_each_slot_sums_its_window_or_its_extra_row_and_an_empty_or_malformed_slot_sums_zeros() {
+        let mut picture = lch(0.75, 0.12, (0..360).map(|d| f64::from(d) + 0.5));
+        picture.extend(cells(&[([0.5, 0.5, 0.5], 40), ([0.0, 0.0, 0.0], 20)]));
+        let table = measure(&picture);
+        let values = table.data().mapv(f64::from);
+        let mut node = SlotSumNode::new(
+            &SlotSumConfig::parse(&with_id("sums", json!({"extras": 2}))).unwrap(),
+        );
+        let mut io = TestIo::for_node(&node);
+        io.set("table", frame(1.0, table.clone()));
+        io.set(
+            "slots",
+            frame(
+                0.5,
+                m(&[
+                    &[1.0, 100.5 / 360.0, 22.0 / 360.0],
+                    &[2.0, 0.0, NAN],
+                    &[2.0, 1.0, NAN],
+                    &[0.0, NAN, NAN],
+                    &[1.0, 29.0, 40.0],
+                ]),
+            ),
+        );
+        node.pull(&tick(0, 0.0, 0.025), &mut io).unwrap();
+        let out = io.last("sums").unwrap();
+        let p = out.payload().as_matrix().unwrap();
+        assert!(std::ptr::eq(p.payload_type(), &MATRIX)); // a plain matrix: sums are no table
+        let sums = p.data().mapv(f64::from);
+        assert_eq!(sums.dim(), (5, 7));
+        let close = |row: usize, want: ndarray::Array1<f64>| {
+            for (g, w) in sums.row(row).iter().zip(want.iter()) {
+                assert!(
+                    (g - w).abs() <= 1e-6 * w.abs() + 1e-12,
+                    "row {row}: {g} vs {w}"
+                );
+            }
+        };
+        close(
+            0,
+            values
+                .slice(ndarray::s![89..111, ..])
+                .sum_axis(ndarray::Axis(0)),
+        ); // 22 bins round bin 100
+        close(1, values.row(360).to_owned()); // the neutral row
+        close(2, values.row(361).to_owned()); // the dark row
+        assert!(sums.slice(ndarray::s![3.., ..]).iter().all(|&v| v == 0.0)); // empty, and an old degree literal
+    }
+
+    #[test]
+    fn test_written_on_every_pull_once_both_have_a_frame_stamped_with_the_newer_and_recomputed() {
+        const RED: [f32; 3] = [1.0, 0.0, 0.0];
+        let mut node = SlotSumNode::new(
+            &SlotSumConfig::parse(&with_id("sums", json!({"extras": 2}))).unwrap(),
+        );
+        let mut io = TestIo::for_node(&node);
+        io.set("table", frame(2.0, measure(&cells(&[(RED, 10)]))));
+        node.pull(&tick(0, 0.0, 0.025), &mut io).unwrap();
+        assert!(io.last("sums").is_none()); // no slots yet
+        io.set(
+            "slots",
+            frame(5.0, m(&[&[1.0, 29.5 / 360.0, 22.0 / 360.0]])),
+        );
+        for n in 1..4 {
+            node.pull(&tick(n, n as f64, 0.025), &mut io).unwrap();
+            assert_eq!(io.last("sums").unwrap().timestamp(), 5.0); // the newer of the two
+        }
+        assert_eq!(io.written("sums").len(), 3); // written on every pull
+        io.set(
+            "table",
+            frame(7.0, measure(&cells(&[(RED, 5), ([0.0, 0.0, 0.0], 5)]))),
+        );
+        node.pull(&tick(4, 4.0, 0.025), &mut io).unwrap();
+        let out = io.last("sums").unwrap();
+        assert_eq!(out.timestamp(), 7.0);
+        assert!((data(out)[[0, 0]] - 0.5).abs() <= 1e-6);
+    }
 }
