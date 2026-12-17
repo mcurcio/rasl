@@ -160,8 +160,8 @@ pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate>
             continue;
         }
         // A node moved to another show clock: the runtime keeps or restarts it (decision 2)
-        let to = clock_name(new, id);
-        if clock_name(running, id) != to {
+        let to = new.clock_name(id);
+        if running.clock_name(id) != to {
             moved.push(format!(
                 "moved node \"{id}\" to {}",
                 to.map_or_else(|| "the root clock".to_owned(), |c| format!("clock {c}"))
@@ -244,12 +244,6 @@ pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate>
     })
 }
 
-/// The name of the clock `node` is on in `plan`, `None` for the root.
-fn clock_name<'a>(plan: &'a RunPlan, node: &str) -> Option<&'a str> {
-    let id = plan.clock_of(node);
-    (!id.is_root()).then(|| &*plan.clocks[usize::from(id.0) - 1].name)
-}
-
 /// What changed between two plans' show clocks, each as `clock <name> <what>`.
 fn clock_changes(running: &RunPlan, new: &RunPlan) -> Vec<String> {
     let mut changes = Vec::new();
@@ -268,6 +262,21 @@ fn clock_changes(running: &RunPlan, new: &RunPlan) -> Vec<String> {
         if !running.clocks.iter().any(|c| c.name == clock.name) {
             changes.push(format!("clock {} added", clock.name));
         }
+    }
+    let removed = running
+        .clocks
+        .iter()
+        .any(|c| !new.clocks.iter().any(|n| n.name == c.name));
+    let added = new
+        .clocks
+        .iter()
+        .any(|c| !running.clocks.iter().any(|r| r.name == c.name));
+    if removed && added {
+        // Clocks are matched by name, so a rename reads as both
+        changes.push(
+            "a renamed clock counts as removed and added: it starts again at its parent's time"
+                .to_owned(),
+        );
     }
     if changes.is_empty() {
         changes.push("changed a clock's live rate input".to_owned());

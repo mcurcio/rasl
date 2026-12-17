@@ -397,8 +397,7 @@ impl Runtime {
                 .into());
             }
         }
-        let (clocks, mut show_clocks) = ClockControl::new(&plan.clocks);
-        show_clocks.follow(plan.clock_inputs.iter().map(|i| i.clock));
+        let (clocks, show_clocks) = ClockControl::new(&plan.clocks, &plan.clock_inputs);
         let hub = PushHub::new();
         let ledger = Ledger::with_clock(Arc::clone(&clock));
         let mut map = NodeMap::new();
@@ -539,6 +538,11 @@ impl Runtime {
     /// Apply the clock commands sent through the handle, in order, and free the clock
     /// schedules the show has let go of. Control side.
     pub fn apply_clock_commands(&mut self) {
+        if self.shared.applying.load(Ordering::SeqCst) {
+            // Held while a plan update is in flight: the update judged its moved nodes on
+            // the clocks as they were, and installs new ones before the show swaps them in
+            return;
+        }
         let commands = std::mem::take(
             &mut *self
                 .shared
@@ -573,9 +577,10 @@ impl Runtime {
         (self.clock.now() - self.t0).max(0.0)
     }
 
-    /// The show clocks' schedules now published ([`ClockSet::at`] gives a clock's time).
+    /// The show clocks' schedules the show runs on ([`ClockSet::at`] gives a clock's time):
+    /// while a plan update's new clocks wait for the swap, still the ones they replace.
     pub fn clock_set(&self) -> Arc<crate::clocks::ClockSet> {
-        Arc::clone(self.clocks.current())
+        Arc::clone(self.clocks.shown())
     }
 
     /// The plan now running. A plan update replaces it at a tick boundary.
@@ -1019,7 +1024,13 @@ impl Runtime {
                 for cmd in queued {
                     let nodes = match cmd {
                         Cmd::Attach(nodes) => nodes,
-                        Cmd::Swap(swap) => swap.started.into_iter().collect(),
+                        Cmd::Swap(swap) => {
+                            if swap.clocks.is_some() {
+                                // The show runs the clocks it had
+                                self.clocks.rollback();
+                            }
+                            swap.started.into_iter().collect()
+                        }
                         Cmd::Prepare(_, unstarted) => {
                             self.unstarted = unstarted;
                             continue;
@@ -1035,6 +1046,8 @@ impl Runtime {
                     .await;
                 }
                 self.plan = Arc::clone(&show.plan);
+                // An update the show never swapped in is over: clock commands flow again
+                self.shared.applying.store(false, Ordering::SeqCst);
                 let mut show = show;
                 show.reports = true;
                 self.show = Some(Box::new(show));
@@ -1079,6 +1092,8 @@ impl Runtime {
                 }
             },
             Ret::Retired(retired) => {
+                // The show took the swap, and its clocks
+                self.clocks.commit();
                 self.retire(*retired).await;
                 if let Some(update) = flight.update.take() {
                     self.finish_update(update, Ok(()));
@@ -1135,6 +1150,7 @@ impl Runtime {
                 let (swap, summary) = self.start_incoming(*prepared).await;
                 flight.summary = Some(summary);
                 let retired = self.show_mut().swap(swap);
+                self.clocks.commit();
                 self.retire(retired).await;
                 Ok(())
             }
@@ -1178,9 +1194,18 @@ impl Runtime {
             .then(|| {
                 let now = self.wall_now();
                 let at = now + self.clocks.lead();
-                let next = self
-                    .clocks
-                    .reconfigure(&update.plan.clocks, update.transition, at, now);
+                let next = self.clocks.reconfigure(
+                    &update.plan.clocks,
+                    &update.plan.clock_inputs,
+                    update.transition,
+                    at,
+                    now,
+                );
+                for clock in &next.live_dropped {
+                    // It no longer follows a live input and now holds clocks: back to its
+                    // schedule's time
+                    tracing::warn!(clock = %clock, "clock_live_time_dropped");
+                }
                 self.clocks.install(next, &update.plan.clock_inputs)
             });
         let plan = Arc::new(std::mem::take(&mut update.plan));

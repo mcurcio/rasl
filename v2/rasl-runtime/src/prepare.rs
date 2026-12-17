@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rasl_graph::{prepare_update, PreparedUpdate};
 
-use crate::clocks::ClockControl;
+use crate::clocks::{ClockControl, SAME_RATE};
 use crate::executor::panicked;
 use crate::panic::catch;
 use crate::plan::{NodeObjectsError, NodeSettings, PlanUpdate, RunPlan, MAX_TRANSITION_S};
@@ -15,7 +15,10 @@ use crate::runtime::UpdateRefused;
 use crate::show::{Checked, Commit};
 
 /// How close two clocks' show times (seconds) must be at the swap for a node moved from one
-/// to the other to keep running (decision 2): equal but for rounding.
+/// to the other to keep running (decision 2). The cases decision 2 names (wrapping nodes in
+/// a new clock, removing a clock at rate 1 that never eased) are equal bit for bit, as both
+/// sides come from the same pieces; this only absorbs the rounding of nested rates (0.5 x 2).
+/// Absolute: a nanosecond of show time is far below anything a node can show.
 const SAME_TIME_S: f64 = 1e-9;
 
 /// Check `update` against `current`, the running plan (every node of which is running or
@@ -66,19 +69,16 @@ pub(crate) fn check(
     })
 }
 
-/// The name of the clock `node` is on in `plan`, `None` for the root.
-fn clock_name<'a>(plan: &'a RunPlan, node: &str) -> Option<&'a str> {
-    let id = plan.clock_of(node);
-    (!id.is_root()).then(|| &*plan.clocks[usize::from(id.0) - 1].name)
-}
-
 /// Restart every node `update` keeps that it moves to another show clock (by clock name),
-/// unless the two clocks show the same time at the swap, at the same rate (time model
-/// decision 2: wrapping running nodes in a new clock, or removing a clock at rate 1 that
-/// never eased, leaves them running). Judged from the schedules a little ahead of `now`; a
-/// node moved to or from a clock with a live rate input always restarts (its time is
-/// integrated on the show thread). A node restarted here is built from its settings in the
-/// new plan, and its new settings, if any, are not applied in place.
+/// unless the two clocks show the same time at the swap, at the same rate, and hold that
+/// rate (time model decision 2: wrapping running nodes in a new clock, or removing a clock
+/// at rate 1 that never eased, leaves them running). Judged from the schedules a little
+/// ahead of `now`: the runtime holds clock commands until the update is swapped in, so
+/// two clocks whose rates hold agree at the swap too. A node moved to or from a clock whose
+/// time is integrated on the show thread (a live rate input) always restarts. A node
+/// restarted here is built from its settings in the new plan, else its current ones (a
+/// node the update keeps without new settings keeps its current ones, as
+/// `carry_settings` does later), and its new settings, if any, are not applied in place.
 fn restart_moved(
     current: &RunPlan,
     update: &mut PlanUpdate,
@@ -95,7 +95,7 @@ fn restart_moved(
         .filter(|id| {
             current.contains(id)
                 && !gone(update, id)
-                && clock_name(current, id) != clock_name(&update.plan, id)
+                && current.clock_name(id) != update.plan.clock_name(id)
         })
         .cloned()
         .collect();
@@ -103,18 +103,23 @@ fn restart_moved(
         return Ok(());
     }
     let at = now + clocks.lead();
-    let next = clocks.reconfigure(&update.plan.clocks, update.transition, at, now);
-    let live = |plan: &RunPlan, clock: rasl_graph::ClockId| {
-        plan.clock_inputs.iter().any(|i| i.clock == clock)
-    };
+    let next = clocks.reconfigure(
+        &update.plan.clocks,
+        &update.plan.clock_inputs,
+        update.transition,
+        at,
+        now,
+    );
     for id in moved {
         let (old, new) = (current.clock_of(&id), update.plan.clock_of(&id));
         let (s0, r0) = clocks.current().at(old, at);
         let (s1, r1) = next.set.at(new, at);
-        let same = !live(current, old)
-            && !live(&update.plan, new)
-            && (s0 - s1).abs() <= SAME_TIME_S * s0.abs().max(1.0)
-            && (r0 - r1).abs() <= f64::EPSILON * r0.abs().max(1.0) * 4.0;
+        let same = !clocks.is_live(old)
+            && !next.is_live(new)
+            && clocks.current().holds_from(old, at)
+            && next.set.holds_from(new, at)
+            && (s0 - s1).abs() <= SAME_TIME_S
+            && (r0 - r1).abs() <= SAME_RATE * r0.abs().max(1.0);
         if same {
             continue;
         }

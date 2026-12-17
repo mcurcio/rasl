@@ -334,13 +334,28 @@ pub enum Schedule {
 
 impl Schedule {
     /// (show time, rate against the wall clock) at wall time `w`. Before the first piece
-    /// the first piece's formula is used. Allocates nothing.
+    /// the first piece's formula is used: a clock that starts at `w0` and is read a little
+    /// earlier (a show that takes a plan update's clocks before the moment they start)
+    /// gets its first piece's rate extrapolated backwards, which for a held rate is exact.
+    /// Allocates nothing.
     pub fn at(&self, w: f64) -> (f64, f64) {
         match self {
             Self::Root => (w, 1.0),
             Self::Pieces(pieces) => {
                 let i = pieces.partition_point(|p| p.w0 <= w).saturating_sub(1);
                 pieces[i].at(w)
+            }
+        }
+    }
+
+    /// Whether the rate against the wall clock holds from wall time `w` on: the piece at
+    /// `w` is the last, and its rate is constant. Always for the root.
+    pub fn holds_from(&self, w: f64) -> bool {
+        match self {
+            Self::Root => true,
+            Self::Pieces(pieces) => {
+                let i = pieces.partition_point(|p| p.w0 <= w).saturating_sub(1);
+                i + 1 == pieces.len() && pieces[i].rate.coeffs().iter().skip(1).all(|c| *c == 0.0)
             }
         }
     }

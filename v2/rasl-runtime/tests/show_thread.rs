@@ -428,3 +428,45 @@ async fn test_more_retried_starts_than_the_queue_holds_all_join_the_show() {
     }
     assert!(rt.unstarted().is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_clock_command_sent_during_an_update_applies_to_the_clocks_it_installs() {
+    let (p, one) = plan(&["sink"], &[]).with_clock("one", None, 1.0);
+    let mut rt = threaded(
+        p.on_clock("sink", one),
+        vec![Probe::sink("sink", 100.0).boxed()],
+    );
+    let handle = rt.handle();
+    let new = Probe::new("new");
+    {
+        // Sent while the control side starts the update's new node: after the update took
+        // its clocks, before the show swapped them in. It waits for the swap
+        let sender = rt.handle();
+        *new.on_start.lock().unwrap() = Some(Box::new(move || {
+            sender.clock(
+                "one",
+                rasl_runtime::ClockCommand::SetRate {
+                    rate: 2.0,
+                    seconds: 0.0,
+                },
+            );
+        }));
+    }
+    let (next, _) = plan(&["new", "sink"], &[]).with_clock("one", None, 1.0);
+    let (next, _) = next.with_clock("two", None, 0.5);
+    let mut update = PlanUpdate::new(next.on_clock("sink", one));
+    update.added = vec!["new".into()];
+    update.nodes = vec![("new".into(), new.boxed().1)];
+    let driver = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let applied = handle.request_update(update).unwrap().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        handle.stop();
+        applied
+    });
+    rt.run().await.unwrap();
+    assert!(driver.await.unwrap().is_ok(), "the update was applied");
+    let set = rt.clock_set();
+    assert_eq!(set.len(), 3, "the update's clocks");
+    assert_eq!(set.at(one, 1e6).1, 2.0, "the command reached clock one");
+}

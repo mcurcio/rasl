@@ -207,3 +207,100 @@ async fn test_a_kept_node_wrapped_in_a_new_clock_at_rate_one_keeps_running_on_it
         assert!(approx(tick.show.t, tick.t), "{} {}", tick.show.t, tick.t);
     }
 }
+
+/// Removing a clock a node runs on (time model decision 2, the node falling back to the
+/// root): with settings known, the runtime builds the node anew when the times differ.
+mod removed_clock {
+    use std::sync::{LazyLock, Mutex};
+
+    use rasl_graph::{ConfigValue, Node, NodeConfigError, NodeKind, NodeType};
+    use rasl_runtime::{NodeSettings, PlanUpdate};
+    use serde_json::json;
+
+    use super::*;
+
+    /// The ids and logs of the probes built from settings (tests run in parallel).
+    static BUILT: Mutex<Vec<(String, SharedLog)>> = Mutex::new(Vec::new());
+
+    fn build(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+        let id = config["id"].as_str().unwrap();
+        let probe = Probe::sink(id, 10.0);
+        BUILT
+            .lock()
+            .unwrap()
+            .push((id.to_owned(), probe.log.clone()));
+        Ok(probe.boxed().1)
+    }
+
+    static PROBE: LazyLock<NodeType> = LazyLock::new(|| {
+        NodeType::new("Probe", NodeKind::Sink, build, || json!({})).with_update(probe_update)
+    });
+
+    /// Run `wall` on a clock at `rate` for 5 ticks, then remove the clock. Returns the
+    /// running probe's log, and the log of a probe built for the update, if any.
+    async fn remove_clock_at(rate: f64, id: &str) -> (SharedLog, Option<SharedLog>) {
+        let (plan, one) = RunPlan::new([id]).with_clock("one", None, rate);
+        let mut plan = plan.on_clock(id, one);
+        plan.settings.insert(
+            id.into(),
+            NodeSettings {
+                node_type: &PROBE,
+                config: json!({"id": id}),
+            },
+        );
+        let mut removed = RunPlan::new([id]);
+        removed.settings = plan.settings.clone();
+        let wall = Probe::sink(id, 10.0);
+        let log = wall.log.clone();
+        let clock = SimClock::new();
+        let mut rt = sim_runtime(plan, vec![wall.boxed()], &clock, None);
+        rt.start_nodes().await.unwrap();
+        for n in 0..10 {
+            let t = n as f64 * 0.1;
+            clock.set(t);
+            if n == 5 {
+                rt.apply_update(PlanUpdate::new(removed.clone()))
+                    .await
+                    .unwrap();
+            }
+            rt.tick(&TickContext::new(n, t, 0.0, t), &[id]).await;
+        }
+        rt.stop_nodes().await;
+        let fresh = BUILT
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(built, _)| built == id)
+            .map(|(_, log)| log.clone());
+        (log, fresh)
+    }
+
+    #[tokio::test]
+    async fn test_a_node_on_a_removed_clock_at_rate_one_keeps_running() {
+        let (log, fresh) = remove_clock_at(1.0, "steady").await;
+        assert!(fresh.is_none(), "no node was built");
+        let log = log.lock().unwrap();
+        assert_eq!(log.ticks.len(), 10);
+        assert_eq!(log.stops, 1, "stopped only with the run");
+        for tick in &log.ticks {
+            assert!(approx(tick.show.t, tick.t), "{} {}", tick.show.t, tick.t);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_node_on_a_removed_clock_showing_another_time_is_rebuilt_on_the_root() {
+        let (log, fresh) = remove_clock_at(0.5, "halved").await;
+        let old = log.lock().unwrap();
+        assert_eq!(old.ticks.len(), 5, "the old node ran until the update");
+        assert_eq!(old.stops, 1);
+        assert!(approx(old.ticks[4].show.t, 0.2));
+        let fresh = fresh.expect("a node built from its settings");
+        let fresh = fresh.lock().unwrap();
+        assert_eq!(fresh.ticks.len(), 5);
+        assert_eq!(fresh.starts, 1);
+        for tick in &fresh.ticks {
+            assert_eq!(tick.show.t, tick.t);
+            assert_eq!(tick.show.clock, ClockId::ROOT);
+        }
+    }
+}

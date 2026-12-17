@@ -244,6 +244,13 @@ impl RunPlan {
         self
     }
 
+    /// The name of the clock `node` runs on, `None` for the root.
+    pub fn clock_name(&self, node: &str) -> Option<&str> {
+        let id = self.clock_of(node);
+        let i = usize::from(id.0).checked_sub(1)?;
+        self.clocks.get(i).map(|c| &*c.name)
+    }
+
     /// The clock `node` runs on.
     pub fn clock_of(&self, node: &str) -> rasl_graph::ClockId {
         self.node_clocks
