@@ -62,7 +62,7 @@ from unittest import mock
 import anyio
 import numpy as np
 import structlog
-from tools.parity.baseline import ensure_baseline, kernels
+from tools.parity.baseline import BLAS, ensure_baseline, kernels
 
 TRACE_FORMAT = 1
 
@@ -412,6 +412,7 @@ async def _trace(config: Path, ticks: int, record_every: int, emit: Callable[[Di
                 "stimulus": RULES["stimulus"],
                 "numpy": np.__version__,
                 "numpy_kernels": kernels(),
+                "blas": dict(BLAS),
                 "libc": "-".join(platform.libc_ver()),
                 "machine": platform.machine(),
             }

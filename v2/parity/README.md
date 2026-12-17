@@ -72,6 +72,10 @@ time and no network. A Rust candidate trace must be run the same way, with the v
   `tools/parity/baseline.py`), so numpy calls the C library's maths, as Rust does, and a golden
   does not depend on the CPU it was made on. The header's `numpy_kernels` must say `baseline`;
   the comparer refuses a golden that does not.
+  Matrix products go to OpenBLAS, which picks its own kernel by CPU (SkylakeX on AVX-512,
+  Haswell on an AMD EPYC runner) and rounds differently with each, so the re-run also pins
+  `OPENBLAS_CORETYPE=Prescott` (plain SSE3, no FMA) and `OPENBLAS_NUM_THREADS=1`; the header's
+  `blas` records them (rasl-p8f).
 - **glibc.** Goldens are generated on x86_64 glibc 2.39 (Ubuntu 24.04); the header's `libc`
   and `machine` say which, and the tracer refuses to run elsewhere without `--force`. glibc
   2.41 and later round `cbrtf`, `powf` and `atan2f` differently, by up to 5e-4 in colour maths
