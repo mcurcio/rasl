@@ -1,0 +1,9 @@
+# S8 Config: config tests with no rasl-config counterpart.
+tests/config/test_shipped.py::TestIsShipped::test_paths_under_the_folder  shipped graph files are compiled into rasl-config; their path is rasl:<name>.conf, not a folder
+tests/config/test_shipped.py::TestIsShipped::test_a_link_into_the_folder_is_followed  shipped graph files are compiled in: there is no folder to link into
+tests/config/test_shipped.py::TestLoading::test_the_folder_is_read_when_called  shipped graph files are compiled in: there is no folder to read
+tests/config/test_shipped.py::TestLoading::test_a_root_file_on_disk_uses_a_shipped_graph_type  shipped graph files are compiled in, so no on-disk root can swap them; the rasl: includes are tested by test_a_text_uses_a_shipped_graph_type and the file include by test_load_document_with_include
+# Narrowed, not exempt: tests/config/test_build.py::TestPullRates::test_a_bad_rate_from_settings_is_a_located_config_error
+# drops Python's `inf` case: Rust refuses inf and nan in float settings (owner, 2026-12-17: "refuse them"; bead rasl-d2p). The config tests not yet
+# ported (editor, reload, and those that need real node types) are listed with reasons in beads
+# rasl-e7v, rasl-r8l and rasl-n4c.
