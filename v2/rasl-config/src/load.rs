@@ -229,9 +229,16 @@ impl Columns<'_> {
         };
         let offset = at.offset().min(text.len());
         let line_start = offset.saturating_sub(at.column());
+        // A byte position inside a character (never expected from knobly) counts as the
+        // character's start, so a placed error stays placed rather than aborting a load
+        let start_of = |mut at: usize| {
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            at
+        };
         let chars = |range: std::ops::Range<usize>| {
-            text.get(range)
-                .expect("knobly places positions on character boundaries")
+            text[start_of(range.start)..start_of(range.end)]
                 .chars()
                 .count()
         };
