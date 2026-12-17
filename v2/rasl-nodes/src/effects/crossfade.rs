@@ -307,6 +307,30 @@ mod tests {
         );
     }
 
+    /// tests/graph/test_counts.py: input0 with 2 colours and input1 with 1 are refused when
+    /// the plan is built, naming both counts.
+    #[test]
+    fn test_crossfade_inputs_must_match() {
+        let node = CrossfadeNode::build(&with_id("x", json!({}))).unwrap();
+        let size = |count| rasl_graph::InputSize {
+            count: Some(count),
+            components: Some(3),
+        };
+        let e = node
+            .output_counts(&BTreeMap::from([
+                ("input0".to_string(), size(2)),
+                ("input1".to_string(), size(1)),
+                ("selector".to_string(), size(1)),
+            ]))
+            .unwrap_err();
+        assert!(
+            e.message
+                .contains("Crossfade inputs must have one element count, got input0=2, input1=1"),
+            "{}",
+            e.message
+        );
+    }
+
     #[test]
     fn test_crossfade_count_mismatch_is_error() {
         let (mut node, mut io) = start(

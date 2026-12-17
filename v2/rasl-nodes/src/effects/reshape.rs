@@ -204,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn test_no_frame_writes_nothing() {
+    fn test_reshape_no_frame_writes_nothing() {
         let mut node = node(3);
         let mut io = TestIo::for_node(&node);
         node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();

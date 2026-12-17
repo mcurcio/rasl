@@ -301,7 +301,10 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(settings.as_object().unwrap().clone());
-            assert!(matches!(reload(&mut self.node, &config), Reloaded::Applied));
+            assert!(matches!(
+                reload("ThresholdNode", &mut self.node, &config),
+                Reloaded::Applied
+            ));
         }
     }
 

@@ -345,7 +345,7 @@ mod tests {
         assert!(parse::<SharesConfig>(&with_id("s", json!({"rest": "all"}))).is_err());
         let mut node = SharesNode::new(&c);
         assert!(matches!(
-            reload(&mut node, &with_id("s", json!({}))),
+            reload("SharesNode", &mut node, &with_id("s", json!({}))),
             Reloaded::Restart
         ));
     }

@@ -416,7 +416,10 @@ mod tests {
         d.v(0.0);
         let (before, _) = d.v(1.0);
         let settings = json!({"id": "en", "smoothing": "1s", "cut_hold": "2s", "gain": 8.0});
-        assert!(matches!(reload(&mut d.node, &settings), Reloaded::Applied));
+        assert!(matches!(
+            reload("EnergyNode", &mut d.node, &settings),
+            Reloaded::Applied
+        ));
         let (energy, cut) = d.v(1.0);
         assert!(cut);
         assert!(0.0 < energy && energy < before);

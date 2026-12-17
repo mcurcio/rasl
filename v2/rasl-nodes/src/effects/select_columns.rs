@@ -244,7 +244,11 @@ mod tests {
             assert!(SelectColumnsConfig::parse(&with_id("pick", bad)).is_err());
         }
         assert!(matches!(
-            reload(&mut node(&[0]), &with_id("pick", json!({"columns": [1]}))),
+            reload(
+                "SelectColumnsNode",
+                &mut node(&[0]),
+                &with_id("pick", json!({"columns": [1]}))
+            ),
             Reloaded::Restart
         ));
     }

@@ -283,7 +283,7 @@ mod tests {
     }
 
     #[test]
-    fn test_shapes_the_plan_could_not_check_raise_at_run_time() {
+    fn test_slot_sum_shapes_the_plan_could_not_check_raise_at_run_time() {
         let e = sum(Array2::ones((10, 1)), &[&[1.0], &[1.0], &[1.0]], json!({})).unwrap_err();
         assert!(e.message.contains("SlotSum sums: slots are k x 3"), "{e}");
         let e = sum(Array2::ones((2, 1)), &[&[2.0, 0.0, NAN]], json!({})).unwrap_err();

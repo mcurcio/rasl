@@ -516,6 +516,22 @@ mod tests {
         );
     }
 
+    /// tests/graph/test_counts.py: a 6-row `a` against a one-element `b` gives 6 rows.
+    #[test]
+    fn test_math_takes_equal_counts_or_one_element_against_many() {
+        let size = |count| InputSize {
+            count: Some(count),
+            components: Some(1),
+        };
+        let sizes = math(json!({"operation": "multiply"}))
+            .output_counts(&BTreeMap::from([
+                ("a".to_string(), size(6)),
+                ("b".to_string(), size(1)),
+            ]))
+            .unwrap();
+        assert_eq!(sizes["out"].count, Some(6));
+    }
+
     #[test]
     fn test_a_shorter_input_repeats_to_fill_the_longer() {
         let out = run(
@@ -549,6 +565,7 @@ mod tests {
     fn test_a_reload_takes_every_setting_in_place() {
         let mut node = math(json!({"operation": "multiply", "constant_b": 1.0, "clamp": false}));
         let outcome = reload(
+            "MathNode",
             &mut node,
             &with_id(
                 "m",
@@ -566,6 +583,7 @@ mod tests {
         assert_eq!(node.metadata().len(), 1);
         close(out.data(), &array![[0.8], [1.0]], 1e-6); // 0.4 + 1.6 x 0.25; clamped
         reload(
+            "MathNode",
             &mut node,
             &with_id(
                 "m",

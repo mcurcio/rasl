@@ -606,7 +606,10 @@ mod tests {
             "lights",
             json!({"count": 530, "seed": 3, "metadata": {"room": "den"}}),
         );
-        assert!(matches!(reload(&mut d.node, &settings), Reloaded::Applied));
+        assert!(matches!(
+            reload("AllocateNode", &mut d.node, &settings),
+            Reloaded::Applied
+        ));
         assert_eq!(d.node.metadata().len(), 1);
         d.pull(&[RED, BLUE], &[0.5, 0.5]);
         assert_eq!(d.rows(), rows);
@@ -615,7 +618,7 @@ mod tests {
             json!({"count": 530, "seed": 4}),
         ] {
             assert!(matches!(
-                reload(&mut d.node, &with_id("lights", changed)),
+                reload("AllocateNode", &mut d.node, &with_id("lights", changed)),
                 Reloaded::Restart
             ));
         }
