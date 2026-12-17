@@ -7,8 +7,13 @@
 //! ```
 //!
 //! `--api-port`, `--api-host`, `--no-watch` and `--profile` are accepted as Python accepts
-//! them. The web server, reloading on change and profiling are not ported yet: the first and
-//! last log a warning, and the config is never reloaded.
+//! them. The web server, reloading on change and profiling are not ported yet. Because the
+//! web server is missing, a run that asks for it (`--api-port`, or a `ui` block) is refused
+//! unless `--headless` says to run without it, so the Rust binary cannot pass for a drop-in
+//! replacement of Python's. `--profile` logs a warning, and the config is never reloaded.
+//!
+//! On SIGINT or SIGTERM the run stops at the next tick boundary, then stops every node and
+//! closes every resource. Python cancels its task group instead, mid-tick if need be.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -35,6 +40,8 @@ pub struct Args {
     pub no_watch: bool,
     /// Profile graph execution.
     pub profile: bool,
+    /// Run without the web server even if asked for one (Rust only, until it is ported).
+    pub headless: bool,
 }
 
 /// What parsing the command line asks for instead of a run.
@@ -48,7 +55,7 @@ pub enum Exit {
 
 const HELP: &str =
     "usage: rasl [-h] [-v] [--validate] [--describe] [--api-port PORT] [--api-host HOST]
-            [--no-watch] [--profile]
+            [--no-watch] [--profile] [--headless]
             [config]
 
 RASL - Real-time Async Streaming for Lighting
@@ -65,6 +72,7 @@ options:
   --api-host HOST  Host for web API server (default: 127.0.0.1)
   --no-watch       Do not reload the config when its files change
   --profile        Enable detailed profiling of graph execution
+  --headless       Run without the web server, which the Rust port does not have yet
 ";
 
 /// Parse the arguments after the program name.
@@ -100,11 +108,12 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, Exit> {
         };
         match name.as_str() {
             "-h" | "--help" => return Err(Exit::Print(HELP.into())),
-            "-v" | "--version" => return Err(Exit::Print(format!("rasl {VERSION}\n"))),
+            "-v" | "--version" => return Err(Exit::Print(format!("rasl {VERSION} (Rust port)\n"))),
             "--validate" => out.validate = true,
             "--describe" => out.describe = true,
             "--no-watch" => out.no_watch = true,
             "--profile" => out.profile = true,
+            "--headless" => out.headless = true,
             "--api-host" => out.api_host = value("--api-host HOST")?,
             "--api-port" => {
                 let v = value("--api-port PORT")?;
@@ -172,6 +181,30 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
     let order = engine.order();
     tracing::info!(nodes = engine.nodes.len(), order = ?order, "config_loaded");
 
+    // --validate before --describe, as Python checks them
+    if args.validate {
+        println!(
+            "Config valid: {} nodes, order: {}",
+            engine.nodes.len(),
+            py_tuple(&order)
+        );
+        let undriven = match engine.undriven() {
+            Ok(u) => u,
+            Err(e) => {
+                eprintln!("Error loading config: {e}");
+                return 1;
+            }
+        };
+        if !undriven.is_empty() {
+            eprintln!(
+                "Warning: nothing pulls these nodes, so they will never run (no node that drives \
+                 the graph at a rate is downstream of them): {}",
+                undriven.join(", ")
+            );
+        }
+        return 0;
+    }
+
     if args.describe {
         match serde_json::to_string_pretty(&engine.description) {
             Ok(text) => println!("{text}"),
@@ -183,8 +216,30 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         return 0;
     }
 
-    let node_count = engine.nodes.len();
-    let ui = engine.ui.clone();
+    let api = args
+        .api_port
+        .map(|port| (args.api_host.clone(), port))
+        .or_else(|| {
+            engine
+                .ui
+                .enabled
+                .then(|| (engine.ui.host.clone(), engine.ui.port))
+        });
+    if let Some((host, port)) = &api {
+        if !args.headless {
+            eprintln!(
+                "Error: the web server (asked for at {host}:{port} by --api-port or the config's \
+                 ui block) is not ported to Rust yet. Pass --headless to run without it."
+            );
+            return 2;
+        }
+        tracing::warn!(
+            host,
+            port,
+            "running headless: the web server is not ported to Rust yet"
+        );
+    }
+
     let runtime = match engine.into_runtime(None) {
         Ok(r) => r,
         Err(e) => {
@@ -194,36 +249,9 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         }
     };
 
-    if args.validate {
-        println!(
-            "Config valid: {node_count} nodes, order: {}",
-            py_tuple(&order)
-        );
-        let undriven = runtime.undriven();
-        if !undriven.is_empty() {
-            eprintln!(
-                "Warning: nothing pulls these nodes, so they will never run (no node that drives \
-                 the graph at a rate is downstream of them): {}",
-                undriven.join(", ")
-            );
-        }
-        return 0;
-    }
-
     if args.profile {
         tracing::warn!(
             "profiling is not ported to the Rust runtime yet (rasl-s7p); running without it"
-        );
-    }
-    let api = args
-        .api_port
-        .map(|port| (args.api_host.clone(), port))
-        .or_else(|| ui.enabled.then(|| (ui.host.clone(), ui.port)));
-    if let Some((host, port)) = api {
-        tracing::warn!(
-            host,
-            port,
-            "the web API and dashboard are not ported to Rust yet; running headless"
         );
     }
     if !args.no_watch {
@@ -331,7 +359,9 @@ mod tests {
     #[test]
     fn help_and_version_print() {
         assert!(matches!(args(&["-h"]), Err(Exit::Print(t)) if t.starts_with("usage: rasl")));
-        assert!(matches!(args(&["--version"]), Err(Exit::Print(t)) if t.starts_with("rasl ")));
+        assert!(
+            matches!(args(&["--version"]), Err(Exit::Print(t)) if t.starts_with("rasl ") && t.contains("Rust"))
+        );
     }
 
     #[test]

@@ -9,7 +9,11 @@ use std::sync::Arc;
 
 use rasl_config::settings::{runtime_settings, ui_settings, RuntimeSettings, UiSettings};
 use rasl_config::LoadError;
-use rasl_runtime::{Clock, NamedNode, RateError, RunPlan, Runtime, RuntimeOptions};
+use rasl_graph::Node;
+use rasl_runtime::{
+    find_rate_drivers, find_undriven, Clock, NamedNode, NodeSet, RateError, RunPlan, Runtime,
+    RuntimeOptions,
+};
 use rasl_signal::{MatrixPayload, PayloadCoercionError, PayloadType};
 
 // The node crates register their types through `inventory`, which only links a crate that is
@@ -88,6 +92,17 @@ impl Engine {
             .collect()
     }
 
+    /// The nodes nothing pulls, in plan order (Python's `find_undriven(plan)`), worked out
+    /// without building a runtime.
+    ///
+    /// # Errors
+    /// If a node declares a rate that is not a positive, finite number.
+    pub fn undriven(&self) -> Result<Vec<String>, RateError> {
+        let nodes = Nodes(&self.nodes);
+        let drivers = find_rate_drivers(&self.plan, &nodes)?;
+        Ok(find_undriven(&self.plan, &nodes, &drivers))
+    }
+
     /// A runtime for this config, on `clock` (the system's when `None`), with the config's
     /// `max_consecutive_errors` (0 never disables a node).
     ///
@@ -95,10 +110,27 @@ impl Engine {
     /// If a node declares a rate that is not a positive, finite number.
     pub fn into_runtime(self, clock: Option<Arc<dyn Clock>>) -> Result<Runtime, RateError> {
         let max = u32::try_from(self.runtime.max_consecutive_errors).unwrap_or(u32::MAX);
+        if self.runtime.debug_frames {
+            tracing::warn!(
+                "debug_frames is not ported to the Rust runtime yet; running without it"
+            );
+        }
         let options = RuntimeOptions {
             max_consecutive_errors: (max > 0).then_some(max),
             clock,
         };
         Runtime::new(self.plan, self.nodes, options)
+    }
+}
+
+/// An engine's node objects, looked up by id.
+struct Nodes<'a>(&'a [NamedNode]);
+
+impl NodeSet for Nodes<'_> {
+    fn node(&self, id: &str) -> Option<&dyn Node> {
+        self.0
+            .iter()
+            .find(|(n, _)| &**n == id)
+            .map(|(_, node)| node.as_ref())
     }
 }

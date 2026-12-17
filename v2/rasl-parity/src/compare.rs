@@ -77,7 +77,7 @@ pub fn ulp_distance(a: f32, b: f32) -> u64 {
 /// Where and how a candidate differs from the golden trace.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Divergence {
-    /// The headers disagree on something both must share (rates, tick count).
+    /// The headers disagree on something both must share (rates, tick count, t0, node order).
     Header {
         /// The header field.
         field: String,
@@ -294,7 +294,7 @@ pub fn compare(golden: &Trace, candidate: &Trace, tol: &Tolerance, limit: usize)
         limit: limit.max(1),
     };
 
-    for field in ["rates", "ticks", "t0"] {
+    for field in ["rates", "ticks", "t0", "order"] {
         let (g, c) = (golden.header.get(field), candidate.header.get(field));
         if g != c {
             cx.push(Divergence::Header {

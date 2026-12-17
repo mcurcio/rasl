@@ -4,7 +4,7 @@
 //! The shipped configs are at the repository root, the per-node graphs in
 //! `v2/parity/graphs/`. Govee is checked apart: its golden was recorded from Python before
 //! mcurcio/rasl PR 32, which the Rust port follows (UDP `colorwc` datagrams instead of TCP
-//! lines with segments), so only the colours sent are compared (rasl-p9g).
+//! lines with segments), so the frames are compared and, of the packets, only the colours sent (rasl-p9g).
 //!
 //! Ignored by default, because whether golden parity gates CI is the owner's call. Run with
 //! `cargo test -p rasl-parity --test rust_parity -- --ignored` (about 20 s in a debug build).
@@ -91,6 +91,22 @@ async fn test_govee_sends_python_s_colours_as_pr_32_datagrams() {
             })
             .collect()
     };
+    // Every frame the graph publishes matches; only the packets differ in format
+    let without_packets = |trace: &Trace| {
+        let mut t = trace.clone();
+        for tick in t.ticks.iter_mut().chain(std::iter::once(&mut t.shutdown)) {
+            tick.packets.clear();
+        }
+        t
+    };
+    let report = compare(
+        &without_packets(&golden),
+        &without_packets(&candidate),
+        &Tolerance::default(),
+        5,
+    );
+    assert!(report.passed(), "govee frames: {report}");
+    assert!(report.frames > 0);
     let (g, c) = (colours(&golden), colours(&candidate));
     assert_eq!(g.len(), 300);
     assert_eq!(g, c);
