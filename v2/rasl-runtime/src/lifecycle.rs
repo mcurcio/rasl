@@ -118,6 +118,10 @@ pub struct NodeRuntime {
     pub(crate) ctx: Option<NodeContext>,
     /// The tick time the node last ran at (its start time before its first run).
     pub last_invoke_time: f64,
+    /// The show time it last ran at, on [`NodeRuntime::show_clock`]; NaN before its first.
+    pub(crate) last_show: f64,
+    /// The clock it last ran on.
+    pub(crate) show_clock: rasl_graph::ClockId,
     /// Its background tasks; aborted when it stops.
     background: Arc<Mutex<Vec<AbortHandle>>>,
     /// Set once the node is stopped, so stopping it again does nothing.
@@ -159,6 +163,8 @@ impl NodeRuntime {
             ports,
             ctx: None,
             last_invoke_time: 0.0,
+            last_show: f64::NAN,
+            show_clock: rasl_graph::ClockId::ROOT,
             background: Arc::default(),
             stopped: false,
             cell: ledger.enter(id),

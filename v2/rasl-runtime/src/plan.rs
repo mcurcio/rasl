@@ -148,6 +148,8 @@ impl RunPlan {
             output_types: std::mem::take(&mut plan.output_types),
             input_programs,
             settings,
+            clocks: Vec::new(),
+            node_clocks: BTreeMap::new(),
         };
         (run, nodes)
     }
@@ -180,6 +182,11 @@ pub struct RunPlan {
     /// Each node's settings, where known (the config layer records them). A node without
     /// any cannot take new settings: an update giving it some is refused.
     pub settings: BTreeMap<Arc<str>, NodeSettings>,
+    /// The show clocks the plan declares (time model), by [`rasl_graph::ClockId`] - 1: a
+    /// clock's id is its index here plus one, the root being 0.
+    pub clocks: Vec<crate::clocks::ClockSpec>,
+    /// The declared clock each node runs on; a node not listed is on the root clock.
+    pub node_clocks: BTreeMap<Arc<str>, rasl_graph::ClockId>,
 }
 
 impl fmt::Debug for RunPlan {
@@ -205,6 +212,41 @@ impl RunPlan {
             adjacency,
             ..Self::default()
         }
+    }
+
+    /// Declare a show clock named `name` inside `parent` (`None` for the root) at `rate`,
+    /// and return the plan with its id (the clock's index plus one).
+    pub fn with_clock(
+        mut self,
+        name: &str,
+        parent: Option<rasl_graph::ClockId>,
+        rate: f64,
+    ) -> (Self, rasl_graph::ClockId) {
+        self.clocks.push(crate::clocks::ClockSpec {
+            name: Arc::from(name),
+            parent: parent.unwrap_or(rasl_graph::ClockId::ROOT),
+            rate,
+        });
+        let id = rasl_graph::ClockId(u16::try_from(self.clocks.len()).unwrap_or(u16::MAX));
+        (self, id)
+    }
+
+    /// Put `node` on `clock`.
+    pub fn on_clock(mut self, node: &str, clock: rasl_graph::ClockId) -> Self {
+        if clock.is_root() {
+            self.node_clocks.remove(node);
+        } else {
+            self.node_clocks.insert(Arc::from(node), clock);
+        }
+        self
+    }
+
+    /// The clock `node` runs on.
+    pub fn clock_of(&self, node: &str) -> rasl_graph::ClockId {
+        self.node_clocks
+            .get(node)
+            .copied()
+            .unwrap_or(rasl_graph::ClockId::ROOT)
     }
 
     /// Add an edge, fed by a [`SimpleInput`] program unless the port already has one, which

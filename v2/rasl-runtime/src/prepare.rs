@@ -27,6 +27,14 @@ pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked
             update.transition
         )));
     }
+    if update.plan.clocks != current.clocks {
+        // The reload rules for clocks (time model T2) land with the Rust config reload
+        return Err(UpdateRefused(
+            "a plan update cannot change the show clocks yet".to_owned(),
+        ));
+    }
+    crate::clocks::check_clocks(&update.plan.clocks, &update.plan.node_clocks)
+        .map_err(|e| UpdateRefused(e.to_string()))?;
     let commits = prepare_settings(current, &mut update)?;
     carry_settings(current, &mut update);
     // After prepare_settings: a node rebuilt for its settings counts as restarted

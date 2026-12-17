@@ -9,6 +9,7 @@
 //!   another crate (`rasl-color`) adds types without this crate knowing them.
 //! - [`smoothing::share`]: how far an exponential filter moves in a step.
 //! - [`rng`]: numpy-compatible random numbers (PCG64, SeedSequence, Generator methods).
+//! - [`timewarp`]: show clocks in closed form (eased rates and their exact integrals).
 //! - [`bins`]: positions as fractions of a range, the bins of a table, and slots of bins.
 
 pub mod bins;
@@ -19,6 +20,7 @@ pub mod matrix;
 pub mod payload;
 pub mod rng;
 pub mod smoothing;
+pub mod timewarp;
 
 pub use clock::monotonic;
 pub use counter::RollingCounter;

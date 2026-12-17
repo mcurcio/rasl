@@ -18,6 +18,7 @@ use rasl_graph::{commit_update, Node, NodeError, TickContext};
 use tokio::sync::{oneshot, Notify};
 
 use crate::clock::{Clock, SystemClock};
+use crate::clocks::{check_clocks, ClockCommand, ClockControl, ClockError};
 use crate::diagnostics::TimingStats;
 use crate::events::event_rings;
 use crate::executor::{panicked, Executor};
@@ -85,6 +86,9 @@ pub enum RuntimeError {
     /// [`ShowMode::Inline`] runs only.
     #[error("an executor observer is set; observers run only with ShowMode::Inline")]
     Observer,
+    /// The plan's show clocks are refused.
+    #[error(transparent)]
+    Clocks(#[from] ClockError),
     /// The show thread could not be started, or panicked.
     #[error("show thread: {0}")]
     ShowThread(String),
@@ -157,6 +161,8 @@ struct Shared {
     applying: AtomicBool,
     stop: AtomicBool,
     wake: Notify,
+    /// Clock rate commands waiting for the control side, in order.
+    clock_commands: Mutex<Vec<(String, ClockCommand)>>,
 }
 
 impl Shared {
@@ -208,6 +214,23 @@ impl RuntimeHandle {
         drop(pending);
         self.shared.wake.notify_one();
         Ok(rx)
+    }
+
+    /// Move the show clock named `clock` ([`ClockCommand`]): set its rate, start it or stop
+    /// it, each eased over wall seconds. Applied by the control side at its next turn,
+    /// from a moment just ahead of now; show time never jumps. A command holds until a
+    /// plan update changes that clock.
+    ///
+    /// # Errors
+    /// [`ClockError::NoSuchClock`] when the running plan declares no such clock (checked
+    /// when the command is applied, so it is only logged; this call does not fail).
+    pub fn clock(&self, clock: &str, command: ClockCommand) {
+        self.shared
+            .clock_commands
+            .lock()
+            .expect("clock commands lock")
+            .push((clock.to_owned(), command));
+        self.shared.wake.notify_one();
     }
 
     /// Stop the run at the next tick boundary: every node is stopped and every resource closed.
@@ -287,6 +310,10 @@ pub struct Runtime {
     stop_at: Option<f64>,
     /// How many fades the show held after the last swap ([`crate::fade`]).
     fades_live: usize,
+    /// The show clocks' rate curves and published schedules ([`crate::clocks`]).
+    clocks: ClockControl,
+    /// The monotonic time the run's tick time counts from (the scheduler's `t0`).
+    t0: f64,
     /// Every node object made for this runtime, with its latest event and live tasks.
     pub(crate) ledger: Arc<Ledger>,
     /// When the ledger's events were last sent, on the runtime's clock.
@@ -355,6 +382,8 @@ impl Runtime {
             plan.node_order().iter().map(|id| &**id),
             nodes.iter().map(|(id, _)| &**id),
         )?;
+        check_clocks(&plan.clocks, &plan.node_clocks)?;
+        let (clocks, show_clocks) = ClockControl::new(&plan.clocks);
         let hub = PushHub::new();
         let ledger = Ledger::with_clock(Arc::clone(&clock));
         let mut map = NodeMap::new();
@@ -391,6 +420,8 @@ impl Runtime {
             stats_tx,
             bell.clone(),
         );
+        let mut show = show;
+        show.executor.clocks = show_clocks;
         Ok(Self {
             show: Some(Box::new(show)),
             plan,
@@ -409,6 +440,8 @@ impl Runtime {
             stop_after: None,
             stop_at: None,
             fades_live: 0,
+            clocks,
+            t0: 0.0,
             ledger,
             events_at: f64::NEG_INFINITY,
             bells: vec![bell],
@@ -471,9 +504,47 @@ impl Runtime {
 
     /// Send the nodes' latest events if [`Runtime::EVENT_INTERVAL`] has passed.
     fn publish_events_due(&mut self) {
+        self.apply_clock_commands();
         if self.clock.now() - self.events_at >= Self::EVENT_INTERVAL {
             self.publish_events();
         }
+    }
+
+    /// Apply the clock commands sent through the handle, in order, and free the clock
+    /// schedules the show has let go of. Control side.
+    pub fn apply_clock_commands(&mut self) {
+        let commands = std::mem::take(
+            &mut *self
+                .shared
+                .clock_commands
+                .lock()
+                .expect("clock commands lock"),
+        );
+        for (name, command) in commands {
+            if let Err(e) = self.clock_command(&name, command) {
+                tracing::warn!(error = %e, "clock_command_refused");
+            }
+        }
+        self.clocks.prune();
+    }
+
+    /// Apply one clock command now, from the wall time `tick.t` of this moment.
+    ///
+    /// # Errors
+    /// [`ClockError::NoSuchClock`] when the plan declares no clock named `name`.
+    pub fn clock_command(&mut self, name: &str, command: ClockCommand) -> Result<(), ClockError> {
+        let id = self
+            .clocks
+            .id(name)
+            .ok_or_else(|| ClockError::NoSuchClock(name.to_owned()))?;
+        let now = (self.clock.now() - self.t0).max(0.0);
+        self.clocks.command(id, command, now);
+        Ok(())
+    }
+
+    /// The show clocks' schedules now published ([`ClockSet::at`] gives a clock's time).
+    pub fn clock_set(&self) -> Arc<crate::clocks::ClockSet> {
+        Arc::clone(self.clocks.current())
     }
 
     /// The plan now running. A plan update replaces it at a tick boundary.
@@ -672,6 +743,11 @@ impl Runtime {
             return Err(e);
         }
         self.stop_at = self.stop_after.map(|s| self.show().scheduler.t0 + s);
+        self.t0 = self.show().scheduler.t0;
+        self.clocks.lead = match self.mode {
+            ShowMode::Inline => 0.0,
+            ShowMode::Thread(_) => CLOCK_LEAD,
+        };
         let ran = match self.mode.clone() {
             ShowMode::Inline => {
                 self.run_inline().await;
@@ -1294,6 +1370,10 @@ impl Runtime {
 
 /// The longest the control side waits without looking at the show thread: a backstop, since
 /// every reply wakes it.
+/// Wall seconds ahead of now that a clock command takes effect when the show runs on its
+/// own thread, so it holds the new schedule before that moment ([`crate::clocks`]).
+const CLOCK_LEAD: f64 = 0.02;
+
 const CONTROL_POLL: Duration = Duration::from_millis(100);
 
 /// While nodes stop, the bell is rung this often.

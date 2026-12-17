@@ -351,6 +351,7 @@ impl Show {
     pub(crate) fn tick<S: AsRef<str>>(&mut self, tick: &TickContext, sinks: &[S]) {
         self.executor.begin_tick(&mut self.nodes);
         self.executor.fades.begin_tick(tick.t);
+        self.executor.clocks.begin_tick(tick.t);
         for sink in sinks {
             let now = self.clock.now();
             self.executor
