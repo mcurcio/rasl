@@ -565,6 +565,7 @@ mod tests {
     fn test_a_reload_takes_every_setting_in_place() {
         let mut node = math(json!({"operation": "multiply", "constant_b": 1.0, "clamp": false}));
         let outcome = reload(
+            "MathNode",
             &mut node,
             &with_id(
                 "m",
@@ -582,6 +583,7 @@ mod tests {
         assert_eq!(node.metadata().len(), 1);
         close(out.data(), &array![[0.8], [1.0]], 1e-6); // 0.4 + 1.6 x 0.25; clamped
         reload(
+            "MathNode",
             &mut node,
             &with_id(
                 "m",

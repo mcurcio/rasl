@@ -87,15 +87,10 @@ mod unknown_settings {
                 .err()
                 .unwrap_or_else(|| panic!("{name} built"));
             assert_eq!(e.field.as_deref(), Some("no_such_setting"), "{name}: {e}");
-            // A node that takes no update in place asks for a restart without reading the
-            // settings; the rebuild then refuses them, as above
-            match reload(node.as_mut(), &typo) {
-                Reloaded::Refused(e) => {
-                    assert_eq!(e.field.as_deref(), Some("no_such_setting"), "{name}: {e}");
-                }
-                Reloaded::Restart => {}
-                Reloaded::Applied => panic!("{name}: reload took a setting it does not have"),
-            }
+            let Reloaded::Refused(e) = reload(name, node.as_mut(), &typo) else {
+                panic!("{name}: reload took a setting it does not have")
+            };
+            assert_eq!(e.field.as_deref(), Some("no_such_setting"), "{name}: {e}");
         }
     }
 

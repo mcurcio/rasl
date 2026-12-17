@@ -538,6 +538,7 @@ mod tests {
         d.pull(0.0);
         d.pull(0.5);
         let outcome = reload(
+            "BandsNode",
             &mut d.node,
             &with_id("b", json!({"count": 100, "blend": 0.0, "drift": 0.0})),
         );
@@ -611,7 +612,11 @@ mod tests {
     #[test]
     fn test_a_new_count_takes_a_restart() {
         let mut d = Driver::new(json!({"count": 10}));
-        let outcome = reload(&mut d.node, &with_id("b", json!({"count": 11})));
+        let outcome = reload(
+            "BandsNode",
+            &mut d.node,
+            &with_id("b", json!({"count": 11})),
+        );
         assert!(matches!(outcome, Reloaded::Restart));
     }
 

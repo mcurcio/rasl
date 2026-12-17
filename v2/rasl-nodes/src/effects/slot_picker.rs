@@ -581,6 +581,7 @@ mod tests {
         assert_eq!(first.dim(), (2, 3));
         // red now under the limit
         let outcome = reload(
+            "SlotPickerNode",
             &mut node,
             &with_id(
                 "pick",
@@ -608,6 +609,7 @@ mod tests {
     fn test_a_reload_restarts_it_for_a_new_count_extras_or_circular_and_takes_the_rest_in_place() {
         let mut node = picker(json!({"count": 2, "extras": 1}));
         let outcome = reload(
+            "SlotPickerNode",
             &mut node,
             &with_id(
                 "pick",
@@ -622,7 +624,7 @@ mod tests {
             json!({"count": 2, "extras": 2}),
             json!({"count": 2, "extras": 1, "circular": false}),
         ] {
-            let outcome = reload(&mut node, &with_id("pick", changed));
+            let outcome = reload("SlotPickerNode", &mut node, &with_id("pick", changed));
             assert!(matches!(outcome, Reloaded::Restart));
         }
     }
@@ -717,6 +719,7 @@ mod tests {
         assert!(counts(&node, Some(16), Some(16)).unwrap().is_empty()); // built for 16 rows
         let refused = |node: &mut SlotPickerNode, width: f64, bins: &str| {
             let outcome = reload(
+                "SlotPickerNode",
                 node,
                 &with_id(
                     "pick",
@@ -745,6 +748,7 @@ mod tests {
         refused(&mut node, 0.05, "8");
         assert_eq!((node.width, node.stickiness), (0.25, 1.2)); // nothing taken
         let outcome = reload(
+            "SlotPickerNode",
             &mut node,
             &with_id(
                 "pick",

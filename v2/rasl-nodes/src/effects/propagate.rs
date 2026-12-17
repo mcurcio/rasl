@@ -295,7 +295,11 @@ mod tests {
         }
         assert_eq!(d.held(), 17);
         assert!(matches!(
-            reload(&mut d.node, &with_id("pr", json!({"spread": "1s"}))),
+            reload(
+                "PropagateNode",
+                &mut d.node,
+                &with_id("pr", json!({"spread": "1s"}))
+            ),
             Reloaded::Applied
         ));
         assert_eq!(d.held(), 5);
