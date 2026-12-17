@@ -82,3 +82,23 @@ fn test_io_publishes_committed_frames() {
     assert!(io.commit("out", header()).is_err());
     assert!(io.acquire("nope", 1).is_err());
 }
+
+#[test]
+fn a_failed_pull_returns_previous_to_the_last_published_frame() {
+    let mut buffers = OutputBuffers::default();
+    buffers.acquire((1, 1)).buf.fill(1.0);
+    buffers.commit().unwrap();
+    buffers.mark_published();
+    buffers.acquire((1, 1)).buf.fill(2.0);
+    buffers.commit().unwrap();
+    buffers.discard_unpublished();
+    assert_eq!(buffers.previous().unwrap()[[0, 0]], 1.0);
+    // a write after the published commit is undone too
+    buffers.forget_previous();
+    buffers.discard_unpublished();
+    assert_eq!(buffers.previous().unwrap()[[0, 0]], 1.0);
+    // an acquire without a commit is forgotten
+    buffers.acquire((1, 1));
+    buffers.discard_unpublished();
+    assert!(buffers.commit().is_err());
+}
