@@ -98,7 +98,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 [[package]]
 name = "knobly"
 version = "0.1.0"
-source = "git+https://github.com/mcurcio/knobly?rev=4b798cf79ad6ed6abb90e3688ec0b58322c7db2d#4b798cf79ad6ed6abb90e3688ec0b58322c7db2d"
+source = "git+https://github.com/mcurcio/knobly?rev=90ac9c2789fc31cc773f87ab0b6a1c04a561a50c#90ac9c2789fc31cc773f87ab0b6a1c04a561a50c"
 
 [[package]]
 name = "libc"
