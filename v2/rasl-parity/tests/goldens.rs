@@ -248,3 +248,49 @@ fn the_reader_rejects_ticks_out_of_order() {
     let text = rows.join("\n");
     assert!(Trace::read(std::io::BufReader::new(text.as_bytes())).is_err());
 }
+
+#[test]
+fn an_infinity_never_matches_f32_max() {
+    use base64::Engine as _;
+    let encode = |v: &[f32]| {
+        base64::engine::general_purpose::STANDARD
+            .encode(v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>())
+    };
+    let mut golden = twinkle();
+    let frame = first_out_frame(&mut golden, 5, "bright");
+    let rasl_parity::Array::F32(mut v) =
+        rasl_parity::Array::decode("float32", frame.data.as_deref().unwrap()).unwrap()
+    else {
+        panic!("float32")
+    };
+    v[0] = f32::MAX;
+    frame.data = Some(encode(&v));
+    let mut cand = golden.clone();
+    v[0] = f32::INFINITY;
+    first_out_frame(&mut cand, 5, "bright").data = Some(encode(&v));
+    let report = compare(&golden, &cand, &Tolerance::default(), 10);
+    assert!(
+        matches!(
+            report.first(),
+            Some(Divergence::Value {
+                tick: 5,
+                index: 0,
+                ..
+            })
+        ),
+        "{report}"
+    );
+    // The other way round too: a golden infinity against f32::MAX.
+    let report = compare(&cand, &golden, &Tolerance::default(), 10);
+    assert!(
+        matches!(
+            report.first(),
+            Some(Divergence::Value {
+                tick: 5,
+                index: 0,
+                ..
+            })
+        ),
+        "{report}"
+    );
+}

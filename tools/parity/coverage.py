@@ -55,14 +55,18 @@ shared ones, so a stream's lines land, and are reviewed, in its own pull request
 DOMAINS = ("units", "signal", "color", "graph", "nodes", "devices", "runtime", "config", "app")
 """The Python packages in import order, each ported by the crate ``rasl-<domain>``."""
 
-# A Rust test function: a #[test] (or #[tokio::test], #[rstest], ...) attribute, other
-# attributes or comments (captured, to find #[ignore]), then `fn name(`.
+_ATTRS = r"((?:(?:#\[[^\]]*\]|//[^\n]*)\s*)*)"
 _RUST_TEST = re.compile(
-    r"#\[\s*(?:[\w:]*::)?(?:test|rstest)\b[^\]]*\]\s*((?:(?:#\[[^\]]*\]|//[^\n]*)\s*)*)"
-    r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*[<(]"
+    _ATTRS
+    + r"#\[\s*(?:[\w:]*::)?(?:test|rstest)\b[^\]]*\]\s*"
+    + _ATTRS
+    + r"(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(\w+)\s*[<(]"
 )
+"""A test function: the attributes and comments before and after its ``#[test]`` (or
+``#[tokio::test]``, ``#[rstest]``, ...), then ``fn name(``."""
+_BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 _BRACES = re.compile(r"\bmod\s+(\w+)\s*(?=\{)|[{}]|//[^\n]*")
-_IGNORE = re.compile(r"#\[\s*ignore\b")
+_IGNORE = re.compile(r"#\[\s*(?:ignore\b|cfg_attr\s*\([^\]]*\bignore\b)")
 _DEFERRED = re.compile(r"deferred\s+(rasl-[a-z]+)\b")
 
 
@@ -135,13 +139,14 @@ def rust_tests(crate: Path) -> Set[str]:
     names: Set[str] = set()
     for sub in ("src", "tests"):
         for rs in (crate / sub).rglob("*.rs") if (crate / sub).is_dir() else ():
-            text = rs.read_text()
+            # Blank block comments, keeping offsets and newlines, so a commented-out test is not one.
+            text = _BLOCK_COMMENT.sub(lambda c: re.sub(r"[^\n]", " ", c.group(0)), rs.read_text())
             mods = _modules(text)
             starts = [o for o, _ in mods]
             for m in _RUST_TEST.finditer(text):
-                if _IGNORE.search(m.group(1)):
+                if _IGNORE.search(m.group(1)) or _IGNORE.search(m.group(2)):
                     continue
-                name = m.group(2)
+                name = m.group(3)
                 names.add(name)
                 module = mods[bisect.bisect_right(starts, m.start()) - 1][1]
                 if module:
