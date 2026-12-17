@@ -5,7 +5,7 @@ mod common;
 
 use common::*;
 use rasl_graph::testing::TestIo;
-use rasl_graph::{GraphInputNode, Node, OutputPortSpec, TickContext};
+use rasl_graph::{GraphInputNode, OutputPortSpec, TickContext};
 use rasl_signal::MATRIX;
 
 fn pushed_plan() -> rasl_graph::ExecutionPlan {
@@ -70,12 +70,12 @@ fn test_graph_input_passes_its_input_frame_on_unchanged() {
         wall_time: 0.0,
     };
     let mut io = TestIo::for_node(&node);
-    node.pull(&tick, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &tick, &mut io).unwrap();
     assert!(io.written("out").is_empty());
 
     let input = frame(rows(2, 1, 0.4));
     io.set("in", input.clone());
-    node.pull(&tick, &mut io).unwrap();
+    rasl_graph::testing::pull(&mut node, &tick, &mut io).unwrap();
     let out = io.last("out").unwrap();
     assert_eq!(out.payload(), input.payload());
 }

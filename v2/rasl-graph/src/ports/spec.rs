@@ -302,6 +302,15 @@ pub enum Keeps {
 }
 
 impl OutputPortSpec {
+    /// Whether a frame of `ty` may be committed on this output (Python's
+    /// `OutputPortSpec.accepts_payload_type`): every type when the produced type is not
+    /// registered, else the types the produced one is compatible with.
+    pub fn accepts_payload_type(&self, ty: &'static PayloadType) -> bool {
+        self.produces
+            .resolve()
+            .is_none_or(|produced| produced.is_compatible_with(ty))
+    }
+
     /// An output making `produces`, any count, no other rule.
     pub fn new(produces: impl Into<TypeRef>) -> Self {
         Self {
