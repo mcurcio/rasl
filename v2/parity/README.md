@@ -65,6 +65,23 @@ time and no network. A Rust candidate trace must be run the same way:
 - **Not traced:** frame topics, timestamps and metadata; console output; logs.
   `SineSource` has no golden: it runs on its own wall-clock task.
 
+## Recording a Rust trace
+
+`rasl_parity::tracer` runs a config on the Rust runtime by the rules above, through seams
+that change nothing until set: `rasl_devices::net::set_offline` (packets recorded, fixed
+ids, sACN receivers without a socket), `rasl_nodes::effects::cron::set_wall_clock`, and the
+executor's `TickObserver`. Its header says `"engine": "rust"`.
+
+```bash
+cd v2
+cargo run -p rasl-parity -- trace ../family_room.conf -o /tmp/family_room.jsonl
+cargo test -p rasl-parity --test rust_parity -- --ignored   # every golden, end to end
+```
+
+The Govee golden was recorded before mcurcio/rasl PR 32, which the port follows, so its
+test compares the colours sent rather than the bytes (rasl-p9g: regenerate it once PR 32
+merges).
+
 ## Comparing
 
 ```bash
