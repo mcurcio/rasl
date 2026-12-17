@@ -16,6 +16,7 @@ use crate::panic::catch;
 use crate::plan::{InputProgram, PortKey, RunPlan};
 use crate::push::PushIntake;
 use crate::timing::{is_pushed, NodeSet};
+use crate::trash::Trash;
 
 /// The error a node's panic counts as.
 pub(crate) fn panicked(message: &str) -> NodeError {
@@ -120,6 +121,15 @@ pub(crate) struct Routing {
 }
 
 impl Routing {
+    /// Fallback allocations of its input programs.
+    fn fallbacks(&self) -> u64 {
+        self.programs
+            .values()
+            .flat_map(|programs| programs.iter())
+            .map(|(_, program)| program.fallbacks())
+            .sum()
+    }
+
     /// The tables for `plan`, whose node objects are all in `nodes`.
     pub(crate) fn new(plan: &RunPlan, nodes: &dyn NodeSet) -> Self {
         let mut incoming: HashMap<Arc<str>, Vec<(Edge, bool, bool)>> = HashMap::new();
@@ -235,6 +245,10 @@ pub struct Executor {
     /// Told of every frame published or read and every failed pull ([`TickObserver`]).
     /// `None` (the default) costs nothing.
     pub observer: Option<Box<dyn TickObserver>>,
+    /// Where frames go that would be freed if dropped here.
+    pub(crate) trash: Trash,
+    /// Buffer fallbacks of the nodes swapped out, so the count never falls.
+    pub(crate) retired_fallbacks: u64,
 }
 
 impl std::fmt::Debug for Executor {
@@ -251,7 +265,11 @@ impl Executor {
     /// An executor. A node whose pull fails
     /// `max_consecutive_errors` times in a row is disabled, unless it sets its own limit;
     /// `None` or 0 never disables.
-    pub(crate) fn new(max_consecutive_errors: Option<u32>, pushes: PushIntake) -> Self {
+    pub(crate) fn new(
+        max_consecutive_errors: Option<u32>,
+        pushes: PushIntake,
+        trash: Trash,
+    ) -> Self {
         Self {
             monitor: NodeMonitor::new(),
             timing: TimingStats::default(),
@@ -267,6 +285,8 @@ impl Executor {
             pushes,
             trace: TickTrace::new(0, "", 0.0),
             observer: None,
+            trash,
+            retired_fallbacks: 0,
         }
     }
 
@@ -276,7 +296,18 @@ impl Executor {
         if routing.back_edges > 0 {
             tracing::info!(count = routing.back_edges, "back_edges_found");
         }
+        // The old plan's back edges are not the new one's
+        for (_, frame) in self.previous.drain() {
+            self.trash.discard(frame);
+        }
+        // The new routing's input programs count afresh
+        self.retired_fallbacks += self.routing.fallbacks();
         std::mem::replace(&mut self.routing, routing)
+    }
+
+    /// Fallback allocations of the current input programs.
+    pub(crate) fn input_fallbacks(&self) -> u64 {
+        self.routing.fallbacks()
     }
 
     /// Start a tick: nothing computed in an earlier tick is this tick's, and what pushed
@@ -295,7 +326,9 @@ impl Executor {
                     if self.observer.is_some() {
                         published.push(slot.key.clone());
                     }
-                    self.latest.insert(slot.key.clone(), frame);
+                    if let Some(old) = self.latest.insert(slot.key.clone(), frame) {
+                        self.trash.discard(old);
+                    }
                 }
             }
         }
@@ -322,12 +355,19 @@ impl Executor {
                 }
             }
         }
-        self.previous = self
-            .routing
-            .back_ports
-            .iter()
-            .filter_map(|key| self.latest.get(key).map(|f| (key.clone(), f.clone())))
-            .collect();
+        // What back edges read this tick: last tick's frames, in a map kept from tick to tick
+        for key in &self.routing.back_ports {
+            let old = match self.latest.get(key) {
+                Some(frame) => match self.previous.get_mut(key) {
+                    Some(held) => Some(std::mem::replace(held, frame.clone())),
+                    None => self.previous.insert(key.clone(), frame.clone()),
+                },
+                None => self.previous.remove(key),
+            };
+            if let Some(old) = old {
+                self.trash.discard(old);
+            }
+        }
     }
 
     fn clear_tick(&mut self) {
@@ -457,10 +497,9 @@ impl Executor {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.failed(id, error);
         }
-        let message = error.to_string();
-        let consecutive = self.monitor.record_failure(id, &message, elapsed_ms);
+        let consecutive = self.monitor.record_failure(id, error, elapsed_ms);
         if consecutive == 1 {
-            tracing::error!(node_id = %id, error = %message, "pull_failed");
+            tracing::error!(node_id = %id, error = %error, "pull_failed");
         }
         let own = nodes.get(id).and_then(|r| r.node.max_consecutive_errors());
         let limit = own.or(self.max_consecutive_errors).unwrap_or(0);
@@ -518,7 +557,9 @@ impl Executor {
                                 observer.input(id, port, f);
                             }
                             if let Some(slot) = runtime.ports.input_mut(port) {
-                                slot.frame = frame;
+                                if let Some(old) = std::mem::replace(&mut slot.frame, frame) {
+                                    self.trash.discard(old);
+                                }
                             }
                         }
                         Err(error) => {
@@ -551,7 +592,13 @@ impl Executor {
                 .unwrap_or_else(|m| Err(panicked(&m)));
             if let Err(error) = result {
                 // What the failed pull produced is never published (rasl-v1e)
-                Self::settle_outputs(&mut runtime.ports, &mut self.latest, false, None);
+                Self::settle_outputs(
+                    &mut runtime.ports,
+                    &mut self.latest,
+                    &mut self.trash,
+                    false,
+                    None,
+                );
                 let elapsed = started.elapsed().as_secs_f64() * 1000.0;
                 self.node_failed(nodes, id, &error, elapsed);
                 return Err(NodeFailed(Arc::clone(id)));
@@ -573,6 +620,7 @@ impl Executor {
         Self::settle_outputs(
             &mut runtime.ports,
             &mut self.latest,
+            &mut self.trash,
             true,
             self.observer.as_deref_mut(),
         );
@@ -590,6 +638,7 @@ impl Executor {
     fn settle_outputs(
         ports: &mut NodePorts,
         latest: &mut HashMap<PortKey, Frame>,
+        trash: &mut Trash,
         publish: bool,
         mut observer: Option<&mut (dyn TickObserver + 'static)>,
     ) {
@@ -601,7 +650,9 @@ impl Executor {
                     if let Some(observer) = observer.as_deref_mut() {
                         observer.published(&slot.key.0, &slot.key.1, &frame);
                     }
-                    latest.insert(slot.key.clone(), frame);
+                    if let Some(old) = latest.insert(slot.key.clone(), frame) {
+                        trash.discard(old);
+                    }
                 }
             }
             // A pushed output's pending frame waits for the next tick start

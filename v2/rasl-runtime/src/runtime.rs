@@ -33,6 +33,7 @@ use crate::show::{
     ShowThreadOptions, Stats, Swap,
 };
 use crate::timing::{RateError, Rates};
+use crate::trash::{trash, TrashBin};
 /// A node a plan update could not start is retried after this many seconds, doubling after
 /// each failure up to [`START_RETRY_MAX_SECONDS`] (owner, 2026-11-21, rasl-blc).
 pub const START_RETRY_FIRST_SECONDS: f64 = 1.0;
@@ -259,6 +260,8 @@ pub struct Runtime {
     /// The thread running the relay while the show runs on its own thread.
     relay_thread: Option<std::thread::JoinHandle<()>>,
     stats: Arc<Mutex<MailboxReader<Stats>>>,
+    /// Frames the show let go of, freed here ([`crate::trash`]).
+    trash: TrashBin,
     mode: ShowMode,
     stop_after: Option<f64>,
     stop_at: Option<f64>,
@@ -340,7 +343,8 @@ impl Runtime {
         let plan = Arc::new(plan);
         let mut pushes = PushIntake::new(Arc::clone(&hub));
         pushes.add(hub.take_new());
-        let executor = Executor::new(options.max_consecutive_errors, pushes);
+        let (trash, trash_bin) = trash();
+        let executor = Executor::new(options.max_consecutive_errors, pushes, trash);
         let resources = Arc::new(ResourceRegistry::with_clock(Arc::clone(&clock)));
         // Nobody waits on the statistics (they are read when asked for): an immediate bell
         // with no waiter costs the show one atomic operation
@@ -369,10 +373,29 @@ impl Runtime {
             relay: Some(Arc::new(relay)),
             relay_thread: None,
             stats: Arc::new(Mutex::new(stats_rx)),
+            trash: trash_bin,
             mode: options.show,
             stop_after: None,
             stop_at: None,
         })
+    }
+
+    /// Write the timing report from the statistics the show thread publishes, if its
+    /// interval has passed since `reported_at`. Returns when it was last written.
+    fn report_timing(&self, reported_at: f64) -> f64 {
+        let now = self.clock.now();
+        let mut stats = self.stats.lock().expect("stats lock");
+        let timing = &stats.latest().0.timing;
+        if now - reported_at < timing.report_interval {
+            return reported_at;
+        }
+        timing.report();
+        now
+    }
+
+    /// Free the frames the show let go of. Returns how many.
+    pub(crate) fn empty_trash(&mut self) -> usize {
+        self.trash.empty()
     }
 
     fn show(&self) -> &Show {
@@ -636,6 +659,7 @@ impl Runtime {
             }
             self.show_mut().tick_due(target, &sinks, &mut due);
             self.wake_marked();
+            self.empty_trash();
         }
     }
 
@@ -680,8 +704,11 @@ impl Runtime {
 
     /// The show on its own thread; this task is the control side until the show stops.
     async fn run_thread(&mut self, options: ShowThreadOptions) -> Result<(), RuntimeError> {
-        let show = self.show.take().expect("the show is here before run");
+        let mut show = self.show.take().expect("the show is here before run");
         show.warn_undriven();
+        // The timing report allocates: written here, from the statistics
+        show.reports = false;
+        let mut reported_at = self.clock.now();
         // The relay wakes, at normal priority, the readers the show's pulls marked; the show
         // only rings it once a tick
         let relay = self.relay.take().and_then(|r| Arc::try_unwrap(r).ok());
@@ -697,17 +724,16 @@ impl Runtime {
         let (mut cmds, cmd_rx) = rtrb::RingBuffer::<Cmd>::new(8);
         let (ret_tx, mut rets) = rtrb::RingBuffer::<Ret>::new(8);
         let stop_at = self.stop_at;
-        let shared = Arc::clone(&self.shared);
-        // A reply wakes the control side: Notify's notify_one is an atomic update when this
-        // task is not waiting, else one short lock
-        let wake_control = move || shared.wake.notify_one();
+        // A reply wakes this side through the show's bell, so the show takes no lock: the
+        // relay thread does the waking
+        let (replied, mut replies_seen) = mailbox(0u64, &self.bell);
         // The show thread logs into rings the control side drains (crate::events)
         let (subscriber, mut events) = event_rings(tracing::level_filters::LevelFilter::current());
         let thread = std::thread::Builder::new()
             .name(crate::show::SHOW_THREAD_NAME.into())
             .spawn(move || {
                 let _logging = tracing::subscriber::set_default(subscriber);
-                show.run_thread(cmd_rx, ret_tx, &options, stop_at, &wake_control)
+                show.run_thread(cmd_rx, ret_tx, &options, stop_at, replied)
             })
             .map_err(|e| RuntimeError::ShowThread(e.to_string()))?;
         let show_thread = thread.thread().clone();
@@ -717,6 +743,8 @@ impl Runtime {
         let mut flight = Flight::default();
         while !thread.is_finished() {
             events.drain();
+            self.trash.empty();
+            reported_at = self.report_timing(reported_at);
             while let Ok(ret) = rets.pop() {
                 self.on_return(ret, &mut flight, &mut queued).await;
             }
@@ -764,6 +792,7 @@ impl Runtime {
             };
             tokio::select! {
                 () = self.shared.wake.notified() => {}
+                _ = replies_seen.next() => {}
                 () = tokio::time::sleep(wait) => {}
             }
         }
@@ -771,6 +800,7 @@ impl Runtime {
             .await
             .map_err(|e| RuntimeError::ShowThread(e.to_string()))?;
         events.drain();
+        self.trash.empty();
         match joined {
             Ok(ShowExit { show, held, panic }) => {
                 // The show's last replies: a swap it made before the stop still retires
@@ -802,6 +832,8 @@ impl Runtime {
                     .await;
                 }
                 self.plan = Arc::clone(&show.plan);
+                let mut show = show;
+                show.reports = true;
                 self.show = Some(Box::new(show));
                 match panic {
                     None => Ok(()),
@@ -923,7 +955,7 @@ impl Runtime {
         let _ = flight.done.send(result);
     }
 
-    /// Step 2 of a plan update, while the old plan runs on: build and start the new nodes,
+    /// Step 3 of a plan update, while the old plan runs on: build and start the new nodes,
     /// and give the unstarted nodes their new settings.
     async fn start_incoming(&mut self, prepared: Prepared) -> (Swap, Summary) {
         let Prepared {
