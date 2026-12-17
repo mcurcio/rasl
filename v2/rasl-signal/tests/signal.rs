@@ -259,3 +259,38 @@ mod smoothing {
         );
     }
 }
+
+mod color_width {
+    use super::*;
+
+    static TEST_RGB: PayloadType = PayloadType {
+        model: Some("srgb"),
+        ..PayloadType::plain(
+            "TestRgb",
+            "color",
+            Some(&MATRIX),
+            Some(3),
+            PayloadKind::Matrix,
+        )
+    };
+
+    #[test]
+    fn a_fixed_width_colour_type_checks_and_reshapes_as_python() {
+        let wide = MatrixPayload::of_type(&TEST_RGB, Array2::zeros((2, 4)), Tags::default());
+        assert_eq!(
+            wide.unwrap_err().0,
+            "TestRgb expects data with 3 components per element, got 4"
+        );
+        let flat =
+            MatrixPayload::of_type(&TEST_RGB, Array2::zeros((6, 1)), Tags::default()).unwrap();
+        assert_eq!(flat.data().dim(), (2, 3));
+        let odd = MatrixPayload::of_type(&TEST_RGB, Array2::zeros((4, 1)), Tags::default());
+        assert_eq!(
+            odd.unwrap_err().0,
+            "TestRgb cannot reshape data with 4 rows into 3-component elements"
+        );
+        assert!(MatrixPayload::new(Array2::zeros((2, 4)))
+            .retyped(&TEST_RGB)
+            .is_err());
+    }
+}

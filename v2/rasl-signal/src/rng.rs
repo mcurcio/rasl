@@ -6,7 +6,13 @@
 //! numbers in Rust for parity. This follows numpy 2.x's C sources: `bit_generator.pyx`
 //! (SeedSequence), `pcg64.h` (XSL-RR 128/64), `distributions.c` (bounded integers, Lemire's
 //! method, buffered 32-bit draws) and `_generator.pyx` (shuffle, Floyd's sampling).
-//! `v2/parity/fixtures/rng.json` holds numpy's own draws, and the tests replay them.
+//! `v2/parity/fixtures/rng.json` holds numpy's own draws, and the tests replay them; it is
+//! written by `tools/parity/rng_fixture.py`, which lands with the parity harness (PR 34).
+
+/// A draw numpy refuses with `ValueError`; the message is numpy's.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct RngError(pub String);
 
 const INIT_A: u32 = 0x43b0_d7e5;
 const MULT_A: u32 = 0x931e_8875;
@@ -254,14 +260,16 @@ impl Generator {
 
     /// `integers(low, high, size=n, endpoint=False, dtype=np.int64)`.
     ///
-    /// # Panics
-    /// If `high <= low` (numpy raises `ValueError`).
-    pub fn integers(&mut self, low: i64, high: i64, n: usize) -> Vec<i64> {
-        assert!(high > low, "high <= low");
+    /// # Errors
+    /// numpy's message if `high <= low` (numpy raises `ValueError`); nothing is drawn.
+    pub fn integers(&mut self, low: i64, high: i64, n: usize) -> Result<Vec<i64>, RngError> {
+        if high <= low {
+            return Err(RngError("high <= low".into()));
+        }
         let range = (high as i128 - 1 - low as i128) as u64;
-        (0..n)
+        Ok((0..n)
             .map(|_| (low as i128 + self.bounded(range) as i128) as i64)
-            .collect()
+            .collect())
     }
 
     /// One integer in `0..=max` by masked rejection (numpy's `random_interval`, which
@@ -322,13 +330,18 @@ impl Generator {
     /// The indices `choice(pop, size, replace=False)` picks (numpy's tail shuffle for a
     /// large population and sample, else Floyd's algorithm, then a shuffle).
     ///
-    /// # Panics
-    /// If `size > pop` (numpy raises `ValueError`).
-    pub fn choice_indices(&mut self, pop: usize, size: usize) -> Vec<i64> {
-        assert!(
-            size <= pop,
-            "Cannot take a larger sample than population when replace is False"
-        );
+    /// # Errors
+    /// numpy's message if `size > pop` (numpy raises `ValueError`); nothing is drawn.
+    pub fn choice_indices(&mut self, pop: usize, size: usize) -> Result<Vec<i64>, RngError> {
+        if size > pop {
+            return Err(RngError(
+                "Cannot take a larger sample than population when replace is False".into(),
+            ));
+        }
+        Ok(self.sample_indices(pop, size))
+    }
+
+    fn sample_indices(&mut self, pop: usize, size: usize) -> Vec<i64> {
         if size == 0 {
             return Vec::new();
         }
@@ -365,11 +378,15 @@ impl Generator {
     }
 
     /// `choice(values, size, replace=False)`: the values at [`Generator::choice_indices`].
-    pub fn choice<T: Clone>(&mut self, values: &[T], size: usize) -> Vec<T> {
-        self.choice_indices(values.len(), size)
+    ///
+    /// # Errors
+    /// As [`Generator::choice_indices`].
+    pub fn choice<T: Clone>(&mut self, values: &[T], size: usize) -> Result<Vec<T>, RngError> {
+        Ok(self
+            .choice_indices(values.len(), size)?
             .into_iter()
             .map(|i| values[i as usize].clone())
-            .collect()
+            .collect())
     }
 }
 

@@ -19,12 +19,14 @@ pub mod testing;
 
 pub use edge::{Edge, Slice};
 pub use node::{
+    base::{commit_update, prepare_update, NodeBase, PreparedUpdate},
     config::{
-        parse_config, BaseNodeConfig, ConfigValue, NodeConfigError, SinkNodeConfig,
-        SourceNodeConfig, TransformNodeConfig,
+        node_config_schema, parse_config, parse_node_config, BaseNodeConfig, ConfigValue, Fps,
+        NodeConfigError, BASE_SETTINGS,
     },
     context::{
-        BackgroundTask, EndOfTick, NodeContext, Pusher, ResourceError, ResourceKey, Resources,
+        BackgroundTask, ClockFn, EndOfTick, Lease, NodeContext, Pusher, ResourceError, ResourceKey,
+        Resources,
     },
     error::NodeError,
     io::PortIo,
@@ -34,7 +36,7 @@ pub use node::{
     },
     tick::TickContext,
     wiring::Wiring,
-    InputCountError, InputSize, Node, OutputSize, PlanWarning, UpdateOutcome,
+    InputCountError, InputSize, Node, OutputSize, PlanWarning, UpdatePlan,
 };
 pub use ports::{
     group::PortSpecs,
