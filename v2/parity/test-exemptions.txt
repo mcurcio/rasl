@@ -1,11 +1,12 @@
 # Python tests that have no Rust counterpart, one per line: <pytest id>  <one-line reason>.
 # Read by tools/parity/coverage.py. Each stream adds its own, and says so in its PR.
+# A reason `deferred rasl-<crate>: ...` moves a test to that crate (see coverage.py): it counts once
+# that crate has a test of the same name, and is reported as deferred until then.
 tests/test_import_layers.py::test_import_contracts_hold  Python import-linter layering; Cargo crate dependencies enforce it in Rust
 
 # S4 Graph (PR 38): graph tests with no rasl-graph counterpart. Append to v2/parity/test-exemptions.txt.
 tests/graph/test_builder.py::TestEdge::test_edge_is_frozen  Rust ownership: a plan's edges are not mutable through it
 tests/graph/test_node.py::TestBaseNodeConfig::test_base_node_config_is_frozen  Rust ownership: a built node's config is not shared mutably
-tests/graph/test_node.py::TestBaseNodeConfig::test_base_node_config_rejects_extra_fields  rasl-config refuses a setting the type's schema does not list
 tests/graph/test_node.py::TestBaseNode::test_base_node_sets_id  no BaseNode class in Rust: a node embeds BaseNodeConfig (tested by test_base_node_config_with_id)
 tests/graph/test_node.py::TestBaseNode::test_base_node_sets_metadata  no BaseNode class in Rust (tested by test_base_node_config_with_metadata)
 tests/graph/test_node.py::TestBaseNode::test_subclass_can_add_config_fields  serde flatten of BaseNodeConfig; checked by the compiler
@@ -19,34 +20,12 @@ tests/graph/test_ports.py::TestOutputPortSpec::test_output_port_rejects_tuple_pr
 tests/graph/test_registry.py::TestNodeDecorator::test_node_requires_config_class  NodeType::new takes a build and schema fn; checked by the compiler
 tests/graph/test_registry.py::TestRegistryErrors::test_registering_the_same_class_again_is_fine  inventory registers each NodeType once, at link time
 tests/graph/test_registry.py::TestRegistryErrors::test_a_plugin_that_fails_to_import_stops_loading  no plugin imports: node crates are linked
-# Ported in another crate (the coverage tool counts only rasl-graph for tests/graph):
-tests/graph/test_counts.py::TestCountsFromConfigAndInputs::test_allocate_s_out_has_its_count_and_the_type_and_width_of_colors  needs Allocate: rasl-nodes
-tests/graph/test_counts.py::TestCountsFromConfigAndInputs::test_a_computed_output_passes_on_its_width  needs real nodes: rasl-nodes
-tests/graph/test_counts.py::TestNodeRules::test_math_takes_equal_counts_or_one_element_against_many  needs Math: rasl-nodes
-tests/graph/test_counts.py::TestNodeRules::test_compose_inputs_share_one_count  needs Compose: rasl-nodes
-tests/graph/test_counts.py::TestNodeRules::test_crossfade_inputs_must_match  needs Crossfade: rasl-nodes
-tests/graph/test_graph_input.py::test_it_passes_on_the_rows_its_outside_connect_fills  runs a graph type from a config: rasl-runtime with rasl-config
-tests/graph/test_ports.py::TestOutputPortCarries::test_it_is_the_produced_type_until_the_runtime_binds_one  runtime output ports: rasl-runtime
-tests/graph/test_ports.py::TestOutputPortBuffers::test_acquire_gives_a_contiguous_float32_view_with_the_payload_types_components  output buffers (PortIo): rasl-runtime
-tests/graph/test_ports.py::TestOutputPortBuffers::test_a_published_frame_is_unchanged_until_the_fill_after_the_next_publish  output buffers (PortIo): rasl-runtime
-tests/graph/test_ports.py::TestOutputPortBuffers::test_commits_before_a_publish_refill_one_buffer_and_the_last_is_published  output buffers (PortIo): rasl-runtime
-tests/graph/test_ports.py::TestOutputPortBuffers::test_an_acquire_without_a_commit_publishes_nothing  output buffers (PortIo): rasl-runtime
-tests/graph/test_ports.py::TestOutputPortBuffers::test_resizing_reuses_the_buffer_while_it_is_big_enough  output buffers (PortIo): rasl-runtime
-tests/graph/test_ports.py::TestOutputPortBuffers::test_previous_is_the_published_frame_read_only  output buffers (PortIo): rasl-runtime
-tests/graph/test_ports.py::TestOutputPortBuffers::test_a_written_frame_is_published_without_a_swap  output buffers (PortIo): rasl-runtime
-tests/graph/test_ports.py::TestOutputPortBuffers::test_a_commit_not_over_the_acquired_buffer_publishes_without_a_swap  output buffers (PortIo): rasl-runtime
-tests/graph/test_ports.py::TestOutputPortBuffers::test_clear_drops_what_was_not_published  output buffers (PortIo): rasl-runtime
-tests/graph/test_ports.py::TestOutputPortBuffers::test_commit_checks_the_payload_type_and_write_does_not  output buffers (PortIo): rasl-runtime
 tests/graph/test_ports.py::TestDebugFrameBuffers::test_a_frame_past_its_lifetime_reads_nan  Rust frames are copy-on-write Arcs; no frame outlives its buffer
 tests/graph/test_ports.py::TestDebugFrameBuffers::test_writing_a_port_owned_frame_without_detach_fails  Rust frames are copy-on-write Arcs
 tests/graph/test_ports.py::TestDebugFrameBuffers::test_committing_a_copy_is_allowed  Rust frames are copy-on-write Arcs
 tests/graph/test_ports.py::TestDebugFrameBuffers::test_committing_a_frame_not_built_on_the_latest_acquire_fails  Rust frames are copy-on-write Arcs
-tests/graph/test_registry.py::TestPayloadDecorator::test_payload_registers_class  payload registry: rasl-signal
-tests/graph/test_registry.py::TestPayloadDecorator::test_get_payload_type_returns_none_for_unknown  payload registry: rasl-signal
-tests/graph/test_registry.py::TestPayloadDecorator::test_list_payload_types  payload registry: rasl-signal
-tests/graph/test_registry.py::TestBuiltinPayloads::test_array_payload_registered  payload registry: rasl-signal
-tests/graph/test_registry.py::TestBuiltinPayloads::test_color_payloads_registered  colour payloads: rasl-color
-tests/graph/test_registry.py::TestRegistryErrors::test_two_classes_cannot_share_a_name  payload and node registries panic on a duplicate name: rasl-signal
+tests/graph/test_routing.py::TestInputPortProgram::test_a_built_frame_is_unchanged_by_the_next_pull_and_reused_at_the_one_after  Rust frames are copy-on-write: a held frame never changes and is never shared with a later one (Python asserts sharing); see rasl-graph tests/routing.rs test_a_held_frame_is_never_rewritten_and_a_dropped_buffer_is_reused
+tests/graph/test_routing.py::TestInputPortProgram::test_a_source_that_fails_its_type_check_publishes_nothing  deferred rasl-runtime: the port keeping its last frame is rasl-runtime's; the program half is rasl-graph's test_a_source_that_fails_its_type_check_builds_no_frame
 tests/graph/test_node.py::TestTransformNodeConfig::test_transform_node_config_defaults  TransformNodeConfig aliases BaseNodeConfig in Rust; a node's kind is on NodeType.kind
 
 # S6 Devices (PR 40)
@@ -73,6 +52,6 @@ tests/config/test_shipped.py::TestIsShipped::test_paths_under_the_folder  shippe
 tests/config/test_shipped.py::TestIsShipped::test_a_link_into_the_folder_is_followed  shipped graph files are compiled in: there is no folder to link into
 tests/config/test_shipped.py::TestLoading::test_the_folder_is_read_when_called  shipped graph files are compiled in: there is no folder to read
 
-# S5b Color nodes (PR 36).
-tests/nodes/test_color_node.py::test_color_node_does_not_pass_on_its_inputs_array  frames share data copy-on-write in Rust (S0 contract), so no node can alter its input's array
-
+# S0 Foundation (PR 33)
+tests/signal/test_counter.py::test_it_is_immutable  RollingCounter has no mutating API; Rust's types enforce it
+tests/signal/test_frame.py::TestFrame::test_frame_is_frozen  Frame has no setters; Rust's types enforce it

@@ -1,30 +1,37 @@
-"""Record a golden parity trace: what every node of a rasl config writes, tick by tick.
+"""Record a golden parity trace: what every node of a rasl config reads and writes, tick by tick.
 
 The Rust port is checked against these traces (``v2/parity/``). The tracer runs the Python
 runtime's own pieces (``Runtime``'s node host, executor and resources) with no wall time and
-no network, so a trace depends only on the config, the tick count and numpy:
+no network, so a trace depends only on the config, the tick count and numpy. The fixed values
+(``t0``, the cron epoch, the sACN CID, the LIFX source id, the stimulus) are in
+``v2/parity/run-rules.json``, which the Rust writer reads too.
 
-- **Clock.** Ticks come from ``DueTimes`` with ``t0 = 0``: a sink at ``hz`` is due at
-  ``n / hz`` and sinks due at the same instant share a tick, as in ``Scheduler``, but nothing
-  sleeps and no tick is ever late, so none is dropped. Each node's last-run time starts at
-  ``t0``, so its first ``dt`` is the tick's ``t``. A ``cron`` node reads
-  ``CRON_EPOCH + t`` instead of ``datetime.now``.
+- **Clock.** Ticks come from ``DueTimes`` with ``t0``: a sink at ``hz`` is due at ``n / hz``
+  and sinks due at the same instant share a tick, as in ``Scheduler``, but nothing sleeps and
+  no tick is ever late, so none is dropped. Each node's last-run time is set to the current
+  synthetic time whenever it starts (or restarts after errors), so its first ``dt`` is
+  measured from then. A ``cron`` node reads ``cron_epoch + t`` instead of ``datetime.now``.
 - **Network.** Every socket a device opens is a fake that records what is sent; nothing
   leaves the process. Each datagram (or TCP write) is a ``packet`` row. sACN's CID and LIFX's
-  source id, random in Python, are fixed (``FIXED_SACN_CID``, ``FIXED_LIFX_SOURCE``).
-  A Govee lamp's status query gets no answer, so the node uses its configured channels.
-- **Kernels.** The command line re-runs itself with numpy on its baseline float kernels
-  (``tools.parity.baseline``), so a trace does not depend on the CPU; the header says which.
-- **Stimulus.** Every universe a ``SacnUniverse`` receives gets one E1.31 data packet
-  before each tick (``sacn_stimulus``), decoded and handed to the receiver as a real one is.
+  source id, random in Python, are fixed. A Govee lamp's status query gets no answer, so the
+  node uses its configured channels.
+- **Kernels and platform.** The command line re-runs itself with numpy on its baseline float
+  kernels (``tools.parity.baseline``); it refuses to run off x86_64 glibc 2.39 or off the
+  baseline kernels unless ``--force`` is given, because both change float results.
+- **Stimulus.** Every universe a ``SacnUniverse`` receives gets E1.31 data packets before each
+  tick from ``SacnStimulus``: two sources whose priorities, overlap, termination and silence
+  follow the phases in ``run-rules.json``, so merging, timeouts and metadata are exercised.
 
-The trace is JSON Lines. The first line is the header (``kind: header``); then, per tick, a
-``tick`` row and the rows the tick produced, in the order they happened:
+The trace is JSON Lines. The first line is the header (``kind: header``); then the startup
+rows (``tick: -1``), then per tick a ``tick`` row and the rows the tick produced in the order
+they happened, then the shutdown rows (``tick`` equal to the tick count). With
+``--record-every N`` only every Nth tick's rows are kept (long runs); the run itself is whole.
 
-- ``frame``: ``{tick, t, node, port, type, domain, layout, dtype, shape, data}``: one frame an
-  output published. ``data`` is base64 of the array's little-endian bytes in its own dtype
-  (float32 stays float32); ``layout`` holds the payload's other attributes (a color's model
-  and encoding, a counter's value and modulus). A payload with no array has ``data: null``.
+- ``frame``: ``{tick, t, node, io, port, topic, metadata, type, domain, layout, dtype, shape,
+  data}``: a frame an output published (``io: out``) or an input read (``io: in``). ``data`` is
+  base64 of the array's little-endian bytes in its own dtype (float32 stays float32);
+  ``layout`` holds the payload's other attributes (a color's model and encoding, a counter's
+  value and modulus). A payload with no array has ``data: null``.
 - ``packet``: ``{tick, t, proto, dest, data}``: bytes a device sent (``dest`` is
   ``host:port``).
 - ``error``: ``{tick, t, node, error}``: a node's pull failed (``Type: message``).
@@ -58,32 +65,75 @@ from tools.parity.baseline import ensure_baseline, kernels
 
 TRACE_FORMAT = 1
 
-T0 = 0.0
+RUN_RULES_PATH = Path(__file__).resolve().parents[2] / "v2" / "parity" / "run-rules.json"
+RULES: Dict[str, Any] = json.loads(RUN_RULES_PATH.read_text())
+"""How a trace is run (``v2/parity/run-rules.json``), shared with the Rust side."""
+
+T0: float = RULES["t0"]
 """The synthetic clock's origin: tick ``n`` of a ``hz`` sink is at ``T0 + n / hz``."""
 
-CRON_EPOCH = _dt.datetime(2026, 1, 1, 0, 0, 0)
-"""What a cron node's clock reads at ``t = 0`` (naive, like ``datetime.now()``)."""
+CRON_EPOCH = _dt.datetime.fromisoformat(RULES["cron_epoch"])
+"""What a cron node's clock reads at ``t = 0`` (naive, like ``datetime.now()``): 5 s before
+a minute boundary, so a cron schedule changes during even a short trace."""
 
-FIXED_SACN_CID = bytes(range(0x10, 0x20))
+FIXED_SACN_CID = bytes.fromhex(RULES["sacn_cid"])
 """The sACN CID every sender and receiver uses while tracing (uuid4 in a real run)."""
 
-FIXED_LIFX_SOURCE = 0x52415346
+FIXED_LIFX_SOURCE: int = RULES["lifx_source"]
 """The LIFX source id every client uses while tracing (random in a real run)."""
 
-STIMULUS_CID = bytes(range(0xA0, 0xB0))
-STIMULUS_SOURCE_NAME = "rasl-parity"
-STIMULUS_PRIORITY = 100
-STIMULUS_SLOTS = 512
+PLATFORM = ("x86_64", "glibc", "2.39")
+"""Where goldens are made: numpy's baseline kernels call this C library's maths."""
 
 
-def sacn_stimulus_slots(universe: int, tick: int) -> bytes:
-    """The DMX slots the stimulus sends ``universe`` before tick ``tick``.
+class SacnStimulus:
+    """The sACN packets the stimulus sends before each tick (``RULES["stimulus"]["sacn"]``).
 
-    Slot ``i`` is ``(i * 7 + tick * 3 + universe * 11) % 256``, for 512 slots: every slot
-    moves every tick, at a different phase per universe.
+    Sources and phases repeat every ``period`` ticks; a source's sequence counts its packets
+    per universe. Holds that count, so call ``packets`` for every tick, in order.
     """
-    i = np.arange(STIMULUS_SLOTS, dtype=np.int64)
-    return ((i * 7 + tick * 3 + universe * 11) % 256).astype(np.uint8).tobytes()
+
+    def __init__(self) -> None:
+        rules = RULES["stimulus"]["sacn"]
+        self._period: int = rules["period"]
+        self._count: int = rules["slot_count"]
+        self._sources = [
+            (bytes.fromhex(x["cid"]), x["name"], tuple(x["slot_rule"])) for x in rules["sources"]
+        ]
+        self._phases = rules["phases"]
+        self._sent: Dict[Tuple[int, int], int] = {}
+
+    def slots(self, source: int, universe: int, tick: int) -> bytes:
+        """The DMX slots ``source`` sends ``universe`` before ``tick``."""
+        a, b, c = self._sources[source][2]
+        i = np.arange(self._count, dtype=np.int64)
+        return ((i * a + tick * b + universe * c) % 256).astype(np.uint8).tobytes()
+
+    def packets(self, universes: List[int], tick: int) -> List[bytes]:
+        """The encoded E1.31 data packets to deliver before ``tick``, in order."""
+        from rasl.devices.sacn import protocol
+
+        phase_tick = tick % self._period
+        phase = next(p for p in self._phases if p["from"] <= phase_tick < p["to"])
+        out = []
+        for universe in sorted(universes):
+            for send in phase["send"]:
+                source = send["source"]
+                cid, name, _ = self._sources[source]
+                sequence = self._sent.get((source, universe), 0)
+                self._sent[(source, universe)] = sequence + 1
+                out.append(
+                    protocol.encode_data(
+                        cid,
+                        universe,
+                        sequence % 256,
+                        send["priority"],
+                        name,
+                        self.slots(source, universe, tick),
+                        terminated=bool(send.get("terminated", False)),
+                    )
+                )
+        return out
 
 
 # --------------------------------------------------------------------------- encoding
@@ -121,6 +171,13 @@ def encode_payload(payload: Any) -> Dict[str, Any]:
         row["dtype"], row["shape"], row["data"] = encode_array(data)
     else:
         row["dtype"], row["shape"], row["data"] = None, None, None
+    return row
+
+
+def encode_frame(frame: Any, io: str) -> Dict[str, Any]:
+    """The ``io, topic, metadata, type, domain, layout, dtype, shape, data`` of a frame row."""
+    row: Dict[str, Any] = {"io": io, "topic": frame.topic, "metadata": _jsonable(dict(frame.metadata))}
+    row.update(encode_payload(frame.payload))
     return row
 
 
@@ -309,18 +366,22 @@ def _clock_hooks(plan: Any, clock: Callable[[], float]) -> None:
             node._clock = lambda: CRON_EPOCH + _dt.timedelta(seconds=clock())
 
 
-async def _trace(config: Path, ticks: int, emit: Callable[[Dict[str, Any]], None]) -> None:
-    """Load ``config``, run ``ticks`` ticks on the synthetic clock and emit every row."""
+async def _trace(config: Path, ticks: int, record_every: int, emit: Callable[[Dict[str, Any]], None]) -> None:
+    """Load ``config``, run ``ticks`` ticks on the synthetic clock and emit the rows of every
+    ``record_every``-th tick (and of starting and stopping the graph)."""
     from rasl.config.reload import ConfigSession
     from rasl.devices.sacn import protocol as sacn_protocol
     from rasl.graph.node import TickContext, get_outputs
     from rasl.graph.ports import OutputPort
+    from rasl.graph.routing import InputPortProgram
     from rasl.runtime import executor as executor_module
+    from rasl.runtime.lifecycle import NodeHost
     from rasl.runtime.runtime import Runtime
     from rasl.runtime.timing import DueTimes
 
     recorder = _Recorder()
     now = [T0]
+    stimulus = SacnStimulus()
 
     with _offline(recorder):
         session = ConfigSession(config)
@@ -333,44 +394,35 @@ async def _trace(config: Path, ticks: int, emit: Callable[[Dict[str, Any]], None
             {
                 "kind": "header",
                 "format": TRACE_FORMAT,
-                "config": config.name,
+                "config": config.as_posix(),
                 "ticks": ticks,
+                "record_every": record_every,
                 "t0": T0,
                 "rates": dict(sorted(runtime.rate_drivers.items())),
                 "order": list(plan.topological_order),
-                "cron_epoch": CRON_EPOCH.isoformat(),
-                "sacn_cid": FIXED_SACN_CID.hex(),
-                "lifx_source": FIXED_LIFX_SOURCE,
-                "stimulus": {
-                    "sacn": {
-                        "cid": STIMULUS_CID.hex(),
-                        "source_name": STIMULUS_SOURCE_NAME,
-                        "priority": STIMULUS_PRIORITY,
-                        "sequence": "tick % 256",
-                        "slots": "512 slots; slot i = (i * 7 + tick * 3 + universe * 11) % 256",
-                        "when": "one packet per received universe, before each tick",
-                    }
-                },
+                "cron_epoch": RULES["cron_epoch"],
+                "sacn_cid": RULES["sacn_cid"],
+                "lifx_source": RULES["lifx_source"],
+                "stimulus": RULES["stimulus"],
                 "numpy": np.__version__,
                 "numpy_kernels": kernels(),
                 "libc": "-".join(platform.libc_ver()),
+                "machine": platform.machine(),
             }
         )
 
-        # Which (node, port) each output port object is, to name what it publishes
+        # Which (node, port) each output port object and each input program is
         port_keys: Dict[int, Tuple[str, str]] = {}
         for node_id, node in plan.nodes.items():
             for port in get_outputs(node):
                 if isinstance(port, OutputPort):
                     port_keys[id(port)] = (node_id, port.name)
+        program_keys = {id(program): key for key, program in plan.input_programs.items()}
 
         rows = recorder.rows
-        real_publish = OutputPort._publish
 
-        def _publish(port: OutputPort) -> Any:
-            frame = real_publish(port)
-            key = port_keys.get(id(port))
-            if frame is not None and key is not None and recorder.tick >= 0:
+        def _frame_row(key: Tuple[str, str], io: str, frame: Any) -> None:
+            if recorder.tick >= 0:
                 row = {
                     "kind": "frame",
                     "tick": recorder.tick,
@@ -378,45 +430,73 @@ async def _trace(config: Path, ticks: int, emit: Callable[[Dict[str, Any]], None
                     "node": key[0],
                     "port": key[1],
                 }
-                row.update(encode_payload(frame.payload))
+                row.update(encode_frame(frame, io))
                 rows.append(row)
+
+        real_publish = OutputPort._publish
+
+        def _publish(port: OutputPort) -> Any:
+            frame = real_publish(port)
+            key = port_keys.get(id(port))
+            if frame is not None and key is not None:
+                _frame_row(key, "out", frame)
             return frame
+
+        real_populate = InputPortProgram.populate
+
+        def _populate(program: Any, *args: Any, **kwargs: Any) -> Any:
+            result = real_populate(program, *args, **kwargs)
+            key = program_keys.get(id(program))
+            frame = program.target.read()
+            if key is not None and frame is not None:
+                _frame_row(key, "in", frame)
+            return result
+
+        real_start = NodeHost.start
+
+        async def _start(host: Any, start_plan: Any, node_id: str) -> None:
+            # A node started (or restarted by a retry) counts its dt from the synthetic clock
+            await real_start(host, start_plan, node_id)
+            host.runtimes[node_id].last_invoke_time = now[0]
 
         executor = runtime.executor
         real_failed = executor._node_failed
 
         def _node_failed(node_id: str, error: Exception, elapsed_ms: float) -> None:
-            rows.append(
-                {
-                    "kind": "error",
-                    "tick": recorder.tick,
-                    "t": recorder.t,
-                    "node": node_id,
-                    "error": f"{type(error).__name__}: {error}",
-                }
-            )
+            if recorder.tick >= 0:
+                rows.append(
+                    {
+                        "kind": "error",
+                        "tick": recorder.tick,
+                        "t": recorder.t,
+                        "node": node_id,
+                        "error": f"{type(error).__name__}: {error}",
+                    }
+                )
             real_failed(node_id, error, elapsed_ms)
 
         executor._node_failed = _node_failed  # type: ignore[method-assign]
 
-        def _flush() -> None:
-            for row in rows:
-                emit(row)
+        def _flush(keep: bool) -> None:
+            if keep:
+                for row in rows:
+                    emit(row)
             rows.clear()
 
         with (
             mock.patch.object(OutputPort, "_publish", _publish),
+            mock.patch.object(InputPortProgram, "populate", _populate),
+            mock.patch.object(NodeHost, "start", _start),
             mock.patch.object(executor_module.logger, "error", lambda *a, **k: None),
         ):
             async with anyio.create_task_group() as tg:
                 host = runtime._host
                 host.attach(tg)
                 host.bind_ports(plan)
+                recorder.tick = -1
                 for node_id in plan.topological_order:
                     await host.start(plan, node_id)
-                for state in host.runtimes.values():
-                    state.last_invoke_time = T0
-                _flush()  # what starting sent (none expected; kept if a device greets)
+                _flush(True)  # what starting sent (tick -1)
 
                 due = DueTimes(runtime.rate_drivers, T0, None) if runtime.rate_drivers else None
                 for n in range(ticks):
@@ -425,44 +505,56 @@ async def _trace(config: Path, ticks: int, emit: Callable[[Dict[str, Any]], None
                     target, sinks = due.next()
                     now[0] = target
                     recorder.tick, recorder.t = n, target - T0
-                    emit({"kind": "tick", "tick": n, "t": target - T0, "sinks": list(sinks)})
+                    keep = n % record_every == 0
+                    if keep:
+                        emit({"kind": "tick", "tick": n, "t": target - T0, "sinks": list(sinks)})
 
                     # The stimulus arrives between ticks, as packets from the network would
                     for fake in _FakeReceiverSocket.instances:
                         receiver = fake.listener._on_frame.__self__
-                        for universe in sorted(receiver._subscribers):
-                            raw = sacn_protocol.encode_data(
-                                STIMULUS_CID,
-                                universe,
-                                n % 256,
-                                STIMULUS_PRIORITY,
-                                STIMULUS_SOURCE_NAME,
-                                sacn_stimulus_slots(universe, n),
-                            )
+                        for raw in stimulus.packets(list(receiver._subscribers), n):
                             frame = sacn_protocol.decode(raw)
                             assert frame is not None
                             fake.listener._on_frame(frame, target)
 
                     await runtime._tick(TickContext(tick=n, t=target - T0, dt=0.0, wall_time=target), sinks)
-                    _flush()
+                    _flush(keep)
                     due.advance(sinks, target)
 
+                recorder.tick = ticks
+                recorder.t = now[0] - T0
                 await host.stop_all(plan)
                 await runtime.resources.close_all()
-                recorder.tick = ticks
-                _flush()  # what stopping sent (sACN stream termination)
+                _flush(True)  # what stopping sent (tick == ticks)
                 tg.cancel_scope.cancel()
 
 
-def trace(config: Path, ticks: int, out: TextIO) -> None:
-    """Write the trace of ``ticks`` ticks of ``config`` to ``out`` as JSON Lines."""
+def trace(config: Path, ticks: int, out: TextIO, *, record_every: int = 1) -> None:
+    """Write the trace of ``ticks`` ticks of ``config`` to ``out`` as JSON Lines, keeping
+    every ``record_every``-th tick."""
     _quiet_logs()
 
     def emit(row: Dict[str, Any]) -> None:
         out.write(json.dumps(row, separators=(",", ":")) + "\n")
 
     with contextlib.redirect_stdout(io.StringIO()):  # ConsoleSink prints; the trace is the output
-        anyio.run(_trace, config, ticks, emit)
+        anyio.run(_trace, config, ticks, record_every, emit)
+
+
+def check_platform(force: bool) -> None:
+    """Refuse to make goldens anywhere but ``PLATFORM`` with numpy's baseline kernels, where
+    they reproduce; ``force`` only warns (for a trace that is not a golden)."""
+    here = (platform.machine(), *platform.libc_ver())
+    problems = []
+    if here != PLATFORM:
+        problems.append(f"this is {' '.join(here)}, goldens are made on {' '.join(PLATFORM)}")
+    if kernels() != "baseline":
+        problems.append("numpy is not on its baseline kernels")
+    if problems:
+        message = "; ".join(problems)
+        if not force:
+            raise SystemExit(f"refusing to trace: {message} (--force to trace anyway)")
+        print(f"warning: {message}", file=sys.stderr)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
@@ -470,15 +562,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("config", type=Path)
     parser.add_argument("--ticks", type=int, default=300)
+    parser.add_argument("--record-every", type=int, default=1, help="keep only every n-th tick's rows")
+    parser.add_argument("--force", action="store_true", help="trace on another platform (not a golden)")
     parser.add_argument("-o", "--out", type=Path, help="write here instead of stdout")
     args = parser.parse_args(argv)
     ensure_baseline("tools.parity.trace")
+    check_platform(args.force)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with args.out.open("w") as f:
-            trace(args.config, args.ticks, f)
+            trace(args.config, args.ticks, f, record_every=args.record_every)
     else:
-        trace(args.config, args.ticks, sys.stdout)
+        trace(args.config, args.ticks, sys.stdout, record_every=args.record_every)
     return 0
 
 

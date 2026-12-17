@@ -1,0 +1,2 @@
+# S5b colour nodes (PR 36).
+tests/nodes/test_color_node.py::test_color_node_does_not_pass_on_its_inputs_array  frames share data copy-on-write in Rust (S0 contract), so no node can alter its input's array

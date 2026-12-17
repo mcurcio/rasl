@@ -32,11 +32,18 @@ def ensure_baseline(module: str) -> None:
         capture_output=True,
         text=True,
     ).stdout.strip()
-    env = dict(os.environ, NPY_DISABLE_CPU_FEATURES=dispatched, **{_FLAG: "1"})
+    env = dict(os.environ, NPY_DISABLE_CPU_FEATURES=dispatched, PYTHONHASHSEED="0", **{_FLAG: "1"})
     sys.stdout.flush()
     os.execve(sys.executable, [sys.executable, "-m", module, *sys.argv[1:]], env)
 
 
 def kernels() -> str:
-    """``baseline`` when this process runs numpy on its baseline kernels, else ``dispatched``."""
-    return "baseline" if os.environ.get(_FLAG) == "1" else "dispatched"
+    """``baseline`` when numpy in this process runs on its baseline kernels, else
+    ``dispatched``: every feature numpy dispatches must be named in
+    ``NPY_DISABLE_CPU_FEATURES``, and the hash seed pinned."""
+    from numpy._core._multiarray_umath import __cpu_dispatch__, __cpu_features__
+
+    disabled = set(os.environ.get("NPY_DISABLE_CPU_FEATURES", "").replace(",", " ").split())
+    if os.environ.get("PYTHONHASHSEED") != "0" or not set(__cpu_dispatch__) <= disabled:
+        return "dispatched"
+    return "dispatched" if any(__cpu_features__.get(f) for f in __cpu_dispatch__) else "baseline"

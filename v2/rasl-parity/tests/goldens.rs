@@ -51,7 +51,7 @@ fn a_changed_value_is_reported_at_its_tick_node_port_and_index() {
     let frame = cand.ticks[42]
         .frames
         .iter_mut()
-        .find(|f| f.node == "bright")
+        .find(|f| f.node == "bright" && f.io == "out")
         .expect("bright at tick 42");
     let mut values = rasl_parity::Array::decode("float32", frame.data.as_deref().unwrap()).unwrap();
     let rasl_parity::Array::F32(v) = &mut values else {
@@ -158,4 +158,93 @@ fn a_different_tick_count_or_rate_is_reported_first() {
             candidate: 100
         }
     )));
+}
+
+fn first_out_frame<'a>(
+    trace: &'a mut Trace,
+    tick: usize,
+    node: &str,
+) -> &'a mut rasl_parity::FrameRow {
+    trace.ticks[tick]
+        .frames
+        .iter_mut()
+        .find(|f| f.node == node && f.io == "out")
+        .expect("frame")
+}
+
+#[test]
+fn a_candidate_frame_without_data_diverges() {
+    let golden = twinkle();
+    let mut cand = golden.clone();
+    first_out_frame(&mut cand, 10, "bright").data = None;
+    let report = compare(&golden, &cand, &Tolerance::default(), 10);
+    match report.first() {
+        Some(Divergence::FrameShape { tick: 10, what, .. }) => assert_eq!(what, "data"),
+        other => panic!("expected a data divergence, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_infinity_never_matches_a_finite_value() {
+    use base64::Engine as _;
+    let golden = twinkle();
+    let mut cand = golden.clone();
+    let frame = first_out_frame(&mut cand, 5, "bright");
+    let rasl_parity::Array::F32(mut v) =
+        rasl_parity::Array::decode("float32", frame.data.as_deref().unwrap()).unwrap()
+    else {
+        panic!("float32")
+    };
+    v[0] = f32::INFINITY;
+    frame.data = Some(
+        base64::engine::general_purpose::STANDARD
+            .encode(v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()),
+    );
+    let report = compare(&golden, &cand, &Tolerance::default(), 10);
+    assert!(
+        matches!(
+            report.first(),
+            Some(Divergence::Value {
+                tick: 5,
+                index: 0,
+                ..
+            })
+        ),
+        "{report}"
+    );
+}
+
+#[test]
+fn changed_metadata_diverges() {
+    let golden = Trace::read_path(golden_dir().join("graphs/accent.jsonl.gz")).unwrap();
+    let with_meta = golden.ticks.iter().position(|t| {
+        t.frames
+            .iter()
+            .any(|f| f.metadata.as_object().is_some_and(|m| !m.is_empty()))
+    });
+    let tick = with_meta.expect("a frame with metadata");
+    let mut cand = golden.clone();
+    let frame = cand.ticks[tick]
+        .frames
+        .iter_mut()
+        .find(|f| f.metadata.as_object().is_some_and(|m| !m.is_empty()))
+        .unwrap();
+    frame.metadata["parity-test"] = serde_json::json!(1);
+    let report = compare(&golden, &cand, &Tolerance::default(), 10);
+    match report.first() {
+        Some(Divergence::FrameShape { what, .. }) => assert_eq!(what, "metadata"),
+        other => panic!("expected a metadata divergence, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_reader_rejects_ticks_out_of_order() {
+    let header = r#"{"kind":"header","format":1,"ticks":2,"record_every":1}"#;
+    let rows = [
+        header,
+        r#"{"kind":"tick","tick":1,"t":0.1,"sinks":[]}"#,
+        r#"{"kind":"tick","tick":0,"t":0.0,"sinks":[]}"#,
+    ];
+    let text = rows.join("\n");
+    assert!(Trace::read(std::io::BufReader::new(text.as_bytes())).is_err());
 }
