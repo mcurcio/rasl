@@ -12,37 +12,37 @@ use std::sync::{Arc, Mutex};
 
 use ndarray::Array2;
 use rasl_graph::{
-    Edge, InputPortSpec, Node, NodeError, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
+    BaseNodeConfig, Edge, InputPortSpec, Node, NodeBase, NodeError, OutputPortSpec, PortIo,
+    PortSpecs, TickContext, Wiring,
 };
 use rasl_runtime::{Clock, RunPlan, Runtime, RuntimeOptions, SystemClock};
-use rasl_signal::{Frame, MatrixPayload, Metadata, MATRIX};
+use rasl_signal::{Frame, MatrixPayload, MATRIX};
 
 const ROWS: usize = 300;
 
 /// Adds 1 to every value of its input (a source writes zeros), 300 RGB rows.
 struct Step {
-    id: String,
     hz: Option<f64>,
     clock: Arc<dyn Clock>,
     lateness: Arc<Mutex<Vec<f64>>>,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    metadata: Metadata,
+    base: NodeBase,
 }
 
 #[async_trait::async_trait]
 impl Node for Step {
-    fn id(&self) -> &str {
-        &self.id
-    }
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
         &self.inputs
     }
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
     }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
+    fn base(&self) -> &NodeBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut NodeBase {
+        &mut self.base
     }
     fn pull_rate(&self, _: &Wiring) -> Option<f64> {
         self.hz
@@ -97,13 +97,16 @@ async fn main() {
         nodes.push((
             id.clone(),
             Box::new(Step {
-                id: id.clone(),
                 hz: (i == 9).then_some(60.0),
                 clock: Arc::clone(&clock),
                 lateness: Arc::clone(&lateness),
                 inputs: PortSpecs::new([("in", InputPortSpec::new(&MATRIX))]),
                 outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX))]),
-                metadata: Metadata::new(),
+                base: NodeBase::new(&BaseNodeConfig {
+                    id: id.clone(),
+                    metadata: Default::default(),
+                    max_consecutive_errors: None,
+                }),
             }),
         ));
     }

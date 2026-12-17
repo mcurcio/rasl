@@ -10,7 +10,9 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use rasl_graph::{Node, NodeError, TickContext, UpdateOutcome};
+use rasl_graph::{
+    commit_update, prepare_update, BaseNodeConfig, Node, NodeError, PreparedUpdate, TickContext,
+};
 use tokio::sync::{oneshot, Notify};
 
 use crate::clock::{Clock, SystemClock};
@@ -118,6 +120,9 @@ impl std::fmt::Debug for RuntimeOptions {
             .finish()
     }
 }
+
+/// Settings a running node takes in place: its id, base settings and own settings.
+type Commit = (Arc<str>, BaseNodeConfig, Box<dyn std::any::Any + Send>);
 
 type Pending = Option<(PlanUpdate, oneshot::Sender<Result<(), UpdateRefused>>)>;
 
@@ -403,14 +408,8 @@ impl Runtime {
         bind_ports(&self.plan, &mut self.nodes);
         let resources = Arc::clone(&self.resources);
         for id in self.plan.topological_order.clone() {
-            if let Err(source) = start_node(
-                &self.plan,
-                &mut self.nodes,
-                &id,
-                &resources,
-                self.clock.now(),
-            )
-            .await
+            if let Err(source) =
+                start_node(&self.plan, &mut self.nodes, &id, &resources, &self.clock).await
             {
                 self.stop_nodes().await;
                 return Err(RuntimeError::Start {
@@ -562,16 +561,7 @@ impl Runtime {
             self.executor
                 .pull_sink(&mut self.nodes, sink.as_ref(), tick, now);
         }
-        for id in std::mem::take(&mut self.executor.ran_this_tick) {
-            let Some(runtime) = self.nodes.get_mut(&id) else {
-                continue;
-            };
-            // A panic here is the node failing this tick, as a failed pull is
-            if let Err(message) = catch(|| runtime.node.end_tick(tick)) {
-                self.executor
-                    .node_failed(&self.nodes, &id, &panicked(&message), 0.0);
-            }
-        }
+        self.executor.ran_this_tick.clear();
         self.resources.end_tick(tick);
     }
 
@@ -635,6 +625,16 @@ impl Runtime {
             tracing::error!(error = %e, "plan_update_failed");
             return Err(UpdateRefused(e.to_string()));
         }
+        // Every changed setting is checked before anything changes: one refusal refuses
+        // the whole update. A node that cannot take its settings in place is rebuilt and
+        // restarted, never left on its old settings
+        let commits = match self.prepare_settings(&mut update) {
+            Ok(commits) => commits,
+            Err(e) => {
+                tracing::error!(error = %e, "plan_update_failed");
+                return Err(e);
+            }
+        };
         let mut incoming = NodeMap::new();
         for (id, node) in std::mem::take(&mut update.nodes) {
             let runtime = NodeRuntime::new(&id, node);
@@ -653,7 +653,7 @@ impl Runtime {
         // A resource the stopped nodes release and the started ones take up again stays
         // open across the swap
         self.resources.begin_deferring();
-        self.swap_nodes(&update, &old_plan, incoming).await;
+        self.swap_nodes(&update, &old_plan, incoming, commits).await;
         self.resources.end_deferring().await;
         tracing::info!(
             added = ?update.added,
@@ -665,6 +665,50 @@ impl Runtime {
             "plan_updated"
         );
         Ok(())
+    }
+
+    /// Check every changed setting of `update` with its running node, changing nothing on
+    /// the nodes. One the node takes in place becomes a [`Commit`]; one it cannot is a
+    /// restart, its new object built with `update.rebuild` and the node moved to
+    /// `update.restarted`.
+    fn prepare_settings(&self, update: &mut PlanUpdate) -> Result<Vec<Commit>, UpdateRefused> {
+        let mut commits = Vec::new();
+        let mut rebuilt = Vec::new();
+        for (id, config) in &update.updated {
+            let replaced = update
+                .removed
+                .iter()
+                .chain(&update.restarted)
+                .any(|r| r == id);
+            let Some(runtime) = self.nodes.get(id).filter(|_| !replaced) else {
+                return Err(UpdateRefused(format!(
+                    "node {id} has new settings but is not a running node the update keeps"
+                )));
+            };
+            let prepared = catch(|| prepare_update(runtime.node.as_ref(), config))
+                .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
+                .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
+            match prepared {
+                PreparedUpdate::InPlace { base, own } => commits.push((Arc::clone(id), base, own)),
+                PreparedUpdate::Restart => {
+                    let Some(rebuild) = &update.rebuild else {
+                        return Err(UpdateRefused(format!(
+                            "node {id} needs a restart for its new settings, and the update gives no way to rebuild it"
+                        )));
+                    };
+                    let node = catch(|| rebuild(id, config))
+                        .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
+                        .map_err(|e| UpdateRefused(format!("node {id}: {e}")))?;
+                    rebuilt.push((Arc::clone(id), node));
+                }
+            }
+        }
+        for (id, node) in rebuilt {
+            update.updated.retain(|(u, _)| *u != id);
+            update.restarted.push(Arc::clone(&id));
+            update.nodes.push((id, node));
+        }
+        Ok(commits)
     }
 
     /// An update brings exactly one object for each node it adds or restarts, and none for
@@ -702,7 +746,13 @@ impl Runtime {
 
     /// Stop the nodes `update` removes or restarts, apply new settings, and start the nodes
     /// the new plan adds. The new plan is already `self.plan`.
-    async fn swap_nodes(&mut self, update: &PlanUpdate, old_plan: &RunPlan, incoming: NodeMap) {
+    async fn swap_nodes(
+        &mut self,
+        update: &PlanUpdate,
+        old_plan: &RunPlan,
+        incoming: NodeMap,
+        commits: Vec<Commit>,
+    ) {
         let stopping: Vec<Arc<str>> = update
             .removed
             .iter()
@@ -736,29 +786,21 @@ impl Runtime {
 
         // Nodes that take new settings without a restart; one disabled for failing gets
         // another chance with them
-        for (id, _) in &update.updated {
+        for (id, _, _) in &commits {
             self.executor.disabled.remove(&**id);
         }
         self.monitor
             .lock()
             .expect("monitor lock")
-            .end_streak(update.updated.iter().map(|(id, _)| &**id));
-        for (id, config) in &update.updated {
-            if let Some(runtime) = self.nodes.get_mut(id) {
-                match catch(|| runtime.node.update_config(config)) {
-                    Ok(UpdateOutcome::Applied) => {}
-                    Ok(UpdateOutcome::Invalid(e)) => {
-                        tracing::error!(node_id = %id, error = %e.message, "node_update_failed");
-                    }
-                    Ok(UpdateOutcome::Unsupported) => {
-                        tracing::error!(node_id = %id, error = "the node cannot take new settings in place", "node_update_failed");
-                    }
-                    Err(message) => {
-                        tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
-                    }
+            .end_streak(commits.iter().map(|(id, _, _)| &**id));
+        for (id, base, own) in commits {
+            if let Some(runtime) = self.nodes.get_mut(&id) {
+                // Applying cannot fail; a panic is logged and the node runs on
+                if let Err(message) = catch(|| commit_update(runtime.node.as_mut(), &base, own)) {
+                    tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
                 }
             }
-            if let Some(retry) = self.start_retries.get_mut(&**id) {
+            if let Some(retry) = self.start_retries.get_mut(&*id) {
                 retry.due_at = 0.0; // new settings: try again at the next tick
             }
         }
@@ -783,8 +825,7 @@ impl Runtime {
     /// Start a node of the running plan; on failure stop what it started and log it.
     async fn try_start(&mut self, id: &Arc<str>, first: bool) -> bool {
         let resources = Arc::clone(&self.resources);
-        let now = self.clock.now();
-        match start_node(&self.plan, &mut self.nodes, id, &resources, now).await {
+        match start_node(&self.plan, &mut self.nodes, id, &resources, &self.clock).await {
             Ok(()) => true,
             Err(e) => {
                 // Release what the half-started node acquired before the next attempt

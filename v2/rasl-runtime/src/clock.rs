@@ -17,7 +17,9 @@ pub trait Clock: Send + Sync + 'static {
     fn sleep_until(&self, deadline: f64) -> Sleep;
 }
 
-/// The system's monotonic clock through tokio, so `tokio::time::pause` also pauses it.
+/// The system's monotonic clock: [`rasl_signal::monotonic`], the clock frames are stamped
+/// on (Python's `time.monotonic()`), read through tokio so `tokio::time::pause` also pauses
+/// it in tests.
 ///
 /// tokio's timer fires on whole milliseconds, late by up to one. So a sleep ends
 /// [`SystemClock::spin`] early on the timer and waits out the rest yielding to other tasks:
@@ -26,6 +28,8 @@ pub trait Clock: Send + Sync + 'static {
 #[derive(Debug, Clone, Copy)]
 pub struct SystemClock {
     base: tokio::time::Instant,
+    /// [`rasl_signal::monotonic`] at `base`.
+    base_reading: f64,
     spin: std::time::Duration,
 }
 
@@ -33,7 +37,7 @@ impl SystemClock {
     /// How long before a deadline the timer hands over to yielding, by default.
     pub const DEFAULT_SPIN: std::time::Duration = std::time::Duration::from_micros(1500);
 
-    /// A clock reading 0 now. Call inside a tokio runtime.
+    /// The clock. Call inside a tokio runtime.
     pub fn new() -> Self {
         Self::with_spin(Self::DEFAULT_SPIN)
     }
@@ -42,6 +46,7 @@ impl SystemClock {
     pub fn with_spin(spin: std::time::Duration) -> Self {
         Self {
             base: tokio::time::Instant::now(),
+            base_reading: rasl_signal::monotonic(),
             spin,
         }
     }
@@ -55,11 +60,12 @@ impl Default for SystemClock {
 
 impl Clock for SystemClock {
     fn now(&self) -> f64 {
-        self.base.elapsed().as_secs_f64()
+        self.base_reading + self.base.elapsed().as_secs_f64()
     }
 
     fn sleep_until(&self, deadline: f64) -> Sleep {
-        let at = self.base + std::time::Duration::from_secs_f64(deadline.max(0.0));
+        let at =
+            self.base + std::time::Duration::from_secs_f64((deadline - self.base_reading).max(0.0));
         let spin = self.spin;
         Box::pin(async move {
             if spin.is_zero() {

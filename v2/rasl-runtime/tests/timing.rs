@@ -44,17 +44,17 @@ struct Wired(Probe);
 
 #[async_trait::async_trait]
 impl rasl_graph::Node for Wired {
-    fn id(&self) -> &str {
-        self.0.id()
-    }
     fn inputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::InputPortSpec> {
         self.0.inputs()
     }
     fn outputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::OutputPortSpec> {
         self.0.outputs()
     }
-    fn metadata(&self) -> &rasl_signal::Metadata {
-        self.0.metadata()
+    fn base(&self) -> &rasl_graph::NodeBase {
+        self.0.base()
+    }
+    fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+        self.0.base_mut()
     }
     fn pull_rate(&self, wiring: &Wiring) -> Option<f64> {
         wiring.has_input("dmx").then_some(40.0)

@@ -4,8 +4,10 @@
 use std::sync::{Arc, Mutex};
 
 use rasl_graph::node::context::{CloseFn, OpenFn, SharedResource};
-use rasl_graph::{EndOfTick, ResourceError, ResourceKey, Resources, TickContext};
-use rasl_runtime::{ResourceHolder, ResourceRegistry};
+use rasl_graph::{
+    EndOfTick, NodeContext, ResourceError, ResourceKey, Resources, TickContext, Wiring,
+};
+use rasl_runtime::ResourceRegistry;
 use tokio::sync::Notify;
 
 fn key(kind: &str, params: &[&str]) -> ResourceKey {
@@ -89,45 +91,33 @@ async fn test_holders_share_one_resource_and_the_last_release_closes_it() {
     assert_eq!(t.events(), vec!["open thing", "close thing"]);
 }
 
-/// Each node holds its resources through its own [`ResourceHolder`], as each Python lease
-/// is its own: a second release by one holder does nothing.
+/// What a node holds: leases from its context. Releasing consumes the lease, so a second
+/// release by the same holder cannot be written (Python checks it at run time).
+fn holder(registry: &Arc<ResourceRegistry>) -> NodeContext {
+    NodeContext::new(
+        "n",
+        Arc::clone(registry) as Arc<dyn Resources>,
+        Wiring::default(),
+        |_| {},
+        |_| None,
+    )
+}
+
 #[tokio::test]
 async fn test_releasing_twice_counts_once() {
     let (registry, t) = (Arc::new(ResourceRegistry::new()), Tracker::default());
-    let first = ResourceHolder::new(Arc::clone(&registry));
-    let second = ResourceHolder::new(Arc::clone(&registry));
-    first
+    let first = holder(&registry)
         .acquire(thing(), t.opener("thing"), t.close())
         .await
         .unwrap();
-    second
+    let second = holder(&registry)
         .acquire(thing(), t.opener("thing"), t.close())
         .await
         .unwrap();
-    first.release(&thing()).await;
-    first.release(&thing()).await;
+    first.release().await;
     assert_eq!(t.events(), vec!["open thing"]);
-    second.release(&thing()).await;
+    second.release().await;
     assert_eq!(t.events().last().map(String::as_str), Some("close thing"));
-}
-
-/// A holder that never acquired a key cannot release someone else's hold on it (a node's
-/// `stop` after its `start` failed before acquiring).
-#[tokio::test]
-async fn test_a_holder_cannot_release_what_it_never_acquired() {
-    let (registry, t) = (Arc::new(ResourceRegistry::new()), Tracker::default());
-    let holder = ResourceHolder::new(Arc::clone(&registry));
-    let stranger = ResourceHolder::new(Arc::clone(&registry));
-    holder
-        .acquire(thing(), t.opener("thing"), t.close())
-        .await
-        .unwrap();
-    stranger.release(&thing()).await;
-    assert_eq!(registry.holders(&thing()), Some(1));
-    assert_eq!(holder.held(), vec![(thing(), 1)]);
-    holder.release(&thing()).await;
-    assert!(holder.held().is_empty());
-    assert_eq!(t.events(), vec!["open thing", "close thing"]);
 }
 
 #[tokio::test]
@@ -451,9 +441,12 @@ mod test_end_of_tick {
     }
 
     impl EndOfTick for Ticking {
-        fn end_tick(&self, _tick: &TickContext) {
+        fn end_tick(&self, _tick: &TickContext) -> Result<(), ResourceError> {
             self.log.lock().unwrap().push(self.name.into());
-            assert!(!self.fail, "unreachable");
+            if self.fail {
+                return Err(ResourceError("unreachable".into()));
+            }
+            Ok(())
         }
     }
 

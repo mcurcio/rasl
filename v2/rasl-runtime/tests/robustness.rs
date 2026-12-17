@@ -9,8 +9,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use common::*;
-use rasl_graph::node::context::SharedResource;
-use rasl_graph::{Node, NodeContext, NodeError, ResourceKey, TickContext};
+use rasl_graph::NodeError;
 use rasl_runtime::{
     InputProgram, PlanUpdate, RunPlan, RuntimeError, RuntimeOptions, SimClock, Ticker, UpdateError,
 };
@@ -184,23 +183,6 @@ mod test_panics {
     }
 
     #[tokio::test]
-    async fn test_a_panicking_end_tick_is_that_nodes_failure() {
-        let sink = Probe::sink("sink", 50.0);
-        sink.end_tick_panics.store(true, Ordering::SeqCst);
-        let mut rt = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
-        let mut ticker = Ticker::start(&mut rt).await.unwrap();
-        ticker.tick(0.0).await.unwrap();
-        ticker.tick(0.02).await.unwrap();
-        let stats = ticker.runtime.monitor().get_stats("sink").cloned().unwrap();
-        ticker.finish().await;
-        assert_eq!(stats.failure_count, 2);
-        assert_eq!(
-            stats.last_error.as_deref(),
-            Some("panicked: end of tick exploded")
-        );
-    }
-
-    #[tokio::test]
     async fn test_a_panicking_start_in_an_update_is_a_failed_start() {
         let sink = Probe::sink("sink", 50.0);
         let mut rt = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
@@ -217,93 +199,100 @@ mod test_panics {
     }
 }
 
-mod test_resource_holds {
+mod test_reloads {
     use super::*;
+    use serde_json::json;
 
-    fn shared() -> ResourceKey {
-        ResourceKey {
-            kind: "test.sender".into(),
-            params: vec![],
-        }
+    fn settings(id: &str, mode: &str) -> (Arc<str>, rasl_graph::ConfigValue) {
+        (id.into(), json!({"id": id, "mode": mode}))
     }
 
-    /// Holds the shared sender from `start`; releases it in `stop` whether or not it got it.
-    struct Sharer {
-        probe: Probe,
-        fail_start: bool,
-    }
-
-    #[async_trait::async_trait]
-    impl Node for Sharer {
-        fn id(&self) -> &str {
-            &self.probe.id
-        }
-        fn inputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::InputPortSpec> {
-            self.probe.inputs()
-        }
-        fn outputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::OutputPortSpec> {
-            self.probe.outputs()
-        }
-        fn metadata(&self) -> &rasl_signal::Metadata {
-            self.probe.metadata()
-        }
-        fn pull_rate(&self, w: &rasl_graph::Wiring) -> Option<f64> {
-            self.probe.pull_rate(w)
-        }
-        async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
-            if self.fail_start {
-                return Err(NodeError::new("bad address"));
-            }
-            ctx.resources
-                .acquire(
-                    shared(),
-                    Box::new(|| Box::pin(async { Ok(Arc::new(()) as SharedResource) })),
-                    Box::new(|_| Box::pin(async {})),
-                )
-                .await
-                .map_err(|e| NodeError::new(e.0))?;
-            Ok(())
-        }
-        async fn stop(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
-            ctx.resources.release(&shared()).await;
-            Ok(())
-        }
-        fn pull(
-            &mut self,
-            _tick: &TickContext,
-            _io: &mut dyn rasl_graph::PortIo,
-        ) -> Result<(), NodeError> {
-            Ok(())
-        }
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-    }
-
-    fn sharer(id: &str, fail_start: bool) -> (std::sync::Arc<str>, Box<dyn Node>) {
+    fn two_sinks() -> (RunPlan, Probe, Probe) {
         (
-            id.into(),
-            Box::new(Sharer {
-                probe: Probe::sink(id, 50.0),
-                fail_start,
-            }),
+            plan(&["a", "b"], &[]),
+            Probe::sink("a", 50.0),
+            Probe::sink("b", 50.0),
         )
     }
 
     #[tokio::test]
-    async fn test_a_failed_start_cannot_release_a_resource_another_node_holds() {
-        let (id, node) = sharer("a", false);
-        let mut rt = runtime(plan(&["a"], &[]), vec![(id.to_string(), node)]);
+    async fn test_settings_a_node_takes_in_place_are_applied_and_it_keeps_running() {
+        let (p, a, b) = two_sinks();
+        let (applied, log) = (Arc::clone(&a.applied), a.log.clone());
+        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
-        assert_eq!(ticker.runtime.resources().holders(&shared()), Some(1));
-        // `b`'s start fails before it acquires; its stop releases anyway
-        let mut update = PlanUpdate::new(plan(&["a", "b"], &[]));
-        update.added = vec!["b".into()];
-        update.nodes = vec![sharer("b", true)];
+        let mut update = PlanUpdate::new(p);
+        update.updated = vec![settings("a", "brighter")];
         ticker.runtime.apply_update(update).await.unwrap();
-        assert_eq!(ticker.runtime.unstarted(), vec!["b"]);
-        assert_eq!(ticker.runtime.resources().holders(&shared()), Some(1));
         ticker.finish().await;
+        assert_eq!(applied.lock().unwrap()[0]["mode"], "brighter");
+        assert_eq!(log.lock().unwrap().starts, 1);
+    }
+
+    #[tokio::test]
+    async fn test_one_refused_setting_refuses_the_whole_update_and_applies_none() {
+        let (p, a, b) = two_sinks();
+        let applied = Arc::clone(&a.applied);
+        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let ticker = Ticker::start(&mut rt).await.unwrap();
+        let mut update = PlanUpdate::new(p);
+        update.updated = vec![settings("a", "brighter"), settings("b", "refuse")];
+        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        ticker.finish().await;
+        assert_eq!(why, "node b: refused");
+        assert!(applied.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_a_node_that_cannot_take_its_settings_in_place_is_rebuilt_and_restarted() {
+        let (p, a, b) = two_sinks();
+        let old = a.log.clone();
+        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let ticker = Ticker::start(&mut rt).await.unwrap();
+        let fresh = Probe::sink("a", 25.0);
+        let new_log = fresh.log.clone();
+        let fresh = Mutex::new(Some(fresh));
+        let mut update = PlanUpdate::new(p);
+        update.updated = vec![settings("a", "restart")];
+        update.rebuild = Some(Box::new(move |id, config| {
+            assert_eq!((id, &config["mode"]), ("a", &serde_json::json!("restart")));
+            Ok(fresh.lock().unwrap().take().unwrap().boxed().1)
+        }));
+        ticker.runtime.apply_update(update).await.unwrap();
+        let rates = ticker.runtime.rate_drivers().clone();
+        ticker.finish().await;
+        assert_eq!(old.lock().unwrap().stops, 1);
+        assert_eq!(new_log.lock().unwrap().starts, 1);
+        assert_eq!(
+            rates,
+            vec![("a".to_string(), 25.0), ("b".to_string(), 50.0)]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_a_restart_with_no_way_to_rebuild_refuses_the_update() {
+        let (p, a, b) = two_sinks();
+        let log = a.log.clone();
+        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let ticker = Ticker::start(&mut rt).await.unwrap();
+        let mut update = PlanUpdate::new(p);
+        update.updated = vec![settings("a", "restart")];
+        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        assert!(why.contains("needs a restart"), "{why}");
+        assert_eq!(log.lock().unwrap().stops, 0);
+        ticker.finish().await;
+    }
+
+    #[tokio::test]
+    async fn test_a_panicking_prepare_refuses_the_update() {
+        let (p, a, b) = two_sinks();
+        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let ticker = Ticker::start(&mut rt).await.unwrap();
+        let mut update = PlanUpdate::new(p);
+        update.updated = vec![settings("b", "panic")];
+        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        ticker.finish().await;
+        assert_eq!(why, "node b: panicked: prepare exploded");
     }
 }
 

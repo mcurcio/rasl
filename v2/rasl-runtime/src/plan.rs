@@ -17,6 +17,9 @@ pub use rasl_graph::{EdgeKey, PortKey};
 /// A node object with its id.
 pub type NamedNode = (Arc<str>, Box<dyn Node>);
 
+/// Builds a node object from its id and settings (see [`PlanUpdate::rebuild`]).
+pub type Rebuild = Box<dyn Fn(&str, &ConfigValue) -> Result<Box<dyn Node>, NodeError> + Send>;
+
 /// The identity of `edge`.
 pub fn edge_key(edge: &Edge) -> EdgeKey {
     (
@@ -47,20 +50,18 @@ pub trait InputProgram: Send {
     fn box_clone(&self) -> Box<dyn InputProgram>;
 }
 
-/// rasl-graph's compiled input program, with the colour converter its device-model ports use.
+/// rasl-graph's compiled input program. A device-model port converts with its device
+/// type's own `to_model`.
 #[derive(Clone)]
 pub struct GraphInput {
     /// The program.
     pub program: rasl_graph::InputPortProgram,
-    /// Converts a colour to a sink's device model (rasl-color's), or `None` before it is
-    /// available: ports without a device model never call it.
-    pub to_model: Option<rasl_graph::ToModelFn>,
 }
 
 impl InputProgram for GraphInput {
     fn populate(&mut self, resolve: &Resolve<'_>) -> Result<Option<Frame>, NodeError> {
         self.program
-            .populate(resolve, self.to_model)
+            .populate(resolve)
             .map_err(|e| NodeError::new(e.to_string()))
     }
 
@@ -69,43 +70,17 @@ impl InputProgram for GraphInput {
     }
 }
 
-/// A plan has device-model input ports, which convert colours, and no converter was given.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("input ports with a device model need a colour converter, and none was given: {}", .ports.join(", "))]
-pub struct MissingConverter {
-    /// The ports, as `node.port`, sorted.
-    pub ports: Vec<String>,
-}
-
 impl RunPlan {
     /// The plan the graph builder made, as the runtime runs it, and its node objects in the
-    /// order they were added. `to_model` converts colours for sinks' device-model ports.
-    ///
-    /// # Errors
-    /// If `to_model` is `None` and an input port has a device model: every colour it reads
-    /// would fail the node's pull, so the plan is refused before it runs.
-    pub fn from_execution_plan(
-        mut plan: rasl_graph::ExecutionPlan,
-        to_model: Option<rasl_graph::ToModelFn>,
-    ) -> Result<(Self, Vec<NamedNode>), MissingConverter> {
-        if to_model.is_none() {
-            let ports: Vec<String> = plan
-                .input_programs
-                .iter()
-                .filter(|(_, program)| program.device_model.is_some())
-                .map(|((node, port), _)| format!("{node}.{port}"))
-                .collect();
-            if !ports.is_empty() {
-                return Err(MissingConverter { ports });
-            }
-        }
+    /// order they were added.
+    pub fn from_execution_plan(mut plan: rasl_graph::ExecutionPlan) -> (Self, Vec<NamedNode>) {
         let nodes = plan.take_nodes();
         let input_programs = std::mem::take(&mut plan.input_programs)
             .into_iter()
             .map(|(key, program)| {
                 (
                     key,
-                    Box::new(GraphInput { program, to_model }) as Box<dyn InputProgram>,
+                    Box::new(GraphInput { program }) as Box<dyn InputProgram>,
                 )
             })
             .collect();
@@ -117,7 +92,7 @@ impl RunPlan {
             output_types: std::mem::take(&mut plan.output_types),
             input_programs,
         };
-        Ok((run, nodes))
+        (run, nodes)
     }
 }
 
@@ -355,8 +330,14 @@ pub struct PlanUpdate {
     pub removed: Vec<Arc<str>>,
     /// Nodes to stop, whose new objects (in `nodes`) are then started.
     pub restarted: Vec<Arc<str>>,
-    /// New settings for running nodes to take in place, by node id.
+    /// New settings for running nodes, by node id. The runtime checks each with its node
+    /// first (`rasl_graph::prepare_update`); if every one is accepted, the nodes that can
+    /// take theirs in place do, and the rest are rebuilt with `rebuild` and restarted.
     pub updated: Vec<(Arc<str>, ConfigValue)>,
+    /// Builds a node anew from its settings (the node registry's builder), for a node in
+    /// `updated` that cannot take its new settings in place. Without it, such a node
+    /// refuses the update.
+    pub rebuild: Option<Rebuild>,
     /// Running nodes whose connections alone changed.
     pub rerouted: Vec<Arc<str>>,
     /// Every change found, for people (`changed graph > node "leds" > max_count`).

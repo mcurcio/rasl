@@ -33,9 +33,9 @@ pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{
     edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, NodeObjectsError, PlanUpdate, PortKey,
-    RunPlan, SimpleInput,
+    Rebuild, RunPlan, SimpleInput,
 };
-pub use resources::{ResourceHolder, ResourceRegistry};
+pub use resources::ResourceRegistry;
 pub use runtime::{
     start_retry_delay, Runtime, RuntimeError, RuntimeHandle, RuntimeOptions, StartRetry,
     UpdateError, UpdatePending, UpdateRefused, START_RETRY_FIRST_SECONDS, START_RETRY_MAX_SECONDS,

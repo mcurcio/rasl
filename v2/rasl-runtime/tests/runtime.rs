@@ -471,17 +471,18 @@ mod nodes {
     use std::any::Any;
     use std::sync::{Arc, Mutex};
 
+    use crate::common::test_base;
     use rasl_graph::{
         InputPortSpec, Node, NodeError, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
     };
-    use rasl_signal::{Frame, Metadata, Payload, RollingCounter, COUNTER, MATRIX};
+    use rasl_signal::{Frame, Payload, RollingCounter, COUNTER, MATRIX};
 
     /// Writes a counter of its pull count to `out`.
     pub struct Counter {
         pub written: Arc<Mutex<Vec<RollingCounter>>>,
         inputs: PortSpecs<InputPortSpec>,
         outputs: PortSpecs<OutputPortSpec>,
-        metadata: Metadata,
+        base: rasl_graph::NodeBase,
     }
 
     impl Counter {
@@ -490,24 +491,24 @@ mod nodes {
                 written: Arc::default(),
                 inputs: PortSpecs::empty(),
                 outputs: PortSpecs::new([("out", OutputPortSpec::new(&COUNTER))]),
-                metadata: Metadata::new(),
+                base: test_base("count"),
             }
         }
     }
 
     #[async_trait::async_trait]
     impl Node for Counter {
-        fn id(&self) -> &str {
-            "count"
-        }
         fn inputs(&self) -> &PortSpecs<InputPortSpec> {
             &self.inputs
         }
         fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
             &self.outputs
         }
-        fn metadata(&self) -> &Metadata {
-            &self.metadata
+        fn base(&self) -> &rasl_graph::NodeBase {
+            &self.base
+        }
+        fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+            &mut self.base
         }
         fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
             let mut written = self.written.lock().unwrap();
@@ -525,7 +526,7 @@ mod nodes {
         pub read: Arc<Mutex<Vec<Option<Payload>>>>,
         inputs: PortSpecs<InputPortSpec>,
         outputs: PortSpecs<OutputPortSpec>,
-        metadata: Metadata,
+        base: rasl_graph::NodeBase,
     }
 
     impl PayloadReader {
@@ -534,24 +535,24 @@ mod nodes {
                 read: Arc::default(),
                 inputs: PortSpecs::new([("in", InputPortSpec::new(accepts))]),
                 outputs: PortSpecs::empty(),
-                metadata: Metadata::new(),
+                base: test_base("reader"),
             }
         }
     }
 
     #[async_trait::async_trait]
     impl Node for PayloadReader {
-        fn id(&self) -> &str {
-            "reader"
-        }
         fn inputs(&self) -> &PortSpecs<InputPortSpec> {
             &self.inputs
         }
         fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
             &self.outputs
         }
-        fn metadata(&self) -> &Metadata {
-            &self.metadata
+        fn base(&self) -> &rasl_graph::NodeBase {
+            &self.base
+        }
+        fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+            &mut self.base
         }
         fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
             Some(50.0)
@@ -572,7 +573,7 @@ mod nodes {
         pub carried: Arc<Mutex<Vec<&'static str>>>,
         inputs: PortSpecs<InputPortSpec>,
         outputs: PortSpecs<OutputPortSpec>,
-        metadata: Metadata,
+        base: rasl_graph::NodeBase,
     }
 
     impl Typed {
@@ -582,24 +583,24 @@ mod nodes {
                 carried: Arc::default(),
                 inputs: PortSpecs::empty(),
                 outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX))]),
-                metadata: Metadata::new(),
+                base: test_base(id),
             }
         }
     }
 
     #[async_trait::async_trait]
     impl Node for Typed {
-        fn id(&self) -> &str {
-            &self.id
-        }
         fn inputs(&self) -> &PortSpecs<InputPortSpec> {
             &self.inputs
         }
         fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
             &self.outputs
         }
-        fn metadata(&self) -> &Metadata {
-            &self.metadata
+        fn base(&self) -> &rasl_graph::NodeBase {
+            &self.base
+        }
+        fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+            &mut self.base
         }
         fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
             let ty = io.carries("out").unwrap_or(&MATRIX);
@@ -645,11 +646,12 @@ mod test_end_of_tick {
 
     struct Recorder(Arc<Mutex<Vec<String>>>);
     impl EndOfTick for Recorder {
-        fn end_tick(&self, tick: &TickContext) {
+        fn end_tick(&self, tick: &TickContext) -> Result<(), rasl_graph::ResourceError> {
             self.0
                 .lock()
                 .unwrap()
                 .push(format!("end {}", (tick.t * 1e6).round() / 1e6));
+            Ok(())
         }
     }
 
@@ -657,21 +659,22 @@ mod test_end_of_tick {
     struct Holder {
         probe: Probe,
         log: Arc<Mutex<Vec<String>>>,
+        lease: Option<rasl_graph::Lease>,
     }
 
     #[async_trait::async_trait]
     impl rasl_graph::Node for Holder {
-        fn id(&self) -> &str {
-            &self.probe.id
-        }
         fn inputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::InputPortSpec> {
             self.probe.inputs()
         }
         fn outputs(&self) -> &rasl_graph::PortSpecs<rasl_graph::OutputPortSpec> {
             self.probe.outputs()
         }
-        fn metadata(&self) -> &rasl_signal::Metadata {
-            self.probe.metadata()
+        fn base(&self) -> &rasl_graph::NodeBase {
+            self.probe.base()
+        }
+        fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
+            self.probe.base_mut()
         }
         fn pull_rate(&self, w: &rasl_graph::Wiring) -> Option<f64> {
             self.probe.pull_rate(w)
@@ -682,7 +685,7 @@ mod test_end_of_tick {
                 params: vec![],
             };
             let log = Arc::clone(&self.log);
-            ctx.resources
+            let lease = ctx
                 .acquire(
                     key.clone(),
                     Box::new(move || {
@@ -694,7 +697,14 @@ mod test_end_of_tick {
                 )
                 .await
                 .map_err(|e| NodeError::new(e.0))?;
-            ctx.resources.on_end_tick(&key, Arc::new(Recorder(log)));
+            lease.on_end_tick(Arc::new(Recorder(log)));
+            self.lease = Some(lease);
+            Ok(())
+        }
+        async fn stop(&mut self, _ctx: &NodeContext) -> Result<(), NodeError> {
+            if let Some(lease) = self.lease.take() {
+                lease.release().await;
+            }
             Ok(())
         }
         fn pull(
@@ -723,6 +733,7 @@ mod test_end_of_tick {
                 Box::new(Holder {
                     probe: Probe::sink(id, 20.0),
                     log: Arc::clone(&log),
+                    lease: None,
                 }),
             )
         };

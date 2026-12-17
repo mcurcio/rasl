@@ -8,8 +8,9 @@ use rasl_graph::{Node, NodeContext, NodeError, Pusher};
 use rasl_signal::{Frame, PayloadType};
 use tokio::task::AbortHandle;
 
+use crate::clock::Clock;
 use crate::plan::{PortKey, RunPlan};
-use crate::resources::{ResourceHolder, ResourceRegistry};
+use crate::resources::ResourceRegistry;
 use crate::timing::NodeSet;
 
 /// One output port's state.
@@ -89,8 +90,6 @@ pub struct NodeRuntime {
     pub(crate) ports: NodePorts,
     /// Its context, once started.
     pub(crate) ctx: Option<NodeContext>,
-    /// Its holds on shared resources, since it last started.
-    pub(crate) holder: Option<Arc<ResourceHolder>>,
     /// The tick time the node last ran at (its start time before its first run).
     pub last_invoke_time: f64,
     /// Its background tasks; aborted when it stops.
@@ -116,7 +115,6 @@ impl NodeRuntime {
             node,
             ports,
             ctx: None,
-            holder: None,
             last_invoke_time: 0.0,
             background: Arc::default(),
             stopped: false,
@@ -189,7 +187,7 @@ pub(crate) async fn start_node(
     nodes: &mut NodeMap,
     id: &Arc<str>,
     resources: &Arc<ResourceRegistry>,
-    now: f64,
+    clock: &Arc<dyn Clock>,
 ) -> Result<(), NodeError> {
     let runtime = nodes
         .get_mut(id)
@@ -203,13 +201,10 @@ pub(crate) async fn start_node(
         .filter(|o| o.pushed)
         .map(|o| (Arc::clone(&o.name), Arc::clone(&o.push)))
         .collect();
-    // Each start holds its resources through its own holder, so the node can never release
-    // a hold it did not take
-    let holder = Arc::new(ResourceHolder::new(Arc::clone(resources)));
-    runtime.holder = Some(Arc::clone(&holder));
+    let ctx_clock = Arc::clone(clock);
     let ctx = NodeContext::new(
         Arc::clone(id),
-        holder,
+        Arc::clone(resources) as Arc<dyn rasl_graph::Resources>,
         plan.wiring(id),
         move |task| {
             // A panicking background task is logged; it ends only that task
@@ -228,10 +223,11 @@ pub(crate) async fn start_node(
                 Pusher::new(move |frame| *slot.lock().expect("push lock") = Some(frame))
             })
         },
-    );
+    )
+    .with_clock(Arc::new(move || ctx_clock.now()));
     runtime.ctx = Some(ctx.clone());
     runtime.stopped = false;
-    runtime.last_invoke_time = now;
+    runtime.last_invoke_time = clock.now();
     crate::panic::catch_async(runtime.node.start(&ctx))
         .await
         .unwrap_or_else(|m| Err(crate::executor::panicked(&m)))?;
@@ -257,13 +253,6 @@ pub(crate) async fn stop_node(nodes: &mut NodeMap, id: &str) {
     match stopped {
         Ok(()) => tracing::debug!(node_id = %id, "node_stopped"),
         Err(e) => tracing::warn!(node_id = %id, error = %e, "node_stop_failed"),
-    }
-    if let Some(holder) = &runtime.holder {
-        let held = holder.held();
-        if !held.is_empty() {
-            let held: Vec<String> = held.iter().map(|(k, n)| format!("{k} x{n}")).collect();
-            tracing::warn!(node_id = %id, resources = ?held, "node_stopped_holding_resources");
-        }
     }
     for handle in runtime
         .background
