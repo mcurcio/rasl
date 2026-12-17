@@ -1124,7 +1124,7 @@ impl GraphBuilder {
         counts.resolve()?;
         self.check_pass_through_widths(&incoming, &counts)?;
         let input_programs =
-            compile_input_programs(&self.nodes, &incoming, &back_edges, &counts.inputs);
+            compile_input_programs(&self.nodes, &incoming, &back_edges, &counts.inputs)?;
         let input_counts = counts.inputs.clone();
         let output_counts = counts
             .outputs

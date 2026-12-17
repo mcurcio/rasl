@@ -1,6 +1,266 @@
 {
  "back_edges": [],
  "config": "family_room.conf",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "hue_ramp",
+    "out",
+    "hsl",
+    "hue"
+   ],
+   [
+    "hyperhdr_dmx",
+    "dmx",
+    "hyperhdr",
+    "input"
+   ],
+   [
+    "hyperhdr",
+    "output",
+    "hyperhdr_color",
+    "color"
+   ],
+   [
+    "pure_white",
+    "out",
+    "white_150",
+    "color"
+   ],
+   [
+    "hsl",
+    "out",
+    "hsl_rgb",
+    "color"
+   ],
+   [
+    "hsl_rgb",
+    "color",
+    "rgb_150",
+    "color"
+   ],
+   [
+    "rgb_150",
+    "color",
+    "twinkle",
+    "input"
+   ],
+   [
+    "twinkle",
+    "out",
+    "minute_crossfade",
+    "input0"
+   ],
+   [
+    "white_150",
+    "color",
+    "white_twinkle",
+    "input"
+   ],
+   [
+    "white_twinkle",
+    "out",
+    "minute_crossfade",
+    "input1"
+   ],
+   [
+    "minute_selector",
+    "out",
+    "minute_crossfade",
+    "selector"
+   ],
+   [
+    "minute_crossfade",
+    "out",
+    "console",
+    "dmx"
+   ],
+   [
+    "minute_crossfade",
+    "out",
+    "leds",
+    "pixels"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "hue_ramp",
+    "inputs": [
+     "phase",
+     "speed"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "WaveformNode"
+   },
+   {
+    "id": "xmas_light_colors",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "hyperhdr_dmx",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [
+     "dmx",
+     "count",
+     "terminated"
+    ],
+    "type": "SacnUniverseNode"
+   },
+   {
+    "id": "pure_white",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "LiteralNode"
+   },
+   {
+    "id": "minute_selector",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "CronNode"
+   },
+   {
+    "id": "hsl",
+    "inputs": [
+     "hue",
+     "saturation",
+     "lightness"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "ComposeNode"
+   },
+   {
+    "id": "hyperhdr",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "output"
+    ],
+    "type": "ReshapeNode"
+   },
+   {
+    "id": "white_150",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "hsl_rgb",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "hyperhdr_color",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "white_twinkle",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "TwinkleEffectNode"
+   },
+   {
+    "id": "rgb_150",
+    "inputs": [
+     "color"
+    ],
+    "outputs": [
+     "color"
+    ],
+    "type": "ColorNode"
+   },
+   {
+    "id": "twinkle",
+    "inputs": [
+     "input"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "TwinkleEffectNode"
+   },
+   {
+    "id": "minute_crossfade",
+    "inputs": [
+     "input0",
+     "input1",
+     "selector"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "CrossfadeNode"
+   },
+   {
+    "id": "console",
+    "inputs": [
+     "dmx"
+    ],
+    "outputs": [],
+    "type": "ConsoleSinkNode"
+   },
+   {
+    "id": "leds",
+    "inputs": [
+     "pixels"
+    ],
+    "outputs": [],
+    "type": "DdpSinkNode"
+   }
+  ],
+  "topological_order": [
+   "hue_ramp",
+   "xmas_light_colors",
+   "hyperhdr_dmx",
+   "pure_white",
+   "minute_selector",
+   "hsl",
+   "hyperhdr",
+   "white_150",
+   "hsl_rgb",
+   "hyperhdr_color",
+   "white_twinkle",
+   "rgb_150",
+   "twinkle",
+   "minute_crossfade",
+   "console",
+   "leds"
+  ]
+ },
  "edges": [
   [
    "hue_ramp",

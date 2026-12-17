@@ -29,6 +29,8 @@ Format (version 1); every map is sorted by key, so the bytes repeat:
   name or null) and ``ops``. An op is ``{op: "copy" | "repeat", source, source_port,
   is_back_edge, src: [start, end], dst: [start, end]}``, ends null when open (Python's -1),
   plus ``repeat`` and ``repeat_until`` for a repeat.
+- ``cycle_warning``: the ``CycleWarning`` text the build raised, or null.
+- ``describe``: ``plan.describe()`` (each node's class name and ports, the edges, the order).
 """
 
 from __future__ import annotations
@@ -91,8 +93,9 @@ def _route(program: Any) -> Dict[str, Any]:
     }
 
 
-def dump(plan: Any, config_name: str) -> Dict[str, Any]:
-    """The plan dump of a built ``ExecutionPlan``."""
+def dump(plan: Any, config_name: str, cycle_warning: Optional[str] = None) -> Dict[str, Any]:
+    """The plan dump of a built ``ExecutionPlan``; ``cycle_warning`` is the text of the
+    ``CycleWarning`` its build raised, if any."""
     edges = [
         [
             e.source,
@@ -117,15 +120,30 @@ def dump(plan: Any, config_name: str) -> Dict[str, Any]:
         "output_counts": _nested(dict(plan.output_counts)),
         "output_types": _nested({k: t.__name__ for k, t in plan.output_types.items()}),
         "routes": _nested({k: _route(p) for k, p in plan.input_programs.items()}),
+        "cycle_warning": cycle_warning,
+        "describe": json.loads(json.dumps(plan.describe())),
     }
+
+
+def _built(make: Any) -> Tuple[Any, Optional[str]]:
+    """``make()``'s plan and the text of the ``CycleWarning`` it raised, if any."""
+    import warnings
+
+    from rasl.graph import CycleWarning
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        plan = make()
+    cycles = [str(w.message) for w in caught if issubclass(w.category, CycleWarning)]
+    return plan, (cycles[-1] if cycles else None)
 
 
 def render(config: Path) -> bytes:
     """The plan dump of ``config`` as JSON text, as the files hold it."""
     from rasl.config.reload import ConfigSession
 
-    plan = ConfigSession(config).plan
-    return _text(dump(plan, config.name))
+    plan, cycle_warning = _built(lambda: ConfigSession(config).plan)
+    return _text(dump(plan, config.name, cycle_warning))
 
 
 def _payload_class(name: str) -> Any:
@@ -165,8 +183,9 @@ def _output_spec(spec: Dict[str, Any]) -> Any:
     return OutputPortSpec(_payload_class(spec["type"]), **kwargs)
 
 
-class _FixtureNode:
-    """A node of the given port specs that does nothing (Rust's test ``Mock``)."""
+class Mock:
+    """A node of the given port specs that does nothing: Rust's test ``Mock``, by the same
+    class name, so the dumps' ``describe`` types match."""
 
     def __init__(self, node: Dict[str, Any]) -> None:
         from rasl.graph.ports import PortGroup
@@ -176,10 +195,10 @@ class _FixtureNode:
         self.outputs = PortGroup.outputs(**{n: _output_spec(s) for n, s in node["outputs"].items()})
 
     async def start(self, ctx: Any) -> None:
-        pass
+        """Nothing to start."""
 
     async def stop(self, ctx: Any) -> None:
-        pass
+        """Nothing to stop."""
 
 
 def _slice_of(value: Any) -> Any:
@@ -195,7 +214,7 @@ def build_fixture(graph: Dict[str, Any]) -> Any:
 
     builder = GraphBuilder()
     for node in graph["nodes"]:
-        builder.add_node(GraphInputNode(GraphInputNode.Config(id=node["id"])) if node.get("class") == "GraphInputNode" else _FixtureNode(node))
+        builder.add_node(GraphInputNode(GraphInputNode.Config(id=node["id"])) if node.get("class") == "GraphInputNode" else Mock(node))
     for source, source_port, target, target_port, ss, ts, repeat, until in graph["edges"]:
         builder.connect(
             source,
@@ -216,15 +235,11 @@ def _text(document: Dict[str, Any]) -> bytes:
 
 def fixtures() -> List[Tuple[Path, bytes]]:
     """Every fixture graph's dump path and text."""
-    import warnings
-
     graphs = json.loads(FIXTURES.read_text())["graphs"]
     out = []
     for name, graph in sorted(graphs.items()):
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            plan = build_fixture(graph)
-        out.append((FIXTURES.parent / f"{name}.json", _text(dump(plan, name))))
+        plan, cycle_warning = _built(lambda g=graph: build_fixture(g))
+        out.append((FIXTURES.parent / f"{name}.json", _text(dump(plan, name, cycle_warning))))
     return out
 
 
