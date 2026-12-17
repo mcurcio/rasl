@@ -1,0 +1,8 @@
+# S5a effect nodes (PR 35): Python tests that share a name in the nodes domain, ported under a name that says the node.
+tests/nodes/test_select_columns_node.py::test_a_hue_table_in_gives_a_plain_matrix_out  test_select_columns_a_hue_table_in_gives_a_plain_matrix_out
+tests/nodes/test_pad_rows_node.py::test_a_hue_table_in_gives_a_plain_matrix_out  test_pad_rows_a_hue_table_in_gives_a_plain_matrix_out
+tests/nodes/test_propagate_node.py::test_no_frame_writes_nothing  test_propagate_no_frame_writes_nothing
+tests/nodes/test_reshape_node.py::test_no_frame_writes_nothing  test_reshape_no_frame_writes_nothing
+tests/nodes/test_slot_sum_node.py::test_shapes_the_plan_could_not_check_raise_at_run_time  test_slot_sum_shapes_the_plan_could_not_check_raise_at_run_time
+tests/nodes/test_twinkle_nodes.py::TestSeededRandomNode::test_different_seed_different_values  test_seeded_random_different_seed_different_values
+tests/nodes/test_twinkle_nodes.py::TestTwinkleEffectNode::test_different_seed_different_values  test_twinkle_different_seed_different_values
