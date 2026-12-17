@@ -55,7 +55,10 @@ time and no network. A Rust candidate trace must be run the same way, with the v
   clock reads `cron_epoch + t` (naive local time); the epoch sits 5 seconds before a minute so
   the long runs cross many minutes.
 - **Network.** Every socket a device opens records what it would send. sACN's CID and LIFX's
-  source id are fixed (`sacn_cid`, `lifx_source`). A Govee lamp's status query gets no answer.
+  source id are fixed (`sacn_cid`, `lifx_source`): Python's tracer patches `uuid4` and
+  `secrets.randbits`; in Rust, call `rasl_devices::sacn::transport::fix_cid(Some(cid))` and
+  `rasl_devices::lifx::fix_source(Some(n))` (process-wide) before the runtime starts. A Govee
+  lamp's status query gets no answer.
 - **Stimulus.** Before each tick, every universe a `SacnUniverse` receives gets the E1.31 data
   packets `rasl_parity::SacnStimulus` (Python: `SacnStimulus` in `trace.py`) makes for that
   tick, delivered through the receiver as real packets are. Two sources, A and B, each with
