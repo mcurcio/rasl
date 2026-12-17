@@ -141,8 +141,9 @@ impl RgbRow {
         }
     }
 
-    /// The payload's one row as rgb bytes, or `None` (logged) when it cannot be sent.
-    pub(crate) fn rgb_row(&mut self, payload: &MatrixPayload) -> Option<[u8; 3]> {
+    /// The payload's one row as rgb bytes, or `None` (logged) when it cannot be sent: when
+    /// it does not convert, or the input had `rows` rows, not one.
+    pub(crate) fn rgb_row(&mut self, payload: &MatrixPayload, rows: usize) -> Option<[u8; 3]> {
         let rgb = match rasl_color::coerce_color(&payload.clone().into())
             .and_then(|c| rasl_color::to_model(&c, &rasl_color::RGB))
         {
@@ -160,7 +161,6 @@ impl RgbRow {
             self.events.note("govee_channel_mismatch", data.ncols());
             return None;
         }
-        let rows = data.nrows();
         if rows != 1 {
             if Some(rows) != self.bad_row_count {
                 tracing::warn!(parent: &self.span, event = "govee_row_count", expected = 1, received = rows);
@@ -237,7 +237,8 @@ impl Node for GoveeLightNode {
             self.stats.reject();
             return Ok(());
         };
-        outbox.put(|slot| slot.fill(matrix));
+        // One row is all a Govee light sends; the outlet checks the count it had
+        outbox.put(|slot| slot.fill_rows(matrix, 1));
         self.stats.handed();
         Ok(())
     }
@@ -268,7 +269,8 @@ struct GoveeOutlet {
     events: Arc<Events>,
 }
 
-/// Values a Govee mailbox slot holds without allocating: a few rows of a colour.
+/// Values a Govee mailbox slot holds without allocating: the one row it copies, of any
+/// colour model's width.
 const RAW_CAPACITY: usize = 16;
 
 #[async_trait::async_trait]
@@ -283,7 +285,7 @@ impl Outlet for GoveeOutlet {
             tracing::error!(parent: &self.span, event = "govee_invalid_payload", reason = "unsupported_type");
             return;
         };
-        let Some([r, g, b]) = self.rgb.rgb_row(&payload) else {
+        let Some([r, g, b]) = self.rgb.rgb_row(&payload, raw.rows_seen()) else {
             return;
         };
         let sent = match self

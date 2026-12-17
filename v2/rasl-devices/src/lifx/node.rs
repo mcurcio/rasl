@@ -254,7 +254,11 @@ impl Node for LifxSinkNode {
         if matrix.data().iter().any(|v| v.is_nan()) {
             return Err(NodeError::new("cannot convert float NaN to integer"));
         }
-        outbox.put(|slot| slot.fill(matrix));
+        // Only the rows the outlet sends: one per target, or the first; it checks the
+        // count the input had
+        let rows = matrix.data().nrows();
+        let keep = if rows == self.targets { rows } else { 1 };
+        outbox.put(|slot| slot.fill_rows(matrix, keep));
         self.stats.handed();
         Ok(())
     }
@@ -323,7 +327,7 @@ impl Outlet for LifxOutlet {
             return;
         };
         let data = hsbk.data();
-        let rows = data.nrows();
+        let rows = raw.rows_seen();
         let count = self.clients.len();
         let fits = rows == count || rows == 1 || count == 1;
         if rows == 0 || !fits {
