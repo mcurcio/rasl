@@ -28,3 +28,8 @@ knobly.workspace = true
 rasl-nodes.workspace = true
 rasl-devices.workspace = true
 serde_json.workspace = true
+# The palette graph tests (tests/palette_graph.rs) run the shipped graph types on the runtime.
+rasl-runtime.workspace = true
+rasl-color.workspace = true
+ndarray.workspace = true
+tokio.workspace = true

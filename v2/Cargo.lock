@@ -471,15 +471,19 @@ name = "rasl-config"
 version = "0.0.0"
 dependencies = [
  "knobly",
+ "ndarray",
+ "rasl-color",
  "rasl-devices",
  "rasl-graph",
  "rasl-nodes",
+ "rasl-runtime",
  "rasl-signal",
  "rasl-units",
  "regex",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "tracing",
 ]
 
