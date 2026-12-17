@@ -40,7 +40,7 @@ pub const TYPE_GRAPH_DIRECTIVES: &[&str] = &["node", CLOCK, "param", "input", "o
 pub const CLOCK: &str = "clock";
 
 /// What a clock block may hold; anything else is `rasl/unknown-directive`.
-pub const CLOCK_DIRECTIVES: &[&str] = &["rate", "node", CLOCK];
+pub const CLOCK_DIRECTIVES: &[&str] = &["rate", "connect", "node", CLOCK];
 
 /// A name a graph line writes (a node id, a port): letters, digits and `_`, not first a digit.
 pub const ID_PATTERN: &str = r"[A-Za-z_][A-Za-z0-9_]*";
@@ -207,7 +207,22 @@ pub struct ClockLine<'t> {
     /// Its `rate` line: show seconds per second of its parent, 0 or more, finite; 1 when it
     /// has none.
     pub rate: f64,
+    /// Its `connect <node>[.<port>];` line, if its rate follows a node's output live.
+    pub input: Option<ClockSource<'t>>,
     /// The `clock` directive.
+    pub directive: Directive<'t>,
+}
+
+/// A clock's live rate input: `connect <node>[.<port>];` in its block. The first value of
+/// that output, read each tick, is the clock's rate relative to its parent from the next
+/// tick on (time model T7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClockSource<'t> {
+    /// The node, as written in the clock's graph.
+    pub node: String,
+    /// Its output port; `None` for its default.
+    pub port: Option<String>,
+    /// The `connect` line.
     pub directive: Directive<'t>,
 }
 
@@ -805,13 +820,42 @@ fn read_clock<'t>(
             ),
         }
     }
+    let mut input = None;
+    for (index, line) in lines.iter().filter(|l| l.name() == "connect").enumerate() {
+        let source = match arg_texts(line).as_slice() {
+            [one] if index == 0 => parse_port_ref(one).ok().filter(|r| r.slice.is_none()),
+            _ => None,
+        };
+        match source.and_then(|r| r.node.map(|node| (node, r.port))) {
+            Some((node, port)) => {
+                input = Some(ClockSource {
+                    node,
+                    port,
+                    directive: *line,
+                });
+            }
+            None => problems.add(
+                line,
+                &format!(
+                    "clock {id}: a clock takes one live rate input, 'connect <node>[.<port>];' \
+                     with no slice"
+                ),
+                "rasl/clock-input",
+            ),
+        }
+    }
+    let first = clocks.len();
     clocks.push(ClockLine {
         id: id.clone(),
         parent: parent.map(String::from),
         rate,
+        input,
         directive,
     });
-    let body: Vec<Directive<'t>> = lines.into_iter().filter(|l| l.name() != "rate").collect();
+    let body: Vec<Directive<'t>> = lines
+        .into_iter()
+        .filter(|l| l.name() != "rate" && l.name() != "connect")
+        .collect();
     read_lines(
         &body,
         CLOCK_DIRECTIVES,
@@ -822,6 +866,19 @@ fn read_clock<'t>(
         nodes,
         clocks,
     );
+    let holds_clocks = clocks[first + 1..]
+        .iter()
+        .any(|c| c.parent.as_deref() == Some(id.as_str()));
+    if clocks[first].input.is_some() && holds_clocks {
+        problems.add(
+            &directive,
+            &format!(
+                "clock {id} follows a live rate input, so it cannot hold other clocks: its time is \
+                 integrated tick by tick"
+            ),
+            "rasl/clock-input",
+        );
+    }
 }
 
 fn read_type<'t>(

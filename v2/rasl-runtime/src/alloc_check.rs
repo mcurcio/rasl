@@ -423,6 +423,14 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     for pair in ids[1..].windows(2) {
         plan = plan.connect(Edge::new(pair[0], "out", pair[1], "in"));
     }
+    // b and c run on a show clock whose rate follows a's output live (time model T7)
+    let (with_clock, live) = plan.with_clock("live", None, 0.5);
+    plan = with_clock.on_clock("b", live).on_clock("c", live);
+    plan.clock_inputs.push(rasl_graph::ClockInput {
+        clock: live,
+        node: "a".into(),
+        port: "out".into(),
+    });
     let pusher: Arc<Mutex<Option<Pusher>>> = Arc::default();
     let mut nodes: Vec<(String, Box<dyn Node>)> = vec![(
         "pushed".into(),

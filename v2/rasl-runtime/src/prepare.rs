@@ -27,7 +27,7 @@ pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked
             update.transition
         )));
     }
-    if update.plan.clocks != current.clocks {
+    if update.plan.clocks != current.clocks || update.plan.clock_inputs != current.clock_inputs {
         // The reload rules for clocks (time model T2) land with the Rust config reload
         return Err(UpdateRefused(
             "a plan update cannot change the show clocks yet".to_owned(),

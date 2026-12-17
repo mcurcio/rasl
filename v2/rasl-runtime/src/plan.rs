@@ -150,6 +150,7 @@ impl RunPlan {
             settings,
             clocks: std::mem::take(&mut plan.clocks),
             node_clocks: std::mem::take(&mut plan.node_clocks),
+            clock_inputs: std::mem::take(&mut plan.clock_inputs),
         };
         (run, nodes)
     }
@@ -187,6 +188,8 @@ pub struct RunPlan {
     pub clocks: Vec<crate::clocks::ClockSpec>,
     /// The declared clock each node runs on; a node not listed is on the root clock.
     pub node_clocks: BTreeMap<Arc<str>, rasl_graph::ClockId>,
+    /// The clocks whose rate follows a node's output live (time model T7).
+    pub clock_inputs: Vec<rasl_graph::ClockInput>,
 }
 
 impl fmt::Debug for RunPlan {

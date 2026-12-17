@@ -178,3 +178,51 @@ fn an_empty_clock_loads() {
     let plan = build_plan(&tree("graph { clock idle { rate 2; } node TestWave w; }")).unwrap();
     assert_eq!(plan.clocks, vec![spec("idle", 0, 2.0)]);
 }
+
+#[test]
+fn a_clock_connect_line_makes_a_live_rate_input_and_its_nodes_forward_only() {
+    let plan = build_plan(&tree(
+        "graph {
+            node TestWave fader;
+            clock live { connect fader; node TestWave w; }
+            node TestWave free;
+        }",
+    ))
+    .unwrap();
+    assert_eq!(
+        plan.clock_inputs,
+        vec![rasl_graph::ClockInput {
+            clock: ClockId(1),
+            node: Arc::from("fader"),
+            port: Arc::from("output"),
+        }]
+    );
+    let level = |node: &str| plan.seekability()[&(Arc::from(node), Arc::from("output"))];
+    assert_eq!(level("w"), rasl_graph::Seekability::ForwardOnly);
+    assert_eq!(level("free"), level("fader"));
+}
+
+#[test]
+fn a_live_rate_input_is_checked() {
+    let codes_of = |text: &str| codes(&read_graph_lines(&tree(text)).unwrap_err());
+    assert_eq!(
+        codes_of("graph { node TestWave f; clock c { connect f; connect f; node TestWave w; } }"),
+        ["rasl/clock-input"]
+    );
+    assert_eq!(
+        codes_of("graph { node TestWave f; clock c { connect f[0~1]; node TestWave w; } }"),
+        ["rasl/clock-input"]
+    );
+    assert_eq!(
+        codes_of("graph { node TestWave f; clock c { connect f; clock d { node TestWave w; } } }"),
+        ["rasl/clock-input"]
+    );
+    assert_eq!(
+        build_codes("graph { clock c { connect nobody; node TestWave w; } }"),
+        ["rasl/clock-input"]
+    );
+    assert_eq!(
+        build_codes("graph { node TestWave f; clock c { connect f.nope; node TestWave w; } }"),
+        ["rasl/clock-input"]
+    );
+}

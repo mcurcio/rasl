@@ -16,6 +16,18 @@ impl ClockId {
     }
 }
 
+/// A clock whose rate follows a node's output live (time model T7): the first value of
+/// `node`'s output `port`, read each tick, is the clock's rate relative to its parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClockInput {
+    /// The clock.
+    pub clock: ClockId,
+    /// The node whose output drives it.
+    pub node: std::sync::Arc<str>,
+    /// That node's output port.
+    pub port: std::sync::Arc<str>,
+}
+
 /// A show clock a plan declares (see `rasl_runtime::clocks`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClockSpec {

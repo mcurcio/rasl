@@ -383,7 +383,19 @@ impl Runtime {
             nodes.iter().map(|(id, _)| &**id),
         )?;
         check_clocks(&plan.clocks, &plan.node_clocks)?;
-        let (clocks, show_clocks) = ClockControl::new(&plan.clocks);
+        crate::clocks::check_clock_inputs(&plan.clocks, &plan.clock_inputs)?;
+        for input in &plan.clock_inputs {
+            if !plan.node_order().contains(&input.node) {
+                let clock = &plan.clocks[usize::from(input.clock.0) - 1].name;
+                return Err(ClockError::InputNode {
+                    clock: clock.to_string(),
+                    node: input.node.to_string(),
+                }
+                .into());
+            }
+        }
+        let (clocks, mut show_clocks) = ClockControl::new(&plan.clocks);
+        show_clocks.follow(plan.clock_inputs.iter().map(|i| i.clock));
         let hub = PushHub::new();
         let ledger = Ledger::with_clock(Arc::clone(&clock));
         let mut map = NodeMap::new();
@@ -422,6 +434,7 @@ impl Runtime {
         );
         let mut show = show;
         show.executor.clocks = show_clocks;
+        show.executor.clock_inputs = plan.clock_inputs.clone();
         Ok(Self {
             show: Some(Box::new(show)),
             plan,

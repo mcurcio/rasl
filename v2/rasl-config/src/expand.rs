@@ -77,6 +77,9 @@ pub struct ExpandedClock<'t> {
     pub parent: Option<String>,
     /// Its configured rate.
     pub rate: f64,
+    /// Its live rate input: the plan id it names (a plain node or a node of a graph type),
+    /// the output port as written, and the `connect` line.
+    pub input: Option<(String, Option<String>, Directive<'t>)>,
     /// Its `clock` line.
     pub directive: Directive<'t>,
     /// Where errors about it go: its own line in the running graph, else the running
@@ -497,6 +500,13 @@ impl<'l, 't> Expander<'l, 't> {
                 path_id: plan_id.clone(),
                 parent,
                 rate: line.rate,
+                input: line.input.as_ref().map(|source| {
+                    let node = match prefix {
+                        None => source.node.clone(),
+                        Some(prefix) => path_id(prefix, &source.node),
+                    };
+                    (node, source.port.clone(), source.directive)
+                }),
                 directive: line.directive,
                 place: top.map_or(line.directive, |t| t.directive),
             });

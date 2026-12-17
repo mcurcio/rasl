@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use rasl_graph::mailbox::{mailbox, Bell, Mailbox, MailboxReader};
-use rasl_graph::ClockId;
+use rasl_graph::{ClockId, ClockInput};
 use rasl_signal::timewarp::{RateCurve, Schedule, MAX_DEPTH};
 
 /// The most clocks one plan may declare (the root not counted).
@@ -66,6 +66,22 @@ pub enum ClockError {
         /// The clock's index.
         clock: u16,
     },
+    /// A live rate input on a clock the plan does not declare, or the root, or one clock
+    /// given two inputs.
+    #[error("a live rate input names clock {0}, which is not a declared clock or already has one")]
+    InputClock(u16),
+    /// A live rate input read from a node the plan does not have.
+    #[error("clock '{clock}' follows node '{node}', which the plan does not have")]
+    InputNode {
+        /// The clock.
+        clock: String,
+        /// The node.
+        node: String,
+    },
+    /// A clock that follows a live input holds other clocks (its time is integrated per
+    /// tick, so a clock inside it could not be closed-form).
+    #[error("clock '{0}' follows a live rate input, so it cannot hold other clocks")]
+    LiveParent(String),
     /// A command named a clock the plan does not declare.
     #[error("no clock named '{0}'")]
     NoSuchClock(String),
@@ -109,6 +125,27 @@ pub fn check_clocks(
                 node: node.to_string(),
                 clock: clock.0,
             });
+        }
+    }
+    Ok(())
+}
+
+/// Check a plan's live rate inputs against its clocks: each names a declared clock (not the
+/// root), at most one per clock, and a clock with one holds no other clock.
+///
+/// # Errors
+/// [`ClockError::InputClock`] or [`ClockError::LiveParent`].
+pub fn check_clock_inputs(clocks: &[ClockSpec], inputs: &[ClockInput]) -> Result<(), ClockError> {
+    for (i, input) in inputs.iter().enumerate() {
+        let id = input.clock;
+        let twice = inputs[..i].iter().any(|other| other.clock == id);
+        if id.is_root() || usize::from(id.0) > clocks.len() || twice {
+            return Err(ClockError::InputClock(id.0));
+        }
+        if clocks.iter().any(|c| c.parent == id) {
+            return Err(ClockError::LiveParent(
+                clocks[usize::from(id.0) - 1].name.to_string(),
+            ));
         }
     }
     Ok(())
@@ -205,6 +242,10 @@ impl ClockControl {
             reader,
             current: set,
             now: Vec::with_capacity(MAX_CLOCKS + 1),
+            parents: std::iter::once(ClockId::ROOT)
+                .chain(specs.iter().map(|s| s.parent))
+                .collect(),
+            live: vec![None; specs.len() + 1],
         };
         (control, show)
     }
@@ -291,6 +332,25 @@ pub(crate) struct ShowClocks {
     current: Arc<ClockSet>,
     /// (show time, rate) per clock at this tick; capacity for every clock a plan may have.
     now: Vec<(f64, f64)>,
+    /// Each clock's parent, by id (the root's is itself).
+    parents: Vec<ClockId>,
+    /// Per clock: its live rate input's state, if it follows one.
+    live: Vec<Option<Live>>,
+}
+
+/// A clock that follows a live rate input (T7): its show time is integrated per tick by the
+/// trapezoid rule over its parent's time, as the C++ TWarp did, so it runs only forward.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Live {
+    /// The input's value read at the end of the last tick: `Some` a rate relative to the
+    /// parent (non-finite values held out, negative clamped to 0), `None` absent.
+    fed: Option<f64>,
+    /// Whether it has run a tick.
+    started: bool,
+    /// Its show time, relative rate and parent's show time at the last tick.
+    s: f64,
+    rel: f64,
+    parent_s: f64,
 }
 
 impl std::fmt::Debug for ShowClocks {
@@ -320,7 +380,49 @@ impl ShowClocks {
         self.now.clear();
         for clock in 0..self.current.len().min(self.now.capacity()) {
             let id = ClockId(u16::try_from(clock).unwrap_or(u16::MAX));
-            self.now.push(self.current.at(id, t));
+            let scheduled = self.current.at(id, t);
+            let now = match self.live.get_mut(clock).and_then(Option::as_mut) {
+                None => scheduled,
+                Some(live) => {
+                    // Parents come first, so the parent's time at this tick is known
+                    let parent = usize::from(self.parents[clock].0);
+                    let (parent_s, parent_rate) = if parent == 0 {
+                        (t, 1.0)
+                    } else {
+                        self.now[parent]
+                    };
+                    live.advance(scheduled, parent_s, parent_rate)
+                }
+            };
+            self.now.push(now);
+        }
+    }
+
+    /// Follow live rate inputs on `clocks` (checked by [`check_clock_inputs`]).
+    pub(crate) fn follow(&mut self, clocks: impl IntoIterator<Item = ClockId>) {
+        for clock in clocks {
+            if let Some(slot) = self.live.get_mut(usize::from(clock.0)) {
+                *slot = Some(Live {
+                    fed: None,
+                    started: false,
+                    s: 0.0,
+                    rel: 1.0,
+                    parent_s: 0.0,
+                });
+            }
+        }
+    }
+
+    /// The value a clock's live rate input read at the end of this tick, for the next:
+    /// `None` when the input has nothing (its node disabled, failed, or not yet published).
+    /// A non-finite value holds the rate as it is; a negative one is 0.
+    pub(crate) fn feed(&mut self, clock: ClockId, value: Option<f64>) {
+        if let Some(Some(live)) = self.live.get_mut(usize::from(clock.0)) {
+            live.fed = match value {
+                Some(v) if v.is_finite() => Some(v.max(0.0)),
+                Some(_) => Some(live.rel),
+                None => None,
+            };
         }
     }
 
@@ -331,6 +433,29 @@ impl ShowClocks {
             return None;
         }
         self.now.get(usize::from(clock.0)).copied()
+    }
+}
+
+impl Live {
+    /// (show time, rate) at this tick, given the schedule's (show time, rate) for the clock
+    /// and its parent's. With no input the clock runs at the schedule's relative rate (the
+    /// config's, or a command's).
+    fn advance(&mut self, scheduled: (f64, f64), parent_s: f64, parent_rate: f64) -> (f64, f64) {
+        let rel = match self.fed {
+            Some(v) => v,
+            None if parent_rate > 0.0 => scheduled.1 / parent_rate,
+            None => self.rel,
+        };
+        let s = if self.started {
+            self.s + 0.5 * (self.rel + rel) * (parent_s - self.parent_s).max(0.0)
+        } else {
+            self.started = true;
+            scheduled.0
+        };
+        self.s = s;
+        self.rel = rel;
+        self.parent_s = parent_s;
+        (s, rel * parent_rate)
     }
 }
 
@@ -437,5 +562,53 @@ mod tests {
             }
         });
         assert_eq!(calls, 0);
+    }
+
+    #[test]
+    fn test_a_live_clock_integrates_its_input_holds_bad_values_and_falls_back_when_absent() {
+        let (_, mut show) = ClockControl::new(&[spec("live", 0, 0.5)]);
+        show.follow([ClockId(1)]);
+        let at = |show: &mut ShowClocks, t: f64| {
+            show.begin_tick(t);
+            show.get(ClockId(1)).unwrap()
+        };
+        // The first tick takes the schedule's time; with no input, the config's rate
+        assert_eq!(at(&mut show, 1.0), (0.5, 0.5));
+        assert_eq!(at(&mut show, 2.0), (1.0, 0.5));
+        show.feed(ClockId(1), Some(2.0));
+        assert_eq!(at(&mut show, 3.0), (2.25, 2.0));
+        show.feed(ClockId(1), Some(f64::NAN));
+        assert_eq!(at(&mut show, 4.0), (4.25, 2.0));
+        show.feed(ClockId(1), Some(-3.0));
+        assert_eq!(at(&mut show, 5.0), (5.25, 0.0));
+        show.feed(ClockId(1), None);
+        assert_eq!(at(&mut show, 6.0), (5.5, 0.5));
+    }
+
+    #[test]
+    fn test_live_inputs_are_checked() {
+        let clocks = [spec("a", 0, 1.0), spec("b", 1, 1.0)];
+        let input = |clock: u16| ClockInput {
+            clock: ClockId(clock),
+            node: "n".into(),
+            port: "out".into(),
+        };
+        assert!(check_clock_inputs(&clocks, &[input(2)]).is_ok());
+        assert_eq!(
+            check_clock_inputs(&clocks, &[input(1)]),
+            Err(ClockError::LiveParent("a".into()))
+        );
+        assert_eq!(
+            check_clock_inputs(&clocks, &[input(0)]),
+            Err(ClockError::InputClock(0))
+        );
+        assert_eq!(
+            check_clock_inputs(&clocks, &[input(3)]),
+            Err(ClockError::InputClock(3))
+        );
+        assert_eq!(
+            check_clock_inputs(&clocks, &[input(2), input(2)]),
+            Err(ClockError::InputClock(2))
+        );
     }
 }

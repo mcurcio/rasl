@@ -60,6 +60,8 @@ pub struct ExecutionPlan {
     pub clocks: Vec<crate::ClockSpec>,
     /// The clock of each node not on the root clock.
     pub node_clocks: BTreeMap<Arc<str>, crate::ClockId>,
+    /// The clocks whose rate follows a node's output live.
+    pub clock_inputs: Vec<crate::ClockInput>,
     node_info: BTreeMap<Arc<str>, (String, ConfigValue)>,
     shapes: BTreeMap<Arc<str>, NodeShape>,
     seekability: BTreeMap<PortKey, Seekability>,
@@ -125,6 +127,7 @@ impl ExecutionPlan {
             cycle_warning,
             clocks: Vec::new(),
             node_clocks: BTreeMap::new(),
+            clock_inputs: Vec::new(),
             node_info: BTreeMap::new(),
         }
     }
@@ -146,6 +149,19 @@ impl ExecutionPlan {
     /// at best when its node reads a back edge; a pushed output is [`Seekability::Live`].
     pub fn seekability(&self) -> &BTreeMap<PortKey, Seekability> {
         &self.seekability
+    }
+
+    /// Make `nodes` [`TimeModel::Stateful`] at best (a node on a clock that follows a live
+    /// input runs only forward), and work every output's seekability out again.
+    pub fn set_forward_only<'a>(&mut self, nodes: impl IntoIterator<Item = &'a str>) {
+        for id in nodes {
+            if let Some(shape) = self.shapes.get_mut(id) {
+                if shape.time_model == TimeModel::Pure {
+                    shape.time_model = TimeModel::Stateful;
+                }
+            }
+        }
+        self.seekability = seekability(&self.shapes, &self.adjacency, &self.back_edges);
     }
 
     /// Hand the nodes to the runtime, in insertion order. Everything else the plan answers

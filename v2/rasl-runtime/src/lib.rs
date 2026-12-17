@@ -44,7 +44,9 @@ pub mod timing;
 mod trash;
 
 pub use clock::{Clock, SimClock, SystemClock};
-pub use clocks::{check_clocks, ClockCommand, ClockError, ClockSet, ClockSpec, MAX_CLOCKS};
+pub use clocks::{
+    check_clock_inputs, check_clocks, ClockCommand, ClockError, ClockSet, ClockSpec, MAX_CLOCKS,
+};
 pub use diagnostics::{TickTrace, TimingStats};
 pub use executor::{Executor, TickObserver};
 pub use histogram::LatencyHistogram;

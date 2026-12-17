@@ -357,6 +357,9 @@ impl Show {
             self.executor
                 .pull_sink(&mut self.nodes, sink.as_ref(), tick, now);
         }
+        if !self.executor.clock_inputs.is_empty() {
+            self.executor.read_clock_inputs(&mut self.nodes, tick);
+        }
         self.executor.ran_this_tick.clear();
         if let Some(end_ticks) = self.end_ticks.as_mut() {
             end_ticks.run(tick);

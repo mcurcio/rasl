@@ -263,6 +263,8 @@ pub struct Executor {
     pub(crate) fades: FadeSet,
     /// Each show clock's time at this tick ([`crate::clocks`]).
     pub(crate) clocks: ShowClocks,
+    /// The clocks that follow a node's output live, read at the end of every tick.
+    pub(crate) clock_inputs: Vec<rasl_graph::ClockInput>,
 }
 
 impl std::fmt::Debug for Executor {
@@ -303,6 +305,7 @@ impl Executor {
             retired_fallbacks: 0,
             fades: FadeSet::default(),
             clocks: ShowClocks::default(),
+            clock_inputs: Vec::new(),
         }
     }
 
@@ -420,6 +423,32 @@ impl Executor {
             self.previous.get(&key).cloned()
         } else {
             self.latest.get(&key).cloned()
+        }
+    }
+
+    /// At the end of a tick: pull each live rate input's node (if this tick has not), and
+    /// hand the first value of its output to its clock for the next tick (one tick of
+    /// latency, which also defines loops between clocks). Allocates nothing.
+    pub(crate) fn read_clock_inputs(&mut self, nodes: &mut NodeMap, tick: &TickContext) {
+        for i in 0..self.clock_inputs.len() {
+            let (clock, node) = (
+                self.clock_inputs[i].clock,
+                Arc::clone(&self.clock_inputs[i].node),
+            );
+            // A failure is the node's, recorded like any pull's. A node that failed, is
+            // disabled or never started gives its clock no input
+            let pulled = self.pull_node(nodes, &node, tick).is_ok();
+            let live =
+                pulled && !self.disabled.contains(&*node) && !self.unstarted.contains(&*node);
+            let port = Arc::clone(&self.clock_inputs[i].port);
+            let value = self
+                .latest
+                .get(&(node, port))
+                .filter(|_| live)
+                .and_then(|frame| frame.payload().as_matrix())
+                .and_then(|m| m.data().iter().next().copied())
+                .map(f64::from);
+            self.clocks.feed(clock, value);
         }
     }
 
