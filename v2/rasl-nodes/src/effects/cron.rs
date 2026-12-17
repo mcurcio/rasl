@@ -204,6 +204,15 @@ fn from_positional(
 /// The local time a cron node compares with.
 pub type Clock = Arc<dyn Fn() -> NaiveDateTime + Send + Sync>;
 
+static WALL_CLOCK: std::sync::RwLock<Option<Clock>> = std::sync::RwLock::new(None);
+
+/// Make every cron node built from now on with [`CronNode::new`] read `clock` instead of
+/// the system's local time (`None` goes back to it). Process-wide: the parity tracer sets
+/// it to its synthetic clock, as Python's tracer replaces each cron node's `_clock`.
+pub fn set_wall_clock(clock: Option<Clock>) {
+    *WALL_CLOCK.write().expect("cron clock lock") = clock;
+}
+
 /// A parsed schedule: the values each of the five fields matches.
 #[derive(Debug, Clone)]
 struct Fields {
@@ -226,11 +235,15 @@ impl Fields {
     }
 }
 
+/// How long after a minute starts the clock task wakes to read the clock again: a little
+/// past the boundary, so the clock reads the new minute. A pull in that window still sees
+/// the previous minute's match.
+pub const MINUTE_WAKE_MARGIN: std::time::Duration = std::time::Duration::from_millis(5);
+
 /// How long from `now` until just after the next minute starts, when the match can change.
 fn until_next_minute(now: NaiveDateTime) -> std::time::Duration {
     let into = std::time::Duration::new(u64::from(now.second()), now.nanosecond());
-    // A little past the boundary, so the clock reads the new minute
-    std::time::Duration::from_secs(60).saturating_sub(into) + std::time::Duration::from_millis(5)
+    std::time::Duration::from_secs(60).saturating_sub(into) + MINUTE_WAKE_MARGIN
 }
 
 /// Minute-granularity cron matcher source: writes a 1 x 1 boolean, true while the node's
@@ -252,12 +265,18 @@ pub struct CronNode {
 }
 
 impl CronNode {
-    /// A node with these settings, on the system's local time.
+    /// A node with these settings, on the system's local time (or the clock
+    /// [`set_wall_clock`] set).
     ///
     /// # Errors
     /// [`NodeConfigError`] on `schedule` for a field that is not valid.
     pub fn new(config: &CronConfig) -> Result<Self, NodeConfigError> {
-        Self::with_clock(config, Arc::new(|| chrono::Local::now().naive_local()))
+        let clock = WALL_CLOCK
+            .read()
+            .expect("cron clock lock")
+            .clone()
+            .unwrap_or_else(|| Arc::new(|| chrono::Local::now().naive_local()));
+        Self::with_clock(config, clock)
     }
 
     /// A node with these settings on its own clock (tests pass one).

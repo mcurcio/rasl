@@ -636,6 +636,15 @@ impl SacnReceiver {
         }
     }
 
+    /// The universes with a subscriber now, in increasing order (the parity tracer sends
+    /// its stimulus to these).
+    pub fn subscribed_universes(&self) -> Vec<u16> {
+        let state = self.state.lock().expect("lock");
+        let mut universes: Vec<u16> = state.subscribers.keys().copied().collect();
+        universes.sort_unstable();
+        universes
+    }
+
     /// Whether the receiver is a member of `universe`'s group for its data.
     pub fn joined(&self, universe: u16) -> bool {
         self.state.lock().expect("lock").joined.contains(&universe)

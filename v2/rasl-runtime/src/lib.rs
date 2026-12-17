@@ -33,7 +33,7 @@ pub mod timing;
 
 pub use clock::{Clock, SimClock, SystemClock};
 pub use diagnostics::{TickTrace, TimingStats};
-pub use executor::Executor;
+pub use executor::{Executor, TickObserver};
 pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{

@@ -173,6 +173,20 @@ impl Routing {
     }
 }
 
+/// Told what each tick does, as it happens, for tools that record a run (the parity
+/// tracer, as Python's `tools/parity/trace.py` patches the same places). The calls run on
+/// whatever thread ticks, inside the tick: an observer must be quick, and is meant for
+/// runs on a simulated clock ([`crate::ShowMode::Inline`]), not for a live show.
+pub trait TickObserver: Send {
+    /// `node` published `frame` on output `port`: a pulled output at the end of its node's
+    /// pull, a pushed output at the start of the tick.
+    fn published(&mut self, node: &str, port: &str, frame: &Frame);
+    /// `node`'s input `port` was filled with `frame`, before its pull.
+    fn input(&mut self, node: &str, port: &str, frame: &Frame);
+    /// `node`'s pull failed with `error` (or filling its inputs did).
+    fn failed(&mut self, node: &str, error: &NodeError);
+}
+
 /// Pulls sinks, and holds the frames that flow between nodes.
 ///
 /// For one tick: each due sink is pulled, which first pulls what feeds it (each node at most
@@ -207,6 +221,9 @@ pub struct Executor {
     /// The show's ends of the push slots.
     pub(crate) pushes: PushIntake,
     current_trace: Option<TickTrace>,
+    /// Told of every frame published or read and every failed pull ([`TickObserver`]).
+    /// `None` (the default) costs nothing.
+    pub observer: Option<Box<dyn TickObserver>>,
 }
 
 impl std::fmt::Debug for Executor {
@@ -238,6 +255,7 @@ impl Executor {
             routing: Routing::default(),
             pushes,
             current_trace: None,
+            observer: None,
         }
     }
 
@@ -254,6 +272,8 @@ impl Executor {
     /// outputs produced since the last tick is published.
     pub fn begin_tick(&mut self, nodes: &mut NodeMap) {
         self.clear_tick();
+        // Outputs published at this tick start, for the observer (only kept when one is set)
+        let mut published: Vec<PortKey> = Vec::new();
         // Frames pushed outputs were given in a pull, then those pushed since: later wins
         for id in &self.routing.pushed_nodes {
             let Some(runtime) = nodes.get_mut(id) else {
@@ -261,16 +281,36 @@ impl Executor {
             };
             for slot in runtime.ports.outputs.iter_mut().filter(|o| o.pushed) {
                 if let Some(frame) = slot.buffers.publish() {
+                    if self.observer.is_some() {
+                        published.push(slot.key.clone());
+                    }
                     self.latest.insert(slot.key.clone(), frame);
                 }
             }
         }
         // The frame a push replaces goes back to its slot, to be freed off this thread
         let latest = &mut self.latest;
-        self.pushes.take(|key, frame| match latest.get_mut(key) {
-            Some(held) => Some(std::mem::replace(held, frame)),
-            None => latest.insert(key.clone(), frame),
+        let observing = self.observer.is_some();
+        self.pushes.take(|key, frame| {
+            if observing {
+                published.push(key.clone());
+            }
+            match latest.get_mut(key) {
+                Some(held) => Some(std::mem::replace(held, frame)),
+                None => latest.insert(key.clone(), frame),
+            }
         });
+        // The observer sees what each output publishes: the last frame given to it
+        if let Some(observer) = self.observer.as_deref_mut() {
+            let mut seen = HashSet::new();
+            for key in published.iter().rev() {
+                if seen.insert(key) {
+                    if let Some(frame) = self.latest.get(key) {
+                        observer.published(&key.0, &key.1, frame);
+                    }
+                }
+            }
+        }
         self.previous = self
             .routing
             .back_ports
@@ -395,6 +435,9 @@ impl Executor {
         error: &NodeError,
         elapsed_ms: f64,
     ) {
+        if let Some(observer) = self.observer.as_deref_mut() {
+            observer.failed(id, error);
+        }
         let message = error.to_string();
         let consecutive = self.monitor.record_failure(id, &message, elapsed_ms);
         if consecutive == 1 {
@@ -452,6 +495,11 @@ impl Executor {
                         .unwrap_or_else(|m| Err(panicked(&m)));
                     match populated {
                         Ok(frame) => {
+                            if let (Some(observer), Some(f)) =
+                                (self.observer.as_deref_mut(), frame.as_ref())
+                            {
+                                observer.input(id, port, f);
+                            }
                             if let Some(slot) = runtime.ports.input_mut(port) {
                                 slot.frame = frame;
                             }
@@ -486,7 +534,7 @@ impl Executor {
                 .unwrap_or_else(|m| Err(panicked(&m)));
             if let Err(error) = result {
                 // What the failed pull produced is never published (rasl-v1e)
-                Self::settle_outputs(&mut runtime.ports, &mut self.latest, false);
+                Self::settle_outputs(&mut runtime.ports, &mut self.latest, false, None);
                 let elapsed = started.elapsed().as_secs_f64() * 1000.0;
                 self.node_failed(nodes, id, &error, elapsed);
                 return Err(NodeFailed(Arc::clone(id)));
@@ -508,7 +556,12 @@ impl Executor {
         }
 
         let runtime = nodes.get_mut(id).expect("checked");
-        Self::settle_outputs(&mut runtime.ports, &mut self.latest, true);
+        Self::settle_outputs(
+            &mut runtime.ports,
+            &mut self.latest,
+            true,
+            self.observer.as_deref_mut(),
+        );
         self.ran_this_tick.push(Arc::clone(id));
         if let Some(sources) = self.routing.back_sources.get(id) {
             self.late.extend(sources.iter().cloned());
@@ -520,12 +573,20 @@ impl Executor {
     /// the next tick), or drop it if the pull failed. What was committed before a buffer was
     /// acquired again and not committed is incomplete, and dropped too. A dropped frame is
     /// no output's previous one: the next pull's previous is the last published frame.
-    fn settle_outputs(ports: &mut NodePorts, latest: &mut HashMap<PortKey, Frame>, publish: bool) {
+    fn settle_outputs(
+        ports: &mut NodePorts,
+        latest: &mut HashMap<PortKey, Frame>,
+        publish: bool,
+        mut observer: Option<&mut (dyn TickObserver + 'static)>,
+    ) {
         for slot in &mut ports.outputs {
             if !publish {
                 slot.buffers.clear();
             } else if !slot.pushed {
                 if let Some(frame) = slot.buffers.publish() {
+                    if let Some(observer) = observer.as_deref_mut() {
+                        observer.published(&slot.key.0, &slot.key.1, &frame);
+                    }
                     latest.insert(slot.key.clone(), frame);
                 }
             }
