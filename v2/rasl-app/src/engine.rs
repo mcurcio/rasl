@@ -34,6 +34,9 @@ pub struct Engine {
     pub runtime: RuntimeSettings,
     /// The graph as `--describe` prints it (Python's `ExecutionPlan.describe()`).
     pub description: serde_json::Value,
+    /// Every file the config was read from, in load order (a shipped file's `rasl:` name
+    /// too, which no file on disk has).
+    pub documents: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -58,6 +61,11 @@ impl Engine {
         let ui = ui_settings(&tree)?;
         let runtime = runtime_settings(&tree)?;
         let plan = rasl_config::build_plan(&tree)?;
+        let documents = tree
+            .documents()
+            .iter()
+            .map(|d| PathBuf::from(&d.path))
+            .collect();
         let description = plan.describe();
         let (plan, nodes) = RunPlan::from_execution_plan(plan);
         Ok(Self {
@@ -67,6 +75,7 @@ impl Engine {
             ui,
             runtime,
             description,
+            documents,
         })
     }
 

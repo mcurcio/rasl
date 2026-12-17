@@ -7,10 +7,11 @@
 //! ```
 //!
 //! `--api-port`, `--api-host`, `--no-watch` and `--profile` are accepted as Python accepts
-//! them. The web server, reloading on change and profiling are not ported yet. Because the
-//! web server is missing, a run that asks for it (`--api-port`, or a `ui` block) is refused
-//! unless `--headless` says to run without it, so the Rust binary cannot pass for a drop-in
-//! replacement of Python's. `--profile` logs a warning, and the config is never reloaded.
+//! them. The config is reloaded when its files change ([`crate::reload`]) unless
+//! `--no-watch`. The web server and profiling are not ported yet. Because the web server is
+//! missing, a run that asks for it (`--api-port`, or a `ui` block) is refused unless
+//! `--headless` says to run without it, so the Rust binary cannot pass for a drop-in
+//! replacement of Python's. `--profile` logs a warning.
 //!
 //! On SIGINT or SIGTERM the run stops at the next tick boundary, then stops every node and
 //! closes every resource. Python cancels its task group instead, mid-tick if need be.
@@ -240,6 +241,13 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         );
     }
 
+    let watch = (!args.no_watch).then(|| {
+        (
+            engine.path.clone(),
+            engine.plan.clone(),
+            engine.documents.clone(),
+        )
+    });
     let runtime = match engine.into_runtime(None, rasl_runtime::ShowMode::default()) {
         Ok(r) => r,
         Err(e) => {
@@ -253,9 +261,6 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         tracing::warn!(
             "profiling is not ported to the Rust runtime yet (rasl-s7p); running without it"
         );
-    }
-    if !args.no_watch {
-        tracing::info!("reloading on change is not ported to Rust yet; the config is read once");
     }
 
     if !rasl_color::system_maths() {
@@ -274,20 +279,39 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
             return 1;
         }
     };
-    let code = rt.block_on(run_until_signal(runtime));
+    let code = rt.block_on(run_until_signal(runtime, watch));
     tracing::info!("shutdown_complete");
     code
 }
 
 /// Run until SIGINT or SIGTERM, then stop every node (at a tick boundary) and close every
 /// resource.
-async fn run_until_signal(mut runtime: rasl_runtime::Runtime) -> i32 {
+async fn run_until_signal(
+    mut runtime: rasl_runtime::Runtime,
+    watch: Option<(
+        std::path::PathBuf,
+        rasl_runtime::RunPlan,
+        Vec<std::path::PathBuf>,
+    )>,
+) -> i32 {
     let handle = runtime.handle();
+    let watcher = watch.map(|(path, plan, documents)| {
+        tokio::spawn(crate::reload::watch(
+            path,
+            plan,
+            documents,
+            runtime.handle(),
+        ))
+    });
     tokio::spawn(async move {
         wait_for_signal().await;
         handle.stop();
     });
-    match runtime.run().await {
+    let result = runtime.run().await;
+    if let Some(watcher) = watcher {
+        watcher.abort();
+    }
+    match result {
         Ok(()) => 0,
         Err(e) => {
             tracing::error!(error = %e, "runtime_error");
