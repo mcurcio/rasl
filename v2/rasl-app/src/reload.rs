@@ -12,7 +12,9 @@
 //! The update is worked out from the two plans, node by node, by plan id:
 //!
 //! - a node only in the new plan is **added**, one only in the old is **removed**;
-//! - a node whose type changed is **restarted** (a new object is started);
+//! - a node whose type or show clock changed is **restarted** (a new object is started;
+//!   the design's refinement, keeping a node whose show time is equal on both clocks at
+//!   the swap, is not built);
 //! - a node whose settings changed is **updated**: the runtime gives them to the running
 //!   node in place where its type can take them, else builds and starts a new one;
 //! - a node whose incoming connections alone changed is **rerouted**, unless its type
@@ -84,7 +86,8 @@ pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate>
             (Some(a), Some(b)) => std::ptr::eq(a.node_type, b.node_type),
             _ => false,
         };
-        if !same_type {
+        // A node moved to another show clock restarts there (its show time would jump)
+        if !same_type || running.clock_of(id) != new.clock_of(id) {
             restarted.push(Arc::clone(id));
             continue;
         }
