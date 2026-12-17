@@ -15,6 +15,9 @@ use rasl_units::Frequency;
 use serde::Deserialize;
 
 use super::client::{GoveeLightClient, DEFAULT_GOVEE_PORT};
+use super::razer::{self, MAX_SEGMENTS};
+use super::scan;
+use crate::check::{self, CheckMode, Gates};
 use crate::common::{
     check_range, rounded_byte, spawn_outlet, Events, Outbox, Outlet, RawMatrix, SinkStats,
 };
@@ -43,6 +46,24 @@ pub struct GoveeLightConfig {
     #[serde(default = "default_input_port")]
     #[schemars(description = "Input ColorPayload port name")]
     pub input_port: String,
+    /// Stream one colour per segment (Rust only, untested on hardware): the most rows the
+    /// input may have, 1 to 255. Unset sends one colour for the whole light.
+    #[serde(default)]
+    #[schemars(
+        range(min = 1, max = 255),
+        description = "Per-segment colours (Rust only, untested on hardware): the most input rows, 1 to 255; row i lights zone i. Unset sends one colour for the whole light"
+    )]
+    pub segments: Option<i64>,
+    /// With `segments`: ask the device to blend between the colours.
+    #[serde(default)]
+    #[schemars(description = "With segments: blend between the colours along the string")]
+    pub gradient: bool,
+    /// Ask the device its model at start (Rust only).
+    #[serde(default)]
+    #[schemars(
+        description = "Capability check at start (Rust only): warn (default), refuse (stop sending if it fails) or off"
+    )]
+    pub check: CheckMode,
 }
 
 fn default_port() -> i64 {
@@ -65,6 +86,15 @@ impl GoveeLightConfig {
     pub fn parse(value: &ConfigValue) -> Result<(BaseNodeConfig, Self), NodeConfigError> {
         let (base, config): (BaseNodeConfig, Self) = parse_node_config(value)?;
         check_range("port", config.port, 1, 65535)?;
+        if let Some(n) = config.segments {
+            check_range("segments", n, 1, MAX_SEGMENTS as i64)?;
+        }
+        if config.gradient && config.segments.is_none() {
+            return Err(NodeConfigError::field(
+                "gradient",
+                "gradient needs segments (per-segment streaming)",
+            ));
+        }
         Ok((base, config))
     }
 }
@@ -77,6 +107,14 @@ impl GoveeLightConfig {
 /// that is not exactly one row, does not convert, finds the socket buffer full, or meets a
 /// socket error is dropped and counted. An unreachable device never fails the pull: the
 /// first failed send logs `govee_send_failed`, the next good one `govee_send_recovered`.
+///
+/// With `segments` (Rust only, **untested on hardware**) it streams instead: the input
+/// takes 1 to `segments` rows, row i lighting zone i with no resampling, sent as one
+/// `razer` frame per pull ([`super::razer`]), after three enables half a second apart; stop
+/// sends the disable. `gradient` asks the device to blend between the colours.
+///
+/// At start a background task runs the capability check ([`crate::check`], `check`
+/// setting): a LAN scan ([`super::scan`]) for the device's SKU.
 pub struct GoveeLightNode {
     base: NodeBase,
     config: GoveeLightConfig,
@@ -91,9 +129,17 @@ pub struct GoveeLightNode {
 impl GoveeLightNode {
     /// A node from its base and own settings (as [`GoveeLightConfig::parse`] gives them).
     pub fn new((base, config): (BaseNodeConfig, GoveeLightConfig)) -> Self {
-        let port = InputPortSpec::new(TypeRef::from("color"))
-            .count(CountSpec::Fixed(1))
-            .describe("one colour of any model, converted to rgb: the whole light's colour");
+        let port = match config.segments {
+            None => InputPortSpec::new(TypeRef::from("color"))
+                .count(CountSpec::Fixed(1))
+                .describe("one colour of any model, converted to rgb: the whole light's colour"),
+            Some(n) => InputPortSpec::new(TypeRef::from("color"))
+                .count(CountSpec::Range {
+                    min: 1,
+                    max: Some(n as usize),
+                })
+                .describe("colours of any model, converted to rgb: row i lights zone i"),
+        };
         Self {
             base: NodeBase::new(&base),
             inputs: PortSpecs::new([(config.input_port.clone(), port)]),
@@ -176,6 +222,45 @@ impl RgbRow {
             rounded_byte(data[[0, 2]]),
         ])
     }
+
+    /// Every row of the payload as rgb bytes into `out`, one per segment; `false` (logged)
+    /// when it does not convert or the input's `rows` were not all copied.
+    pub(crate) fn rgb_rows(
+        &mut self,
+        payload: &MatrixPayload,
+        rows: usize,
+        out: &mut Vec<[u8; 3]>,
+    ) -> bool {
+        let rgb = match rasl_color::coerce_color(&payload.clone().into())
+            .and_then(|c| rasl_color::to_model(&c, &rasl_color::RGB))
+        {
+            Ok(rgb) => rgb,
+            Err(e) => {
+                tracing::error!(parent: &self.span, event = "govee_convert_failed", error = %e,
+                    source_model = ?rasl_color::payloads::model_of(payload));
+                self.events.note("govee_convert_failed", &e);
+                return false;
+            }
+        };
+        let data = rgb.data();
+        if data.ncols() != 3 || data.nrows() != rows || rows == 0 {
+            if Some(rows) != self.bad_row_count {
+                tracing::warn!(parent: &self.span, event = "govee_row_count", received = rows,
+                    copied = data.nrows());
+                self.events.note("govee_row_count", rows);
+            }
+            self.bad_row_count = Some(rows);
+            return false;
+        }
+        self.bad_row_count = None;
+        out.clear();
+        out.extend(
+            data.rows()
+                .into_iter()
+                .map(|r| [rounded_byte(r[0]), rounded_byte(r[1]), rounded_byte(r[2])]),
+        );
+        true
+    }
 }
 
 #[async_trait::async_trait]
@@ -207,11 +292,32 @@ impl Node for GoveeLightNode {
         self.span = ctx.span.clone();
         let mut client = GoveeLightClient::new(&self.config.host, self.config.port as u16);
         client.start().await?;
+        let gates = Gates::new(1);
+        // Never offline: a parity run sends nothing but what Python sent
+        if self.config.check != CheckMode::Off && crate::net::offline().is_none() {
+            let (mode, span, gates) = (self.config.check, self.span.clone(), gates.clone());
+            let (host, port) = (self.config.host.clone(), self.config.port as u16);
+            let segments = self.config.segments.map(|n| n as usize);
+            ctx.start_background(async move {
+                if let Ok(addr) = crate::common::resolve(&host, port).await {
+                    let verdict = scan::check(addr, segments).await;
+                    check::apply(mode, &span, &format!("{host}:{port}"), 0, &verdict, &gates);
+                }
+            });
+        }
+        let rows = self.config.segments.map_or(1, |n| n as usize);
         self.outbox = Some(spawn_outlet(
             ctx,
-            RawMatrix::with_capacity(RAW_CAPACITY),
+            RawMatrix::with_capacity(RAW_CAPACITY * rows),
             &self.stats,
             GoveeOutlet {
+                gates,
+                razer: self.config.segments.map(|_| Razer {
+                    gradient: self.config.gradient,
+                    enables_sent: 0,
+                    next_enable: 0.0,
+                    colors: Vec::with_capacity(rows),
+                }),
                 client,
                 host: self.config.host.clone(),
                 port: self.config.port,
@@ -242,8 +348,10 @@ impl Node for GoveeLightNode {
             self.stats.reject();
             return Ok(());
         };
-        // One row is all a Govee light sends; the outlet checks the count it had
-        outbox.put(|slot| slot.fill_rows(matrix, 1));
+        // One row is all a Govee light sends, unless it streams segments; the outlet checks
+        // the count it had
+        let rows = self.config.segments.map_or(1, |n| n as usize);
+        outbox.put(|slot| slot.fill_rows(matrix, rows));
         self.stats.handed();
         Ok(())
     }
@@ -251,6 +359,13 @@ impl Node for GoveeLightNode {
     /// Drop the mailbox; the runtime cancels the sending task, which closes the socket.
     async fn stop(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.outbox = None;
+        if self.config.segments.is_some() && crate::net::offline().is_none() {
+            // Hand the light back to its own effects
+            let to = (self.config.host.as_str(), self.config.port as u16);
+            if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
+                let _ = socket.send_to(&razer::encode_enable(false), to);
+            }
+        }
         let (frames_sent, frames_dropped) = self.stats();
         tracing::info!(parent: &ctx.span, event = "govee_node_stopped", host = %self.config.host,
             frames_sent, frames_dropped);
@@ -264,6 +379,10 @@ impl Node for GoveeLightNode {
 
 /// The sending task's side of a [`GoveeLightNode`].
 struct GoveeOutlet {
+    /// Whether the capability check refused the device.
+    gates: Gates,
+    /// Per-segment streaming, when `segments` is set.
+    razer: Option<Razer>,
     client: GoveeLightClient,
     host: String,
     port: i64,
@@ -273,6 +392,20 @@ struct GoveeOutlet {
     span: tracing::Span,
     events: Arc<Events>,
 }
+
+/// The streaming state of a node with `segments`.
+struct Razer {
+    gradient: bool,
+    /// Enables sent so far (three, half a second apart: one alone is sometimes ignored
+    /// right after power-on), and when the next is due.
+    enables_sent: u8,
+    next_enable: f64,
+    colors: Vec<[u8; 3]>,
+}
+
+/// How many enables a stream starts with, and how far apart.
+const ENABLES: u8 = 3;
+const ENABLE_INTERVAL_S: f64 = 0.5;
 
 /// Values a Govee mailbox slot holds without allocating: the one row it copies, of any
 /// colour model's width.
@@ -286,17 +419,36 @@ impl Outlet for GoveeOutlet {
     /// full buffer drops it. The first failure of a streak is logged, and the recovery
     /// after it.
     async fn send(&mut self, raw: &RawMatrix) {
+        if self.gates.refused(0) {
+            return;
+        }
         let Some(payload) = raw.payload() else {
             tracing::error!(parent: &self.span, event = "govee_invalid_payload", reason = "unsupported_type");
             return;
         };
-        let Some([r, g, b]) = self.rgb.rgb_row(&payload, raw.rows_seen()) else {
-            return;
+        let sent = if let Some(razer) = self.razer.as_mut() {
+            let now = rasl_signal::monotonic();
+            if razer.enables_sent < ENABLES && now >= razer.next_enable {
+                let _ = self.client.send_datagram(&razer::encode_enable(true));
+                razer.enables_sent += 1;
+                razer.next_enable = now + ENABLE_INTERVAL_S;
+            }
+            if !self
+                .rgb
+                .rgb_rows(&payload, raw.rows_seen(), &mut razer.colors)
+            {
+                return;
+            }
+            self.client
+                .send_datagram(&razer::encode_frame(&razer.colors, razer.gradient))
+        } else {
+            let Some([r, g, b]) = self.rgb.rgb_row(&payload, raw.rows_seen()) else {
+                return;
+            };
+            self.client
+                .send_color(i64::from(r), i64::from(g), i64::from(b))
         };
-        let sent = match self
-            .client
-            .send_color(i64::from(r), i64::from(g), i64::from(b))
-        {
+        let sent = match sent {
             Ok(sent) => sent,
             Err(e) => {
                 tracing::error!(parent: &self.span, event = "govee_send_failed", host = %self.host,

@@ -15,6 +15,11 @@ use rasl_units::Frequency;
 use serde::Deserialize;
 
 use super::client::{parse_target_list, LifxEndpoint, LifxLanClient, SetColor};
+use super::version;
+use crate::check::{self, CheckMode, Gates};
+
+/// The source id the capability check's GetVersion carries ("rasl").
+const CHECK_SOURCE: u32 = 0x6c73_6172;
 use crate::common::{
     check_ge, check_range, spawn_outlet, Events, Outbox, Outlet, RawMatrix, SinkStats,
 };
@@ -55,6 +60,12 @@ pub struct LifxSinkConfig {
         description = "Throttle interval for unresolved-target warnings"
     )]
     pub log_unresolved_interval_s: f64,
+    /// Ask each target its product at start and check it shows one colour (Rust only).
+    #[serde(default)]
+    #[schemars(
+        description = "Capability check at start (Rust only): warn (default), refuse (stop sending to a target that fails) or off"
+    )]
+    pub check: crate::check::CheckMode,
 }
 
 fn default_fps() -> Frequency {
@@ -90,6 +101,10 @@ impl LifxSinkConfig {
 /// 1500..9000. Rows go to targets one to one when the counts match; one row goes to every
 /// target; one target gets the first row. Any other combination drops the frame. A frame
 /// counts as sent when at least one target was sent a packet.
+///
+/// At start a background task runs the capability check ([`crate::check`], `check`
+/// setting): each target is asked its product ([`super::version`]), and a white-only,
+/// multizone or matrix product is logged, or under `refuse` no longer sent to.
 pub struct LifxSinkNode {
     base: NodeBase,
     config: LifxSinkConfig,
@@ -212,12 +227,34 @@ impl Node for LifxSinkNode {
         tracing::info!(parent: &self.span, event = "lifx_sink_started", targets = clients.len(),
             failed = failures, fps = self.config.fps.hz());
         self.targets = clients.len();
+        let gates = Gates::new(clients.len());
+        // Never offline: a parity run sends nothing but what Python sent
+        if self.config.check != CheckMode::Off && crate::net::offline().is_none() {
+            let mode = self.config.check;
+            let span = self.span.clone();
+            let targets: Vec<LifxEndpoint> = clients.iter().map(|c| c.endpoint().clone()).collect();
+            let gates = gates.clone();
+            ctx.start_background(async move {
+                for (i, endpoint) in targets.iter().enumerate() {
+                    let Ok(port) = u16::try_from(endpoint.port) else {
+                        continue;
+                    };
+                    let Ok(addr) = crate::common::resolve(&endpoint.ip, port).await else {
+                        continue;
+                    };
+                    let verdict = version::check(addr, endpoint.mac.as_deref(), CHECK_SOURCE).await;
+                    let what = format!("{}:{}", endpoint.ip, endpoint.port);
+                    check::apply(mode, &span, &what, i, &verdict, &gates);
+                }
+            });
+        }
         self.outbox = (!clients.is_empty()).then(|| {
             spawn_outlet(
                 ctx,
                 RawMatrix::with_capacity(clients.len() * 4),
                 &self.stats,
                 LifxOutlet {
+                    gates,
                     duration_ms: self.config.duration_ms.round_ties_even() as u32,
                     stats: Arc::clone(&self.stats),
                     clients,
@@ -284,6 +321,8 @@ impl Node for LifxSinkNode {
 /// The sending task's side of a [`LifxSinkNode`]: its started clients.
 struct LifxOutlet {
     clients: Vec<LifxLanClient>,
+    /// Targets the capability check refused.
+    gates: Gates,
     duration_ms: u32,
     log_interval_s: f64,
     stats: Arc<SinkStats>,
@@ -346,6 +385,7 @@ impl Outlet for LifxOutlet {
         let mut sent_any = false;
         let Self {
             clients,
+            gates,
             duration_ms,
             log_interval_s,
             span,
@@ -360,6 +400,9 @@ impl Outlet for LifxOutlet {
             } else {
                 continue;
             };
+            if gates.refused(target) {
+                continue;
+            }
             let row: Vec<f32> = data.row(row_index).to_vec();
             let Some([hue, saturation, brightness, kelvin]) = LifxSinkNode::row_to_lifx_color(&row)
             else {

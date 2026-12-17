@@ -77,11 +77,19 @@ impl GoveeLightClient {
     /// # Errors
     /// The client is not started, or a component is outside 0..255.
     pub fn send_color(&mut self, r: i64, g: i64, b: i64) -> Result<bool, String> {
+        let datagram = encode_colorwc(r, g, b)?;
+        self.send_datagram(&datagram)
+    }
+
+    /// Send one datagram as it is, without blocking; returns as [`GoveeLightClient::send_color`].
+    ///
+    /// # Errors
+    /// The client is not started.
+    pub fn send_datagram(&mut self, datagram: &[u8]) -> Result<bool, String> {
         let Some(socket) = &self.socket else {
             return Err("GoveeLightClient is not started".into());
         };
-        let datagram = encode_colorwc(r, g, b)?;
-        match socket.send(&datagram) {
+        match socket.send(datagram) {
             Ok(_) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
             Err(e) => {

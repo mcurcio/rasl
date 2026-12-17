@@ -7,6 +7,8 @@
 
 mod client;
 mod node;
+pub mod razer;
+pub mod scan;
 
 pub use client::{encode_colorwc, GoveeLightClient, DEFAULT_GOVEE_PORT};
 pub use node::{GoveeLightConfig, GoveeLightNode};

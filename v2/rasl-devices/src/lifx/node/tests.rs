@@ -45,7 +45,8 @@ fn sink(targets: &[&Device]) -> LifxSinkNode {
         .map(|d| format!("127.0.0.1:{}", d.addr().port()))
         .collect();
     LifxSinkNode::new(
-        LifxSinkConfig::parse(&json!({"id": "l", "target": target.join(",")})).unwrap(),
+        LifxSinkConfig::parse(&json!({"id": "l", "target": target.join(","), "check": "off"}))
+            .unwrap(),
     )
     .unwrap()
 }
@@ -148,9 +149,10 @@ async fn a_nan_component_fails_the_pull_as_python_does() {
 async fn a_target_port_out_of_range_fails_only_that_target_at_start() {
     let device = Device::new();
     let target = format!("127.0.0.1:70000,127.0.0.1:{}", device.addr().port());
-    let mut node =
-        LifxSinkNode::new(LifxSinkConfig::parse(&json!({"id": "l", "target": target})).unwrap())
-            .unwrap();
+    let mut node = LifxSinkNode::new(
+        LifxSinkConfig::parse(&json!({"id": "l", "target": target, "check": "off"})).unwrap(),
+    )
+    .unwrap();
     let ctx = crate::testutil::io_context("l");
     node.start(&ctx).await.unwrap();
     assert_eq!(node.targets, 1);
@@ -163,7 +165,7 @@ async fn a_target_port_out_of_range_fails_only_that_target_at_start() {
 async fn send_errors_are_logged_at_most_once_per_interval_and_the_frame_counts_as_sent() {
     let mut node = LifxSinkNode::new(
         LifxSinkConfig::parse(
-            &json!({"id": "l", "target": format!("127.0.0.1:{}", closed_port())}),
+            &json!({"id": "l", "target": format!("127.0.0.1:{}", closed_port()), "check": "off"}),
         )
         .unwrap(),
     )
@@ -178,5 +180,59 @@ async fn send_errors_are_logged_at_most_once_per_interval_and_the_frame_counts_a
     // Linux reports the port unreachable on a later send of the connected socket
     assert_eq!(node.events.count("lifx_send_failed"), 1);
     assert_eq!(node.stats(), (5, 0));
+    node.stop(&ctx).await.unwrap();
+}
+
+/// Answer the first GetVersion `device` receives with StateVersion for product `pid`.
+fn answer_version(device: &Device, pid: u32) {
+    let (asked, from) = device.recv_from();
+    assert_eq!(asked.len(), 36, "a GetVersion first");
+    let source = u32::from_le_bytes(asked[4..8].try_into().unwrap());
+    let mut reply = crate::lifx::version::encode_get_version(source, 0, None);
+    reply[0..2].copy_from_slice(&48u16.to_le_bytes());
+    reply[32..34].copy_from_slice(&33u16.to_le_bytes());
+    for v in [1u32, pid, 0] {
+        reply.extend_from_slice(&v.to_le_bytes());
+    }
+    device.send_to(&reply, from);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn under_refuse_a_multizone_target_is_dropped_and_the_others_go_on() {
+    let (strip, bulb) = (Device::new(), Device::new());
+    let target = format!(
+        "127.0.0.1:{},127.0.0.1:{}",
+        strip.addr().port(),
+        bulb.addr().port()
+    );
+    let mut node = LifxSinkNode::new(
+        LifxSinkConfig::parse(&json!({"id": "l", "target": target, "check": "refuse"})).unwrap(),
+    )
+    .unwrap();
+    let ctx = crate::testutil::io_context("l");
+    node.start(&ctx).await.unwrap();
+    // 31 is LIFX Z (multizone), 1 the Original (one colour)
+    answer_version(&strip, 31);
+    answer_version(&bulb, 1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
+    assert!(strip.drain(Duration::from_millis(30)).is_empty(), "refused");
+    assert_eq!(bulb.arrived(Duration::from_millis(30)).len(), 1);
+    node.stop(&ctx).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn under_warn_a_failing_target_still_gets_its_colour() {
+    let strip = Device::new();
+    let target = format!("127.0.0.1:{}", strip.addr().port());
+    let mut node =
+        LifxSinkNode::new(LifxSinkConfig::parse(&json!({"id": "l", "target": target})).unwrap())
+            .unwrap();
+    let ctx = crate::testutil::io_context("l");
+    node.start(&ctx).await.unwrap();
+    answer_version(&strip, 31);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
+    assert_eq!(strip.arrived(Duration::from_millis(30)).len(), 1);
     node.stop(&ctx).await.unwrap();
 }

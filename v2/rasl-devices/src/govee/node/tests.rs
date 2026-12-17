@@ -19,8 +19,10 @@ use crate::testutil::{closed_port, Device, TICK};
 
 fn lamp(host: &str, port: u16) -> GoveeLightNode {
     GoveeLightNode::new(
-        GoveeLightConfig::parse(&json!({"id": "lamp", "host": host, "port": port, "fps": 10}))
-            .unwrap(),
+        GoveeLightConfig::parse(
+            &json!({"id": "lamp", "host": host, "port": port, "fps": 10, "check": "off"}),
+        )
+        .unwrap(),
     )
 }
 
@@ -172,4 +174,69 @@ async fn test_start_and_pulls_do_not_block_the_loop() {
 fn a_port_outside_1_to_65535_is_refused() {
     let e = GoveeLightConfig::parse(&json!({"id": "lamp", "host": "x", "port": 0})).unwrap_err();
     assert_eq!(e.message, "Input should be greater than or equal to 1");
+}
+
+fn strip(port: u16, extra: serde_json::Value) -> GoveeLightNode {
+    let mut config = json!({"id": "lamp", "host": "127.0.0.1", "port": port, "check": "off"});
+    config
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    GoveeLightNode::new(GoveeLightConfig::parse(&config).unwrap())
+}
+
+#[test]
+fn with_segments_the_input_takes_up_to_that_many_rows_and_gradient_needs_them() {
+    let node = strip(4003, json!({"segments": 10}));
+    let spec = node.inputs().get("light").unwrap();
+    assert_eq!(
+        spec.count,
+        CountSpec::Range {
+            min: 1,
+            max: Some(10)
+        }
+    );
+    let refuse = |extra: serde_json::Value| {
+        let mut c = json!({"id": "lamp", "host": "x"});
+        c.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        GoveeLightConfig::parse(&c).is_err()
+    };
+    assert!(refuse(json!({"segments": 0})));
+    assert!(refuse(json!({"segments": 256})));
+    assert!(refuse(json!({"gradient": true})));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_segments_it_enables_streaming_then_sends_one_razer_frame_per_pull() {
+    use crate::govee::razer;
+    let device = Device::new();
+    let mut node = strip(
+        device.addr().port(),
+        json!({"segments": 3, "gradient": true}),
+    );
+    let ctx = crate::testutil::io_context("lamp");
+    node.start(&ctx).await.unwrap();
+    let mut io = TestIo::for_node(&node);
+    io.set(
+        "light",
+        Frame::new(
+            "src",
+            0.0,
+            rows(&[[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]),
+        ),
+    );
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    let got = device.arrived(Duration::from_millis(30));
+    assert_eq!(
+        got,
+        vec![
+            razer::encode_enable(true),
+            razer::encode_frame(&[[255, 0, 0], [0, 255, 0], [0, 0, 255]], true),
+        ]
+    );
+    node.stop(&ctx).await.unwrap();
+    // Stopping hands the light back
+    assert_eq!(device.recv(), razer::encode_enable(false));
 }

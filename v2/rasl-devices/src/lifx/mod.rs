@@ -5,6 +5,8 @@
 
 mod client;
 mod node;
+pub mod products;
+pub mod version;
 
 pub use client::{
     encode_set_color_packet, fix_source, parse_target_list, LifxEndpoint, LifxLanClient, SetColor,
