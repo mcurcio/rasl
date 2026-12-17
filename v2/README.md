@@ -53,19 +53,22 @@ import-linter does.
     `Mailbox`, every-value `Queue`, both wait-free). Show-side writers do not wake their
     readers: the runtime rings a `Bell` once per tick and a relay thread wakes them, so the
     show thread's only system call besides its tick sleep is that one futex wake.
-  - Pushed frames (`PushSink`) are latest-wins per slot, batches atomic and bounded, and
-    never freed on the show thread.
+  - Pushed frames (`PushSink`) are latest-wins per slot, batches atomic and bounded; the
+    show thread hands what it releases to control, and counts any it has to free itself
+    (`frames_freed_on_show`, when that queue overflows).
   - `rasl_graph::testing::alloc` counts a pull's allocator calls; the contract tests show
     a pull at zero, and `rasl-runtime`'s `alloc_check` a builder-made plan (back edge,
     three rates, merged and sliced inputs, a failing node, late ticks, reports) at zero
     over 400 ticks. Frames the show would free go to control through a bounded queue;
     overflow is counted (`frames_freed_on_show`), as are buffer fallbacks.
-  - Not yet covered (each tracked): a plan update (deriving rates and routing, rasl-s7d;
-    dropping what a commit replaces is accepted at that tick boundary); code inside a node
-    (its error value, a panic message, nodes that build a new array or header every pull:
-    rasl-r7t, rasl-c9r); coercing and device-model input ports (rasl-r4a); the first time a
-    node, sink, late sink or tracing callsite is seen; an error message longer than the
-    last.
+  - Not yet covered (each tracked):
+    - a plan update: deriving rates and routing (rasl-s7d), and freeing what a reload
+      replaces (rasl-v22e), both the owner's call;
+    - code inside a node: its error value (a `&'static str` message costs nothing), a panic
+      message, nodes that build a new array or header every pull (rasl-r7t, rasl-c9r);
+    - coercing and device-model input ports, and colour sources on a sliced, merged or
+      repeated port (five ports in the shipped hyperhdr and family_room plans; rasl-r4a);
+    - the first time a node, sink, late sink or tracing callsite is seen.
 - **Time**: every frame is stamped on one clock, `rasl_signal::monotonic` (the runtime's, which
   `NodeContext::now` and `TickContext::wall_time` read).
 - **Errors**: a message-only error whose text is Python's is a `thiserror` newtype over
@@ -79,8 +82,7 @@ import-linter does.
   kernels only (`NPY_DISABLE_CPU_FEATURES`), and Rust calls the C library's maths; after
   cutover, deterministic pure-Rust maths compared by OKLab ΔE (owner, 2026-12-17; rasl-c3x).
   Float32 values compare within 4 ULP or 1e-6, float64 within 1e-12, everything else exactly.
-  Float32 payload data matches within 4 ULP or 1e-6, float64 within 1e-12, everything else
-  exactly. Each crate ports its domain's pytest functions as Rust tests of the same name.
+  Each crate ports its domain's pytest functions as Rust tests of the same name.
 
 ## Build and test
 

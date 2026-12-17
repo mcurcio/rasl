@@ -113,7 +113,11 @@ impl Node for Gain {
             self.header.metadata = Arc::clone(self.base.metadata_arc());
         }
         self.header.timestamp = frame.timestamp();
-        self.header.tags.clone_from(matrix.tags());
+        // Compare before cloning: a colour source may hand fresh tag Arcs each frame, and
+        // replacing equal tags would free the old ones here, on the show thread.
+        if self.header.tags != *matrix.tags() {
+            self.header.tags.clone_from(matrix.tags());
+        }
         io.commit("data", &self.header)
     }
     fn check_update(&self, update: &(dyn Any + Send)) -> Result<(), NodeConfigError> {
