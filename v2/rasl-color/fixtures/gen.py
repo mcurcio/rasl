@@ -217,6 +217,8 @@ def main() -> None:
         "numpy": np.__version__,
         "colour": colour.__version__,
         "machine": platform.machine(),
+        # numpy's baseline loops call the C library's float functions: its version moves results
+        "libc": " ".join(platform.libc_ver()),
         "numpy_disabled_cpu_features": os.environ.get("NPY_DISABLE_CPU_FEATURES", ""),
         "inputs": {},
         "convert": {},
