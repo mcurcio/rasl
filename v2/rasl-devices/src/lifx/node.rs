@@ -271,20 +271,38 @@ impl Node for LifxSinkNode {
         let mut sent_any = false;
         for (client_index, row_index) in assignments {
             let row: Vec<f32> = data.row(row_index).to_vec();
+            // Python's int(round(nan)) raises, failing the pull
+            if row.iter().take(4).any(|v| v.is_nan()) {
+                return Err(NodeError::new("cannot convert float NaN to integer"));
+            }
             let Some([hue, saturation, brightness, kelvin]) = Self::row_to_lifx_color(&row) else {
                 continue;
             };
             let client = &mut self.clients[client_index];
-            match client.send_set_color(SetColor {
+            let result = client.send_set_color(SetColor {
                 hue,
                 saturation,
                 brightness,
                 kelvin,
                 duration_ms,
-            }) {
-                Ok(()) => sent_any = true,
-                Err(e) => {
-                    tracing::error!(parent: &span, event = "lifx_send_failed", client = %client.describe(), error = %e);
+            });
+            // Python's datagram transport hands a send error to error_received (a no-op) and
+            // the frame counts as sent. Here the error is logged, at most once per
+            // log_unresolved_interval_s per target, with the count since the last log: a
+            // connected socket to a closed port fails every other send, so a streak flag flaps.
+            sent_any = true;
+            if let Err(e) = result {
+                client.errors_since_log += 1;
+                let now = monotonic();
+                let due = client
+                    .last_error_log
+                    .is_none_or(|last| now - last >= self.config.log_unresolved_interval_s);
+                if due {
+                    tracing::error!(parent: &span, event = "lifx_send_failed", client = %client.describe(),
+                        error = %e, errors = client.errors_since_log);
+                    self.events.note("lifx_send_failed", &e);
+                    client.last_error_log = Some(now);
+                    client.errors_since_log = 0;
                 }
             }
         }

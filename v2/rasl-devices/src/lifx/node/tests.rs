@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::{LifxSinkConfig, LifxSinkNode};
 use crate::lifx::client::{encode_set_color_packet, SetColor};
-use crate::testutil::{Device, TICK};
+use crate::testutil::{closed_port, Device, TICK};
 
 #[test]
 fn rows_scale_to_lifx_units_as_python_does() {
@@ -125,4 +125,61 @@ fn an_rgb_matrix_is_converted_to_the_lifx_units_python_sends() {
         got,
         vec![[0, 65535, 65535, 6600], [40574, 47816, 58982, 9000]]
     );
+}
+
+#[tokio::test]
+async fn a_nan_component_fails_the_pull_as_python_does() {
+    let device = Device::new();
+    let mut node = sink(&[&device]);
+    let ctx = test_context("l", Wiring::default());
+    node.start(&ctx).await.unwrap();
+    let mut io = TestIo::for_node(&node);
+    io.set(
+        "color",
+        Frame::new("src", 0.0, hsbk(&[[f32::NAN, 0.5, 0.5, 0.5]])),
+    );
+    let e = node.pull(&TICK, &mut io).unwrap_err();
+    assert!(
+        e.to_string()
+            .contains("cannot convert float NaN to integer"),
+        "{e}"
+    );
+    assert!(device.drain(Duration::from_millis(20)).is_empty());
+    node.stop(&ctx).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_target_port_out_of_range_fails_only_that_target_at_start() {
+    let device = Device::new();
+    let target = format!("127.0.0.1:70000,127.0.0.1:{}", device.addr().port());
+    let mut node =
+        LifxSinkNode::new(LifxSinkConfig::parse(&json!({"id": "l", "target": target})).unwrap())
+            .unwrap();
+    let ctx = test_context("l", Wiring::default());
+    node.start(&ctx).await.unwrap();
+    assert_eq!(node.clients.len(), 1);
+    pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
+    assert_eq!(device.drain(Duration::from_millis(20)).len(), 1);
+    node.stop(&ctx).await.unwrap();
+}
+
+#[tokio::test]
+async fn send_errors_are_logged_at_most_once_per_interval_and_the_frame_counts_as_sent() {
+    let mut node = LifxSinkNode::new(
+        LifxSinkConfig::parse(
+            &json!({"id": "l", "target": format!("127.0.0.1:{}", closed_port())}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let ctx = test_context("l", Wiring::default());
+    node.start(&ctx).await.unwrap();
+    for _ in 0..5 {
+        pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Linux reports the port unreachable on a later send of the connected socket
+    assert_eq!(node.events.count("lifx_send_failed"), 1);
+    assert_eq!(node.stats(), (5, 0));
+    node.stop(&ctx).await.unwrap();
 }

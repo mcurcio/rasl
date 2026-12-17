@@ -82,3 +82,23 @@ async fn test_close_twice_does_nothing() {
     client.close();
     client.close();
 }
+
+#[test]
+fn colorwc_matches_pythons_bytes() {
+    let oracle: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/oracle.json")).unwrap();
+    for case in oracle["govee"].as_array().unwrap() {
+        let rgb: Vec<i64> = case["rgb"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect();
+        let hex: String = encode_colorwc(rgb[0], rgb[1], rgb[2])
+            .unwrap()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        assert_eq!(hex, case["hex"].as_str().unwrap(), "{rgb:?}");
+    }
+}

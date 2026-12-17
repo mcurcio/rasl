@@ -90,6 +90,13 @@ async fn max_count_cuts_the_frame_to_that_many_elements() {
 }
 
 #[tokio::test]
+async fn a_max_count_too_large_to_multiply_sends_the_whole_frame() {
+    let levels = [0.5; 12];
+    let (_, datagrams) = sent(json!({"max_count": u64::MAX}), frame(4, 3, &levels)).await;
+    assert_eq!(datagrams, vec![vec![127u8; 12]]);
+}
+
+#[tokio::test]
 async fn a_named_input_port_is_the_one_read() {
     let (node, datagrams) = sent(
         json!({"input_port": "pixels"}),

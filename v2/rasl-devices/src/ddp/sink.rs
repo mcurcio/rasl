@@ -162,7 +162,9 @@ impl DdpSinkNode {
         self.bytes
             .extend(matrix.data().iter().map(|&v| level_byte(v)));
         if let Some(max_count) = self.config.max_count {
-            let max_len = max_count as usize * channels;
+            let max_len = usize::try_from(max_count)
+                .unwrap_or(usize::MAX)
+                .saturating_mul(channels);
             if max_len > 0 && self.bytes.len() > max_len {
                 self.bytes.truncate(max_len);
             }

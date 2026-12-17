@@ -307,7 +307,7 @@ fn test_library_decodes_our_packet() {
                 .get("sync_address")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u16,
-            start_code: 0,
+            start_code: case.get("start_code").and_then(|v| v.as_u64()).unwrap_or(0) as u8,
         };
         let ours = encode_data(
             &CID_A,

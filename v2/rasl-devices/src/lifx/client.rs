@@ -15,7 +15,9 @@ pub struct LifxEndpoint {
     /// The IP address or host name.
     pub ip: String,
     /// The UDP port.
-    pub port: u16,
+    /// As written: Python parses any integer, and a port outside 0..65535 fails only
+    /// that target when the sink starts.
+    pub port: i64,
     /// The bulb's MAC; `None` sends to every bulb at the address (tagged).
     pub mac: Option<Vec<u8>>,
 }
@@ -62,13 +64,13 @@ fn parse_mac(value: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Python's `int(text, 10)` for a port: an error message like its `ValueError`.
-fn parse_port(text: &str) -> Result<u16, String> {
+fn parse_port(text: &str) -> Result<i64, String> {
     text.trim()
-        .parse::<u16>()
+        .parse::<i64>()
         .map_err(|_| format!("invalid literal for int() with base 10: '{text}'"))
 }
 
-fn parse_host_port(target: &str) -> Result<(String, u16), String> {
+fn parse_host_port(target: &str) -> Result<(String, i64), String> {
     if target.is_empty() {
         return Err("target host cannot be empty".into());
     }
@@ -79,7 +81,7 @@ fn parse_host_port(target: &str) -> Result<(String, u16), String> {
         let host = &rest[..end];
         let remainder = &rest[end + 1..];
         if remainder.is_empty() {
-            return Ok((host.into(), LIFX_DEFAULT_PORT));
+            return Ok((host.into(), LIFX_DEFAULT_PORT.into()));
         }
         let Some(port) = remainder.strip_prefix(':') else {
             return Err(format!("invalid IPv6 target '{target}'"));
@@ -93,7 +95,7 @@ fn parse_host_port(target: &str) -> Result<(String, u16), String> {
         }
         return Ok((host.into(), parse_port(port)?));
     }
-    Ok((target.into(), LIFX_DEFAULT_PORT))
+    Ok((target.into(), LIFX_DEFAULT_PORT.into()))
 }
 
 /// A `LightSetColor` command: HSBK in LIFX units and a fade.
@@ -155,6 +157,9 @@ pub struct LifxLanClient {
     source_id: u32,
     sequence: u8,
     socket: Option<UdpSocket>,
+    /// When a send error was last logged (monotonic seconds), and the errors since.
+    pub(crate) last_error_log: Option<f64>,
+    pub(crate) errors_since_log: u64,
 }
 
 impl LifxLanClient {
@@ -170,6 +175,8 @@ impl LifxLanClient {
             source_id,
             sequence: 0,
             socket: None,
+            last_error_log: None,
+            errors_since_log: 0,
         }
     }
 
@@ -178,7 +185,9 @@ impl LifxLanClient {
     /// # Errors
     /// The host does not resolve, or the socket cannot be opened or connected.
     pub async fn start(&mut self) -> io::Result<()> {
-        let addr = crate::common::resolve(&self.endpoint.ip, self.endpoint.port).await?;
+        let port = u16::try_from(self.endpoint.port)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "port must be 0-65535"))?;
+        let addr = crate::common::resolve(&self.endpoint.ip, port).await?;
         let any: SocketAddr = if addr.is_ipv4() {
             "0.0.0.0:0"
         } else {
