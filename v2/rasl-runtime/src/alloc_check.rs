@@ -287,8 +287,8 @@ fn test_a_builder_made_plan_with_back_edges_rates_failures_and_late_ticks_alloca
     let (subscriber, mut events) =
         crate::events::event_rings(tracing::level_filters::LevelFilter::TRACE);
     let show = rt.show_mut();
-    // As on its own thread: the control side writes the report
-    show.reports = false;
+    // Set up as on its own thread (the control side writes the report)
+    show.on_own_thread();
     show.executor.timing.report_interval = 1.0;
     let mut due = show.due_times(false);
     let mut sinks = crate::timing::DueSinks::default();

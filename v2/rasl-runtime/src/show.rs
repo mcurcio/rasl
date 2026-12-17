@@ -384,6 +384,12 @@ impl Show {
         self.publish_stats(now, false);
     }
 
+    /// Set the show up to run on its own thread: the timing report, which allocates, is
+    /// left to the control side.
+    pub(crate) fn on_own_thread(&mut self) {
+        self.reports = false;
+    }
+
     /// The real-time escape hatches, counted so far.
     pub(crate) fn counters(&self) -> Counters {
         Counters {
