@@ -766,3 +766,19 @@ fn test_through_two_graph_type_inputs_too() {
         "{e}"
     );
 }
+
+/// Not in Python, which accepts them: Rust refuses inf and nan in every float setting
+/// (owner, 2026-12-17: "refuse them"), on the setting's line.
+#[test]
+fn non_finite_float_settings_are_refused() {
+    for value in ["inf", "-inf", "nan", "NaN", "infinity", "1e999", "-1e999"] {
+        for text in [
+            format!("graph {{\n    node TestRate sink {{ hz {value}; }}\n}}\n"),
+            format!("graph {{\n    node TestWave w {{ fps {value}; }}\n}}\n"),
+        ] {
+            let e = error(&text);
+            assert_eq!(codes(&e), ["rasl/invalid-node"], "{value}: {e}");
+            assert_eq!(e.line, 2, "{value}");
+        }
+    }
+}
