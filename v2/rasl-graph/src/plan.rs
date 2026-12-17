@@ -12,7 +12,21 @@ use crate::node::registry::PlanView;
 use crate::node::wiring::Wiring;
 use crate::node_map::NodeMap;
 use crate::order::EdgeKey;
+use crate::ports::group::PortSpecs;
+use crate::ports::spec::{InputPortSpec, OutputPortSpec};
 use crate::routing::InputPortProgram;
+
+/// What a plan keeps of a node after the runtime takes it: its class name and its ports.
+#[derive(Debug, Clone)]
+pub struct NodeShape {
+    /// The node's class name ([`Node::type_name`](crate::Node::type_name)), as Python's
+    /// `type(node).__name__`.
+    pub class_name: &'static str,
+    /// Its input ports.
+    pub inputs: PortSpecs<InputPortSpec>,
+    /// Its output ports.
+    pub outputs: PortSpecs<OutputPortSpec>,
+}
 
 /// The compiled graph: nodes, edges, the order to run them in, and how each input port's
 /// frame is built. Made by [`GraphBuilder::build`](crate::GraphBuilder::build).
@@ -38,6 +52,7 @@ pub struct ExecutionPlan {
     /// The cycle warning (Python's `CycleWarning`), if the graph has cycles.
     pub cycle_warning: Option<String>,
     node_info: BTreeMap<Arc<str>, (String, ConfigValue)>,
+    shapes: BTreeMap<Arc<str>, NodeShape>,
     all_edges: Vec<Edge>,
 }
 
@@ -55,7 +70,19 @@ impl ExecutionPlan {
         cycle_warning: Option<String>,
         all_edges: Vec<Edge>,
     ) -> Self {
+        let shapes = nodes
+            .iter()
+            .map(|(id, node)| {
+                let shape = NodeShape {
+                    class_name: node.type_name(),
+                    inputs: node.inputs().clone(),
+                    outputs: node.outputs().clone(),
+                };
+                (Arc::clone(id), shape)
+            })
+            .collect();
         Self {
+            shapes,
             all_edges,
             nodes,
             adjacency,
@@ -75,7 +102,14 @@ impl ExecutionPlan {
         &self.nodes
     }
 
-    /// Hand the nodes to the runtime, in insertion order, leaving the plan as data.
+    /// A node's class name and ports, kept when the nodes are taken.
+    pub fn shape(&self, node_id: &str) -> Option<&NodeShape> {
+        self.shapes.get(node_id)
+    }
+
+    /// Hand the nodes to the runtime, in insertion order. Everything else the plan answers
+    /// ([`is_pushed`](Self::is_pushed), [`describe`](Self::describe), [`shape`](Self::shape))
+    /// keeps working: it reads the shapes kept at build.
     pub fn take_nodes(&mut self) -> Vec<(Arc<str>, Box<dyn crate::Node>)> {
         std::mem::take(&mut self.nodes).into_vec()
     }
@@ -86,12 +120,25 @@ impl ExecutionPlan {
     }
 
     /// Whether `edge` starts at a pushed output: its frames are read as last written,
-    /// without pulling the source node. `false` once the nodes are taken.
+    /// without pulling the source node.
+    ///
+    /// # Panics
+    /// If the edge's source node or port is not in this plan (Python's `KeyError`).
     pub fn is_pushed(&self, edge: &Edge) -> bool {
-        self.nodes
+        let shape = self
+            .shapes
             .get(&edge.source)
-            .and_then(|n| n.outputs().get(&edge.source_port).map(|s| s.pushed))
-            .unwrap_or(false)
+            .unwrap_or_else(|| panic!("plan has no node {:?}", &*edge.source));
+        shape
+            .outputs
+            .get(&edge.source_port)
+            .unwrap_or_else(|| {
+                panic!(
+                    "node {:?} has no output {:?}",
+                    &*edge.source, &*edge.source_port
+                )
+            })
+            .pushed
     }
 
     /// Which of a node's ports have an edge in this plan; `None` if the plan has no such
@@ -127,18 +174,18 @@ impl ExecutionPlan {
     }
 
     /// The plan as JSON: nodes in execution order with their ports, edges, and the order
-    /// (Python's `describe`). Needs the nodes.
+    /// (Python's `describe`; `type` is the class name, as Python's `type(node).__name__`).
     pub fn describe(&self) -> serde_json::Value {
         let nodes: Vec<serde_json::Value> = self
             .topological_order
             .iter()
-            .filter_map(|id| self.nodes.get(id).map(|n| (id, n)))
-            .map(|(id, node)| {
+            .filter_map(|id| self.shapes.get(id).map(|s| (id, s)))
+            .map(|(id, shape)| {
                 serde_json::json!({
                     "id": &**id,
-                    "type": self.node_info.get(id).map_or_else(|| node.type_name().to_string(), |(t, _)| t.clone()),
-                    "inputs": node.inputs().names().collect::<Vec<_>>(),
-                    "outputs": node.outputs().names().collect::<Vec<_>>(),
+                    "type": shape.class_name,
+                    "inputs": shape.inputs.names().collect::<Vec<_>>(),
+                    "outputs": shape.outputs.names().collect::<Vec<_>>(),
                 })
             })
             .collect();

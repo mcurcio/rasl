@@ -137,10 +137,10 @@ pub struct ConnectDetails {
     pub other_rows: Option<(usize, Option<usize>)>,
     /// For `Count`, the rows supplied; for `Components`, the columns; for `Multiple`, the
     /// total values.
-    pub supplied: Option<usize>,
+    pub supplied: Option<i64>,
     /// For `Count`, the rows taken; for `Components`, the components taken; for `Multiple`,
     /// the number the total must be a multiple of.
-    pub takes: Option<usize>,
+    pub takes: Option<i64>,
     /// For an error found when the plan is built (Python's `PortTypeError`,
     /// `PortCountError`), the connection, so the config places it on its connect line.
     pub edge: Option<Edge>,
@@ -185,7 +185,7 @@ impl ConnectError {
     }
 
     /// Set the numbers.
-    pub fn with_numbers(mut self, supplied: Option<usize>, takes: Option<usize>) -> Self {
+    pub fn with_numbers(mut self, supplied: Option<i64>, takes: Option<i64>) -> Self {
         self.supplied = supplied;
         self.takes = takes;
         self

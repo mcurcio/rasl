@@ -54,6 +54,7 @@ pub type PlanWarningsFn = fn(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<Plan
 
 /// A registered node type. Build one with [`NodeType::new`] and the `with_*` methods, so a
 /// field added later has a default and existing registrations keep compiling.
+#[non_exhaustive]
 pub struct NodeType {
     /// The name configs use (`Twinkle`).
     pub name: &'static str,

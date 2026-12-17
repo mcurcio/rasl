@@ -33,6 +33,15 @@ impl NodeError {
     }
 }
 
+impl NodeError {
+    /// An error wrapping `source`, with its message: `.map_err(NodeError::from_error)?` for
+    /// an error type of another crate (a `ColorError`), which the runtime can downcast from
+    /// [`NodeError::source`].
+    pub fn from_error(source: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::wrap(source.to_string(), source)
+    }
+}
+
 impl From<rasl_signal::PayloadError> for NodeError {
     fn from(e: rasl_signal::PayloadError) -> Self {
         Self::new(e.0)

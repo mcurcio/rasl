@@ -53,6 +53,16 @@ pub const FREQUENCY_UNITS: &[(&str, f64)] = &[
     ("kilohertz", 1000.0),
 ];
 
+/// Common units of other quantities that Python's unit library reads (so it says "neither a
+/// time nor a frequency" for them rather than that it cannot read the text).
+const OTHER_UNITS: &[&str] = &[
+    "m", "meter", "meters", "metre", "cm", "mm", "km", "um", "nm", "in", "inch", "ft", "foot",
+    "feet", "mi", "g", "gram", "grams", "kg", "mg", "l", "liter", "litre", "ml", "v", "volt",
+    "volts", "a", "amp", "ampere", "w", "watt", "watts", "kw", "j", "joule", "n", "newton", "pa",
+    "k", "kelvin", "deg", "degree", "degrees", "rad", "radian", "radians", "percent", "byte",
+    "bytes", "bit", "bits",
+];
+
 /// A setting's value that is not a valid quantity. The message is the one Python gives.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -159,6 +169,12 @@ fn parse(text: &str) -> Result<Parsed, UnitError> {
     if let Some((_, scale)) = FREQUENCY_UNITS.iter().find(|(name, _)| *name == unit) {
         return Ok(Parsed::Frequency(number * scale));
     }
+    if OTHER_UNITS.contains(&unit) {
+        return Err(UnitError(format!(
+            "{} is neither a time nor a frequency",
+            py_repr_str(text)
+        )));
+    }
     Err(unreadable())
 }
 
@@ -228,7 +244,7 @@ impl Duration {
                 }
             },
         };
-        Ok(Duration(seconds))
+        Ok(Duration(seconds + 0.0)) // -0.0 is 0.0, so Eq, Hash and Ord agree
     }
 
     /// A duration of `seconds`.
@@ -242,7 +258,7 @@ impl Duration {
                 py_float_repr(seconds)
             )));
         }
-        Ok(Duration(seconds))
+        Ok(Duration(seconds + 0.0)) // -0.0 is 0.0, so Eq, Hash and Ord agree
     }
 
     /// The duration in seconds.
@@ -427,9 +443,13 @@ mod serde_impls {
     use serde::{Deserialize, Serialize, Serializer};
     use std::fmt;
 
-    struct WrittenVisitor<T>(fn(Written<'_>) -> Result<T, super::UnitError>, &'static str);
+    struct WrittenVisitor<T>(
+        fn(Written<'_>) -> Result<T, super::UnitError>,
+        &'static str,
+        fn(&str) -> String,
+    );
 
-    impl<T> Visitor<'_> for WrittenVisitor<T> {
+    impl<'de, T> Visitor<'de> for WrittenVisitor<T> {
         type Value = T;
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.write_str(self.1)
@@ -446,6 +466,19 @@ mod serde_impls {
         fn visit_u64<E: de::Error>(self, v: u64) -> Result<T, E> {
             (self.0)(Written::Number(v as f64)).map_err(E::custom)
         }
+        // Python's message for a value of another type, with its repr
+        fn visit_bool<E: de::Error>(self, v: bool) -> Result<T, E> {
+            Err(E::custom((self.2)(if v { "True" } else { "False" })))
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<T, E> {
+            Err(E::custom((self.2)("None")))
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, _: A) -> Result<T, A::Error> {
+            Err(de::Error::custom((self.2)("[...]")))
+        }
+        fn visit_map<A: de::MapAccess<'de>>(self, _: A) -> Result<T, A::Error> {
+            Err(de::Error::custom((self.2)("{...}")))
+        }
     }
 
     impl<'de> Deserialize<'de> for Duration {
@@ -453,6 +486,7 @@ mod serde_impls {
             d.deserialize_any(WrittenVisitor(
                 |w: Written<'_>| Duration::parse(w),
                 "a number with a time unit",
+                |repr| format!("a duration is written as a number with a time unit, such as 50ms (got {repr})"),
             ))
         }
     }
@@ -462,6 +496,11 @@ mod serde_impls {
             d.deserialize_any(WrittenVisitor(
                 |w: Written<'_>| Frequency::parse(w),
                 "a number of hertz",
+                |repr| {
+                    format!(
+                        "a frequency is a number of hertz, such as 30, 30hz or 30fps (got {repr})"
+                    )
+                },
             ))
         }
     }

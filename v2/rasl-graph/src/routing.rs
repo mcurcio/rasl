@@ -21,11 +21,6 @@ use crate::node_map::NodeMap;
 use crate::order::{edge_key, EdgeKey};
 use crate::ports::spec::InputPortSpec;
 
-/// Converts a colour to another model's type (rasl-color's `to_model`), given by the runtime:
-/// rasl-graph does not depend on rasl-color.
-pub type ToModelFn =
-    fn(&MatrixPayload, &'static PayloadType) -> Result<MatrixPayload, PayloadCoercionError>;
-
 /// Copy rows of one source output into rows of an input port's frame. Ranges are half-open;
 /// an end of `None` leaves the range open (Python's -1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -262,8 +257,8 @@ impl InputPortProgram {
     /// port is then cleared).
     ///
     /// `resolve(node, port, is_back_edge)` gives the frame last published on a source
-    /// output. `to_model` converts colours to the port's `device_model`; it is needed only
-    /// for a port that has one.
+    /// output. A port with a `device_model` converts colours with that type's
+    /// [`PayloadType::to_model`], checked present when the plan was built.
     ///
     /// # Errors
     /// A boxed [`CoercionError`] if a source's payload is one the port takes neither as it is nor
@@ -271,7 +266,6 @@ impl InputPortProgram {
     pub fn populate(
         &mut self,
         resolve: &dyn Fn(&str, &str, bool) -> Option<Frame>,
-        to_model: Option<ToModelFn>,
     ) -> Result<Option<Frame>, Box<CoercionError>> {
         if let Some((src_node, src_port)) = self.passthrough.clone() {
             let Some(frame) = resolve(&src_node, &src_port, self.passthrough_is_back_edge) else {
@@ -279,7 +273,7 @@ impl InputPortProgram {
             };
             let retyped = self.retype(frame.payload(), &src_node, &src_port)?;
             let base = retyped.as_ref().unwrap_or(frame.payload());
-            let converted = self.on_input(base, &src_node, &src_port, to_model)?;
+            let converted = self.on_input(base, &src_node, &src_port)?;
             return Ok(Some(match converted.or(retyped) {
                 Some(p) => frame.with_payload(p),
                 None => frame,
@@ -308,7 +302,7 @@ impl InputPortProgram {
             }
             self.retype(frame.payload(), &node, &port)?;
             let payload = self
-                .on_input(frame.payload(), &node, &port, to_model)?
+                .on_input(frame.payload(), &node, &port)?
                 .unwrap_or_else(|| frame.payload().clone());
             let Payload::Matrix(matrix) = payload else {
                 continue;
@@ -417,7 +411,6 @@ impl InputPortProgram {
         payload: &Payload,
         source: &str,
         source_port: &str,
-        to_model: Option<ToModelFn>,
     ) -> Result<Option<Payload>, Box<CoercionError>> {
         let Some(device) = self.device_model else {
             return Ok(None);
@@ -428,19 +421,12 @@ impl InputPortProgram {
         if matrix.tags().model.is_none() {
             return Ok(None);
         }
-        let Some(convert) = to_model else {
-            return Err(self.error(
-                source,
-                source_port,
-                format!(
-                    "no colour converter to {} was given to the program",
-                    device.class_name
-                ),
-            ));
-        };
-        convert(matrix, device)
+        let convert = device
+            .to_model
+            .expect("a device model's to_model is checked when the plan is built");
+        convert(device, matrix)
             .map(|m| Some(Payload::Matrix(m)))
-            .map_err(|e| self.error(source, source_port, e.message))
+            .map_err(|e| self.error(source, source_port, e.0))
     }
 
     /// The type a buffer built from a model-tagged payload keeps: that model's registered
@@ -530,7 +516,15 @@ pub fn compile_input_programs(
                 ops: Vec::new(),
                 buffer_type: &MATRIX,
                 takes_plain: true,
-                device_model: spec.device_model,
+                device_model: spec.device_model.inspect(|device| {
+                    assert!(
+                        device.to_model.is_some(),
+                        "{}.{}'s device model {} has no to_model: the crate that declares it must set PayloadType::to_model",
+                        node_id,
+                        port_name,
+                        device.class_name
+                    );
+                }),
                 coercions: HashMap::new(),
                 models: HashMap::new(),
                 buffer: None,
