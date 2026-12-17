@@ -45,7 +45,7 @@ pub use graph_input::GraphInputNode;
 pub use node_map::NodeMap;
 pub use order::EdgeKey;
 pub use plan::{ExecutionPlan, NodeShape};
-pub use plan_dump::PLAN_DUMP_FORMAT;
+pub use plan_dump::{python_comparable, PLAN_DUMP_FORMAT};
 pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp};
 
 pub use edge::{Edge, Slice};
@@ -66,6 +66,7 @@ pub use node::{
         PlanView, PlanWarningsFn, PositionalFn, UpdateFn,
     },
     tick::{ClockId, ClockSpec, ShowTime, TickContext},
+    time::{Seekability, TimeModel},
     wiring::Wiring,
     InputCountError, InputSize, Node, OutputSize, PlanWarning, UpdatePlan,
 };

@@ -171,6 +171,11 @@ impl LifxSinkNode {
 
 #[async_trait::async_trait]
 impl Node for LifxSinkNode {
+    /// External: Drives devices.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::External
+    }
+
     fn base(&self) -> &NodeBase {
         &self.base
     }

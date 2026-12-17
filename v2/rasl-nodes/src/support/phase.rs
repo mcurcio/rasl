@@ -107,6 +107,14 @@ impl Phase {
         self.rate
     }
 
+    /// Whether nothing has re-anchored it: every channel's cycles are still
+    /// `(f · s) · v`, a function of show time alone (so the node can be Pure).
+    pub fn at_start(&self) -> bool {
+        !self.frequency.is_fading()
+            && self.rate == self.frequency.target()
+            && self.anchors.iter().all(|a| a.s == 0.0 && a.cycles == 0.0)
+    }
+
     /// Whether the frequency is easing.
     pub fn is_fading(&self) -> bool {
         self.frequency.is_fading()

@@ -251,6 +251,17 @@ impl Node for TwinkleEffectNode {
         self.harmonic = c.harmonic as f64;
     }
 
+    /// Pure: per-pixel draws from a fixed seed, enveloped by show time, while no reload has
+    /// moved its phase (or whenever `cycle` is connected); Stateful once one has.
+    fn time_model(&self, wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        let cycle = wiring.inputs.iter().any(|p| &**p == "cycle");
+        if cycle || self.phase.at_start() {
+            rasl_graph::TimeModel::Pure
+        } else {
+            rasl_graph::TimeModel::Stateful
+        }
+    }
+
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());

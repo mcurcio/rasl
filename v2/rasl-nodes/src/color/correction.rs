@@ -185,6 +185,11 @@ impl ColorCorrectionNode {
 impl Node for ColorCorrectionNode {
     node_accessors!();
 
+    /// Pure: Fixed corrections of this tick's input.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     /// Correct the input in linear light and write k x 3 device levels to `out`; nothing
     /// when `input` has no frame.
     ///

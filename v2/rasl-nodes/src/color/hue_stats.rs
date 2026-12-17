@@ -107,6 +107,11 @@ impl HueStatsNode {
 impl Node for HueStatsNode {
     node_accessors!();
 
+    /// Pure: Statistics of this tick's input.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     /// Write every measurement of the input's table; nothing before a table has come.
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")? else {

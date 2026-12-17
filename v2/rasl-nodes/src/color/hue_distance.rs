@@ -69,6 +69,11 @@ impl HueDistanceNode {
 impl Node for HueDistanceNode {
     node_accessors!();
 
+    /// Pure: A function of this tick's inputs.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     #[allow(clippy::cast_possible_truncation)]
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("a")? else {

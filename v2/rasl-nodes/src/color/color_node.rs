@@ -139,6 +139,11 @@ impl ColorNode {
 impl Node for ColorNode {
     node_accessors!();
 
+    /// Pure: A colour conversion of this tick's input.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     /// The input's element count, or for a plain single-column matrix regrouped into this
     /// model's elements, its values divided by the model's width.
     fn output_counts(

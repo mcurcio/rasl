@@ -111,6 +111,11 @@ impl LiftNode {
 impl Node for LiftNode {
     node_accessors!();
 
+    /// Pure: A function of this tick's inputs.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     /// Write the input's colours at `level`; nothing when the input has no frame.
     ///
     /// # Errors

@@ -188,6 +188,11 @@ impl SeededRandomNode {
 impl Node for SeededRandomNode {
     node_accessors!();
 
+    /// Pure: Values drawn once from a fixed seed.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     /// Copies the drawn values into the output's buffer (Python's `acquire`/`commit`).
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let mut out = io.acquire("out", self.values.nrows())?.buf;

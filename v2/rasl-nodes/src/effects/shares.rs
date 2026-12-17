@@ -140,6 +140,11 @@ fn shape(a: &Array2<f32>) -> String {
 impl Node for SharesNode {
     node_accessors!();
 
+    /// Pure: Shares of this tick's input.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn output_counts(
         &self,
         inputs: &BTreeMap<String, InputSize>,

@@ -47,6 +47,15 @@ import-linter does.
   exactly as before. Shared resources are held by a
   `Lease`. `rasl_graph::testing` runs a node without a runtime;
   `rasl-graph/tests/contract.rs` is a worked example.
+- **Time** (`rasl-graph`, Rust only; node contract v2.3, owner 2026-12-17): `Node::time_model`
+  says how a node's payloads depend on time: `Stateful` (the default), `Pure` (a function of
+  `tick.t`, its settings and this tick's inputs, the same for a fresh node and in any order of
+  `t`) or `External` (the outside world). The builder reads it once and works out each
+  output's `Seekability` (`ExecutionPlan::seekability`): `Seekable`, `ForwardOnly` (something
+  stateful upstream, or a back edge) or `Live` (something external upstream, or a pushed
+  output); `describe` shows both under `time`, which `python_comparable` drops for the parity
+  plan dumps. A node that declares `Pure` proves it with `rasl_graph::testing::assert_pure`;
+  `rasl-nodes/tests/time.rs` classifies every node type and holds the proofs.
 - **Real time** (owner, 2026-12-17): `pull` and end-of-tick hooks run on the show thread
   and, in the steady state, never block, lock, make a system call, or allocate or free.
   - Outputs are double-buffered as Python's `OutputPort` (`PortIo::acquire`, `commit`,

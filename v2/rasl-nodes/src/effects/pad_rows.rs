@@ -91,6 +91,11 @@ impl PadRowsNode {
 impl Node for PadRowsNode {
     node_accessors!();
 
+    /// Pure: Pads this tick's input.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn output_counts(
         &self,
         inputs: &BTreeMap<String, InputSize>,

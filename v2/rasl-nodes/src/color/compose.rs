@@ -248,6 +248,17 @@ impl ComposeNode {
 impl Node for ComposeNode {
     node_accessors!();
 
+    /// Pure with `output_channels`: a function of this tick's inputs. Without it the node
+    /// keeps the length it first saw and fills ticks with no input to it, which a fresh
+    /// node does not: Stateful.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        if self.output_channels.is_some() {
+            rasl_graph::TimeModel::Pure
+        } else {
+            rasl_graph::TimeModel::Stateful
+        }
+    }
+
     /// The output's element count when the plan is built: every connected input's one
     /// count, or `output_channels` (owner, 2026-11-21).
     fn output_counts(

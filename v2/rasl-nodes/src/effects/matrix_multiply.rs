@@ -92,6 +92,11 @@ fn matmul(data: &Array2<f32>, matrix: &Array2<f32>) -> Array2<f32> {
 impl Node for MatrixMultiplyNode {
     node_accessors!();
 
+    /// Pure: This tick's input times a fixed matrix.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")?.cloned() else {
             return Ok(());

@@ -56,6 +56,7 @@ pub struct RandomMapNode {
     input_count: Option<usize>,
     mapping: Option<Vec<usize>>,
     rng: Generator,
+    seeded: bool,
 }
 
 impl RandomMapNode {
@@ -69,6 +70,7 @@ impl RandomMapNode {
             input_count: None,
             mapping: None,
             rng: Generator::new(config.seed.map_or_else(entropy_seed, u128::from)),
+            seeded: config.seed.is_some(),
         }
     }
 
@@ -108,6 +110,16 @@ impl RandomMapNode {
 #[async_trait::async_trait]
 impl Node for RandomMapNode {
     node_accessors!();
+
+    /// Pure with a `seed`: the mapping is drawn from it at the first pull. Without one it is
+    /// drawn from entropy, so a fresh node draws another: Stateful.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        if self.seeded {
+            rasl_graph::TimeModel::Pure
+        } else {
+            rasl_graph::TimeModel::Stateful
+        }
+    }
 
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read("input")?.cloned() else {

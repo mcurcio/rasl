@@ -345,6 +345,11 @@ impl CronNode {
 impl Node for CronNode {
     node_accessors!();
 
+    /// External: Follows the wall clock.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::External
+    }
+
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         let (clock, fields) = (Arc::clone(&self.clock), self.fields.clone());
         // The writer is the clock task, not the show thread: it rings at once

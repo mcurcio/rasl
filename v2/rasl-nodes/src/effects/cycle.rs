@@ -125,6 +125,16 @@ impl CycleNode {
 impl Node for CycleNode {
     node_accessors!();
 
+    /// Pure in show time while `speed` is not connected and no reload has moved its phase;
+    /// Stateful otherwise.
+    fn time_model(&self, wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        if !wiring.inputs.iter().any(|p| &**p == "speed") && self.phase.at_start() {
+            rasl_graph::TimeModel::Pure
+        } else {
+            rasl_graph::TimeModel::Stateful
+        }
+    }
+
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         self.apply_update_eased(update, 0.0);
     }

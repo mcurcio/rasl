@@ -294,6 +294,18 @@ impl Node for WaveformNode {
         self.duty.retarget(c.duty, seconds);
     }
 
+    /// Pure in show time while its phase is `frequency_hz · show.t` (no reload has moved
+    /// it) and `speed` is not connected, or whenever `cycle` is connected (then a function of
+    /// this tick's inputs); Stateful otherwise: a speed it integrates, or a re-anchored phase.
+    fn time_model(&self, wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        let connected = |port: &str| wiring.inputs.iter().any(|p| &**p == port);
+        if connected("cycle") || (!connected("speed") && self.phase.at_start()) {
+            rasl_graph::TimeModel::Pure
+        } else {
+            rasl_graph::TimeModel::Stateful
+        }
+    }
+
     /// Fills the output's buffer in place (Python's `acquire`/`commit`): nothing allocates,
     /// a reload's ease included.
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {

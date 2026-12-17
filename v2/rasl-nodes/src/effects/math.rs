@@ -209,6 +209,11 @@ fn align(a: Array2<f32>, b: Array2<f32>) -> (Array2<f32>, Array2<f32>) {
 impl Node for MathNode {
     node_accessors!();
 
+    /// Pure: Element-wise on this tick's inputs.
+    fn time_model(&self, _wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {
+        rasl_graph::TimeModel::Pure
+    }
+
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         self.apply_update_eased(update, 0.0);
     }
