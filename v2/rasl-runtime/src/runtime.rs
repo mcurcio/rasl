@@ -29,8 +29,8 @@ use crate::push::{PushHub, PushIntake};
 use crate::resources::ResourceRegistry;
 use crate::scheduler::{sleep_until, Scheduler};
 use crate::show::{
-    derive, Cmd, Lookup, PrepareOutcome, Prepared, Ret, Retired, Show, ShowMode, ShowThreadOptions,
-    Stats, Swap,
+    derive, Cmd, Lookup, PrepareOutcome, Prepared, Ret, Retired, Show, ShowExit, ShowMode,
+    ShowThreadOptions, Stats, Swap,
 };
 use crate::timing::{RateError, Rates};
 /// A node a plan update could not start is retried after this many seconds, doubling after
@@ -632,7 +632,7 @@ impl Runtime {
         // The show thread logs into rings the control side drains (crate::events)
         let (subscriber, mut events) = event_rings(tracing::level_filters::LevelFilter::current());
         let thread = std::thread::Builder::new()
-            .name("rasl-show".into())
+            .name(crate::show::SHOW_THREAD_NAME.into())
             .spawn(move || {
                 let _logging = tracing::subscriber::set_default(subscriber);
                 show.run_thread(cmd_rx, ret_tx, &options, stop_at, &wake_control)
@@ -694,7 +694,7 @@ impl Runtime {
             .map_err(|e| RuntimeError::ShowThread(e.to_string()))?;
         events.drain();
         match joined {
-            Ok((show, held)) => {
+            Ok(ShowExit { show, held, panic }) => {
                 // The show's last replies: a swap it made before the stop still retires
                 // the old nodes, and an update it prepared is dropped unapplied
                 flight.stop_sent = true;
@@ -724,7 +724,10 @@ impl Runtime {
                 }
                 self.plan = Arc::clone(&show.plan);
                 self.show = Some(Box::new(show));
-                Ok(())
+                match panic {
+                    None => Ok(()),
+                    Some(message) => Err(RuntimeError::ShowThread(format!("panicked: {message}"))),
+                }
             }
             Err(panic) => Err(RuntimeError::ShowThread(format!(
                 "panicked: {}",

@@ -37,7 +37,7 @@ use crate::monitor::NodeMonitor;
 use crate::panic::catch;
 use crate::plan::{NodeObjectsError, PlanUpdate, RunPlan};
 use crate::push::{NewSlot, SlotOutput};
-use crate::resources::ResourceRegistry;
+use crate::resources::{EndTicks, ResourceRegistry};
 use crate::runtime::UpdateRefused;
 use crate::scheduler::Scheduler;
 use crate::timing::{find_rate_drivers, find_undriven, DueTimes, NodeSet, RateError, Rates};
@@ -211,8 +211,9 @@ pub(crate) struct Show {
     pub(crate) scheduler: Scheduler,
     pub(crate) rate_drivers: Rates,
     pub(crate) undriven: Vec<String>,
-    pub(crate) resources: Arc<ResourceRegistry>,
     pub(crate) clock: Arc<dyn Clock>,
+    /// The open resources' end-of-tick hooks.
+    end_ticks: Option<EndTicks>,
     stats: Mailbox<Stats>,
     stats_at: f64,
 }
@@ -238,7 +239,7 @@ impl Show {
             scheduler: Scheduler::default(),
             rate_drivers: Vec::new(),
             undriven: Vec::new(),
-            resources,
+            end_ticks: resources.take_end_ticks(),
             clock,
             stats,
             stats_at: f64::NEG_INFINITY,
@@ -264,7 +265,9 @@ impl Show {
                 .pull_sink(&mut self.nodes, sink.as_ref(), tick, now);
         }
         self.executor.ran_this_tick.clear();
-        self.resources.end_tick(tick);
+        if let Some(end_ticks) = self.end_ticks.as_mut() {
+            end_ticks.run(tick);
+        }
     }
 
     /// The tick due at `target` for `sinks`: record how late it is, run it, and move the
@@ -559,45 +562,59 @@ impl Show {
 
     /// Run on the show thread until the control side sends [`Cmd::Stop`]: tick each
     /// rate driver at its due times, and at tick boundaries take the control side's
-    /// commands. Returns the show, for the control side to stop its nodes, and any reply
-    /// the return queue had no room for.
+    /// commands. Returns the show, for the control side to stop its nodes, any reply the
+    /// return queue had no room for, and the message of a panic that ended it early.
     pub(crate) fn run_thread(
         mut self,
         mut cmds: rtrb::Consumer<Cmd>,
-        mut rets: rtrb::Producer<Ret>,
+        rets: rtrb::Producer<Ret>,
         options: &ShowThreadOptions,
         stop_at: Option<f64>,
         wake_control: &(dyn Fn() + Send + Sync),
-    ) -> (Self, VecDeque<Ret>) {
+    ) -> ShowExit {
         crate::realtime::set_up(options);
-        // A reply the queue has no room for waits here, in order, and goes at the next
-        // boundary: none is ever dropped. The control side has one request out at a time,
-        // so this stays within its capacity.
-        let mut held: VecDeque<Ret> = VecDeque::with_capacity(HELD_RETURNS);
-        let mut send = |ret: Option<Ret>| {
-            held.extend(ret);
-            while let Some(ret) = held.pop_front() {
-                if let Err(rtrb::PushError::Full(ret)) = rets.push(ret) {
-                    held.push_front(ret);
-                    break;
-                }
-            }
-            wake_control();
+        quiet_panics_on_this_thread();
+        let mut replies = Replies {
+            rets,
+            held: VecDeque::with_capacity(HELD_RETURNS),
+            wake: wake_control,
         };
+        // A panic outside a node's own calls (which are caught one by one) ends the show
+        // early, but the show still goes back, so the control side can stop its nodes
+        let panic = catch(|| self.run_loop(&mut cmds, &mut replies, options, stop_at)).err();
+        if let Some(message) = &panic {
+            tracing::error!(error = %message, "show_thread_panicked");
+        }
+        let now = self.clock.now();
+        self.publish_stats(now, true);
+        ShowExit {
+            show: self,
+            held: replies.held,
+            panic,
+        }
+    }
+
+    fn run_loop(
+        &mut self,
+        cmds: &mut rtrb::Consumer<Cmd>,
+        replies: &mut Replies<'_>,
+        options: &ShowThreadOptions,
+        stop_at: Option<f64>,
+    ) {
         let mut due: Option<DueTimes> = None;
         let mut resume = false;
         let mut reached = false;
         'boundary: loop {
-            send(None);
+            replies.send(None);
             while let Ok(cmd) = cmds.pop() {
                 match cmd {
                     Cmd::Prepare(update, unstarted) => {
                         let outcome = self.prepare(*update, unstarted);
-                        send(Some(Ret::Prepared(Box::new(outcome))));
+                        replies.send(Some(Ret::Prepared(Box::new(outcome))));
                     }
                     Cmd::Swap(swap) => {
                         let retired = self.swap(*swap);
-                        send(Some(Ret::Retired(Box::new(retired))));
+                        replies.send(Some(Ret::Retired(Box::new(retired))));
                         self.warn_undriven();
                         due = None;
                     }
@@ -607,15 +624,13 @@ impl Show {
                             .filter_map(|(id, runtime)| self.attach(id, runtime))
                             .collect();
                         if !detached.is_empty() {
-                            send(Some(Ret::Detached(detached)));
+                            replies.send(Some(Ret::Detached(detached)));
                         }
                     }
                     Cmd::Stop => {
                         let now = self.clock.now();
                         self.publish_stats(now, true);
-                        // Whatever is still held goes back with the show
-                        drop(send);
-                        return (self, held);
+                        return;
                     }
                 }
             }
@@ -635,7 +650,7 @@ impl Show {
             };
             if stop_at.is_some_and(|stop| target >= stop) {
                 reached = true;
-                send(Some(Ret::Reached));
+                replies.send(Some(Ret::Reached));
                 continue;
             }
             // Sleep on the kernel until just before the tick, then spin. A command that
@@ -659,6 +674,59 @@ impl Show {
         }
     }
 }
+
+/// What the show thread gives back when it ends.
+pub(crate) struct ShowExit {
+    pub(crate) show: Show,
+    /// Replies the return queue had no room for, in order.
+    pub(crate) held: VecDeque<Ret>,
+    /// The message of a panic that ended the show early.
+    pub(crate) panic: Option<String>,
+}
+
+/// The show thread's replies. One the queue has no room for waits here, in order, and goes
+/// at the next boundary: none is ever dropped. The control side has one request out at a
+/// time, so this stays within its capacity.
+struct Replies<'a> {
+    rets: rtrb::Producer<Ret>,
+    held: VecDeque<Ret>,
+    wake: &'a (dyn Fn() + Send + Sync),
+}
+
+impl Replies<'_> {
+    /// Send `ret`, after any held before it; with `None`, only those.
+    fn send(&mut self, ret: Option<Ret>) {
+        self.held.extend(ret);
+        if self.held.is_empty() {
+            return;
+        }
+        while let Some(ret) = self.held.pop_front() {
+            if let Err(rtrb::PushError::Full(ret)) = self.rets.push(ret) {
+                self.held.push_front(ret);
+                break;
+            }
+        }
+        (self.wake)();
+    }
+}
+
+/// Keep the default panic hook from writing to stderr on the show thread: a panic there is
+/// caught and logged through the show's log ring instead. Other threads keep the hook
+/// they had. Installed once per process.
+fn quiet_panics_on_this_thread() {
+    static INSTALL: std::sync::Once = std::sync::Once::new();
+    INSTALL.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().name() != Some(SHOW_THREAD_NAME) {
+                previous(info);
+            }
+        }));
+    });
+}
+
+/// The show thread's name.
+pub(crate) const SHOW_THREAD_NAME: &str = "rasl-show";
 
 /// A command that arrives while the show thread sleeps is taken before the tick only if
 /// the tick is at least this far off; otherwise after it.
