@@ -173,6 +173,16 @@ impl SlotPickerNode {
         &self.held
     }
 
+    /// The window width in use, a fraction of the range.
+    pub fn width(&self) -> f64 {
+        self.width
+    }
+
+    /// The edge a shown slot has, in use.
+    pub fn stickiness(&self) -> f64 {
+        self.stickiness
+    }
+
     /// The binning of a table of `rows` rows, kept per rows.
     fn binning(&self, rows: i64) -> Result<Binning, BinsError> {
         let mut binnings = self.binnings.lock().expect("binnings lock");

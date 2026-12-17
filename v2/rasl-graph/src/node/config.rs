@@ -63,5 +63,49 @@ pub struct BaseNodeConfig {
 pub fn parse_config<T: serde::de::DeserializeOwned>(
     value: &ConfigValue,
 ) -> Result<T, NodeConfigError> {
-    T::deserialize(value).map_err(|e| NodeConfigError::node(e.to_string()))
+    serde_path_to_error::deserialize(value).map_err(|e| {
+        let path = e.path().to_string();
+        let message = e.into_inner().to_string();
+        if path.is_empty() || path == "." {
+            NodeConfigError::node(message)
+        } else {
+            NodeConfigError::field(path, message)
+        }
+    })
 }
+
+/// Settings every source node has (Python's `SourceNodeConfig`): [`BaseNodeConfig`] and an
+/// optional output frame rate, 0.1 Hz to 1000 Hz. Python's `kind` field is
+/// [`crate::NodeType::kind`] here.
+#[derive(Debug, Clone, PartialEq, Deserialize, schemars::JsonSchema)]
+pub struct SourceNodeConfig {
+    /// The settings every node has.
+    #[serde(flatten)]
+    pub base: BaseNodeConfig,
+    /// Output frame rate, or `None` to follow the engine's tick.
+    #[serde(default, deserialize_with = "fps_in_range")]
+    #[schemars(description = "Output frame rate (e.g. '30', '30hz')")]
+    pub fps: Option<rasl_units::Frequency>,
+}
+
+fn fps_in_range<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<rasl_units::Frequency>, D::Error> {
+    let fps = Option::<rasl_units::Frequency>::deserialize(deserializer)?;
+    if let Some(value) = fps {
+        if !(0.1..=1000.0).contains(&value.hz()) {
+            return Err(serde::de::Error::custom(format!(
+                "fps must be between 0.1hz and 1000hz (got {value})"
+            )));
+        }
+    }
+    Ok(fps)
+}
+
+/// Settings every transform node has (Python's `TransformNodeConfig`): only the base ones;
+/// Python's `kind` is [`crate::NodeType::kind`] here.
+pub type TransformNodeConfig = BaseNodeConfig;
+
+/// Settings every sink node has (Python's `SinkNodeConfig`): only the base ones; Python's
+/// `kind` is [`crate::NodeType::kind`] here.
+pub type SinkNodeConfig = BaseNodeConfig;
