@@ -49,7 +49,9 @@ pub struct ShowTime {
     /// Seconds of show time. On the root clock this is `tick.t`, bit for bit.
     pub t: f64,
     /// Show seconds since this node was last pulled, never negative. On the root clock this
-    /// is `tick.dt` itself.
+    /// is `tick.dt` itself. On a declared clock it is the difference of two show times,
+    /// which run from the wall clock (`wall_time`), so a node moved into a `rate 1` clock
+    /// sees the same times as on the root but not always the same `dt` bits.
     pub dt: f64,
     /// Show seconds per wall second at this tick, never negative (1 on the root clock).
     pub rate: f64,

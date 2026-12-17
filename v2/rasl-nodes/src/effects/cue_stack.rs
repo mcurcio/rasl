@@ -197,7 +197,9 @@ fn first(frame: &Frame) -> Option<f32> {
 /// moves between them on triggers: `go`, `back` and `halt` (BOOL, 1 element, firing on a
 /// rising edge, never on their first frame) and `goto` (1 x 1, firing when its rounded value
 /// changes, and on its first frame). Several in one pull apply in the order halt, goto,
-/// back, go; the last movement wins.
+/// back, go; the last movement wins, each counted from the cue before the pull (goto 2
+/// with go, from cue 0, goes to 1; back with go, from 1, goes to 2). A go or back at an end
+/// without wrap is no movement, so an earlier one in the pull stands.
 ///
 /// A move to cue k waits k's `delay`, then fades over k's `fade` with the quintic ease from
 /// what is shown when the fade starts (held still) to k's live look; when the fade ends and
@@ -208,14 +210,16 @@ fn first(frame: &Frame) -> Option<f32> {
 ///
 /// Output `out` is the look, mixed by [`PayloadType::mix_into`] (a type with no mix
 /// switches halfway); a look whose type, shape or colour model differs from the held one
-/// cuts to it. Output `cue` (1 x 1) is the cue shown, or being moved to from the moment the
+/// cuts to it. A move whose fade is due while the look shown has never sent a frame (a
+/// home cue fed by an sACN universe not live yet) has nothing to fade from, so it cuts to
+/// the new cue. Output `cue` (1 x 1) is the cue shown, or being moved to from the moment the
 /// move is triggered, delay included (choice). If a cue the output needs sent no frame this
 /// pull, `out` is not written and keeps its last frame.
 ///
 /// Choices the design leaves open: the home cue's `follow` runs from the first pull, as if
 /// a 0 s fade into it had just ended; `goto` (or a move) to the cue already shown at rest
 /// does nothing; with `wrap`, `back` from the first cue goes to the last; a `goto` outside
-/// 0..N-1 or not a number is ignored with a warning.
+/// 0..N-1 or not a number is ignored, with one warning for each run of such values.
 ///
 /// Allocation: none after the first pull of each new shape. At rest `out` passes the live
 /// cue's data on without a copy.
@@ -243,6 +247,8 @@ pub struct CueStackNode {
     back: Edge1,
     halt: Edge1,
     goto: Option<Option<i64>>,
+    /// Whether the goto value now ignored has been warned of.
+    goto_warned: bool,
     /// The held look: data, type and tags.
     still: Option<Arc<Array2<f32>>>,
     still_type: &'static PayloadType,
@@ -304,6 +310,7 @@ impl CueStackNode {
             back: Edge1::default(),
             halt: Edge1::default(),
             goto: None,
+            goto_warned: false,
             still: None,
             still_type: &MATRIX,
         };
@@ -363,27 +370,33 @@ impl CueStackNode {
                 {
                     Some(k) => {
                         self.halted = false;
+                        self.goto_warned = false;
                         movement = Some(k);
                     }
-                    None => tracing::warn!(
-                        node = self.base.id(),
-                        "CueStack goto {value:?} is not a cue index (0 to {}); ignored",
-                        self.cues.len() - 1
-                    ),
+                    None if !self.goto_warned => {
+                        self.goto_warned = true;
+                        tracing::warn!(
+                            node = self.base.id(),
+                            "CueStack goto {value:?} is not a cue index (0 to {}); ignored \
+                             until it is one",
+                            self.cues.len() - 1
+                        );
+                    }
+                    None => {}
                 }
             }
         }
-        let target = |m: Option<usize>, cur| m.unwrap_or(cur);
+        // The last movement wins, each from the cue before this pull (design §1)
         if self.back.rose(io.read("back")?) {
             self.halted = false;
-            if let Some(k) = self.step(target(movement, self.cur), false) {
+            if let Some(k) = self.step(self.cur, false) {
                 movement = Some(k);
             }
         }
         if self.go.rose(io.read("go")?) {
             if self.halted {
                 self.halted = false;
-            } else if let Some(k) = self.step(target(movement, self.cur), true) {
+            } else if let Some(k) = self.step(self.cur, true) {
                 movement = Some(k);
             }
         }
@@ -462,8 +475,13 @@ impl CueStackNode {
                         let frame = io.read(&self.names[i])?.cloned();
                         match frame {
                             Some(f) if self.hold_frame(&f) => self.shown = Base::Still,
-                            // Nothing to fade from yet: try again next pull
-                            _ => return Ok(()),
+                            // The look shown never arrived: nothing to fade from, so the
+                            // move lands as a cut rather than waiting for it
+                            _ => {
+                                self.shown = Base::Live(k);
+                                self.stage = self.arrived(k, until);
+                                continue;
+                            }
                         }
                     }
                     self.stage = Stage::Fade {
@@ -931,8 +949,32 @@ mod tests {
         r.io.set("go", one(1.0));
         r.io.set("back", one(1.0));
         r.pull(0.1);
-        // goto 2, back from 2 to 1, go from 1 to 2
+        // goto 2, then back (none from 0), then go from 0 to 1: go is last
+        assert_eq!(r.cue(), 1.0);
+        // From 1: back to 0 and go to 2 in one pull; go wins
+        r.io.set("go", one(0.0));
+        r.io.set("back", one(0.0));
+        r.pull(0.1);
+        r.io.set("go", one(1.0));
+        r.io.set("back", one(1.0));
+        r.pull(0.1);
         assert_eq!(r.cue(), 2.0);
+    }
+
+    #[test]
+    fn test_a_move_whose_shown_look_never_arrived_cuts_to_the_new_cue() {
+        let mut r = Rig::new(cues(json!([{}, {"fade": 1.0}])));
+        r.io.clear("cue0");
+        r.pull(0.1);
+        r.fire("go");
+        // Nothing was ever shown, so the move does not wait for cue 0: it lands on cue 1
+        r.pull(0.1);
+        assert_eq!(r.cue(), 1.0);
+        assert_eq!(r.out(), 200.0);
+        // and stays there when cue 0 starts sending
+        r.io.set("cue0", look(100.0));
+        r.pull(0.1);
+        assert_eq!(r.out(), 200.0);
     }
 
     #[test]

@@ -20,7 +20,9 @@
 //! slope over the window is off by well under 0.1 %.
 //!
 //! **Faults.** An arrival gap over [`RESET_GAP`] seconds, or a sequence jump over
-//! [`RESET_JUMP`], resets the estimator (playout restarts after one delay). A frame older
+//! [`RESET_JUMP`], a change of sender ([`PushStamp::source`]), or a change of the sender's
+//! rate by more than [`RATE_CHANGE`] times (an sACN sender suppressing unchanged data and
+//! sending keep-alives about once a second, then streaming again), resets the estimator (playout restarts after one delay). A frame older
 //! than one its output already played is dropped as late; a full buffer drops its oldest.
 //! An *underrun* is counted once when the next frame the timeline expects is due and none
 //! is buffered.
@@ -48,6 +50,13 @@ pub const OFFSET_WINDOW: f64 = 2.0;
 pub const RESET_GAP: f64 = 1.0;
 /// A sequence jump (either way) that resets the estimator.
 pub const RESET_JUMP: i64 = 64;
+/// How many times slower or faster than the fitted period the time per sequence step may
+/// get before the estimator resets: a keep-alive sender (about 1 s) against a streaming one
+/// (about 23 ms at 44 Hz). Only a sender at least [`RATE_SLOW`] seconds per step is taken
+/// as having sped up, so a burst after a stall does not reset a streaming timeline.
+pub const RATE_CHANGE: f64 = 16.0;
+/// See [`RATE_CHANGE`]: seconds per step from which a faster rate resets.
+pub const RATE_SLOW: f64 = 0.25;
 /// Frames buffered per output.
 pub const DEPTH: usize = 64;
 /// Offset samples kept (arrivals in the window beyond these are not looked at).
@@ -82,6 +91,7 @@ impl GroupInput {
 #[derive(Debug, Clone)]
 pub(crate) struct Estimator {
     last_raw: Option<u8>,
+    last_source: u64,
     last_seq: i64,
     last_arrival: f64,
     n_steps: usize,
@@ -98,6 +108,7 @@ impl Default for Estimator {
     fn default() -> Self {
         Self {
             last_raw: None,
+            last_source: 0,
             last_seq: 0,
             last_arrival: 0.0,
             n_steps: 0,
@@ -123,7 +134,11 @@ impl Estimator {
         if let Some(raw) = self.last_raw {
             let d = i64::from(stamp.seq.wrapping_sub(raw) as i8);
             let gap = stamp.arrival - self.last_arrival;
-            if d.abs() > RESET_JUMP || gap > RESET_GAP {
+            if stamp.source != self.last_source
+                || d.abs() > RESET_JUMP
+                || gap > RESET_GAP
+                || self.rate_changed(d, gap)
+            {
                 self.reset();
             } else {
                 if d <= 0 {
@@ -139,10 +154,22 @@ impl Estimator {
             }
         }
         self.last_raw = Some(stamp.seq);
+        self.last_source = stamp.source;
         self.last_seq = 0;
         self.last_arrival = stamp.arrival;
         self.sample(stamp.arrival);
         0
+    }
+
+    /// Whether `d` sequence steps in `gap` seconds run at a rate the fit cannot be (see
+    /// [`RATE_CHANGE`]).
+    fn rate_changed(&self, d: i64, gap: f64) -> bool {
+        let (Some(period), true) = (self.period, d > 0) else {
+            return false;
+        };
+        let step = gap / d as f64;
+        step > (period * RATE_CHANGE).max(RATE_SLOW)
+            || (period >= RATE_SLOW && step < period / RATE_CHANGE)
     }
 
     /// Record a sample and refit the period and offset over the window.
@@ -205,6 +232,9 @@ impl Estimator {
 /// A frame scheduled to play.
 struct Queued {
     local: usize,
+    /// Drained at a tick start that a pusher was writing during: its batch may not be
+    /// whole yet, so it does not play until a tick start sees no batch in progress.
+    fresh: bool,
     seq: Option<i64>,
     play: f64,
     frame: Frame,
@@ -218,7 +248,7 @@ struct Played {
     frame: Frame,
 }
 
-/// Counts for stats; they never fall.
+/// Counts for stats. All but `depth` (frames buffered now) only rise.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct JitterCounts {
     /// Frames buffered now, over all groups.
@@ -229,8 +259,11 @@ pub struct JitterCounts {
     pub late: u64,
     /// Frames dropped because a buffer or a queue was full.
     pub dropped: u64,
-    /// Estimator resets (an arrival gap or a sequence jump).
+    /// Estimator resets (an arrival gap, a sequence jump, a new sender or a rate change).
     pub resets: u64,
+    /// Stamped frames already due when they reached the show: played on arrival with no
+    /// smoothing (the delay is too short for the network, or the fit is off).
+    pub on_arrival: u64,
 }
 
 /// The show's end of a group.
@@ -311,6 +344,9 @@ impl JitterGroup {
                 }
                 None => (None, now),
             };
+            if entry.stamp.is_some() && play <= now {
+                self.counts.on_arrival += 1;
+            }
             let local = entry.local.min(self.keys.len().saturating_sub(1));
             let late = match (seq, self.played[local].as_ref().and_then(|p| p.seq)) {
                 (Some(s), Some(last)) => s <= last,
@@ -337,6 +373,7 @@ impl JitterGroup {
                 at,
                 Queued {
                     local,
+                    fresh: true,
                     seq,
                     play,
                     frame: entry.frame,
@@ -354,8 +391,31 @@ impl JitterGroup {
         publish: &mut impl FnMut(&PortKey, Frame) -> Option<Frame>,
         discard: &mut impl FnMut(Frame),
     ) {
+        self.play_whole(now, true, publish, discard);
+    }
+
+    /// [`JitterGroup::play`], where `whole` says whether every batch drained so far is
+    /// whole (no pusher was writing during the drain). When it is not, frames drained since
+    /// the last whole tick start wait; the rest play as due, so one pusher's batch does not
+    /// hold back every group's playout.
+    pub(crate) fn play_whole(
+        &mut self,
+        now: f64,
+        whole: bool,
+        publish: &mut impl FnMut(&PortKey, Frame) -> Option<Frame>,
+        discard: &mut impl FnMut(Frame),
+    ) {
+        if whole {
+            for q in &mut self.queue {
+                q.fresh = false;
+            }
+        }
         let mut played_any = false;
-        while self.queue.front().is_some_and(|q| q.play <= now) {
+        while self
+            .queue
+            .front()
+            .is_some_and(|q| q.play <= now && !q.fresh)
+        {
             let q = self.queue.pop_front().expect("checked above");
             played_any = true;
             let keep = Played {
@@ -461,7 +521,11 @@ mod tests {
     use rasl_signal::{MatrixPayload, Payload};
 
     fn stamp(seq: u8, arrival: f64) -> PushStamp {
-        PushStamp { seq, arrival }
+        PushStamp {
+            seq,
+            arrival,
+            source: 1,
+        }
     }
 
     fn value(v: f32) -> Frame {
@@ -507,6 +571,72 @@ mod tests {
         for w in dues[20..].windows(2) {
             assert!((w[1] - w[0] - 0.025).abs() < 0.001, "{w:?}");
         }
+    }
+
+    #[test]
+    fn test_a_new_sender_starts_a_new_timeline_at_once() {
+        // Source A at 44 Hz; B takes over with no gap, 40 sequence numbers behind (an sACN
+        // priority takeover): B's first frame starts a new timeline instead of being
+        // taken as an old packet
+        let mut e = Estimator::default();
+        let period = 1.0 / 44.0;
+        for i in 0..100u8 {
+            e.observe(stamp(i, f64::from(i) * period));
+        }
+        let b = PushStamp {
+            seq: 60,
+            arrival: 100.0 * period,
+            source: 2,
+        };
+        assert_eq!(e.observe(b), 0);
+        assert_eq!(e.resets, 1);
+        assert_eq!(
+            e.due(0, b.arrival),
+            b.arrival,
+            "plays one delay after it arrives"
+        );
+        let next = PushStamp {
+            seq: 61,
+            arrival: 101.0 * period,
+            ..b
+        };
+        assert_eq!(e.observe(next), 1);
+        assert_eq!(e.resets, 1);
+    }
+
+    #[test]
+    fn test_keep_alives_and_their_end_reset_the_fit() {
+        // 44 Hz, then keep-alives every 0.9 s (unchanged data suppressed), then 44 Hz
+        let mut e = Estimator::default();
+        let period = 1.0 / 44.0;
+        let mut seq = 0u8;
+        let mut t = 0.0;
+        let mut send = |e: &mut Estimator, dt: f64| {
+            t += dt;
+            seq = seq.wrapping_add(1);
+            e.observe(stamp(seq, t))
+        };
+        for _ in 0..100 {
+            send(&mut e, period);
+        }
+        send(&mut e, 0.9);
+        assert_eq!(e.resets, 1, "the first keep-alive is a new rate");
+        for _ in 0..5 {
+            send(&mut e, 0.9);
+        }
+        assert!((e.period().unwrap() - 0.9).abs() < 1e-9);
+        send(&mut e, period);
+        assert_eq!(e.resets, 2, "streaming again is a new rate");
+        for _ in 0..20 {
+            send(&mut e, period);
+        }
+        assert!((e.period().unwrap() - period).abs() < 1e-9);
+        // A burst after a short stall at the streaming rate does not reset
+        send(&mut e, 0.2);
+        for _ in 0..8 {
+            send(&mut e, 0.0005);
+        }
+        assert_eq!(e.resets, 2);
     }
 
     #[test]

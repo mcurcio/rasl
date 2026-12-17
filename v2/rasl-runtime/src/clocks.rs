@@ -187,7 +187,9 @@ pub enum ClockCommand {
         /// Wall seconds, 0 or more (0 steps the rate; show time stays continuous).
         seconds: f64,
     },
-    /// Ease the rate from where it is to the clock's configured rate over `seconds`.
+    /// Ease the rate from where it is to the clock's running rate over `seconds`: the last
+    /// non-zero rate a `SetRate` gave it, else its configured rate, else 1 (a clock
+    /// configured at `rate 0` starts paused, and `Start` runs it at 1).
     Start {
         /// Wall seconds.
         seconds: f64,
@@ -211,6 +213,8 @@ pub(crate) struct ClockControl {
     writer: Mailbox<Arc<ClockSet>>,
     /// Wall seconds ahead of now that a command takes effect.
     pub(crate) lead: f64,
+    /// The rate `Start` goes to, per clock by id (index 0 unused).
+    running: Vec<f64>,
 }
 
 impl std::fmt::Debug for ClockControl {
@@ -237,6 +241,13 @@ impl ClockControl {
             history: Vec::new(),
             writer,
             lead: 0.0,
+            running: std::iter::once(1.0)
+                .chain(
+                    specs
+                        .iter()
+                        .map(|s| if s.rate > 0.0 { s.rate } else { 1.0 }),
+                )
+                .collect(),
         };
         let show = ShowClocks {
             reader,
@@ -271,7 +282,7 @@ impl ClockControl {
         let at = now + self.lead;
         let (rate, seconds) = match command {
             ClockCommand::SetRate { rate, seconds } => (rate.max(0.0), seconds),
-            ClockCommand::Start { seconds } => (self.specs[id - 1].rate, seconds),
+            ClockCommand::Start { seconds } => (self.running[id], seconds),
             ClockCommand::Stop { seconds } => (0.0, seconds),
         };
         let seconds = if seconds.is_finite() {
@@ -280,6 +291,9 @@ impl ClockControl {
             0.0
         };
         let rate = if rate.is_finite() { rate } else { return };
+        if rate > 0.0 {
+            self.running[id] = rate;
+        }
         self.curves[id].ease_to(at, rate, seconds);
         // The curves keep what the oldest schedule still in use needs
         for curve in &mut self.curves {
@@ -500,6 +514,27 @@ mod tests {
             check_clocks(&[spec("a", 0, 1.0)], &nodes),
             Err(ClockError::Unknown { .. })
         ));
+    }
+
+    #[test]
+    fn test_start_runs_a_clock_configured_paused_and_returns_to_the_last_rate_set() {
+        let (mut control, mut show) = ClockControl::new(&[spec("a", 0, 0.0)]);
+        let a = control.id("a").unwrap();
+        control.command(a, ClockCommand::Start { seconds: 0.0 }, 1.0);
+        show.begin_tick(2.0);
+        assert_eq!(show.get(a), Some((1.0, 1.0)));
+        control.command(
+            a,
+            ClockCommand::SetRate {
+                rate: 2.0,
+                seconds: 0.0,
+            },
+            2.0,
+        );
+        control.command(a, ClockCommand::Stop { seconds: 0.0 }, 3.0);
+        control.command(a, ClockCommand::Start { seconds: 0.0 }, 4.0);
+        show.begin_tick(5.0);
+        assert_eq!(show.get(a), Some((1.0 + 2.0 + 2.0, 2.0)));
     }
 
     #[test]

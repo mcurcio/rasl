@@ -60,14 +60,19 @@ pub trait PushSink: Send + Sync {
 }
 
 /// When the packet that released a batch was sent and arrived: its sender's sequence
-/// number (8 bits, wrapping, as sACN's) and its arrival on the runtime's clock (seconds).
-/// A jitter buffer estimates the sender's timeline from these.
+/// number (8 bits, wrapping, as sACN's), its arrival on the runtime's clock (seconds), and
+/// which sender it was. A jitter buffer estimates the sender's timeline from these, and
+/// starts a new timeline when the sender changes (an sACN priority takeover: sequence
+/// numbers belong to each source).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PushStamp {
     /// The releasing packet's sequence number.
     pub seq: u8,
     /// When it arrived, on the runtime's clock (the clock a tick's `t` is on).
     pub arrival: f64,
+    /// Which sender: any value that differs between senders (for sACN a hash of the
+    /// source's CID).
+    pub source: u64,
 }
 
 /// How a jitter buffer plays a stream out ([`JitterSpec::mode`]).

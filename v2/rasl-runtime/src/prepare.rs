@@ -33,6 +33,14 @@ pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked
             "a plan update cannot change the show clocks yet".to_owned(),
         ));
     }
+    if let Some(node) = moved_clock(current, &update) {
+        // A kept node's show time would jump to the other clock's (time model, reload
+        // rules): until those land with the Rust config reload, refuse it
+        return Err(UpdateRefused(format!(
+            "a plan update cannot move the kept node {node} to another show clock yet; \
+             restart it instead"
+        )));
+    }
     crate::clocks::check_clocks(&update.plan.clocks, &update.plan.node_clocks)
         .map_err(|e| UpdateRefused(e.to_string()))?;
     let commits = prepare_settings(current, &mut update)?;
@@ -43,6 +51,17 @@ pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked
         update,
         commits,
         fades,
+    })
+}
+
+/// The first node `update` keeps running (neither removed nor restarted) whose show clock
+/// it changes.
+fn moved_clock<'a>(current: &RunPlan, update: &'a PlanUpdate) -> Option<&'a str> {
+    let gone = |id: &str| {
+        update.removed.iter().any(|r| &**r == id) || update.restarted.iter().any(|r| &**r == id)
+    };
+    update.plan.node_order().iter().map(|id| &**id).find(|id| {
+        current.contains(id) && !gone(id) && current.clock_of(id) != update.plan.clock_of(id)
     })
 }
 

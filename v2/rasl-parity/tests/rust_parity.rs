@@ -50,6 +50,10 @@ fn without_error_types(mut trace: Trace) -> Trace {
 }
 
 fn check(golden: PathBuf) -> rasl_parity::Report {
+    check_at(golden, &Tolerance::default())
+}
+
+fn check_at(golden: PathBuf, tolerance: &Tolerance) -> rasl_parity::Report {
     let golden_trace =
         Trace::read_path(&golden).unwrap_or_else(|e| panic!("{}: {e}", golden.display()));
     let label = golden_trace.header["config"]
@@ -61,12 +65,7 @@ fn check(golden: PathBuf) -> rasl_parity::Report {
         .as_i64()
         .expect("record_every");
     let candidate = rust_trace(&label, ticks, every);
-    let report = compare(
-        &without_error_types(golden_trace),
-        &candidate,
-        &Tolerance::default(),
-        5,
-    );
+    let report = compare(&without_error_types(golden_trace), &candidate, tolerance, 5);
     assert!(report.passed(), "{}: {report}", golden.display());
     assert!(
         report.frames > 0,
@@ -161,5 +160,23 @@ fn test_govee_sends_python_s_colours_as_pr_32_datagrams() {
             assert_eq!(p.proto, "udp");
             assert_eq!(p.dest, "10.0.60.60:4003");
         }
+    }
+}
+
+/// The nodes the time model touches (phase on show time) match Python with no tolerance at
+/// all: 0 ULP, 0 f64 difference.
+#[test]
+#[ignore = "golden parity: CI's non-blocking parity job runs it"]
+fn test_the_time_model_nodes_match_python_bit_for_bit() {
+    let exact = Tolerance {
+        f32_ulps: 0,
+        f32_abs: 0.0,
+        f64_tol: 0.0,
+    };
+    for name in ["waveform", "twinkle", "bands"] {
+        check_at(
+            v2().join(format!("parity/golden/graphs/{name}.jsonl.gz")),
+            &exact,
+        );
     }
 }

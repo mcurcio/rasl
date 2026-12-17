@@ -276,6 +276,13 @@ pub struct UniverseUpdate {
     pub release: u8,
 }
 
+/// A source's CID as the `u64` a jitter buffer tells senders apart by (FNV-1a).
+fn source_key(cid: &crate::sacn::protocol::Cid) -> u64 {
+    cid.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 /// Frames to push together: everything one received packet released.
 pub type PushBatch = Vec<(Pusher, Frame)>;
 
@@ -717,10 +724,11 @@ impl SacnReceiver {
         let mut batch = PushBatch::new();
         let mut release = None;
         for (callback, update) in deliveries {
-            if release.is_some_and(|r| r != update.release) {
+            let this = (update.release, source_key(&update.source.cid));
+            if release.is_some_and(|r| r != this) {
                 self.push_batch(std::mem::take(&mut batch), release);
             }
-            release = Some(update.release);
+            release = Some(this);
             callback(&update, &mut batch);
         }
         self.push_batch(batch, release);
@@ -734,12 +742,19 @@ impl SacnReceiver {
 
     /// Push one delivery's frames together. A runtime with no room drops the batch and the
     /// drop is counted; pushers from different runtimes are a bug, logged.
-    fn push_batch(&self, batch: PushBatch, release: Option<u8>) {
+    fn push_batch(&self, batch: PushBatch, release: Option<(u8, u64)>) {
         let Some(arrival) = batch.first().map(|(_, f)| f.timestamp()) else {
             return;
         };
         let pushed = match release {
-            Some(seq) => Pusher::push_all_stamped(batch, rasl_graph::PushStamp { seq, arrival }),
+            Some((seq, source)) => Pusher::push_all_stamped(
+                batch,
+                rasl_graph::PushStamp {
+                    seq,
+                    arrival,
+                    source,
+                },
+            ),
             None => Pusher::push_all(batch),
         };
         let Err(e) = pushed else {

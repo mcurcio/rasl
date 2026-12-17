@@ -218,8 +218,11 @@ impl RuntimeHandle {
 
     /// Move the show clock named `clock` ([`ClockCommand`]): set its rate, start it or stop
     /// it, each eased over wall seconds. Applied by the control side at its next turn,
-    /// from a moment just ahead of now; show time never jumps. A command holds until a
-    /// plan update changes that clock.
+    /// from a moment just ahead of now (20 ms on the show thread), so show time stays
+    /// continuous unless the control side is late by more than that lead: then a stepped
+    /// `SetRate` or `Stop` jumps show time by the rate change times the lateness (eased
+    /// commands start at the rate showing, so their error is tiny). A command holds until
+    /// a plan update changes that clock.
     ///
     /// # Errors
     /// [`ClockError::NoSuchClock`] when the running plan declares no such clock (checked

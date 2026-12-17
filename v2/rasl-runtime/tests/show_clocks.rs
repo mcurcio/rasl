@@ -138,3 +138,36 @@ async fn test_bad_clocks_are_refused() {
         Err(ClockError::NoSuchClock(_))
     ));
 }
+
+#[tokio::test]
+async fn test_an_update_that_moves_a_kept_node_to_another_clock_is_refused() {
+    // Moving `wall` onto the half-speed clock would send its show time from 0.9 back to
+    // 0.5: refused until the reload rules for clocks land
+    let (plan, half) = two_sinks();
+    let moved = plan.clone().on_clock("wall", half);
+    let clock = SimClock::new();
+    let mut rt = sim_runtime(
+        plan.clone(),
+        vec![
+            Probe::sink("slow", 10.0).boxed(),
+            Probe::sink("wall", 10.0).boxed(),
+        ],
+        &clock,
+        None,
+    );
+    rt.start_nodes().await.unwrap();
+    let refused = rt
+        .apply_update(rasl_runtime::PlanUpdate::new(moved.clone()))
+        .await;
+    assert!(
+        format!("{refused:?}").contains("cannot move the kept node wall"),
+        "{refused:?}"
+    );
+    // Restarting it there is allowed
+    let mut update = rasl_runtime::PlanUpdate::new(moved);
+    update.restarted = vec!["wall".into()];
+    let (id, node) = Probe::sink("wall", 10.0).boxed();
+    update.nodes = vec![(id.into(), node)];
+    rt.apply_update(update).await.unwrap();
+    rt.stop_nodes().await;
+}

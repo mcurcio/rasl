@@ -300,6 +300,7 @@ impl PushIntake {
             total.depth += c.depth;
             total.underruns += c.underruns;
             total.late += c.late;
+            total.on_arrival += c.on_arrival;
             total.dropped += c.dropped;
             total.resets += c.resets;
             fallbacks += g.fallbacks;
@@ -378,11 +379,8 @@ impl PushIntake {
         mut discard: impl FnMut(Frame),
     ) {
         let before = self.hub.seq();
-        if before % 2 == 1 {
-            self.deferred += 1;
-            return;
-        }
-        for (slot, entry) in self.slots.iter_mut().enumerate() {
+        let writing = before % 2 == 1;
+        for (slot, entry) in self.slots.iter_mut().enumerate().filter(|_| !writing) {
             if let Some((_, SlotShow::Plain(output))) = entry {
                 if output.update() && !self.held.contains(&slot) {
                     self.held.push(slot);
@@ -394,12 +392,14 @@ impl PushIntake {
             g.drain(now, &mut discard);
         }
         fence(Ordering::Acquire);
-        if self.hub.seq() != before {
+        let whole = !writing && self.hub.seq() == before;
+        // A jitter group plays what was whole before this tick start either way
+        for (_, g) in self.groups.iter_mut().flatten() {
+            g.play_whole(now, whole, &mut publish, &mut discard);
+        }
+        if !whole {
             self.deferred += 1;
             return;
-        }
-        for (_, g) in self.groups.iter_mut().flatten() {
-            g.play(now, &mut publish, &mut discard);
         }
         for slot in self.held.drain(..) {
             if let Some((key, SlotShow::Plain(output))) = &mut self.slots[slot] {
@@ -513,6 +513,7 @@ mod tests {
         let stamp = PushStamp {
             seq: 7,
             arrival: 1.0,
+            source: 1,
         };
         Pusher::push_all_stamped(
             vec![
