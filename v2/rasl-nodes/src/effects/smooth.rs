@@ -271,11 +271,26 @@ impl SmoothNode {
             // The most a value may move in this step: the share of a full-scale change that
             // dt is of the slew period, so the limit is the same however often it is pulled
             let limit = (dt / self.slew) as f32;
-            delta.mapv_inplace(|d| d.clamp(-limit, limit));
+            delta.mapv_inplace(|d| clip(d, limit));
         }
         *state += &delta;
         *state = wrap_hues(state.view(), model).map_err(fail)?;
         Ok(state.clone())
+    }
+}
+
+/// `np.clip(d, -limit, limit)` for one value: the lower bound first, then the upper, so a
+/// negative `limit` (a negative `dt`) gives `limit` as numpy does instead of panicking as
+/// `f32::clamp` would; NaN stays NaN.
+fn clip(d: f32, limit: f32) -> f32 {
+    if d.is_nan() {
+        return d;
+    }
+    let low = if d < -limit { -limit } else { d };
+    if low > limit {
+        limit
+    } else {
+        low
     }
 }
 
@@ -970,5 +985,17 @@ mod tests {
     fn test_rate_with_a_smooth_period_or_no_rate_is_not_warned() {
         assert!(rate_warnings("50ms", true).is_empty());
         assert!(rate_warnings("0ms", false).is_empty());
+    }
+
+    #[test]
+    fn clip_matches_numpy_for_a_negative_limit() {
+        // np.clip(np.float32([0.5, -0.5, 0.0]), 0.25, -0.25) == [-0.25, -0.25, -0.25]
+        for d in [0.5_f32, -0.5, 0.0] {
+            assert_eq!(clip(d, -0.25), -0.25);
+        }
+        assert_eq!(clip(0.5, 0.25), 0.25);
+        assert_eq!(clip(-0.5, 0.25), -0.25);
+        assert_eq!(clip(0.1, 0.25), 0.1);
+        assert!(clip(f32::NAN, 0.25).is_nan());
     }
 }

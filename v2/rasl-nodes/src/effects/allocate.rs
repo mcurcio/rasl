@@ -616,7 +616,7 @@ mod tests {
         }
     }
 
-    /// The rows numpy's draws give (recorded from Python).
+    /// The rows numpy's draws give (recorded from Python by fixtures/recorded.py).
     #[test]
     fn matches_numpy_draw_for_draw() {
         let mut node = AllocateNode::new(

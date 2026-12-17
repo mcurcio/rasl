@@ -651,8 +651,8 @@ mod tests {
     #[test]
     #[allow(clippy::excessive_precision)] // numpy's float32 values, written as Python prints them
     fn test_bands_matches_numpy() {
-        // Recorded from the Python node (numpy 2.5.3): 37 lights, repeat 2, blend 0.3, drift 3,
-        // three pulls of 25 ms
+        // Recorded from the Python node (numpy 2.3.5) by fixtures/recorded.py: 37 lights,
+        // repeat 2, blend 0.3, drift 3, three pulls of 25 ms
         let mut d = Driver::new(json!({"count": 37, "repeat": 2, "blend": 0.3, "drift": 3.0}));
         d.feed_as(
             Some(&[[1.0, 0.1, 0.1], [0.1, 1.0, 0.1], [0.1, 0.1, 1.0]]),

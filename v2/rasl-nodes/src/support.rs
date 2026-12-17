@@ -7,8 +7,6 @@ use std::sync::Arc;
 use ndarray::Array2;
 use rasl_graph::{BaseNodeConfig, ConfigValue, NodeConfigError, NodeError};
 use rasl_signal::{Frame, MatrixPayload, MetaValue, Metadata, Payload, MATRIX};
-use rasl_units::Frequency;
-use serde::Deserialize;
 
 /// What every node keeps of its base settings (Python's `BaseNode` attributes).
 #[derive(Debug, Clone)]
@@ -56,17 +54,6 @@ impl NodeBase {
     }
 }
 
-/// Settings every source has beyond the base (Python's `SourceNodeConfig`).
-#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
-pub struct SourceConfig {
-    /// The base settings.
-    #[serde(flatten)]
-    pub base: BaseNodeConfig,
-    /// Output frame rate, 0.1 to 1000 Hz, or `None`.
-    #[serde(default)]
-    pub fps: Option<Frequency>,
-}
-
 /// Read a node's settings into its config struct. Unknown settings are refused by the
 /// config layer against the schema (Python's `extra="forbid"`), not here.
 ///
@@ -79,23 +66,6 @@ pub fn parse<T: serde::de::DeserializeOwned>(value: &ConfigValue) -> Result<T, N
 /// The JSON schema of a node type's settings (Python's `Config.model_json_schema()`).
 pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(T)).expect("a schema is JSON")
-}
-
-/// Check a source's `fps` (0.1 to 1000 Hz), with Python's message.
-///
-/// # Errors
-/// [`NodeConfigError`] on `fps` when it is outside that range.
-pub fn check_fps(config: &SourceConfig) -> Result<(), NodeConfigError> {
-    if let Some(fps) = config.fps {
-        let hz = fps.hz();
-        if !(0.1..=1000.0).contains(&hz) {
-            return Err(NodeConfigError::field(
-                "fps",
-                format!("fps must be between 0.1hz and 1000hz (got {fps})"),
-            ));
-        }
-    }
-    Ok(())
 }
 
 /// pydantic's numeric bound checks, with its messages.
