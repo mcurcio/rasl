@@ -29,6 +29,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 
+use crate::clock::Clock;
+
 /// What happened to a node: the transition a [`NodeEvent`] reports last.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -195,7 +197,7 @@ pub struct NodeCounts {
 /// One node object's state, as subscribers get it ([`crate::RuntimeHandle::events`]) and as
 /// [`crate::RuntimeHandle::node_states`] reads it. Self-contained: a client that missed
 /// earlier events can draw the node from the latest one alone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NodeEvent {
     /// The node's id.
     pub node: Arc<str>,
@@ -221,6 +223,10 @@ pub struct NodeEvent {
     /// 2^32 transitions (50 days of failing at 1 kHz): compare two as serial numbers
     /// (RFC 1982), `b.wrapping_sub(a) as i32 > 0` for "b is later".
     pub seq: u32,
+    /// When the latest transition was recorded, in seconds on the runtime's clock (the
+    /// clock frames are stamped on, [`rasl_graph::TickContext::wall_time`]); 0 for a ledger
+    /// with no clock. Read after `state`, so it may belong to a transition after `kind`.
+    pub at: f64,
 }
 
 /// What every cell of one ledger shares.
@@ -228,6 +234,8 @@ pub struct NodeEvent {
 struct Shared {
     /// Set by a write; cleared by the drain that reads it.
     dirty: AtomicBool,
+    /// The runtime's clock, read by each write for its time stamp.
+    clock: Option<Arc<dyn Clock>>,
 }
 
 const FAILURE_BITS: u32 = 24;
@@ -246,6 +254,8 @@ pub(crate) struct NodeCell {
     disabled: AtomicU64,
     updates: AtomicU64,
     start_failures: AtomicU64,
+    /// The latest transition's time, as f64 bits (see [`NodeEvent::at`]).
+    at: AtomicU64,
     /// Writes since the last drain.
     writes: AtomicU64,
     /// The sequence number the drain last sent (the drain's own; see [`NodeCell::take`]).
@@ -272,6 +282,9 @@ impl NodeCell {
     /// and after it comes back, the show in between (the handoff queues order them).
     pub(crate) fn record(&self, kind: NodeEventKind, consecutive_failures: u32) {
         self.count(kind);
+        if let Some(clock) = &self.shared.clock {
+            self.at.store(clock.now().to_bits(), Ordering::Relaxed);
+        }
         self.write(kind, consecutive_failures);
     }
 
@@ -354,6 +367,7 @@ impl NodeCell {
             },
             coalesced,
             seq: (word >> 32) as u32,
+            at: f64::from_bits(self.at.load(Ordering::Relaxed)),
         })
     }
 
@@ -413,9 +427,23 @@ impl Ledger {
     /// sends at most one per node object.
     pub(crate) const CAPACITY: usize = 1024;
 
+    /// A ledger whose events carry no time (unit tests).
+    #[cfg(test)]
     pub(crate) fn new() -> Arc<Self> {
+        Self::build(None)
+    }
+
+    /// A ledger whose events are stamped on `clock` ([`NodeEvent::at`]).
+    pub(crate) fn with_clock(clock: Arc<dyn Clock>) -> Arc<Self> {
+        Self::build(Some(clock))
+    }
+
+    fn build(clock: Option<Arc<dyn Clock>>) -> Arc<Self> {
         Arc::new(Self {
-            shared: Arc::default(),
+            shared: Arc::new(Shared {
+                dirty: AtomicBool::new(false),
+                clock,
+            }),
             cells: Mutex::default(),
             next_instance: AtomicU64::new(1),
             events: broadcast::channel(Self::CAPACITY).0,
@@ -438,6 +466,7 @@ impl Ledger {
             disabled: AtomicU64::new(0),
             updates: AtomicU64::new(0),
             start_failures: AtomicU64::new(0),
+            at: AtomicU64::new(0),
             writes: AtomicU64::new(0),
             sent_seq: AtomicU64::new(0),
             tasks: AtomicUsize::new(0),
@@ -501,6 +530,24 @@ mod tests {
 
     fn received(rx: &mut broadcast::Receiver<NodeEvent>) -> Vec<NodeEvent> {
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    #[test]
+    fn test_an_event_carries_the_runtime_clocks_time_of_its_transition() {
+        let clock = crate::clock::SimClock::new();
+        clock.advance(2.5);
+        let ledger = Ledger::with_clock(Arc::new(clock.clone()));
+        let mut rx = ledger.subscribe();
+        let cell = ledger.enter(&"a".into());
+        cell.record(K::Started, 0);
+        let start = clock.now();
+        clock.advance(1.0);
+        ledger.drain();
+        let events = received(&mut rx);
+        assert_eq!(events[0].at, start);
+        cell.record(K::Failed, 1);
+        ledger.drain();
+        assert_eq!(received(&mut rx)[0].at, start + 1.0);
     }
 
     #[test]

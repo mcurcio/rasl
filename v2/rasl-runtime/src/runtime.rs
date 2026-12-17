@@ -356,7 +356,7 @@ impl Runtime {
             nodes.iter().map(|(id, _)| &**id),
         )?;
         let hub = PushHub::new();
-        let ledger = Ledger::new();
+        let ledger = Ledger::with_clock(Arc::clone(&clock));
         let mut map = NodeMap::new();
         for (id, node) in nodes {
             let runtime = NodeRuntime::new(&id, node, &hub, &ledger);
