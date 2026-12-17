@@ -9,9 +9,9 @@ use ndarray::Array2;
 use rasl_graph::testing::alloc::{allocations, CountingAllocator};
 use rasl_graph::testing::{pull, test_context, TestIo};
 use rasl_graph::{
-    commit_update, get_node_type, parse_node_config, prepare_update, register_node, ConfigValue,
-    FrameHeader, InputPortSpec, Node, NodeBase, NodeConfigError, NodeError, NodeKind, NodeType,
-    OutputPortSpec, PortIo, PortSpecs, PreparedUpdate, TickContext, UpdatePlan, Wiring,
+    check_update, commit_update, get_node_type, parse_node_config, prepare_update, register_node,
+    ConfigValue, FrameHeader, InputPortSpec, Node, NodeBase, NodeConfigError, NodeError, NodeKind,
+    NodeType, OutputPortSpec, PortIo, PortSpecs, PreparedUpdate, TickContext, UpdatePlan, Wiring,
 };
 use std::sync::Arc;
 
@@ -111,6 +111,19 @@ impl Node for Gain {
         self.header.timestamp = frame.timestamp();
         self.header.tags.clone_from(matrix.tags());
         io.commit("data", &self.header)
+    }
+    fn check_update(&self, update: &(dyn Any + Send)) -> Result<(), NodeConfigError> {
+        // State only the running node knows (here: a gain of 0 once running is refused).
+        let new = update
+            .downcast_ref::<GainConfig>()
+            .expect("prepared by this type");
+        if new.gain == 0.0 && self.gain != 0.0 {
+            return Err(NodeConfigError {
+                field: Some("gain".into()),
+                message: "a running gain cannot drop to 0".into(),
+            });
+        }
+        Ok(())
     }
     fn apply_update(&mut self, update: Box<dyn Any + Send>) {
         let new = update
@@ -282,7 +295,9 @@ fn a_setting_that_cannot_change_in_place_restarts_and_nothing_changes_before_com
 /// control side), then commit (on the show thread).
 fn reload(node: &mut dyn Node, old: &ConfigValue, config: ConfigValue) {
     let ty = get_node_type("TestGain").unwrap();
-    match prepare_update(ty, old, ty, &config).unwrap() {
+    let prepared = prepare_update(ty, old, ty, &config).unwrap();
+    check_update(node, &prepared).unwrap();
+    match prepared {
         PreparedUpdate::InPlace { base, own } => commit_update(node, &base, own),
         PreparedUpdate::Restart(_) => panic!("expected an in-place update"),
     }
@@ -333,4 +348,20 @@ fn a_running_pull_allocates_and_frees_nothing() {
     let calls = allocations(|| run(50, &mut io));
     assert_eq!(calls, 0);
     assert_eq!(io.buffers("data").unwrap().fallbacks(), 0);
+}
+
+#[test]
+fn a_state_check_refuses_on_the_show_side_before_any_commit() {
+    let ty = get_node_type("TestGain").unwrap();
+    let config = serde_json::json!({"id": "g", "gain": 2.0});
+    let node = (ty.build)(&config).unwrap();
+    let prepared = prepare_update(
+        ty,
+        &config,
+        ty,
+        &serde_json::json!({"id": "g", "gain": 0.0}),
+    )
+    .unwrap();
+    let error = check_update(node.as_ref(), &prepared).unwrap_err();
+    assert_eq!(error.field.as_deref(), Some("gain"));
 }

@@ -422,7 +422,8 @@ pub mod testing {
 
     /// Reload `node`, of the registered type `type_name` and running with the settings
     /// `old`, with `new`, the way the runtime does: prepare from the old and new settings
-    /// (building the replacement of a node that restarts), then commit an in-place update.
+    /// (building the replacement of a node that restarts), let the running node check it
+    /// ([`rasl_graph::check_update`]), then commit an in-place update.
     pub fn reload(
         type_name: &str,
         node: &mut dyn rasl_graph::Node,
@@ -432,10 +433,17 @@ pub mod testing {
         let node_type = rasl_graph::get_node_type(type_name).expect("a registered type");
         match rasl_graph::prepare_update(node_type, old, node_type, new) {
             Err(e) => Reloaded::Refused(e),
-            Ok(rasl_graph::PreparedUpdate::Restart(_)) => Reloaded::Restart,
-            Ok(rasl_graph::PreparedUpdate::InPlace { base, own }) => {
-                rasl_graph::commit_update(node, &base, own);
-                Reloaded::Applied
+            Ok(prepared) => {
+                if let Err(e) = rasl_graph::check_update(node, &prepared) {
+                    return Reloaded::Refused(e);
+                }
+                match prepared {
+                    rasl_graph::PreparedUpdate::Restart(_) => Reloaded::Restart,
+                    rasl_graph::PreparedUpdate::InPlace { base, own } => {
+                        rasl_graph::commit_update(node, &base, own);
+                        Reloaded::Applied
+                    }
+                }
             }
         }
     }

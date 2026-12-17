@@ -79,11 +79,7 @@ fn a_waveform_pull_allocates_nothing_with_or_without_modulation() {
     }
 }
 
-// BOOL has a validator, so `MatrixPayload::shared` copies the committed buffer (two
-// allocations per commit) instead of sharing it: the fix is in rasl-graph/rasl-signal,
-// bead rasl-b0v. Un-ignore once commit validates the back buffer in place.
 #[tokio::test]
-#[ignore = "rasl-b0v: a BOOL commit copies its buffer"]
 async fn a_started_cron_pull_allocates_nothing() {
     let mut node = build("cron", json!({"id": "c", "schedule": "* * * * *"}));
     let ctx = test_context("c", Default::default());
