@@ -17,8 +17,8 @@ use rasl_graph::{
 };
 use rasl_runtime::testing::{assert_released, leaks};
 use rasl_runtime::{
-    NewSettings, NodeEvent, NodeEventKind, NodeSettings, PlanUpdate, Runtime, RuntimeOptions,
-    SimClock, Ticker,
+    NewSettings, NodeEvent, NodeEventKind, NodeSettings, NodeState, PlanUpdate, Runtime,
+    RuntimeOptions, SimClock, Ticker,
 };
 use serde_json::json;
 use tokio::sync::broadcast;
@@ -59,16 +59,19 @@ mod test_events {
         run_for(&mut rt, 0.3).await;
         let events = received(&mut rx);
         for node in ["src", "sink"] {
-            let seen: Vec<_> = of(&events, node).iter().map(|e| e.kind).collect();
-            assert_eq!(seen, [Started, Stopped], "{node}");
+            let seen: Vec<_> = of(&events, node)
+                .iter()
+                .map(|e| (e.kind, e.state, e.seq))
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    (Started, NodeState::Running, 1),
+                    (Stopped, NodeState::Stopped, 2)
+                ],
+                "{node}"
+            );
         }
-        // Stopped downstream first, as the runtime stops them
-        let stops: Vec<_> = kinds(&events)
-            .into_iter()
-            .filter(|(_, k)| *k == Stopped)
-            .collect();
-        assert_eq!(stops, [("sink".into(), Stopped), ("src".into(), Stopped)]);
-        assert!(events.windows(2).all(|w| w[0].seq < w[1].seq));
     }
 
     #[tokio::test]
@@ -99,7 +102,7 @@ mod test_events {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn test_a_failing_node_is_reported_failed_disabled_and_after_an_update_recovered() {
+    async fn test_a_failing_node_is_reported_failed_then_disabled_then_running_after_an_update() {
         let (p, a, b) = two_sinks();
         let broken = Arc::clone(&a.broken);
         broken.store(true, Ordering::SeqCst);
@@ -193,10 +196,21 @@ mod test_events {
         ticker.runtime.apply_update(update).await.unwrap();
         ticker.runtime.publish_events();
         let restart = received(&mut rx);
+        // Sent in the order the objects were made: the old one first
         let seen: Vec<_> = restart.iter().map(|e| (e.kind, e.instance)).collect();
-        let new = restart[0].instance;
+        let new = restart[1].instance;
         assert!(new > old);
-        assert_eq!(seen, [(Started, new), (Stopped, old)]);
+        assert_eq!(seen, [(Stopped, old), (Started, new)]);
+        let states = ticker.runtime.handle().node_states();
+        let a: Vec<_> = of(&states, "a")
+            .iter()
+            .map(|e| (e.instance, e.state))
+            .collect();
+        assert_eq!(
+            a,
+            [(new, NodeState::Running)],
+            "the replaced object is freed"
+        );
         ticker.tick(0.0).await.unwrap();
         ticker.finish().await;
         assert_released(&rt).await;
@@ -224,6 +238,26 @@ mod test_events {
         ticker.runtime.publish_events();
         assert_eq!(kinds(&received(&mut rx)), [("late".into(), Started)]);
         ticker.finish().await;
+        assert_released(&rt).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_a_run_that_cannot_start_still_reports_why() {
+        let mut bad = Probe::new("bad");
+        bad.start_failures = 1;
+        let mut rt = runtime(
+            plan(&["bad", "sink"], &[("bad", "sink")]),
+            vec![bad.boxed(), Probe::sink("sink", 50.0).boxed()],
+        );
+        let mut rx = rt.events();
+        assert!(rt.run().await.is_err());
+        let bad = of(&received(&mut rx), "bad");
+        let last = bad.last().unwrap();
+        assert_eq!(
+            (last.kind, last.state),
+            (StartFailed, NodeState::StartFailed)
+        );
+        assert_eq!(last.counts.start_failures, 1);
         assert_released(&rt).await;
     }
 
@@ -289,6 +323,8 @@ mod test_leaks {
         /// Gives its resource an end-of-tick hook that holds a mailbox, as the sACN
         /// transport's do.
         hooks: bool,
+        /// Spawns a task of its own with `tokio::spawn`, which nothing stops.
+        spawns_raw: bool,
         kept: Kept,
     }
 
@@ -312,6 +348,7 @@ mod test_leaks {
                 keeps_context: false,
                 keeps_mailbox: false,
                 hooks: false,
+                spawns_raw: false,
                 kept: kept.clone(),
             }
         }
@@ -349,6 +386,9 @@ mod test_leaks {
             }
             self.lease = Some(lease);
             ctx.start_background(std::future::pending());
+            if self.spawns_raw {
+                tokio::spawn(std::future::pending::<()>());
+            }
             let (mailbox, reader) = rasl_graph::mailbox::mailbox(0u32, ctx.bell());
             if self.keeps_mailbox {
                 self.kept.mailboxes.lock().unwrap().push(mailbox);
@@ -446,6 +486,27 @@ mod test_leaks {
         assert_eq!(leaks(&rt).unfreed, [("leaky".into(), 1, 0)]);
         kept.contexts.lock().unwrap().clear();
         assert_released(&rt).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    #[should_panic(expected = "1 more tokio tasks alive than before the run")]
+    async fn test_a_task_a_node_spawned_itself_is_caught_against_a_baseline() {
+        let kept = Kept::default();
+        let mut node = Leaky::new(&kept);
+        node.spawns_raw = true;
+        let mut rt = leaky_runtime(node);
+        let baseline = rasl_runtime::testing::alive_tasks();
+        run_for_unchecked(&mut rt, 0.1).await;
+        assert_released(&rt).await;
+        rasl_runtime::testing::assert_released_since(&rt, baseline).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_a_clean_run_passes_against_a_baseline() {
+        let mut rt = leaky_runtime(Leaky::new(&Kept::default()));
+        let baseline = rasl_runtime::testing::alive_tasks();
+        run_for_unchecked(&mut rt, 0.1).await;
+        rasl_runtime::testing::assert_released_since(&rt, baseline).await;
     }
 
     #[tokio::test(start_paused = true)]

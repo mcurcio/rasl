@@ -94,15 +94,19 @@ impl EndTicks {
 
 impl EndTicks {
     /// With nothing ticking (after a run's resources closed), let go of the hook lists the
-    /// show's end still holds, so a closed resource (its socket, its task's mailbox) is
-    /// freed now, on the control side, and not at the next run's first tick. The show's end
-    /// keeps the list it last took until it updates, and the triple buffer keeps that one
-    /// after the update until the control side writes over it twice.
+    /// triple buffer still holds, so a closed resource (its socket, its task's mailbox) is
+    /// freed now, on the control side, and not at the next run's first tick: the show's end
+    /// keeps the list it last took until it updates, and the buffer's other slots keep older
+    /// ones. Both ends are replaced by a new pair holding only the current list; the old
+    /// pair is dropped here, after the registry's lock is let go.
     pub(crate) fn release_stale(&mut self, registry: &ResourceRegistry) {
-        let mut inner = registry.lock();
-        self.hooks.update();
-        inner.publish_hooks();
-        inner.publish_hooks();
+        let stale = {
+            let mut inner = registry.lock();
+            let (input, output) = triple_buffer(&inner.hook_list());
+            let input = inner.hooks.replace(input);
+            (input, std::mem::replace(&mut self.hooks, output))
+        };
+        drop(stale);
     }
 }
 
@@ -125,18 +129,23 @@ struct Inner {
 }
 
 impl Inner {
-    /// Republish the hooks of the open resources, in the order they opened.
-    fn publish_hooks(&mut self) {
+    /// The hooks of the open resources, in the order they opened.
+    fn hook_list(&self) -> HookList {
         let mut open: Vec<&Entry> = self
             .entries
             .values()
             .filter(|e| e.hook.is_some() && e.phase() == Phase::Open)
             .collect();
         open.sort_by_key(|e| e.open_seq);
-        let list: Vec<Arc<Hooked>> = open.into_iter().filter_map(|e| e.hook.clone()).collect();
+        Arc::new(open.into_iter().filter_map(|e| e.hook.clone()).collect())
+    }
+
+    /// Republish the hooks of the open resources, in the order they opened.
+    fn publish_hooks(&mut self) {
+        let list = self.hook_list();
         if let Some(input) = self.hooks.as_mut() {
             // The list this replaces is freed here, on the control side
-            input.write(Arc::new(list));
+            input.write(list);
         }
     }
 }

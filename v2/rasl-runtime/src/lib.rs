@@ -45,7 +45,7 @@ pub use clock::{Clock, SimClock, SystemClock};
 pub use diagnostics::{TickTrace, TimingStats};
 pub use executor::{Executor, TickObserver};
 pub use histogram::LatencyHistogram;
-pub use ledger::{NodeEvent, NodeEventKind};
+pub use ledger::{NodeCounts, NodeEvent, NodeEventKind, NodeState};
 pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{

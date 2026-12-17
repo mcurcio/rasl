@@ -1,19 +1,24 @@
-//! Every node object a runtime made, as the control side accounts for it: what last
-//! happened to it ([`NodeEvent`]) and how many of its background tasks are alive.
+//! Every node object a runtime made, as the control side accounts for it: where it is
+//! ([`NodeEvent`]: its state, its latest transition and its counts) and how many of its
+//! background tasks are alive.
 //!
 //! Each [`NodeRuntime`](crate::NodeRuntime) holds one [`NodeCell`], made with it on the
 //! control side ([`Ledger::enter`]). Whoever acts on the node writes the cell: the show
 //! thread when a pull fails, a node recovers or is disabled, or a swap applies new settings;
 //! the control side when the node starts, fails to start or stops. A write is a few atomic
-//! stores into the cell and one into the ledger's dirty mark: no allocation, lock or system
-//! call, so the show thread writes it inside a tick.
+//! operations on the cell (its state, kind, failure run and sequence number in one word,
+//! so they are never read torn; monotone counters beside it) and one store into the
+//! ledger's dirty mark: no allocation, lock or system call, so the show thread writes it
+//! inside a tick.
 //!
-//! A cell keeps only the latest event (a latest-value cell): the control side drains the
+//! A cell keeps only the latest state (a latest-value cell): the control side drains the
 //! dirty cells on a timer ([`Ledger::drain`], every [`crate::Runtime::EVENT_INTERVAL`]) and
 //! sends one [`NodeEvent`] per changed node on a tokio broadcast channel, saying how many
-//! writes it folded together. A node failing every tick at 100 Hz costs subscribers one
-//! message per drain, and the last word on a node always arrives: a write that races a
-//! drain marks the cell again, for the next one.
+//! transitions it folded together. Each event carries the node's state and counts, so what
+//! coalescing hides (a disable that an update then cleared, a recovery between two
+//! failures) still shows in the counts. A node failing every tick at 100 Hz costs
+//! subscribers one message per drain, and the last word on a node always arrives: a write
+//! that races a drain marks the cell again, for the next one.
 //!
 //! The cells also make the leak check possible ([`crate::testing::assert_released`]): a cell
 //! outlives its node while anything still holds the node's context or one of its background
@@ -24,7 +29,7 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 
-/// What happened to a node. A [`NodeEvent`] carries the latest one since the last drain.
+/// What happened to a node: the transition a [`NodeEvent`] reports last.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NodeEventKind {
@@ -32,14 +37,12 @@ pub enum NodeEventKind {
     Started,
     /// Its `start` failed; the runtime retries it (1, 2, 4 ... seconds apart).
     StartFailed,
-    /// A pull failed (or filling its inputs did). [`NodeEvent::consecutive_failures`] counts
-    /// the failures in a row.
+    /// A pull failed (or filling its inputs did).
     Failed,
-    /// A pull succeeded after failures. [`NodeEvent::consecutive_failures`] is the run of
-    /// failures it ended.
+    /// A pull succeeded after failures.
     Recovered,
     /// It failed too many times in a row and is no longer pulled, until a plan update gives
-    /// it new settings. [`NodeEvent::consecutive_failures`] counts the failures in a row.
+    /// it new settings.
     Disabled,
     /// It took new settings in place (`Node::apply_update`).
     UpdateApplied,
@@ -96,48 +99,158 @@ impl std::fmt::Display for NodeEventKind {
     }
 }
 
-/// The latest thing that happened to one node since the last drain, as subscribers get it
-/// ([`crate::RuntimeHandle::events`]).
+/// Where a node object is now, as an editor would draw it without knowing its history.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NodeState {
+    /// Made, not yet started.
+    Created,
+    /// Started, and its last pull (if any) succeeded.
+    Running,
+    /// Started, and its last pull failed.
+    Failing,
+    /// Not pulled after too many failures in a row, until new settings arrive.
+    Disabled,
+    /// Its start failed and is being retried.
+    StartFailed,
+    /// Stopped.
+    Stopped,
+}
+
+impl NodeState {
+    const ALL: [Self; 6] = [
+        Self::Created,
+        Self::Running,
+        Self::Failing,
+        Self::Disabled,
+        Self::StartFailed,
+        Self::Stopped,
+    ];
+
+    /// The state's name in `snake_case` (`"start_failed"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "created",
+            Self::Running => "running",
+            Self::Failing => "failing",
+            Self::Disabled => "disabled",
+            Self::StartFailed => "start_failed",
+            Self::Stopped => "stopped",
+        }
+    }
+
+    fn code(self) -> u64 {
+        Self::ALL.iter().position(|s| *s == self).expect("listed") as u64
+    }
+
+    fn from_code(code: u64) -> Self {
+        usize::try_from(code)
+            .ok()
+            .and_then(|i| Self::ALL.get(i).copied())
+            .unwrap_or(Self::Created)
+    }
+
+    /// The state after `kind` happens in this one.
+    fn after(self, kind: NodeEventKind) -> Self {
+        use NodeEventKind as K;
+        match kind {
+            K::Started | K::Recovered => Self::Running,
+            K::StartFailed => Self::StartFailed,
+            K::Failed => Self::Failing,
+            K::Disabled => Self::Disabled,
+            // A running node given new settings is enabled again and its run of failures
+            // ends (`Show::swap`), whether applying them worked or panicked; an unstarted
+            // one stays unstarted
+            K::UpdateApplied | K::UpdateFailed => match self {
+                Self::Failing | Self::Disabled => Self::Running,
+                other => other,
+            },
+            K::UpdateRefused => self,
+            K::Stopped => Self::Stopped,
+        }
+    }
+}
+
+impl std::fmt::Display for NodeState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// How often each transition has happened to a node object, since it was made.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NodeCounts {
+    /// Failed pulls.
+    pub failures: u64,
+    /// Successful pulls that ended a run of failures.
+    pub recoveries: u64,
+    /// Times it was disabled.
+    pub disabled: u64,
+    /// New settings it took in place (applied or panicked).
+    pub updates: u64,
+    /// Failed starts.
+    pub start_failures: u64,
+}
+
+/// One node object's state, as subscribers get it ([`crate::RuntimeHandle::events`]) and as
+/// [`crate::RuntimeHandle::node_states`] reads it. Self-contained: a client that missed
+/// earlier events can draw the node from the latest one alone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeEvent {
     /// The node's id.
     pub node: Arc<str>,
     /// Which object of that id: a restart replaces a node with a new object under the same
-    /// id, and a higher instance (counted from 1 per runtime). Events of an older instance
+    /// id and a higher instance (counted from 1 per runtime). Events of an older instance
     /// (the replaced node's `Stopped`) are about an object that has left the plan.
     pub instance: u64,
-    /// What happened last.
+    /// Where the node is now.
+    pub state: NodeState,
+    /// The latest transition, the one that set `state`.
     pub kind: NodeEventKind,
-    /// For [`NodeEventKind::Failed`] and [`NodeEventKind::Disabled`], the failures in a
-    /// row; for [`NodeEventKind::Recovered`], the run it ended; otherwise 0.
+    /// Failures in a row: for [`NodeEventKind::Recovered`], the run it ended; 0 when a
+    /// transition ended or did not touch a run. At most 2^24 - 1.
     pub consecutive_failures: u32,
-    /// How many events this one stands for: 1, or more when several happened between two
-    /// drains and only the latest is sent.
+    /// Every transition so far, counted by kind. Read after `state`, so they may already
+    /// include a transition that a later event reports.
+    pub counts: NodeCounts,
+    /// How many transitions happened since the previous event about this object (1, or
+    /// more when several happened between two drains); 0 in a snapshot.
     pub coalesced: u64,
-    /// The runtime-wide order of the latest event: events of one drain are sent in this
-    /// order, and a later drain's are all later.
-    pub seq: u64,
+    /// This object's transition count when `state` was set: it orders events about one
+    /// `(node, instance)`, across drains too. Not comparable between nodes. Wraps after
+    /// 2^32 transitions.
+    pub seq: u32,
 }
 
 /// What every cell of one ledger shares.
 #[derive(Default)]
 struct Shared {
-    /// The next event's sequence number.
-    seq: AtomicU64,
     /// Set by a write; cleared by the drain that reads it.
     dirty: AtomicBool,
 }
 
-/// One node object's account: its latest event and its live background tasks.
+const FAILURE_BITS: u32 = 24;
+const FAILURE_MAX: u32 = (1 << FAILURE_BITS) - 1;
+
+/// One node object's account: its state, its counts and its live background tasks.
 pub(crate) struct NodeCell {
     node: Arc<str>,
     instance: u64,
-    /// The latest event: its kind's code in bits 32..40, its failure count in bits 0..32.
+    /// The latest transition, in one word so it is never read torn: its sequence number in
+    /// bits 32..64, the state's code in 28..32, the kind's in 24..28, the failures in a row
+    /// in 0..24.
     word: AtomicU64,
-    /// The latest event's sequence number.
-    seq: AtomicU64,
+    failures: AtomicU64,
+    recoveries: AtomicU64,
+    disabled: AtomicU64,
+    updates: AtomicU64,
+    start_failures: AtomicU64,
     /// Writes since the last drain.
     writes: AtomicU64,
+    /// The drain's own: the sequence number it last sent, and writes it counted but has not
+    /// sent yet (see [`NodeCell::take`]).
+    sent_seq: AtomicU64,
+    carried: AtomicU64,
     /// Background tasks started through the node's context and not yet dropped.
     tasks: AtomicUsize,
     shared: Arc<Shared>,
@@ -153,16 +266,36 @@ impl std::fmt::Debug for NodeCell {
 }
 
 impl NodeCell {
-    /// Record that `kind` happened, replacing the cell's latest event. Atomic stores only:
-    /// safe on the show thread, inside a tick.
+    /// Record that `kind` happened. Atomic loads and stores only: safe on the show thread,
+    /// inside a tick.
+    ///
+    /// One writer at a time per cell: the control side before it hands the node to the show
+    /// and after it comes back, the show in between (the handoff queues order them).
     pub(crate) fn record(&self, kind: NodeEventKind, consecutive_failures: u32) {
-        let seq = self.shared.seq.fetch_add(1, Ordering::Relaxed);
+        let counter = match kind {
+            NodeEventKind::Failed => Some(&self.failures),
+            NodeEventKind::Recovered => Some(&self.recoveries),
+            NodeEventKind::Disabled => {
+                // The failure that disabled it is a failure too
+                self.failures.fetch_add(1, Ordering::Relaxed);
+                Some(&self.disabled)
+            }
+            NodeEventKind::UpdateApplied | NodeEventKind::UpdateFailed => Some(&self.updates),
+            NodeEventKind::StartFailed => Some(&self.start_failures),
+            _ => None,
+        };
+        if let Some(counter) = counter {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+        let old = self.word.load(Ordering::Relaxed);
+        let seq = (old >> 32).wrapping_add(1) & u64::from(u32::MAX);
+        let state = NodeState::from_code((old >> 28) & 0xf).after(kind);
+        let failures = u64::from(consecutive_failures.min(FAILURE_MAX));
         self.word.store(
-            (kind.code() << 32) | u64::from(consecutive_failures),
-            Ordering::Relaxed,
+            (seq << 32) | (state.code() << 28) | (kind.code() << 24) | failures,
+            Ordering::Release,
         );
-        self.seq.store(seq, Ordering::Relaxed);
-        // Publishes the two stores above to the drain that reads `writes`
+        // Publishes the stores above to the drain that reads `writes`
         self.writes.fetch_add(1, Ordering::Release);
         self.shared.dirty.store(true, Ordering::Release);
     }
@@ -189,22 +322,48 @@ impl NodeCell {
         TaskGuard(Arc::clone(self))
     }
 
-    /// The latest event, if any was written since the last call.
-    fn take(&self) -> Option<NodeEvent> {
-        let coalesced = self.writes.swap(0, Ordering::AcqRel);
-        if coalesced == 0 {
-            return None;
-        }
-        let word = self.word.load(Ordering::Relaxed);
-        let kind = NodeEventKind::from_code(word >> 32)?;
+    /// The cell as an event that folds `coalesced` transitions; `None` before the first.
+    fn read(&self, coalesced: u64) -> Option<NodeEvent> {
+        let word = self.word.load(Ordering::Acquire);
+        let kind = NodeEventKind::from_code((word >> 24) & 0xf)?;
         Some(NodeEvent {
             node: Arc::clone(&self.node),
             instance: self.instance,
+            state: NodeState::from_code((word >> 28) & 0xf),
             kind,
-            consecutive_failures: word as u32,
+            consecutive_failures: (word as u32) & FAILURE_MAX,
+            counts: NodeCounts {
+                failures: self.failures.load(Ordering::Relaxed),
+                recoveries: self.recoveries.load(Ordering::Relaxed),
+                disabled: self.disabled.load(Ordering::Relaxed),
+                updates: self.updates.load(Ordering::Relaxed),
+                start_failures: self.start_failures.load(Ordering::Relaxed),
+            },
             coalesced,
-            seq: self.seq.load(Ordering::Relaxed),
+            seq: (word >> 32) as u32,
         })
+    }
+
+    /// The latest event, if any was written since the last call. The drain's only.
+    ///
+    /// A write lands in two steps (its word, then its count), so a drain can read a word
+    /// whose count it has not taken yet; the next drain then takes that count with the same
+    /// word. That event was already sent: its count is carried to the next one instead, so
+    /// each object's events have rising sequence numbers and their `coalesced` sum to the
+    /// writes.
+    fn take(&self) -> Option<NodeEvent> {
+        let writes = self.writes.swap(0, Ordering::AcqRel);
+        if writes == 0 {
+            return None;
+        }
+        let coalesced = writes + self.carried.swap(0, Ordering::Relaxed);
+        let event = self.read(coalesced)?;
+        if u64::from(event.seq) == self.sent_seq.load(Ordering::Relaxed) {
+            self.carried.store(coalesced, Ordering::Relaxed);
+            return None;
+        }
+        self.sent_seq.store(u64::from(event.seq), Ordering::Relaxed);
+        Some(event)
     }
 }
 
@@ -221,7 +380,8 @@ impl Drop for TaskGuard {
 /// The control side's: the show thread only writes cells it reaches through its nodes.
 pub(crate) struct Ledger {
     shared: Arc<Shared>,
-    /// Every cell still held by anything but this list, or holding an undrained event.
+    /// Every cell still held by anything but this list, or holding an undrained event, in
+    /// the order the node objects were made.
     cells: Mutex<Vec<Arc<NodeCell>>>,
     next_instance: AtomicU64,
     events: broadcast::Sender<NodeEvent>,
@@ -235,7 +395,8 @@ impl std::fmt::Debug for Ledger {
 
 impl Ledger {
     /// How many events a subscriber may fall behind before it misses some (it is then told
-    /// how many, by `RecvError::Lagged`). A drain sends at most one per node.
+    /// how many, by `RecvError::Lagged`, and can read [`Ledger::snapshot`] again). A drain
+    /// sends at most one per node object.
     pub(crate) const CAPACITY: usize = 1024;
 
     pub(crate) fn new() -> Arc<Self> {
@@ -258,8 +419,14 @@ impl Ledger {
             node: Arc::clone(node),
             instance: self.next_instance.fetch_add(1, Ordering::Relaxed),
             word: AtomicU64::new(0),
-            seq: AtomicU64::new(0),
+            failures: AtomicU64::new(0),
+            recoveries: AtomicU64::new(0),
+            disabled: AtomicU64::new(0),
+            updates: AtomicU64::new(0),
+            start_failures: AtomicU64::new(0),
             writes: AtomicU64::new(0),
+            sent_seq: AtomicU64::new(0),
+            carried: AtomicU64::new(0),
             tasks: AtomicUsize::new(0),
             shared: Arc::clone(&self.shared),
         });
@@ -267,14 +434,14 @@ impl Ledger {
         cell
     }
 
-    /// The sending end of the event channel, for handles to subscribe through.
-    pub(crate) fn sender(&self) -> broadcast::Sender<NodeEvent> {
-        self.events.clone()
+    /// Subscribe to the events.
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<NodeEvent> {
+        self.events.subscribe()
     }
 
-    /// Send the latest event of every cell written since the last drain, in the order they
-    /// happened, and forget the cells of node objects that are gone. Returns how many
-    /// events were sent (whether or not anyone listens). Control side only.
+    /// Send the latest event of every cell written since the last drain, in the order the
+    /// node objects were made, and forget the cells of node objects that are gone. Returns
+    /// how many events were sent (whether or not anyone listens). Control side only.
     pub(crate) fn drain(&self) -> usize {
         let dirty = self.shared.dirty.swap(false, Ordering::AcqRel);
         let mut cells = self.cells();
@@ -285,13 +452,22 @@ impl Ledger {
         // A cell only this list holds belongs to a freed node with nothing left to say
         cells.retain(|cell| Arc::strong_count(cell) > 1 || cell.writes.load(Ordering::Acquire) > 0);
         drop(cells);
-        events.sort_by_key(|e| e.seq);
         let sent = events.len();
         for event in events {
             // No subscriber is not an error: the event is simply not wanted
             let _ = self.events.send(event);
         }
         sent
+    }
+
+    /// The state of every node object not yet freed that has had a transition, in the
+    /// order they were made, without consuming anything a drain would send.
+    pub(crate) fn snapshot(&self) -> Vec<NodeEvent> {
+        self.cells()
+            .iter()
+            .filter(|cell| Arc::strong_count(cell) > 1)
+            .filter_map(|cell| cell.read(0))
+            .collect()
     }
 
     /// The cells still held by something other than this ledger: node objects not yet
@@ -308,71 +484,171 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use NodeEventKind as K;
 
     fn received(rx: &mut broadcast::Receiver<NodeEvent>) -> Vec<NodeEvent> {
         std::iter::from_fn(|| rx.try_recv().ok()).collect()
     }
 
     #[test]
-    fn test_every_kind_round_trips_through_its_code() {
+    fn test_every_kind_and_state_round_trips_through_its_code() {
+        assert!(
+            NodeEventKind::ALL.len() < 16 && NodeState::ALL.len() <= 16,
+            "4 bits each"
+        );
         for kind in NodeEventKind::ALL {
             assert_eq!(NodeEventKind::from_code(kind.code()), Some(kind));
         }
         assert_eq!(NodeEventKind::from_code(0), None);
-        assert_eq!(NodeEventKind::from_code(99), None);
+        for state in NodeState::ALL {
+            assert_eq!(NodeState::from_code(state.code()), state);
+        }
     }
 
     #[test]
-    fn test_writes_between_drains_coalesce_into_the_latest() {
+    fn test_writes_between_drains_coalesce_into_the_latest_state() {
         let ledger = Ledger::new();
-        let mut rx = ledger.sender().subscribe();
+        let mut rx = ledger.subscribe();
         let cell = ledger.enter(&"a".into());
+        cell.record(K::Started, 0);
         for n in 1..=100 {
-            cell.record(NodeEventKind::Failed, n);
+            cell.record(K::Failed, n);
         }
         assert_eq!(ledger.drain(), 1);
         let events = received(&mut rx);
         assert_eq!(events.len(), 1);
         let event = &events[0];
         assert_eq!(event.node.as_ref(), "a");
-        assert_eq!(event.kind, NodeEventKind::Failed);
+        assert_eq!((event.state, event.kind), (NodeState::Failing, K::Failed));
         assert_eq!(event.consecutive_failures, 100);
-        assert_eq!(event.coalesced, 100);
+        assert_eq!((event.coalesced, event.seq), (101, 101));
+        assert_eq!(event.counts.failures, 100);
         assert_eq!(ledger.drain(), 0, "nothing new");
         assert!(received(&mut rx).is_empty());
     }
 
     #[test]
-    fn test_a_drain_sends_nodes_in_the_order_their_latest_events_happened() {
+    fn test_what_coalescing_folds_still_shows_in_the_state_and_counts() {
         let ledger = Ledger::new();
-        let mut rx = ledger.sender().subscribe();
+        let mut rx = ledger.subscribe();
+        let cell = ledger.enter(&"a".into());
+        // Disabled, then enabled again by new settings, within one interval
+        cell.record(K::Started, 0);
+        cell.record(K::Disabled, 3);
+        cell.record(K::UpdateApplied, 0);
+        ledger.drain();
+        let e = &received(&mut rx)[0];
+        assert_eq!((e.state, e.kind), (NodeState::Running, K::UpdateApplied));
+        assert_eq!(
+            (e.counts.disabled, e.counts.failures, e.counts.updates),
+            (1, 1, 1)
+        );
+        // Failed, recovered, failed again: not a first failure
+        cell.record(K::Failed, 1);
+        cell.record(K::Recovered, 1);
+        cell.record(K::Failed, 1);
+        ledger.drain();
+        let e = &received(&mut rx)[0];
+        assert_eq!((e.state, e.consecutive_failures), (NodeState::Failing, 1));
+        assert_eq!((e.counts.failures, e.counts.recoveries), (3, 1));
+        // A refusal leaves a disabled node disabled
+        cell.record(K::Disabled, 3);
+        cell.record(K::UpdateRefused, 0);
+        ledger.drain();
+        let e = &received(&mut rx)[0];
+        assert_eq!((e.state, e.kind), (NodeState::Disabled, K::UpdateRefused));
+    }
+
+    #[test]
+    fn test_seq_orders_one_objects_events_across_drains() {
+        let ledger = Ledger::new();
+        let mut rx = ledger.subscribe();
         let (a, b) = (ledger.enter(&"a".into()), ledger.enter(&"b".into()));
-        a.record(NodeEventKind::Started, 0);
-        b.record(NodeEventKind::Started, 0);
-        a.record(NodeEventKind::Stopped, 0);
+        a.record(K::Started, 0);
+        b.record(K::Started, 0);
+        ledger.drain();
+        a.record(K::Stopped, 0);
         ledger.drain();
         let events = received(&mut rx);
-        let order: Vec<_> = events.iter().map(|e| (&*e.node, e.kind)).collect();
-        assert_eq!(
-            order,
-            [("b", NodeEventKind::Started), ("a", NodeEventKind::Stopped)]
-        );
-        assert!(events[0].seq < events[1].seq);
+        let a_seqs: Vec<_> = events
+            .iter()
+            .filter(|e| &*e.node == "a")
+            .map(|e| e.seq)
+            .collect();
+        assert_eq!(a_seqs, [1, 2]);
         assert_ne!(a.instance(), b.instance());
+    }
+
+    #[test]
+    fn test_a_snapshot_reads_every_live_node_without_consuming_its_event() {
+        let ledger = Ledger::new();
+        let mut rx = ledger.subscribe();
+        let a = ledger.enter(&"a".into());
+        let _quiet = ledger.enter(&"quiet".into());
+        a.record(K::Started, 0);
+        let snapshot = ledger.snapshot();
+        assert_eq!(
+            snapshot.len(),
+            1,
+            "a node with no transition yet is left out"
+        );
+        assert_eq!(
+            (snapshot[0].state, snapshot[0].coalesced),
+            (NodeState::Running, 0)
+        );
+        assert_eq!(ledger.drain(), 1);
+        assert_eq!(received(&mut rx)[0].kind, K::Started);
     }
 
     #[test]
     fn test_a_freed_node_is_forgotten_after_its_last_event_is_sent() {
         let ledger = Ledger::new();
-        let mut rx = ledger.sender().subscribe();
+        let mut rx = ledger.subscribe();
         let cell = ledger.enter(&"a".into());
         assert_eq!(ledger.alive().len(), 1);
-        cell.record(NodeEventKind::Stopped, 0);
+        cell.record(K::Stopped, 0);
         drop(cell);
         assert!(ledger.alive().is_empty(), "only the ledger holds it");
+        assert!(ledger.snapshot().is_empty());
         assert_eq!(ledger.drain(), 1);
-        assert_eq!(received(&mut rx)[0].kind, NodeEventKind::Stopped);
+        assert_eq!(received(&mut rx)[0].state, NodeState::Stopped);
         assert!(ledger.cells().is_empty());
+    }
+
+    #[test]
+    fn test_an_event_is_never_read_torn_while_its_writer_races_the_drain() {
+        // Each write's failure count is its own sequence number, so a torn read would pair
+        // one write's count with another's seq
+        let ledger = Ledger::new();
+        let mut rx = ledger.subscribe();
+        let cell = ledger.enter(&"a".into());
+        const WRITES: u32 = 200_000;
+        let writer = {
+            let cell = Arc::clone(&cell);
+            std::thread::spawn(move || {
+                for n in 1..=WRITES {
+                    cell.record(K::Failed, n);
+                }
+            })
+        };
+        let mut events = Vec::new();
+        while !writer.is_finished() {
+            ledger.drain();
+            events.extend(received(&mut rx));
+        }
+        writer.join().unwrap();
+        ledger.drain();
+        events.extend(received(&mut rx));
+        assert!(
+            events.iter().all(|e| e.consecutive_failures == e.seq),
+            "torn read"
+        );
+        assert!(events.windows(2).all(|w| w[0].seq < w[1].seq), "seq order");
+        assert_eq!(
+            events.iter().map(|e| e.coalesced).sum::<u64>(),
+            u64::from(WRITES)
+        );
+        assert_eq!(events.last().unwrap().seq, WRITES, "the last write arrives");
     }
 
     #[test]
@@ -389,11 +665,13 @@ mod tests {
     fn test_recording_allocates_nothing() {
         let ledger = Ledger::new();
         let cell = ledger.enter(&"a".into());
-        cell.record(NodeEventKind::Failed, 1);
+        cell.record(K::Failed, 1);
         let calls = rasl_graph::testing::alloc::allocations(|| {
             for n in 0..1000 {
-                cell.record(NodeEventKind::Failed, n);
-                cell.record(NodeEventKind::Recovered, n);
+                cell.record(K::Failed, n);
+                cell.record(K::Recovered, n);
+                cell.record(K::Disabled, n);
+                cell.record(K::UpdateApplied, 0);
             }
         });
         assert_eq!(calls, 0);

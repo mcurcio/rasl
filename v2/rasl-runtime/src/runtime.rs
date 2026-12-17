@@ -173,7 +173,7 @@ impl Shared {
 pub struct RuntimeHandle {
     shared: Arc<Shared>,
     stats: Arc<Mutex<MailboxReader<Stats>>>,
-    events: tokio::sync::broadcast::Sender<NodeEvent>,
+    ledger: Arc<Ledger>,
 }
 
 impl std::fmt::Debug for RuntimeHandle {
@@ -233,14 +233,21 @@ impl RuntimeHandle {
         self.stats.lock().expect("stats lock").latest().0.clone()
     }
 
-    /// Subscribe to what happens to the nodes from now on: started, failed, recovered,
-    /// disabled, updated, stopped ([`NodeEvent`]). Coalesced: every
-    /// [`Runtime::EVENT_INTERVAL`] the control side sends the latest event of each node that
-    /// changed, so a node failing every tick costs one message per interval. A receiver that
-    /// falls more than 1024 events behind loses the oldest, and is told how many
-    /// (`RecvError::Lagged`).
+    /// Subscribe to what happens to the nodes from now on ([`NodeEvent`]: each node's state,
+    /// its latest transition and its counts). Coalesced: every [`Runtime::EVENT_INTERVAL`]
+    /// the control side sends one event for each node that changed, so a node failing every
+    /// tick costs one message per interval. A receiver that falls more than 1024 events
+    /// behind loses the oldest and is told how many (`RecvError::Lagged`); it can then read
+    /// [`RuntimeHandle::node_states`] again. Subscribe first, then read the states, to miss
+    /// nothing.
     pub fn events(&self) -> tokio::sync::broadcast::Receiver<NodeEvent> {
-        self.events.subscribe()
+        self.ledger.subscribe()
+    }
+
+    /// Every node object's state now (those not yet freed that have started or tried to),
+    /// as events with `coalesced` 0: what a client draws before the events that follow.
+    pub fn node_states(&self) -> Vec<NodeEvent> {
+        self.ledger.snapshot()
     }
 }
 
@@ -437,7 +444,7 @@ impl Runtime {
         RuntimeHandle {
             shared: Arc::clone(&self.shared),
             stats: Arc::clone(&self.stats),
-            events: self.ledger.sender(),
+            ledger: Arc::clone(&self.ledger),
         }
     }
 
@@ -447,7 +454,7 @@ impl Runtime {
 
     /// Subscribe to the nodes' events, as [`RuntimeHandle::events`].
     pub fn events(&self) -> tokio::sync::broadcast::Receiver<NodeEvent> {
-        self.ledger.sender().subscribe()
+        self.ledger.subscribe()
     }
 
     /// Send every node's latest event since the last time, now, without waiting for
@@ -611,6 +618,11 @@ impl Runtime {
         if let Some(show) = self.show.as_mut() {
             show.bell = bell.clone();
         }
+        // Keep the first (it carries the trash's mailbox) and any with a mailbox still alive
+        // (a leak the check should see); a bell with none can be let go
+        let mut first = true;
+        self.bells
+            .retain(|b| std::mem::take(&mut first) || b.live_mailboxes() > 0);
         self.bells.push(bell.clone());
         self.bell = bell;
         self.relay = Some(Arc::new(relay));
@@ -637,7 +649,11 @@ impl Runtime {
         if matches!(self.mode, ShowMode::Thread(_)) && self.show().executor.observer.is_some() {
             return Err(RuntimeError::Observer);
         }
-        self.start_nodes().await?;
+        if let Err(e) = self.start_nodes().await {
+            // The failed start and the stops that undid the others go out all the same
+            self.publish_events();
+            return Err(e);
+        }
         self.stop_at = self.stop_after.map(|s| self.show().scheduler.t0 + s);
         let ran = match self.mode.clone() {
             ShowMode::Inline => {
@@ -1051,11 +1067,13 @@ impl Runtime {
         for (id, base, own) in commits {
             match unstarted.get_mut(&id) {
                 Some(runtime) => {
-                    if let Err(message) = catch(|| commit_update(runtime.node.as_mut(), &base, own))
-                    {
-                        tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
+                    match catch(|| commit_update(runtime.node.as_mut(), &base, own)) {
+                        Ok(()) => runtime.record(NodeEventKind::UpdateApplied, 0),
+                        Err(message) => {
+                            runtime.record(NodeEventKind::UpdateFailed, 0);
+                            tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
+                        }
                     }
-                    runtime.record(NodeEventKind::UpdateApplied, 0);
                     if let Some(retry) = self.start_retries.get_mut(&*id) {
                         retry.due_at = 0.0; // new settings: try again at the next tick
                     }

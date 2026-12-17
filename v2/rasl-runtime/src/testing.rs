@@ -25,6 +25,10 @@ pub struct Leaks {
     /// Mailboxes and queues on the runtime's bells that a writer or reader still holds,
     /// beyond the runtime's own.
     pub mailboxes: usize,
+    /// Tokio tasks alive beyond a baseline taken before the run ([`assert_released_since`]):
+    /// tasks a node or resource spawned itself, which the ledger cannot see. 0 when no
+    /// baseline was given.
+    pub stray_tasks: usize,
 }
 
 impl Leaks {
@@ -57,6 +61,13 @@ impl std::fmt::Display for Leaks {
         }
         if self.mailboxes > 0 {
             writeln!(f, "{} mailboxes or queues still alive", self.mailboxes)?;
+        }
+        if self.stray_tasks > 0 {
+            writeln!(
+                f,
+                "{} more tokio tasks alive than before the run",
+                self.stray_tasks
+            )?;
         }
         Ok(())
     }
@@ -102,13 +113,31 @@ pub fn leaks(runtime: &Runtime) -> Leaks {
         .into_iter()
         .filter(|slot| !slots.contains(slot))
         .collect();
-    // The first bell also carries the trash's mailbox, which lives with the runtime
+    // The first bell also carries the runtime's own mailbox, the trash's, which lives with
+    // the runtime: one is not a leak, and its absence would mean this count is off
+    let own = runtime.bells[0].live_mailboxes();
+    assert!(
+        own >= 1,
+        "the runtime's own mailbox (the trash's) is not on its first bell: the leak check's \
+         mailbox count needs updating"
+    );
     let live: usize = runtime.bells.iter().map(|b| b.live_mailboxes()).sum();
-    leaks.mailboxes = live.saturating_sub(1);
+    leaks.mailboxes = live - 1;
     leaks.running.sort();
     leaks.unfreed.sort();
     leaks.tasks.sort();
     leaks
+}
+
+/// The tokio tasks alive now on the current runtime: take it before a run, for
+/// [`assert_released_since`].
+///
+/// # Panics
+/// Outside a tokio runtime.
+pub fn alive_tasks() -> usize {
+    tokio::runtime::Handle::current()
+        .metrics()
+        .num_alive_tasks()
 }
 
 /// How long [`assert_released`] lets aborted background tasks wind down.
@@ -125,11 +154,33 @@ pub const RELEASE_WAIT: Duration = Duration::from_secs(2);
 /// # Panics
 /// Listing every leak, if anything leaked; or if the runtime is still running.
 pub async fn assert_released(runtime: &Runtime) {
+    check(runtime, None).await;
+}
+
+/// [`assert_released`], and also that no more tokio tasks are alive than `baseline`
+/// ([`alive_tasks`], taken before the run, with the test's own tasks that outlive the run
+/// already started): this catches tasks a node or resource spawned itself, which the
+/// runtime cannot count. Use it where the test's tokio runtime runs nothing else.
+///
+/// # Panics
+/// As [`assert_released`].
+pub async fn assert_released_since(runtime: &Runtime, baseline: usize) {
+    check(runtime, Some(baseline)).await;
+}
+
+async fn check(runtime: &Runtime, baseline: Option<usize>) {
+    let found = || {
+        let mut found = leaks(runtime);
+        if let Some(baseline) = baseline {
+            found.stray_tasks = alive_tasks().saturating_sub(baseline);
+        }
+        found
+    };
     let deadline = Instant::now() + RELEASE_WAIT;
-    let mut found = leaks(runtime);
-    while !found.is_empty() && Instant::now() < deadline {
+    let mut leaked = found();
+    while !leaked.is_empty() && Instant::now() < deadline {
         tokio::task::yield_now().await;
-        found = leaks(runtime);
+        leaked = found();
     }
-    assert!(found.is_empty(), "the runtime leaked:\n{found}");
+    assert!(leaked.is_empty(), "the runtime leaked:\n{leaked}");
 }

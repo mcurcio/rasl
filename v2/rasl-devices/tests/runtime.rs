@@ -121,6 +121,9 @@ async fn received_sacn_leaves_as_sacn_and_ddp_through_the_show_thread_and_a_relo
 
     let (run_plan, nodes) = plan(first);
     let mut rt = Runtime::new(run_plan, nodes, RuntimeOptions::default()).unwrap();
+    // The stimulus is the one task of the test's own alive now; the driver below ends
+    // before the check. After the run, no more may be alive (sACN's own tasks included)
+    let baseline = rasl_runtime::testing::alive_tasks();
     let handle = rt.handle();
     // The run's future is not Send: it runs here, and a task drives the test
     let driver = tokio::spawn(async move {
@@ -150,7 +153,7 @@ async fn received_sacn_leaves_as_sacn_and_ddp_through_the_show_thread_and_a_relo
     let applied = driver.await.unwrap();
     ran.expect("the runtime stopped in time").unwrap();
     // The universe's receiver, the sACN sender, the DDP sink's task and every mailbox are gone
-    rasl_runtime::testing::assert_released(&rt).await;
+    rasl_runtime::testing::assert_released_since(&rt, baseline).await;
     applied
         .expect("the update was applied in time")
         .unwrap()
