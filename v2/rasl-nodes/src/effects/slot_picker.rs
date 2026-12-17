@@ -1,8 +1,9 @@
 //! SlotPicker: which windows of bins (and which extra rows) a binned table's main parts take.
 //! A port of `nodes/effects/slot_picker.py`.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputCountError, InputPortSpec,
@@ -102,10 +103,11 @@ pub struct SlotPickerNode {
     min_coverage: f64,
     stickiness: f64,
     /// The binnings of the tables built for or decided on, by rows: what a reload's `width`
-    /// is checked against. Behind a lock because `output_counts` takes `&self`.
-    binnings: Mutex<BTreeMap<i64, Binning>>,
-    /// The input timestamps last decided on.
-    pair: Option<Vec<f64>>,
+    /// is checked against. In a `RefCell` because `output_counts` takes `&self` (a node is
+    /// `Send`, not `Sync`, so no lock is needed on the show thread).
+    binnings: RefCell<BTreeMap<i64, Binning>>,
+    /// The input timestamps last decided on: cover, score and, when gated, part.
+    pair: Option<(f64, f64, Option<f64>)>,
     /// The newest of them: the held slots' timestamp.
     stamp: f64,
     held: Vec<Option<usize>>,
@@ -158,7 +160,7 @@ impl SlotPickerNode {
             width: config.width,
             min_coverage: config.min_coverage,
             stickiness: config.stickiness,
-            binnings: Mutex::new(BTreeMap::new()),
+            binnings: RefCell::new(BTreeMap::new()),
             pair: None,
             stamp: 0.0,
             held: vec![None; count],
@@ -188,7 +190,7 @@ impl SlotPickerNode {
 
     /// The binning of a table of `rows` rows, kept per rows.
     fn binning(&self, rows: i64) -> Result<Binning, BinsError> {
-        let mut binnings = self.binnings.lock().expect("binnings lock");
+        let mut binnings = self.binnings.borrow_mut();
         if let Some(b) = binnings.get(&rows) {
             return Ok(*b);
         }
@@ -247,7 +249,7 @@ impl SlotPickerNode {
     /// # Errors
     /// [`NodeConfigError`] naming the table's bins, with Python's message.
     fn width_fits(&self, width: f64) -> Result<(), NodeConfigError> {
-        let binnings = self.binnings.lock().expect("binnings lock");
+        let binnings = self.binnings.borrow();
         for binning in binnings.values() {
             if let Err(e) = binning.span(width) {
                 return Err(NodeConfigError::node(format!(
@@ -339,11 +341,12 @@ impl Node for SlotPickerNode {
         };
         if let (Some(cover), Some(score)) = (&cover, &score) {
             if part.is_some() || !gated {
-                let mut stamps = vec![cover.timestamp(), score.timestamp()];
-                if let Some(p) = &part {
-                    stamps.push(p.timestamp());
-                }
-                if self.pair.as_ref() != Some(&stamps) {
+                let stamps = (
+                    cover.timestamp(),
+                    score.timestamp(),
+                    part.as_ref().map(rasl_signal::Frame::timestamp),
+                );
+                if self.pair != Some(stamps) {
                     let id = self.base.id().to_string();
                     let cover = column(cover, &id)?;
                     let score = column(score, &id)?;
@@ -357,7 +360,10 @@ impl Node for SlotPickerNode {
                         .decide(&cover, &score, part)
                         .map_err(|e| NodeError::new(format!("SlotPicker {id}: {}", e.0)))?;
                     self.slots = Some(slots);
-                    self.stamp = stamps.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                    self.stamp = stamps
+                        .0
+                        .max(stamps.1)
+                        .max(stamps.2.unwrap_or(f64::NEG_INFINITY));
                     self.pair = Some(stamps);
                 }
             }
@@ -791,7 +797,7 @@ mod tests {
                 "{}",
                 e.message
             );
-            assert_eq!(node.width, 0.25); // nothing applied
+            assert_eq!((node.width, node.stickiness), (0.25, 1.2)); // nothing taken
         };
         refused(&mut node, 0.03, "16");
         let mut io = Io::new(&node);
