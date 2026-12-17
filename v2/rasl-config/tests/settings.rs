@@ -152,17 +152,25 @@ fn test_transition_is_seconds_zero_or_more() {
     );
     let t = tree("runtime { transition 0.75; }\ngraph { }");
     assert_eq!(runtime_settings(&t).unwrap().transition, 0.75);
-    let t = tree("runtime { transition 2; }\ngraph { }");
-    assert_eq!(runtime_settings(&t).unwrap().transition, 2.0);
-    for bad in ["-1", "nan", "inf", "soon"] {
+    let t = tree("runtime { transition 3600; }\ngraph { }");
+    assert_eq!(runtime_settings(&t).unwrap().transition, 3600.0);
+    for bad in ["-1", "nan", "inf", "3601", "soon"] {
         let e = runtime_settings(&tree(&format!(
             "runtime {{ transition {bad}; }}\ngraph {{ }}"
         )))
         .unwrap_err();
         assert!(
             e.to_string()
-                .contains("'transition' must be a number of seconds, 0 or more"),
+                .contains("'transition' must be 0 to 3600 seconds"),
             "{bad}: {e}"
         );
     }
+}
+
+#[test]
+fn test_the_transition_bound_is_the_runtimes() {
+    assert_eq!(
+        rasl_config::settings::MAX_TRANSITION_S,
+        rasl_runtime::MAX_TRANSITION_S
+    );
 }

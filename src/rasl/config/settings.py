@@ -19,7 +19,6 @@ effect at the next restart (a reload reports it as a change that needs one).
 
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
 from typing import Final
 
@@ -28,6 +27,8 @@ from rasl.config.document import Directive, Rendered, arg_texts, children, confi
 DEFAULT_UI_HOST: Final = "127.0.0.1"
 DEFAULT_UI_PORT: Final = 8080
 DEFAULT_MAX_CONSECUTIVE_ERRORS: Final = 10
+MAX_TRANSITION_S: Final = 3600.0
+"""The longest ``transition`` (an hour), as the Rust runtime's ``MAX_TRANSITION_S``."""
 
 
 @dataclass(frozen=True)
@@ -60,7 +61,7 @@ class RuntimeSettings:
             fails, naming the port. Slower; for debugging nodes.
         transition: Seconds over which a reload is shown: a sink the reload keeps, whose
             input it changes, fades from its last frame to the new graph's output. 0 (the
-            default) switches at once. Only the Rust runtime fades; this runtime reads
+            default) switches at once; at most an hour. Only the Rust runtime fades; this runtime reads
             the setting, checks it, and applies every reload at once.
     """
 
@@ -96,16 +97,16 @@ def _integer(child: Directive, tree: Rendered, low: int, high: int | None) -> in
 
 
 def _seconds(child: Directive, tree: Rendered) -> float:
-    """The one value of a setting directive as a finite number of seconds, 0 or more."""
+    """The one value of a setting directive as seconds, 0 to ``MAX_TRANSITION_S``."""
     text = _single_value(child, tree)
     try:
         value = float(text.replace("_", ""))
     except ValueError:
         value = None
-    if value is None or not math.isfinite(value) or value < 0:
+    if value is None or not 0 <= value <= MAX_TRANSITION_S:
         raise config_error(
             child,
-            f"'{child.name}' must be a number of seconds, 0 or more, got {text!r}",
+            f"'{child.name}' must be 0 to {MAX_TRANSITION_S:g} seconds, got {text!r}",
             code="rasl/settings",
             tree=tree,
         )

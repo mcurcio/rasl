@@ -374,6 +374,10 @@ impl InputProgram for SimpleInput {
     }
 }
 
+/// The longest transition a reload may ask for, in seconds (an hour): longer would leave a
+/// node fading, and its output dependent on when the reload came, for good.
+pub const MAX_TRANSITION_S: f64 = 3600.0;
+
 /// A new plan for a running runtime, and how it differs from the running one (Python's
 /// `PlanUpdate`). A node id appears in at most one of `added`, `removed`, `restarted`,
 /// `updated` and `rerouted`.
@@ -404,7 +408,7 @@ pub struct PlanUpdate {
     /// Seconds over which the update is shown, measured on tick time (`tick.t`). A sink the
     /// update keeps, whose input it changes, fades from the last frame it was given to the
     /// new graph's output over this time (crossfade on reload). 0 (the default) switches at
-    /// once, as before. Refused when negative or not finite.
+    /// once, as before. Refused outside 0 to [`MAX_TRANSITION_S`].
     pub transition: f64,
 }
 

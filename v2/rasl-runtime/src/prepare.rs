@@ -9,7 +9,7 @@ use rasl_graph::{prepare_update, PreparedUpdate};
 
 use crate::executor::panicked;
 use crate::panic::catch;
-use crate::plan::{NodeObjectsError, NodeSettings, PlanUpdate, RunPlan};
+use crate::plan::{NodeObjectsError, NodeSettings, PlanUpdate, RunPlan, MAX_TRANSITION_S};
 use crate::runtime::UpdateRefused;
 use crate::show::{Checked, Commit};
 
@@ -21,9 +21,9 @@ pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked
     // The plan and the objects travel apart: refuse an update where they disagree before
     // anything is touched
     check_objects(current, &update).map_err(|e| UpdateRefused(e.to_string()))?;
-    if update.transition.is_nan() || update.transition < 0.0 || update.transition.is_infinite() {
+    if !(0.0..=MAX_TRANSITION_S).contains(&update.transition) {
         return Err(UpdateRefused(format!(
-            "transition must be a finite number of seconds, 0 or more, got {}",
+            "transition must be 0 to {MAX_TRANSITION_S} seconds, got {}",
             update.transition
         )));
     }

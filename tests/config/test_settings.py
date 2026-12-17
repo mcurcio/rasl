@@ -56,13 +56,13 @@ class TestTransition:
     def test_defaults_to_zero(self) -> None:
         assert runtime_settings(parse_document("graph { }")).transition == 0.0
 
-    @pytest.mark.parametrize(("text", "seconds"), [("0.75", 0.75), ("2", 2.0), ("0", 0.0)])
+    @pytest.mark.parametrize(("text", "seconds"), [("0.75", 0.75), ("3600", 3600.0), ("0", 0.0)])
     def test_seconds(self, text: str, seconds: float) -> None:
         tree = parse_document(f"runtime {{ transition {text}; }}\ngraph {{ }}")
         assert runtime_settings(tree).transition == seconds
 
-    @pytest.mark.parametrize("text", ["-1", "nan", "inf", "soon"])
-    def test_a_negative_or_non_finite_value_is_an_error(self, text: str) -> None:
+    @pytest.mark.parametrize("text", ["-1", "nan", "inf", "3601", "soon"])
+    def test_a_value_outside_zero_to_an_hour_is_an_error(self, text: str) -> None:
         tree = parse_document(f"runtime {{ transition {text}; }}\ngraph {{ }}")
-        with pytest.raises(ConfigError, match="'transition' must be a number of seconds, 0 or more"):
+        with pytest.raises(ConfigError, match="'transition' must be 0 to 3600 seconds"):
             runtime_settings(tree)

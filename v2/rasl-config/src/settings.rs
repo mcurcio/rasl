@@ -13,6 +13,9 @@ use crate::tree::{Directive, Rendered};
 pub const DEFAULT_UI_HOST: &str = "127.0.0.1";
 /// The web UI and API's default TCP port.
 pub const DEFAULT_UI_PORT: u16 = 8080;
+/// The longest `transition`, in seconds (an hour): the runtime's own bound,
+/// `rasl_runtime::MAX_TRANSITION_S`, which a test checks this matches.
+pub const MAX_TRANSITION_S: f64 = 3600.0;
 /// Failed pulls in a row after which a node is disabled, by default.
 pub const DEFAULT_MAX_CONSECUTIVE_ERRORS: u64 = 10;
 
@@ -46,7 +49,8 @@ pub struct RuntimeSettings {
     pub debug_frames: bool,
     /// Seconds over which a reload is shown (`rasl_runtime::PlanUpdate::transition`): a sink
     /// the reload keeps, whose input it changes, fades from its last frame to the new
-    /// graph's output. 0 (the default) switches at once. Finite, 0 or more. Python reads and
+    /// graph's output. 0 (the default) switches at once. 0 to 3600
+    /// ([`MAX_TRANSITION_S`]). Python reads and
     /// checks it the same way but applies every reload at once.
     pub transition: f64,
 }
@@ -116,13 +120,14 @@ fn seconds(child: &Directive<'_>, tree: &Rendered) -> Result<f64, ConfigError> {
         .trim()
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite() && *v >= 0.0);
+        .filter(|v| (0.0..=MAX_TRANSITION_S).contains(v));
     value.ok_or_else(|| {
         config_error(
             child,
             &format!(
-                "'{}' must be a number of seconds, 0 or more, got {}",
+                "'{}' must be 0 to {} seconds, got {}",
                 child.name(),
+                MAX_TRANSITION_S,
                 repr(&text)
             ),
             "rasl/settings",
