@@ -88,6 +88,28 @@ impl MatrixPayload {
         })
     }
 
+    /// A payload of type `ty` over shared `data`, checked by the type, without copying it
+    /// unless the type normalises values or reshapes it.
+    ///
+    /// # Errors
+    /// As [`MatrixPayload::of_type`].
+    pub fn shared(
+        ty: &'static PayloadType,
+        data: Arc<Array2<f32>>,
+        tags: Tags,
+    ) -> Result<Self, PayloadError> {
+        if ty.validate.is_some() || needs_shape(ty, &data) {
+            return Self::of_type(ty, Arc::unwrap_or_clone(data), tags);
+        }
+        if ty.kind != PayloadKind::Matrix {
+            return Err(PayloadError(format!(
+                "{} is not a matrix type",
+                ty.class_name
+            )));
+        }
+        Ok(Self { ty, data, tags })
+    }
+
     /// This payload's data and tags as type `ty` (no copy unless `ty` normalises values).
     ///
     /// # Errors

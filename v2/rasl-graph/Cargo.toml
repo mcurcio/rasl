@@ -23,6 +23,9 @@ inventory.workspace = true
 async-trait.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
+triple_buffer.workspace = true
+rtrb.workspace = true
+atomic-waker.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

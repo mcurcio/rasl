@@ -11,30 +11,112 @@ use rasl_signal::Frame;
 
 use super::tick::TickContext;
 use super::wiring::Wiring;
+use crate::mailbox::Bell;
 
 /// A future a node runs in the background, until the node stops.
 pub type BackgroundTask = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
-/// Writes frames to a pushed output from outside `pull` (a background task, as data
-/// arrives). What it writes is published at the start of the next tick.
+/// Where pushed frames go: the runtime's slots, published by the show thread at the start
+/// of each tick. Writers are I/O tasks, never the show thread. An implementation keeps
+/// these rules, which the runtime's real-time guarantee rests on:
+///
+/// - **Latest wins, bounded.** A slot holds at most one frame waiting to be published; a
+///   push replaces it. Memory is bounded by the slot count plus the sink's batch capacity,
+///   whatever the packet rate, and the show thread's work per tick by the slot count.
+/// - **Batches are atomic.** The frames of one [`PushSink::push_all`] become visible at the
+///   same tick start, or not at all; a frame for a slot that no longer exists (its node was
+///   removed by a reload) is dropped and the rest still publish together. When the sink has
+///   no room for another batch it refuses it and hands it back (the caller counts the drop
+///   and may retry with a newer one).
+/// - **The show thread frees nothing.** Frames it replaces or releases, and the emptied
+///   batch, go back to the control side to be dropped there (a frame's data, a `Vec`, can
+///   be large enough that freeing it takes a lock in the allocator).
+/// - **Superseded frames are counted**, for stats.
+pub trait PushSink: Send + Sync {
+    /// Put `frame` in `slot`, replacing any frame not yet published. Never refuses.
+    fn push(&self, slot: usize, frame: Frame);
+
+    /// Put every frame in its slot, so that all become visible at the same tick start.
+    ///
+    /// # Errors
+    /// The batch back, if the sink has no room for another batch.
+    fn push_all(&self, frames: Vec<(usize, Frame)>) -> Result<(), Vec<(usize, Frame)>>;
+}
+
+/// Writes frames to a pushed output from outside `pull` (an I/O task, as data arrives).
+/// What it writes is published at the start of the next tick; latest wins.
 #[derive(Clone)]
-pub struct Pusher(Arc<dyn Fn(Frame) + Send + Sync>);
+pub struct Pusher {
+    sink: Arc<dyn PushSink>,
+    slot: usize,
+}
+
+/// Why [`Pusher::push_all`] refused a batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PushRefusal {
+    /// The pushers belong to different runtimes, which cannot publish at one tick.
+    #[error("the pushers of one batch must come from the same runtime")]
+    MixedRuntimes,
+    /// The runtime has no room for another batch (its show thread is behind).
+    #[error("the runtime has no room for another batch")]
+    Full,
+}
+
+/// [`Pusher::push_all`] refused its batch, which it hands back unchanged.
+#[derive(Debug, thiserror::Error)]
+#[error("{reason}")]
+pub struct PushBatchError {
+    /// Why.
+    pub reason: PushRefusal,
+    /// The batch, as it was given.
+    pub frames: Vec<(Pusher, Frame)>,
+}
 
 impl Pusher {
-    /// A pusher calling `f` with each frame.
-    pub fn new(f: impl Fn(Frame) + Send + Sync + 'static) -> Self {
-        Self(Arc::new(f))
+    /// A pusher writing to `slot` of `sink`. The runtime builds these.
+    pub fn new(sink: Arc<dyn PushSink>, slot: usize) -> Self {
+        Self { sink, slot }
     }
 
     /// Push a frame.
     pub fn push(&self, frame: Frame) {
-        (self.0)(frame);
+        self.sink.push(self.slot, frame);
+    }
+
+    /// Push several frames, one per pusher, so all become visible at the same tick start
+    /// (frames that only mean something together, such as sACN universes released by one
+    /// sync). Latest wins per pusher and per batch; if a pusher is also pushed on its own
+    /// between the same two ticks, which frame wins is unspecified.
+    ///
+    /// # Errors
+    /// [`PushBatchError`], with the batch, if the pushers come from different runtimes
+    /// (nothing is pushed then) or the runtime has no room for the batch.
+    pub fn push_all(frames: Vec<(Pusher, Frame)>) -> Result<(), PushBatchError> {
+        let Some((first, _)) = frames.first() else {
+            return Ok(());
+        };
+        let sink = Arc::clone(&first.sink);
+        if frames.iter().any(|(p, _)| !Arc::ptr_eq(&p.sink, &sink)) {
+            return Err(PushBatchError {
+                reason: PushRefusal::MixedRuntimes,
+                frames,
+            });
+        }
+        let pushers: Vec<Pusher> = frames.iter().map(|(p, _)| p.clone()).collect();
+        sink.push_all(frames.into_iter().map(|(p, f)| (p.slot, f)).collect())
+            .map_err(|refused| PushBatchError {
+                reason: PushRefusal::Full,
+                frames: pushers
+                    .into_iter()
+                    .zip(refused.into_iter().map(|(_, f)| f))
+                    .collect(),
+            })
     }
 }
 
 impl fmt::Debug for Pusher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Pusher")
+        f.debug_struct("Pusher").field("slot", &self.slot).finish()
     }
 }
 
@@ -78,7 +160,9 @@ pub type CloseFn =
 /// sender sends its sync packet, a receiver drops idle universes.
 pub trait EndOfTick: Send + Sync {
     /// Called once per tick after every pull, also when a pull failed, never during a plan
-    /// update. An error is logged by the runtime, rate-limited, as Python logs it; the hook
+    /// update. Runs on the show thread under the same rules as [`crate::Node::pull`]: no
+    /// blocking, system calls or allocation in the steady state (hand I/O to a task through
+    /// [`crate::mailbox`]). An error is logged by the runtime, rate-limited, as Python logs it; the hook
     /// stays registered.
     ///
     /// # Errors
@@ -186,6 +270,7 @@ pub struct NodeContext {
     spawn: SpawnFn,
     pushers: PushersFn,
     clock: ClockFn,
+    bell: Bell,
 }
 
 impl NodeContext {
@@ -207,7 +292,22 @@ impl NodeContext {
             spawn: Arc::new(spawn),
             pushers: Arc::new(pushers),
             clock: Arc::new(rasl_signal::monotonic),
+            bell: Bell::immediate(),
         }
+    }
+
+    /// This context with the runtime's bell, the one the show thread rings once per tick
+    /// (by default [`Bell::immediate`], which tests use).
+    #[must_use]
+    pub fn with_bell(mut self, bell: Bell) -> Self {
+        self.bell = bell;
+        self
+    }
+
+    /// The bell for mailboxes and queues the node's `pull` writes to
+    /// ([`crate::mailbox::mailbox`], [`crate::mailbox::queue`]); make them in `start`.
+    pub fn bell(&self) -> &Bell {
+        &self.bell
     }
 
     /// This context with the runtime's clock, the one [`crate::TickContext::wall_time`] reads
