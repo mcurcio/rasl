@@ -81,6 +81,43 @@ pub fn schema<T: schemars::JsonSchema>() -> serde_json::Value {
     serde_json::to_value(schemars::schema_for!(T)).expect("a schema is JSON")
 }
 
+/// `s` as Python's `float()` reads a string (numpy's `asarray(.., float32)` of a string):
+/// surrounding whitespace, a sign, `_` between digits, `inf`, `infinity` and `nan` in any
+/// case.
+///
+/// # Errors
+/// `could not convert string to float: '<s>'`.
+pub fn py_float(s: &str) -> Result<f64, String> {
+    let fail = || {
+        format!(
+            "could not convert string to float: {}",
+            rasl_units::py_repr_str(s)
+        )
+    };
+    let t = s.trim();
+    let bytes = t.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'_' {
+            let digit = |j: Option<&u8>| j.is_some_and(u8::is_ascii_digit);
+            if !(i > 0 && digit(bytes.get(i - 1)) && digit(bytes.get(i + 1))) {
+                return Err(fail());
+            }
+        }
+    }
+    let cleaned: String = t.chars().filter(|&c| c != '_').collect();
+    let unsigned = cleaned.trim_start_matches(['+', '-']);
+    if cleaned.len() - unsigned.len() > 1 {
+        return Err(fail());
+    }
+    let word = unsigned.to_ascii_lowercase();
+    if !matches!(word.as_str(), "inf" | "infinity" | "nan")
+        && !unsigned.starts_with(|c: char| c.is_ascii_digit() || c == '.')
+    {
+        return Err(fail());
+    }
+    cleaned.parse::<f64>().map_err(|_| fail())
+}
+
 /// Check a source's `fps` (0.1 to 1000 Hz), with Python's message.
 ///
 /// # Errors

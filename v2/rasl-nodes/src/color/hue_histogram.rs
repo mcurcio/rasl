@@ -101,10 +101,18 @@ impl Node for HueHistogramNode {
     }
 }
 
+/// Its settings' schema: Accent's, with HueHistogram's own description of `min_saturation`
+/// (Python gives each node its own text).
+fn settings_schema() -> serde_json::Value {
+    let mut out = schema::<MinSaturationConfig>();
+    out["properties"]["min_saturation"]["description"] = "OKLCH chroma over lightness under which a lit cell counts as neutral (grey, white, a faint tint); at least 0.02, above 8-bit grey noise".into();
+    out
+}
+
 register_node!(NodeType::new(
     "HueHistogramNode",
     NodeKind::Transform,
     HueHistogramNode::build,
-    schema::<MinSaturationConfig>
+    settings_schema
 )
 .with_aliases(&["HueHistogram"]));

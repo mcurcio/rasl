@@ -256,3 +256,42 @@ fn test_output_type_resolves_names() {
     .unwrap();
     assert_eq!(error.field.as_deref(), Some("output_type"));
 }
+
+#[test]
+fn a_negative_output_channels_is_refused_when_the_config_loads() {
+    // Python takes it and fails on every pull (numpy's "negative dimensions are not allowed")
+    let error = config(json!({"id": "c", "ports": ["a"], "output_channels": -3}))
+        .err()
+        .unwrap();
+    assert!(
+        error.message.contains("greater than or equal to 0"),
+        "{}",
+        error.message
+    );
+    assert!(config(json!({"id": "c", "ports": ["a"], "output_channels": 0})).is_ok());
+}
+
+#[test]
+fn fill_keys_must_be_strings_and_values_read_as_float_does() {
+    // pydantic's dict[str, float] refuses a key that is not a string
+    for key in [json!(1), json!(true)] {
+        assert!(config(json!({"id": "c", "ports": ["a"], "fill": [[key, 0.5]]})).is_err());
+    }
+    let c = config(json!({"id": "c", "ports": ["a"], "fill": [["a", " 1_0 "]]})).unwrap();
+    assert_eq!(c.fill["a"], 10.0);
+}
+
+#[test]
+fn a_payload_the_output_type_refuses_surfaces_its_own_error() {
+    // Python wraps only a TypeError; the type's ValueError (here a width hsl does not take)
+    // surfaces as it is
+    let mut n = node(json!({"id": "c", "ports": ["a", "b"], "output_type": "hsl"}));
+    let mut io = TestIo::for_node(&n);
+    io.set("a", frame(1.0, col(&[1.0])));
+    io.set("b", frame(1.0, col(&[1.0])));
+    let error = n.pull(&tick(0, 0.0, 0.0), &mut io).unwrap_err();
+    assert!(
+        !error.to_string().contains("Failed to instantiate"),
+        "{error}"
+    );
+}

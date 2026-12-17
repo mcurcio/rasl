@@ -21,6 +21,10 @@ pub struct MinSaturationConfig {
     pub base: BaseNodeConfig,
     /// OKLCH chroma over lightness under which a lit cell is neutral, 0.02..0.5.
     #[serde(default = "min_saturation")]
+    #[schemars(
+        description = "OKLCH chroma over lightness under which a lit cell is neutral, and never the accent; beside a HueHistogram, set both from one graph-type param (as Palette does) so they agree on what has colour",
+        range(min = 0.02, max = 0.5)
+    )]
     pub min_saturation: f64,
 }
 

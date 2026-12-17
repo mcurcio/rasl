@@ -18,21 +18,27 @@ pub struct ConsoleSinkConfig {
     pub base: BaseNodeConfig,
     /// The input port's name.
     #[serde(default = "default_input_port")]
+    #[schemars(description = "Input port name")]
     pub input_port: String,
     /// Channels to display, 1..512 (kept for the config's sake: Python never reads it).
     #[serde(default = "default_max_channels")]
+    #[schemars(description = "Max channels to display", range(min = 1, max = 512))]
     pub max_channels: i64,
     /// Display as 0-255 bytes (kept for the config's sake: Python never reads it).
     #[serde(default = "yes")]
+    #[schemars(description = "Display as 0-255 bytes instead of 0.0-1.0")]
     pub as_bytes: bool,
     /// The rate the sink drives the scheduler at, 1hz..120hz.
     #[serde(default = "default_fps")]
+    #[schemars(description = "Frame rate to drive scheduler (e.g. '30', '30hz')")]
     pub fps: Frequency,
     /// Include the frame's metadata in the log.
     #[serde(default = "yes")]
+    #[schemars(description = "Include frame metadata in log")]
     pub include_metadata: bool,
     /// A label for the log lines; the node's id when not given.
     #[serde(default)]
+    #[schemars(description = "Optional label for log output")]
     pub label: Option<String>,
 }
 

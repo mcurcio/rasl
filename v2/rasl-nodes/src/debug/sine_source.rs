@@ -22,21 +22,27 @@ pub struct SineSourceConfig {
     pub base: BaseNodeConfig,
     /// Frames per second, 0.1hz..1000hz; 30 when not given. Python truncates it to whole hertz.
     #[serde(default)]
+    #[schemars(description = "Output frame rate (e.g. '30', '30hz')")]
     pub fps: Option<Frequency>,
     /// Output channels, 1..65536.
     #[serde(default = "default_channels")]
+    #[schemars(description = "Number of output channels", range(min = 1, max = 65536))]
     pub output_channels: i64,
     /// The sine's frequency in hertz, 0.001..100.
     #[serde(default = "one")]
+    #[schemars(description = "Sine frequency in Hz", range(min = 0.001, max = 100.0))]
     pub frequency_hz: f64,
     /// The wave's amplitude, 0..1.
     #[serde(default = "half")]
+    #[schemars(description = "Wave amplitude", range(min = 0.0, max = 1.0))]
     pub amplitude: f64,
     /// The wave's offset, 0..1.
     #[serde(default = "half")]
+    #[schemars(description = "DC offset", range(min = 0.0, max = 1.0))]
     pub offset: f64,
     /// The frames' topic; `sine.<id>` when not given.
     #[serde(default)]
+    #[schemars(description = "Optional topic override")]
     pub topic: Option<String>,
 }
 

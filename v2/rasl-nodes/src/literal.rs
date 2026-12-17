@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use ndarray::Array2;
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
+    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, SourceNodeConfig, TickContext,
 };
 use rasl_signal::{MatrixPayload, Payload};
 use serde::Deserialize;
@@ -200,8 +200,10 @@ impl Parser<'_> {
 /// 2 dimensions: a number is shape `[]`, a list of numbers `[n]`, a list of equal-length
 /// lists `[n, m]`.
 ///
+/// `None` is NaN and a string is read as Python's `float()` reads it, as numpy does.
+///
 /// # Errors
-/// numpy's complaint for strings, None, ragged or deeper lists.
+/// numpy's complaint for a string that is not a number, ragged or deeper lists.
 fn as_f32_array(value: &LiteralValue) -> Result<(Vec<usize>, Vec<f32>), String> {
     fn scalar(value: &LiteralValue) -> Result<f32, String> {
         match value {
@@ -210,13 +212,9 @@ fn as_f32_array(value: &LiteralValue) -> Result<(Vec<usize>, Vec<f32>), String> 
             LiteralValue::Int(i) => Ok(*i as f32),
             #[allow(clippy::cast_possible_truncation)]
             LiteralValue::Float(f) => Ok(*f as f32),
-            LiteralValue::Str(s) => Err(format!(
-                "could not convert string to float: {}",
-                rasl_units::py_repr_str(s)
-            )),
-            LiteralValue::None => Err(
-                "float() argument must be a string or a real number, not 'NoneType'".to_string(),
-            ),
+            #[allow(clippy::cast_possible_truncation)]
+            LiteralValue::Str(s) => crate::support::py_float(s).map(|f| f as f32),
+            LiteralValue::None => Ok(f32::NAN),
             LiteralValue::List(_) => Err("setting an array element with a sequence.".to_string()),
         }
     }
@@ -291,15 +289,18 @@ pub fn build_payload(
 /// A `Literal` node's settings (Python's `LiteralNode.Config`).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 pub struct LiteralConfig {
-    /// The settings every node has.
+    /// The settings every source has (`fps` is range-checked, not used, as in Python).
     #[serde(flatten)]
-    pub base: BaseNodeConfig,
+    pub source: SourceNodeConfig,
     /// The payload family: `color` or `matrix`.
+    #[schemars(description = "Payload type (color, matrix, etc.)")]
     pub payload_kind: String,
     /// The color model, for `color`.
     #[serde(default)]
+    #[schemars(description = "Payload subtype (hsl, oklch, etc.)")]
     pub payload_subtype: Option<String>,
     /// The value as the config wrote it.
+    #[schemars(description = "Literal value as string")]
     pub literal_value: String,
 }
 
@@ -348,7 +349,7 @@ impl LiteralNode {
     /// # Errors
     /// `Invalid literal in node '<id>': ..` or `Cannot create <kind> payload in node '<id>': ..`.
     pub fn new(config: &LiteralConfig) -> Result<Self, NodeConfigError> {
-        let id = &config.base.id;
+        let id = &config.source.base.id;
         let value = parse_literal(&config.literal_value)
             .map_err(|e| NodeConfigError::node(format!("Invalid literal in node '{id}': {e}")))?;
         let payload = build_payload(
@@ -371,7 +372,7 @@ impl LiteralNode {
                 .count(CountSpec::Fixed(m.count()));
         }
         Ok(Self {
-            base: NodeBase::new(&config.base),
+            base: NodeBase::new(&config.source.base),
             inputs: PortSpecs::empty(),
             outputs: PortSpecs::new([("out", spec)]),
             payload,

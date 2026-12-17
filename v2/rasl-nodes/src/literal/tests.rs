@@ -190,3 +190,51 @@ fn test_bad_literal_names_the_node() {
         "Cannot create vector payload in node 'x': Unknown literal payload kind: 'vector'"
     );
 }
+
+/// The matrix a literal of `text` builds.
+fn matrix_of(text: &str) -> Vec<f32> {
+    build_payload("matrix", None, &parse_literal(text).unwrap())
+        .unwrap()
+        .as_matrix()
+        .unwrap()
+        .flatten()
+}
+
+#[test]
+fn null_is_nan_and_numeric_strings_are_numbers_as_numpy_reads_them() {
+    // np.asarray([[2, 0, None]], float32) is [[2, 0, nan]]: None is how a config writes a NaN
+    // (inside a list only `None` parses, as in Python)
+    let row = matrix_of("[[2, 0, None]]");
+    assert_eq!(row[..2], [2.0, 0.0]);
+    assert!(row[2].is_nan());
+    assert!(matrix_of("None")[0].is_nan() && matrix_of("null")[0].is_nan());
+    assert!(parse_literal("[[2, 0, null]]").is_err());
+    assert_eq!(
+        matrix_of("['1', ' 1.5 ', '1_0', '-inf']"),
+        [1.0, 1.5, 10.0, f32::NEG_INFINITY]
+    );
+    for bad in ["['abc']", "['1__0']", "['_1']", "[' ']"] {
+        let error = build_payload("matrix", None, &parse_literal(bad).unwrap()).unwrap_err();
+        assert!(
+            error.starts_with("could not convert string to float: '"),
+            "{bad}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_literal_takes_a_sources_fps_and_checks_its_range() {
+    let ty = rasl_graph::get_node_type("Literal").unwrap();
+    let config = |fps: &str| serde_json::json!({"id": "x", "payload_kind": "matrix", "literal_value": "1", "fps": fps});
+    assert!((ty.build)(&config("30hz")).is_ok());
+    let error = (ty.build)(&config("2000hz")).err().unwrap();
+    assert!(
+        error
+            .message
+            .contains("fps must be between 0.1hz and 1000hz (got 2000hz)"),
+        "{}",
+        error.message
+    );
+    let schema = (ty.schema)();
+    assert!(schema["properties"].get("fps").is_some());
+}

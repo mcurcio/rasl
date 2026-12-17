@@ -177,11 +177,20 @@ impl Node for ColorNode {
     }
 }
 
+/// Its settings' schema, with no description of `model`, as Python's has none.
+fn settings_schema() -> serde_json::Value {
+    let mut out = schema::<ColorConfig>();
+    if let Some(model) = out["properties"]["model"].as_object_mut() {
+        model.remove("description");
+    }
+    out
+}
+
 register_node!(NodeType::new(
     "ColorNode",
     NodeKind::Transform,
     ColorNode::build,
-    schema::<ColorConfig>
+    settings_schema
 )
 .with_aliases(&["Color"])
 .with_positional(from_positional));

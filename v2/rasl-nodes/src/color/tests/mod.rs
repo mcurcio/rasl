@@ -21,6 +21,7 @@ mod hue_histogram;
 mod hue_slots;
 mod hue_stats;
 mod lift;
+mod schemas;
 
 /// A tick at `tick`, its wall time `wall`.
 pub fn tick_at(tick: u64, wall: f64) -> TickContext {

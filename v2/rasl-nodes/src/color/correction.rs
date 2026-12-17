@@ -20,30 +20,39 @@ pub struct ColorCorrectionConfig {
     pub base: BaseNodeConfig,
     /// Output gamma curve, 1..4.
     #[serde(default = "gamma")]
+    #[schemars(description = "Output gamma curve", range(min = 1.0, max = 4.0))]
     pub gamma: f64,
     /// Saturation multiplier, 0..3.
     #[serde(default = "one")]
+    #[schemars(description = "Saturation multiplier", range(min = 0.0, max = 3.0))]
     pub saturation: f64,
     /// Brightness multiplier, 0..2.
     #[serde(default = "one")]
+    #[schemars(description = "Brightness multiplier", range(min = 0.0, max = 2.0))]
     pub brightness: f64,
     /// Red channel scale, 0..2.
     #[serde(default = "one")]
+    #[schemars(description = "Red channel scale", range(min = 0.0, max = 2.0))]
     pub r_scale: f64,
     /// Green channel scale, 0..2.
     #[serde(default = "one")]
+    #[schemars(description = "Green channel scale", range(min = 0.0, max = 2.0))]
     pub g_scale: f64,
     /// Blue channel scale, 0..2.
     #[serde(default = "one")]
+    #[schemars(description = "Blue channel scale", range(min = 0.0, max = 2.0))]
     pub b_scale: f64,
     /// Red channel offset, -0.5..0.5.
     #[serde(default)]
+    #[schemars(description = "Red channel offset", range(min = -0.5, max = 0.5))]
     pub r_offset: f64,
     /// Green channel offset, -0.5..0.5.
     #[serde(default)]
+    #[schemars(description = "Green channel offset", range(min = -0.5, max = 0.5))]
     pub g_offset: f64,
     /// Blue channel offset, -0.5..0.5.
     #[serde(default)]
+    #[schemars(description = "Blue channel offset", range(min = -0.5, max = 0.5))]
     pub b_offset: f64,
 }
 

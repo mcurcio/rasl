@@ -34,17 +34,25 @@ pub struct ComposeConfig {
     /// Input port names in interleave order; a `ports { a; b; }` block gives them as a map
     /// whose keys are taken in order.
     #[serde(deserialize_with = "read_ports")]
+    #[schemars(description = "Input port names in interleave order", length(min = 1))]
     pub ports: Vec<String>,
     /// Constant values for unconnected ports: a map, one `fill <port> <value>` pair, or
     /// several pairs.
     #[serde(default, deserialize_with = "read_fill")]
+    #[schemars(description = "Constant values for unconnected ports")]
     pub fill: BTreeMap<String, f64>,
     /// The output's payload type: `array`, a registered name (`color:okhsl`) or a bare color
     /// model (`hsl`).
     #[serde(default = "default_output_type")]
+    #[schemars(
+        description = "Output payload type: 'array', 'hsl', 'rgb', 'hsbk', or any ColorPayload model"
+    )]
     pub output_type: String,
     /// Elements per port, when every port is filled.
     #[serde(default)]
+    #[schemars(
+        description = "Number of output channels per port (required when all ports use fill)"
+    )]
     pub output_channels: Option<i64>,
 }
 
@@ -65,10 +73,7 @@ fn float_of(value: &ConfigValue) -> Result<f64, String> {
     match value {
         ConfigValue::Number(n) => n.as_f64().ok_or_else(|| format!("{n} is not a float")),
         ConfigValue::Bool(b) => Ok(f64::from(u8::from(*b))),
-        ConfigValue::String(s) => s
-            .trim()
-            .parse()
-            .map_err(|_| format!("could not convert string to float: '{s}'")),
+        ConfigValue::String(s) => crate::support::py_float(s),
         other => Err(format!(
             "float() argument must be a string or a real number, not {other}"
         )),
@@ -94,10 +99,13 @@ fn read_fill<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, f64>, D
                     let (Some(name), Some(v)) = (pair.get(0), pair.get(1)) else {
                         return Err(err("a fill pair is a port and a value".to_string()));
                     };
-                    let name = match name {
-                        ConfigValue::String(s) => s.clone(),
-                        other => other.to_string(),
+                    // pydantic's `dict[str, float]` takes only string keys
+                    let ConfigValue::String(name) = name else {
+                        return Err(err(format!(
+                            "fill.{name}.[key]: Input should be a valid string"
+                        )));
                     };
+                    let name = name.clone();
                     out.insert(name, float_of(v).map_err(err)?);
                 }
             }
@@ -119,6 +127,12 @@ impl ComposeConfig {
     pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
         let config: Self = parse(value)?;
         check::min_length("ports", config.ports.len(), 1)?;
+        // Python fails on every pull instead (numpy: "negative dimensions are not allowed");
+        // refused here, where the config names it
+        if let Some(n) = config.output_channels {
+            #[allow(clippy::cast_precision_loss)]
+            check::ge("output_channels", n as f64, 0.0)?;
+        }
         Ok(config)
     }
 }
@@ -177,7 +191,7 @@ impl ComposeNode {
         let output_type = resolve_payload_type(&config.output_type)
             .map_err(|e| NodeConfigError::field("output_type", e))?;
         #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-        let output_channels = config.output_channels.map(|n| n.max(0) as usize);
+        let output_channels = config.output_channels.map(|n| n as usize);
         Ok(Self {
             base: NodeBase::new(&config.base),
             inputs: PortSpecs::new(
@@ -301,12 +315,10 @@ impl Node for ComposeNode {
         };
         self.resolved_length = Some(count);
         let data = self.compose(count, &buffers);
-        let payload = crate::color::typed_payload(self.output_type, data).map_err(|e| {
-            NodeError::new(format!(
-                "Failed to instantiate payload '{}' for output_type: {e}",
-                self.output_type.class_name
-            ))
-        })?;
+        // The type's own complaint, as Python's ValueError surfaces (it wraps only a
+        // TypeError, which no Rust payload constructor has)
+        let payload =
+            crate::color::typed_payload(self.output_type, data).map_err(NodeError::new)?;
         let frame = match &self.last_frame {
             Some(last) => last.with_payload(payload),
             None => Frame::new(Arc::clone(&self.topic), tick.wall_time, payload),
