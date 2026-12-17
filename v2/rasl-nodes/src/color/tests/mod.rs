@@ -18,6 +18,7 @@ mod graph;
 mod hue_color;
 mod hue_distance;
 mod hue_histogram;
+mod hue_slots;
 mod hue_stats;
 mod lift;
 

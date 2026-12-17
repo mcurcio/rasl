@@ -12,7 +12,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rasl-color.workspace = true
 rasl-graph.workspace = true
 rasl-signal.workspace = true
 rasl-units.workspace = true
