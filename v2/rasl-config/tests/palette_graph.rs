@@ -18,28 +18,24 @@
 //! owner decided on 2026-12-17 that Rust does not reproduce numpy's noise exactly, so those tests
 //! check the same behaviour on noise of the same size.
 
-use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex};
 
-use ndarray::{concatenate, Array1, Array2, ArrayView2, Axis};
+use ndarray::{Array1, Array2, ArrayView2};
 use rasl_color::{convert, Model, OKLAB};
 use rasl_config::expand::expand;
 use rasl_config::structure::read_graph_lines;
 use rasl_config::{parse_config, parse_document, ConfigValue};
-use rasl_graph::{
-    parse_node_config, register_node, CountSpec, ExecutionPlan, InputPortSpec, Node, NodeBase,
-    NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, PlanView, PortIo, PortSpecs,
-    TickContext,
-};
+use rasl_graph::{ExecutionPlan, PlanView};
 use rasl_nodes::effects::allocate::AllocateNode;
 use rasl_runtime::{RunPlan, Runtime, RuntimeOptions, ShowMode, Ticker};
-use rasl_signal::{Frame, MatrixPayload, MATRIX};
-use serde_json::json;
+use rasl_signal::{Frame, MatrixPayload};
 
 // The node crates register their types through `inventory`, which only links a crate that is
 // named.
 use rasl_devices as _;
+
+mod pictures;
+use pictures::*;
 
 /// Pictures per second; picture k is stamped k / FPS.
 const FPS: f64 = 40.0;
@@ -62,143 +58,6 @@ const CELLS: usize = 144;
 /// The config's picture source, which the test hands each picture.
 fn source() -> String {
     format!("    node TestPictureSource pic {{ cells {CELLS}; }}\n")
-}
-
-// --- The test's picture source ---------------------------------------------------------------
-
-/// The picture a [`PictureSource`] writes, shared with the test that hands it in.
-type Feed = Arc<Mutex<Option<Frame>>>;
-
-/// `TestPictureSource`: a source of pictures the test gives. `out` is `cells` x 3, plain
-/// (taken as sRGB by a colour port). Each pull writes the last picture handed in, so a picture
-/// keeps its timestamp until the next one comes, as a capture node's does. Nothing before the
-/// first.
-struct PictureSource {
-    base: NodeBase,
-    inputs: PortSpecs<InputPortSpec>,
-    outputs: PortSpecs<OutputPortSpec>,
-    feed: Feed,
-}
-
-impl Node for PictureSource {
-    fn base(&self) -> &NodeBase {
-        &self.base
-    }
-    fn base_mut(&mut self) -> &mut NodeBase {
-        &mut self.base
-    }
-    fn inputs(&self) -> &PortSpecs<InputPortSpec> {
-        &self.inputs
-    }
-    fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
-        &self.outputs
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let frame = self.feed.lock().expect("feed").clone();
-        match frame {
-            Some(frame) => io.write("out", frame),
-            None => Ok(()),
-        }
-    }
-}
-
-fn picture_source(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
-    let (base, own) = parse_node_config::<serde_json::Map<String, ConfigValue>>(config)?;
-    let cells = own
-        .get("cells")
-        .and_then(ConfigValue::as_u64)
-        .filter(|&n| n >= 1)
-        .ok_or_else(|| NodeConfigError::field("cells", "Input should be a whole number >= 1"))?;
-    let cells = usize::try_from(cells).expect("fits");
-    Ok(Box::new(PictureSource {
-        base: NodeBase::new(&base),
-        inputs: PortSpecs::empty(),
-        outputs: PortSpecs::new([(
-            "out",
-            OutputPortSpec::new(&MATRIX)
-                .count(CountSpec::Fixed(cells))
-                .components(3),
-        )]),
-        feed: Feed::default(),
-    }))
-}
-
-fn picture_schema() -> ConfigValue {
-    json!({
-        "type": "object",
-        "properties": {
-            "id": {"type": "string"},
-            "metadata": {"type": "object", "additionalProperties": {"type": "string"}},
-            "max_consecutive_errors": {"type": ["integer", "null"]},
-            "cells": {"type": "integer", "minimum": 1},
-        },
-        "required": ["id", "cells"],
-    })
-}
-
-register_node!(NodeType::new(
-    "TestPictureSource",
-    NodeKind::Source,
-    picture_source,
-    picture_schema
-));
-
-// --- Pictures and colour helpers -------------------------------------------------------------
-
-/// An N x 3 sRGB picture: each colour repeated its number of cells.
-fn cells(parts: &[([f32; 3], usize)]) -> Array2<f32> {
-    let views: Vec<Array2<f32>> = parts
-        .iter()
-        .map(|(colour, n)| Array2::from_shape_fn((*n, 3), |(_, c)| colour[c]))
-        .collect();
-    concatenate(Axis(0), &views.iter().map(Array2::view).collect::<Vec<_>>()).expect("same width")
-}
-
-fn rows(colours: &[[f32; 3]]) -> Array2<f32> {
-    Array2::from_shape_fn((colours.len(), 3), |(r, c)| colours[r][c])
-}
-
-fn to_lab(srgb: ArrayView2<'_, f32>) -> Array2<f32> {
-    convert(srgb, Model::Srgb, Model::Oklab).expect("3 wide")
-}
-
-/// OKLCH hue of each sRGB row, in degrees 0..360.
-fn hue_deg(srgb: ArrayView2<'_, f32>) -> Vec<f64> {
-    lab_hue(to_lab(srgb).view())
-}
-
-/// OKLCH hue of each OKLab row (Palette's colours, PaletteString's lights), in degrees 0..360.
-fn lab_hue(lab: ArrayView2<'_, f32>) -> Vec<f64> {
-    lab.rows()
-        .into_iter()
-        .map(|r| {
-            f64::from(r[2])
-                .atan2(f64::from(r[1]))
-                .to_degrees()
-                .rem_euclid(360.0)
-        })
-        .collect()
-}
-
-fn one_hue(colour: [f32; 3]) -> f64 {
-    hue_deg(rows(&[colour]).view())[0]
-}
-
-/// The largest sRGB channel of each OKLab row: its brightness.
-fn peak(lab: ArrayView2<'_, f32>) -> Vec<f64> {
-    let srgb = convert(lab, Model::Oklab, Model::Srgb).expect("3 wide");
-    srgb.rows()
-        .into_iter()
-        .map(|r| f64::from(r.iter().copied().fold(f32::MIN, f32::max)))
-        .collect()
-}
-
-/// Distance between hues in degrees, 0..180.
-fn hue_gap(a: f64, b: f64) -> f64 {
-    ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs()
 }
 
 /// A sunset gradient of `n` cells: OKLCH hue 20 to 90 degrees (plus `shift`), lightness 0.55
@@ -235,66 +94,7 @@ fn lit_far_from(lights: ArrayView2<'_, f32>, hue: f64, gap: f64) -> Vec<bool> {
         .collect()
 }
 
-#[allow(clippy::cast_precision_loss)]
-fn mean(flags: &[bool]) -> f64 {
-    flags.iter().filter(|&&f| f).count() as f64 / flags.len() as f64
-}
-
-fn median(values: &mut [f64]) -> f64 {
-    values.sort_by(f64::total_cmp);
-    let n = values.len();
-    if n % 2 == 1 {
-        values[n / 2]
-    } else {
-        (values[n / 2 - 1] + values[n / 2]) / 2.0
-    }
-}
-
-fn data(frame: &Frame) -> Array2<f32> {
-    frame
-        .payload()
-        .as_matrix()
-        .expect("a matrix")
-        .data()
-        .clone()
-}
-
 // --- Building and ticking a config -----------------------------------------------------------
-
-/// The output ports of `node` (a node of a graph type in `config`), by name: the plan node and
-/// port each reads, as the expansion record names them (a default port resolved to the plan
-/// node's first output).
-fn public_outputs(
-    config: &str,
-    plan: &ExecutionPlan,
-    node: &str,
-) -> BTreeMap<String, (String, String)> {
-    let tree = parse_document(config).expect("loads");
-    let lines = read_graph_lines(&tree).expect("reads");
-    let expansion = expand(&lines).expect("expands");
-    let record = expansion.of_type(node).expect("a node of a graph type");
-    record
-        .outputs
-        .iter()
-        .map(|(name, target)| {
-            let port = target.port.clone().unwrap_or_else(|| {
-                plan.nodes()
-                    .get(target.path_id.as_str())
-                    .expect("a plan node")
-                    .outputs()
-                    .names()
-                    .next()
-                    .expect("an output")
-                    .to_string()
-            });
-            (name.clone(), (target.path_id.clone(), port))
-        })
-        .collect()
-}
-
-fn key(node: &str, port: &str) -> (Arc<str>, Arc<str>) {
-    (Arc::from(node), Arc::from(port))
-}
 
 /// A built config: its runtime (inline, ticked by hand) and the public outputs of `node`.
 struct Built {
@@ -385,11 +185,7 @@ struct Screen<'a> {
 
 impl<'a> Screen<'a> {
     async fn start(built: &'a mut Built, hz: u32) -> Self {
-        let feed = built
-            .runtime
-            .node("pic")
-            .and_then(|n| n.as_any().downcast_ref::<PictureSource>())
-            .map(|p| Arc::clone(&p.feed));
+        let feed = feed_of(&built.runtime, "pic");
         let outputs = built.outputs.clone();
         let ticker = Ticker::start(&mut built.runtime).await.expect("starts");
         Self {
@@ -917,14 +713,6 @@ async fn cut(config: &str, hz: u32, settle: f64) -> Cut {
     }
 }
 
-fn distance(a: ndarray::ArrayView1<'_, f32>, b: ndarray::ArrayView1<'_, f32>) -> f64 {
-    a.iter()
-        .zip(b.iter())
-        .map(|(x, y)| f64::from(x - y).powi(2))
-        .sum::<f64>()
-        .sqrt()
-}
-
 /// Shows: 90% of the lights visibly on their way to the new hues, about half way through the
 /// 100 ms fade (Python measured 0.20 / 0.23 / 0.20 s at 40 / 60 / 100 Hz). Arrives: 90% within
 /// 0.05 OKLab of their colour (Python measured 0.38 / 0.42 / 0.39 s).
@@ -1068,13 +856,6 @@ fn changes(a: &Array2<f32>, b: &Array2<f32>) -> Vec<f32> {
         .collect()
 }
 
-fn close(a: &Array2<f32>, b: &Array2<f32>, tolerance: f32) -> bool {
-    a.shape() == b.shape()
-        && a.iter()
-            .zip(b.iter())
-            .all(|(x, y)| (x - y).abs() <= tolerance)
-}
-
 #[tokio::test]
 async fn test_a_light_given_a_new_colour_eases_there_in_oklab_by_the_pull_time() {
     for hz in [40_u32, 100] {
@@ -1208,45 +989,6 @@ async fn test_the_lights_are_oklab_at_the_pictures_brightness_with_their_slot_co
 
 /// Lights on the string in the gradient tests: the count PR #29's figures were measured at.
 const GRADIENT_LIGHTS: usize = 530;
-
-/// Gaussian noise, seeded: SplitMix64 for uniforms, Box-Muller for normals. Not numpy's
-/// stream (owner, 2026-12-17: no exact numpy noise), the same size of noise.
-struct Noise {
-    state: u64,
-    spare: Option<f64>,
-}
-
-impl Noise {
-    fn new(seed: u64) -> Self {
-        Self {
-            state: seed,
-            spare: None,
-        }
-    }
-
-    fn uniform(&mut self) -> f64 {
-        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^= z >> 31;
-        #[allow(clippy::cast_precision_loss)]
-        let u = (z >> 11) as f64 / (1_u64 << 53) as f64;
-        u
-    }
-
-    fn normal(&mut self, sigma: f64) -> f64 {
-        if let Some(v) = self.spare.take() {
-            return v * sigma;
-        }
-        let u1 = self.uniform().max(f64::MIN_POSITIVE);
-        let u2 = self.uniform();
-        let r = (-2.0 * u1.ln()).sqrt();
-        let theta = 2.0 * std::f64::consts::PI * u2;
-        self.spare = Some(r * theta.sin());
-        r * theta.cos() * sigma
-    }
-}
 
 /// The sunset gradient, `pan` degrees a second, with Gaussian `noise` drawn once per picture.
 fn gradient_picture(noise: f64, pan: f64) -> impl FnMut(i64) -> Array2<f32> {
