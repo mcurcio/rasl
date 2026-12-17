@@ -77,13 +77,14 @@ impl MatrixMultiplyNode {
     }
 }
 
-/// `data @ matrix` in float32, each sum accumulated in order with fused multiply-adds as
-/// BLAS's sgemm kernels do.
+/// `data @ matrix` in float32, each sum accumulated in order with a separate multiply and
+/// add, as OpenBLAS's plain SSE3 sgemm kernel does (the goldens pin `OPENBLAS_CORETYPE=Prescott`;
+/// the FMA kernels a newer CPU picks round differently).
 fn matmul(data: &Array2<f32>, matrix: &Array2<f32>) -> Array2<f32> {
     let (rows, n) = data.dim();
     let k = matrix.ncols();
     Array2::from_shape_fn((rows, k), |(r, j)| {
-        (0..n).fold(0.0f32, |acc, i| data[[r, i]].mul_add(matrix[[i, j]], acc))
+        (0..n).fold(0.0f32, |acc, i| acc + data[[r, i]] * matrix[[i, j]])
     })
 }
 
