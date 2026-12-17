@@ -38,6 +38,9 @@ fn schedules() -> [(&'static str, Vec<f64>); 3] {
 
 type Feed = fn(&mut TestIo, f64);
 
+/// Makes a fresh [`Case`].
+type Make = fn() -> Case;
+
 /// A node, what it is fed before each pull at `t`, and the port read.
 struct Case {
     node: Box<dyn Node>,
@@ -120,7 +123,7 @@ fn waveform() -> Case {
     }
 }
 
-fn nodes() -> Vec<(&'static str, fn() -> Case)> {
+fn nodes() -> Vec<(&'static str, Make)> {
     vec![
         ("Crossfade", crossfade),
         ("Smooth (smooth_period)", || {
@@ -136,7 +139,7 @@ fn nodes() -> Vec<(&'static str, fn() -> Case)> {
     ]
 }
 
-fn final_output(make: fn() -> Case, times: &[f64]) -> Array2<f64> {
+fn final_output(make: Make, times: &[f64]) -> Array2<f64> {
     let Case {
         mut node,
         feed,
