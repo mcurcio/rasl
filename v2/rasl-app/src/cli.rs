@@ -241,13 +241,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         );
     }
 
-    let watch = (!args.no_watch).then(|| {
-        (
-            engine.path.clone(),
-            engine.plan.clone(),
-            engine.documents.clone(),
-        )
-    });
+    let watch = (!args.no_watch).then(|| crate::reload::Started::of(&engine));
     let runtime = match engine.into_runtime(None, rasl_runtime::ShowMode::default()) {
         Ok(r) => r,
         Err(e) => {
@@ -292,21 +286,11 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
 /// resource.
 async fn run_until_signal(
     mut runtime: rasl_runtime::Runtime,
-    watch: Option<(
-        std::path::PathBuf,
-        rasl_runtime::RunPlan,
-        Vec<std::path::PathBuf>,
-    )>,
+    watch: Option<crate::reload::Started>,
 ) -> i32 {
     let handle = runtime.handle();
-    let watcher = watch.map(|(path, plan, documents)| {
-        tokio::spawn(crate::reload::watch(
-            path,
-            plan,
-            documents,
-            runtime.handle(),
-        ))
-    });
+    let watcher =
+        watch.map(|started| tokio::spawn(crate::reload::watch(started, runtime.handle())));
     tokio::spawn(async move {
         wait_for_signal().await;
         handle.stop();

@@ -104,3 +104,58 @@ fn test_a_run_stops_cleanly_on_sigterm() {
         Some(0)
     );
 }
+
+/// The text of `path`, or "" while it does not exist.
+#[cfg(unix)]
+fn text(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Wait up to 10 s for `path` to hold `needle` `count` times.
+#[cfg(unix)]
+fn wait_for(path: &Path, needle: &str, count: usize) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while text(path).matches(needle).count() < count {
+        assert!(
+            Instant::now() < deadline,
+            "no {needle} ({count}) in:\n{}",
+            text(path)
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// A run reloads when its config changes; a reload that fails on a new include keeps
+/// watching that include, so fixing it reloads.
+#[cfg(unix)]
+#[test]
+fn test_a_run_reloads_when_a_broken_new_include_is_fixed() {
+    let dir = std::env::temp_dir().join(format!("rasl-watch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.conf");
+    let graph = "graph {\n    node literal a matrix [[1.0]];\n    node ConsoleSink out { fps 1; connect a; }\n}\n";
+    std::fs::write(&main, graph).unwrap();
+    let log = dir.join("log.txt");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rasl"))
+        .arg(&main)
+        .env("RUST_LOG", "rasl_app=info")
+        .stdout(std::fs::File::create(&log).unwrap())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("rasl starts");
+    wait_for(&log, "starting_scheduler", 1);
+    std::thread::sleep(Duration::from_millis(700));
+    let include = dir.join("new.conf");
+    std::fs::write(&include, "graph { node literal b matrix [[2.0]; }\n").unwrap();
+    std::fs::write(&main, format!("{graph}@include \"new.conf\";\n")).unwrap();
+    wait_for(&log, "config_reload_failed", 1);
+    // Only the include changes: the fix is seen because the failed load read it
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(&include, "graph { node literal b matrix [[2.0]]; }\n").unwrap();
+    wait_for(&log, "added node", 1);
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let _ = child.wait();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
