@@ -64,9 +64,38 @@ impl NodeMonitor {
     }
 
     fn entry(&mut self, node_id: &str) -> &mut NodeStats {
-        self.stats
-            .entry(node_id.to_string())
-            .or_insert_with(|| NodeStats::new(node_id))
+        // Looked up first: only a node's first record allocates its key
+        if !self.stats.contains_key(node_id) {
+            self.stats
+                .insert(node_id.to_string(), NodeStats::new(node_id));
+        }
+        self.stats.get_mut(node_id).expect("inserted above")
+    }
+
+    /// Make this a copy of `other`, reusing this one's entries (a statistics snapshot taken
+    /// on the show thread allocates nothing once its nodes are settled, unless an error
+    /// message grows).
+    pub fn copy_from(&mut self, other: &Self) {
+        self.stats.retain(|k, _| other.stats.contains_key(k));
+        for (k, v) in &other.stats {
+            match self.stats.get_mut(k) {
+                Some(d) => {
+                    d.handle_count = v.handle_count;
+                    d.success_count = v.success_count;
+                    d.failure_count = v.failure_count;
+                    d.consecutive_failures = v.consecutive_failures;
+                    d.total_execution_time_ms = v.total_execution_time_ms;
+                    match (&mut d.last_error, &v.last_error) {
+                        (Some(d), Some(s)) => d.clone_from(s),
+                        (d, s) => d.clone_from(s),
+                    }
+                    d.last_error_time = v.last_error_time;
+                }
+                None => {
+                    self.stats.insert(k.clone(), v.clone());
+                }
+            }
+        }
     }
 
     /// Record a pull that succeeded, taking `execution_time_ms`.
@@ -79,13 +108,22 @@ impl NodeMonitor {
     }
 
     /// Record a pull that failed with `error`; returns the node's failures in a row.
-    pub fn record_failure(&mut self, node_id: &str, error: &str, execution_time_ms: f64) -> u32 {
+    pub fn record_failure(
+        &mut self,
+        node_id: &str,
+        error: &dyn std::fmt::Display,
+        execution_time_ms: f64,
+    ) -> u32 {
         let stats = self.entry(node_id);
         stats.handle_count += 1;
         stats.failure_count += 1;
         stats.consecutive_failures += 1;
         stats.total_execution_time_ms += execution_time_ms;
-        stats.last_error = Some(error.to_string());
+        // Written into the last message's string: a node failing tick after tick with
+        // messages no longer than its first allocates nothing here
+        let last = stats.last_error.get_or_insert_with(String::new);
+        last.clear();
+        let _ = std::fmt::Write::write_fmt(last, format_args!("{error}"));
         stats.last_error_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
@@ -93,7 +131,7 @@ impl NodeMonitor {
         let consecutive = stats.consecutive_failures;
         tracing::warn!(
             node_id,
-            error,
+            error = %error,
             consecutive_failures = consecutive,
             "node_handle_failed"
         );

@@ -2,30 +2,43 @@
 //!
 //! [`Show`] owns everything a tick touches: the node objects, the [`Executor`] with its
 //! frames and statistics, the scheduler's state and the running plan. Nothing else holds
-//! them, so a tick takes no lock another thread can hold, awaits nothing and does no I/O
-//! (owner, 2026-12-17: "the core show thread should be hard real-time and sequestered
+//! them (owner, 2026-12-17: "the core show thread should be hard real-time and sequestered
 //! from every other interaction via the appropriate double-buffering-esque techniques").
+//!
+//! In the steady state a tick takes no lock, makes no system call but its sleep and the
+//! bell's once-a-tick wake of the relay, and allocates and frees nothing (checked by
+//! `alloc_check.rs` with a counting allocator). Pushed frames arrive through one triple
+//! buffer per slot ([`crate::push`]), end-of-tick hooks through a republished list
+//! ([`crate::resources`]), statistics leave through a triple buffer, log events through
+//! preallocated rings (`events.rs`). What still allocates on the show thread is listed in
+//! bead rasl-s7a: a reload's derive and swap, a failing pull's message, a node's first
+//! appearance in the statistics. It is firm real time, not hard: Linux without
+//! `PREEMPT_RT` gives no bound on a wake-up, and the thread sleeps with
+//! `std::thread::park_timeout` then spins ([`ShowThreadOptions::spin`]).
 //!
 //! It runs either on its own thread ([`ShowMode::Thread`], [`Show::run_thread`]), talking
 //! to the control side ([`crate::Runtime`], on tokio) only through two single-producer
 //! queues and lock-free buffers, or inline on the control task ([`ShowMode::Inline`]), for
 //! simulated time and hand-driven ticks. Both run the same steps in the same order.
 //!
-//! A plan update is made before it is broken, in three steps:
+//! A plan update is made before it is broken:
 //!
-//! 1. [`Show::prepare`]: at a tick boundary, every changed setting is checked with its node
-//!    and the new rates and routing are worked out; nothing changes yet.
-//! 2. The control side builds and starts the new nodes while the old plan runs on.
-//! 3. [`Show::swap`]: at a tick boundary, the new plan, the new nodes and the in-place
-//!    settings go in at once; the old nodes go back to the control side ([`Retired`]),
-//!    which stops and frees them.
+//! 1. The control side checks the update's node objects against its plan and prepares every
+//!    changed setting against the node's current ones (`crate::prepare`), off the show.
+//! 2. [`Show::prepare`]: at a tick boundary, each node taking settings in place checks them
+//!    against its state (`Node::check_update`), and the new rates and routing are worked
+//!    out (rasl-s7d: this last part still needs the live nodes); nothing changes yet.
+//! 3. The control side builds and starts the new nodes while the old plan runs on.
+//! 4. [`Show::swap`]: at a tick boundary, the new plan, the new nodes and the in-place
+//!    settings go in at once; the old nodes, plan and routing go back to the control side
+//!    ([`Retired`]), which stops and frees them.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
 
 use rasl_graph::mailbox::{Bell, Mailbox};
-use rasl_graph::{commit_update, BaseNodeConfig, Node, TickContext};
+use rasl_graph::{commit_update, BaseUpdate, Node, TickContext};
 
 use crate::clock::Clock;
 use crate::diagnostics::{push_sample, TimingStats};
@@ -38,7 +51,9 @@ use crate::push::{NewSlot, SlotOutput};
 use crate::resources::{EndTicks, ResourceRegistry};
 use crate::runtime::UpdateRefused;
 use crate::scheduler::Scheduler;
-use crate::timing::{find_rate_drivers, find_undriven, DueTimes, NodeSet, RateError, Rates};
+use crate::timing::{
+    find_rate_drivers, find_undriven, DueSinks, DueTimes, NodeSet, RateError, Rates,
+};
 
 /// Where the show runs.
 #[derive(Debug, Clone)]
@@ -104,12 +119,16 @@ pub struct Counters {
     pub pushes_superseded: u64,
     /// Tick starts that left pushes for the next one, because a batch was being written.
     pub pushes_deferred: u64,
-    /// Output buffers allocated because a reader still held every spare one.
+    /// Output and input-program buffers allocated because a reader still held every spare
+    /// one. Counts what a plan update took out too: the count never falls.
     pub buffer_fallbacks: u64,
+    /// Frames the show freed itself because the queue that takes them to the control side
+    /// was full ([`crate::trash`]).
+    pub frames_freed_on_show: u64,
 }
 
 /// Settings a running node takes in place: its id, base settings and own settings.
-pub(crate) type Commit = (Arc<str>, BaseNodeConfig, Box<dyn std::any::Any + Send>);
+pub(crate) type Commit = (Arc<str>, BaseUpdate, Box<dyn std::any::Any + Send>);
 
 /// Rates and routing worked out for a plan.
 pub(crate) struct Derived {
@@ -253,6 +272,9 @@ pub(crate) struct Show {
     pub(crate) bell: Bell,
     stats: Mailbox<Stats>,
     stats_at: f64,
+    /// Whether the show writes the timing report itself. On its own thread it does not: the
+    /// control side writes it from the statistics, since building it allocates.
+    pub(crate) reports: bool,
 }
 
 impl Show {
@@ -282,6 +304,7 @@ impl Show {
             clock,
             stats,
             stats_at: f64::NEG_INFINITY,
+            reports: true,
         };
         drop(show.install(derived));
         show
@@ -325,6 +348,7 @@ impl Show {
             let timing = &mut self.executor.timing;
             timing.total_ticks += 1;
             push_sample(&mut timing.latency_samples, latency_ms);
+            timing.lateness.record_ms(latency_ms);
             if latency_ms > timing.max_latency_ms {
                 timing.max_latency_ms = latency_ms;
             }
@@ -347,16 +371,40 @@ impl Show {
 
         let now = self.clock.now();
         self.scheduler.last_tick_at = Some(now);
-        let dropped = due.advance(sinks, now);
         let timing = &mut self.executor.timing;
-        if !dropped.is_empty() {
-            timing.record_dropped(&dropped, now);
+        if due.move_on(sinks, now) {
+            timing.record_dropped(due.dropped(), now);
         }
         if now - timing.last_report_time >= timing.report_interval {
-            timing.report();
+            if self.reports {
+                timing.report();
+            }
             timing.last_report_time = now;
         }
         self.publish_stats(now, false);
+    }
+
+    /// Set the show up to run on its own thread: the timing report, which allocates, is
+    /// left to the control side.
+    pub(crate) fn on_own_thread(&mut self) {
+        self.reports = false;
+    }
+
+    /// The real-time escape hatches, counted so far.
+    pub(crate) fn counters(&self) -> Counters {
+        Counters {
+            pushes_superseded: self.executor.pushes.superseded(),
+            pushes_deferred: self.executor.pushes.deferred,
+            buffer_fallbacks: self.executor.retired_fallbacks
+                + self.executor.input_fallbacks()
+                + self
+                    .nodes
+                    .values()
+                    .flat_map(|runtime| runtime.ports.outputs.iter())
+                    .map(|slot| slot.buffers.fallbacks())
+                    .sum::<u64>(),
+            frames_freed_on_show: self.executor.trash.freed_here(),
+        }
     }
 
     /// Refresh the statistics the control side reads, if [`Show::STATS_INTERVAL`] has
@@ -366,20 +414,11 @@ impl Show {
             return;
         }
         self.stats_at = now;
-        let counters = Counters {
-            pushes_superseded: self.executor.pushes.superseded(),
-            pushes_deferred: self.executor.pushes.deferred,
-            buffer_fallbacks: self
-                .nodes
-                .values()
-                .flat_map(|runtime| runtime.ports.outputs.iter())
-                .map(|slot| slot.buffers.fallbacks())
-                .sum(),
-        };
+        let counters = self.counters();
         let (monitor, timing) = (&self.executor.monitor, &self.executor.timing);
         self.stats.put(|slot| {
-            slot.monitor.clone_from(monitor);
-            slot.timing.clone_from(timing);
+            slot.monitor.copy_from(monitor);
+            slot.timing.copy_from(timing);
             slot.counters = counters;
         });
     }
@@ -458,7 +497,7 @@ impl Show {
         Ok(())
     }
 
-    /// Step 3 of a plan update: swap in the new plan, its started nodes and the in-place
+    /// Step 4 of a plan update: swap in the new plan, its started nodes and the in-place
     /// settings, and take out the nodes it removes or replaces.
     pub(crate) fn swap(&mut self, swap: Swap) -> Retired {
         let Swap {
@@ -477,6 +516,12 @@ impl Show {
         for id in old_plan.topological_order.iter().rev() {
             if stopping.contains(id) {
                 if let Some(runtime) = self.nodes.remove(id) {
+                    self.executor.retired_fallbacks += runtime
+                        .ports
+                        .outputs
+                        .iter()
+                        .map(|slot| slot.buffers.fallbacks())
+                        .sum::<u64>();
                     retired.push((Arc::clone(id), runtime));
                 }
             }
@@ -562,14 +607,15 @@ impl Show {
         rets: rtrb::Producer<Ret>,
         options: &ShowThreadOptions,
         stop_at: Option<f64>,
-        wake_control: &(dyn Fn() + Send + Sync),
+        replied: Mailbox<u64>,
     ) -> ShowExit {
         crate::realtime::set_up(options);
         quiet_panics_on_this_thread();
         let mut replies = Replies {
             rets,
             held: VecDeque::with_capacity(HELD_RETURNS),
-            wake: wake_control,
+            replied,
+            bell: self.bell.clone(),
         };
         // A panic outside a node's own calls (which are caught one by one) ends the show
         // early, but the show still goes back, so the control side can stop its nodes
@@ -589,16 +635,27 @@ impl Show {
     fn run_loop(
         &mut self,
         cmds: &mut rtrb::Consumer<Cmd>,
-        replies: &mut Replies<'_>,
+        replies: &mut Replies,
         options: &ShowThreadOptions,
         stop_at: Option<f64>,
     ) {
         let mut due: Option<DueTimes> = None;
+        let mut sinks = DueSinks::default();
         let mut resume = false;
         let mut reached = false;
+        let mut deferred = false;
         'boundary: loop {
             replies.send(None);
-            while let Ok(cmd) = cmds.pop() {
+            // Commands wait while the next tick is too close to take them first, but only
+            // once: at the boundary after that tick they are taken whatever comes next
+            let near = !deferred
+                && !cmds.is_empty()
+                && due.as_ref().is_some_and(|due| {
+                    due.next_into(&mut sinks)
+                        .is_some_and(|t| t - self.clock.now() <= COMMAND_SLACK_SECONDS)
+                });
+            deferred = near;
+            while let Some(cmd) = if near { None } else { cmds.pop().ok() } {
                 match cmd {
                     Cmd::Prepare(checked, unstarted) => {
                         let outcome = self.prepare(*checked, unstarted);
@@ -636,7 +693,7 @@ impl Show {
                 resume = true;
                 due_times
             });
-            let Some((target, sinks)) = due_times.next() else {
+            let Some(target) = due_times.next_into(&mut sinks) else {
                 std::thread::park();
                 continue;
             };
@@ -662,7 +719,7 @@ impl Show {
                     std::hint::spin_loop();
                 }
             }
-            self.tick_due(target, &sinks, due_times);
+            self.tick_due(target, sinks.as_slice(), due_times);
         }
     }
 }
@@ -679,13 +736,16 @@ pub(crate) struct ShowExit {
 /// The show thread's replies. One the queue has no room for waits here, in order, and goes
 /// at the next boundary: none is ever dropped. The control side has one request out at a
 /// time, so this stays within its capacity.
-struct Replies<'a> {
+struct Replies {
     rets: rtrb::Producer<Ret>,
     held: VecDeque<Ret>,
-    wake: &'a (dyn Fn() + Send + Sync),
+    /// Counts the replies sent; its reader is the control side's wake-up.
+    replied: Mailbox<u64>,
+    /// Rung after a reply: the relay, not the show, wakes the control side.
+    bell: Bell,
 }
 
-impl Replies<'_> {
+impl Replies {
     /// Send `ret`, after any held before it; with `None`, only those.
     fn send(&mut self, ret: Option<Ret>) {
         self.held.extend(ret);
@@ -698,7 +758,9 @@ impl Replies<'_> {
                 break;
             }
         }
-        (self.wake)();
+        // A triple-buffer write and two atomic stores, then at most a futex wake of the relay
+        self.replied.put(|n| *n += 1);
+        self.bell.ring();
     }
 }
 
@@ -720,8 +782,8 @@ fn quiet_panics_on_this_thread() {
 /// The show thread's name.
 pub(crate) const SHOW_THREAD_NAME: &str = "rasl-show";
 
-/// A command that arrives while the show thread sleeps is taken before the tick only if
-/// the tick is at least this far off; otherwise after it.
+/// A command is taken before the next tick only if the tick is at least this far off;
+/// otherwise right after it. This holds at every boundary, waking or not.
 const COMMAND_SLACK_SECONDS: f64 = 0.005;
 
 /// Replies the show thread can hold without allocating while the return queue is full.

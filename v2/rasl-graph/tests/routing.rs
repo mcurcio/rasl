@@ -346,37 +346,59 @@ fn test_a_back_edge_is_read_as_one() {
     assert_eq!(flags, [vec![false], vec![true]]);
 }
 
-// Not Python's test_a_built_frame_is_unchanged_by_the_next_pull_and_reused_at_the_one_after,
-// which asserts the opposite (exempt in v2/parity/test-exemptions.txt). Python's port
-// double-buffers: a frame stays unchanged through the next pull and its
-// buffer is reused at the one after. Here frames share their data copy-on-write: a frame a
-// reader holds never changes, and its buffer is reused once nobody holds it.
-#[test]
-fn test_a_held_frame_is_never_rewritten_and_a_dropped_buffer_is_reused() {
-    let mut run = Run::new(program(
+// Python's test_a_built_frame_is_unchanged_by_the_next_pull_and_reused_at_the_one_after
+// holds the first frame while the third pull refills its array. Rust double-buffers the
+// same way but never rewrites a frame a reader still holds: then it allocates and counts a
+// fallback (exempt in v2/parity/test-exemptions.txt with that reason).
+fn data_ptr(frame: &Frame) -> *const Array2<f32> {
+    Arc::as_ptr(frame.payload().as_matrix().unwrap().shared_data())
+}
+
+fn two_row_run() -> Run {
+    Run::new(program(
         vec![node("a", Some(2)), node("b", None)],
         vec![("a", slice(0, Some(2)), None, 1)],
-    ));
-    let first = run
-        .pull(&BTreeMap::from([("a", frame(rows(2, 1, 1.0)))]))
-        .unwrap();
-    let second = run
-        .pull(&BTreeMap::from([("a", frame(rows(2, 1, 7.0)))]))
-        .unwrap();
-    assert_eq!(values(&first), [1.0, 2.0]);
-    let second_data = Arc::as_ptr(second.payload().as_matrix().unwrap().shared_data());
-    drop(second);
-    let third = run
-        .pull(&BTreeMap::from([("a", frame(rows(2, 1, 3.0)))]))
-        .unwrap();
-    assert_eq!(values(&first), [1.0, 2.0]);
-    assert_eq!(values(&third), [3.0, 4.0]);
-    let third_data = Arc::as_ptr(third.payload().as_matrix().unwrap().shared_data());
-    assert_eq!(third_data, second_data, "the buffer nobody held was reused");
-    assert_ne!(
-        Arc::as_ptr(first.payload().as_matrix().unwrap().shared_data()),
-        third_data
+    ))
+}
+
+#[test]
+fn test_a_built_frame_is_unchanged_by_the_next_pull_and_its_array_reused_at_the_one_after_once_let_go(
+) {
+    let mut run = two_row_run();
+    let pull = |run: &mut Run, start: f32| {
+        run.pull(&BTreeMap::from([("a", frame(rows(2, 1, start)))]))
+            .unwrap()
+    };
+    let first = pull(&mut run, 1.0);
+    let first_data = data_ptr(&first);
+    let second = pull(&mut run, 7.0);
+    assert_eq!(values(&first), [1.0, 2.0], "unchanged by the next pull");
+    assert_ne!(data_ptr(&second), first_data);
+    drop(first);
+    let third = pull(&mut run, 3.0);
+    assert_eq!(
+        data_ptr(&third),
+        first_data,
+        "reused at the pull after next"
     );
+    assert_eq!(values(&second), [7.0, 8.0]);
+    assert_eq!(run.program.fallbacks(), 0);
+}
+
+#[test]
+fn test_a_frame_still_held_two_pulls_later_is_never_rewritten_and_counts_a_fallback() {
+    let mut run = two_row_run();
+    let pull = |run: &mut Run, start: f32| {
+        run.pull(&BTreeMap::from([("a", frame(rows(2, 1, start)))]))
+            .unwrap()
+    };
+    let first = pull(&mut run, 1.0);
+    let second = pull(&mut run, 7.0);
+    let third = pull(&mut run, 3.0);
+    assert_eq!(values(&first), [1.0, 2.0]);
+    assert_eq!(values(&second), [7.0, 8.0]);
+    assert_eq!(values(&third), [3.0, 4.0]);
+    assert_eq!(run.program.fallbacks(), 1);
 }
 
 // Python's test_a_source_that_fails_its_type_check_publishes_nothing also checks that the
@@ -437,15 +459,65 @@ fn a_device_port_converts_each_colour_source_to_its_model() {
 }
 
 #[test]
-#[should_panic(expected = "b.in's device model ColorPayload has no to_model")]
 fn a_device_model_without_a_conversion_is_refused_when_the_plan_is_built() {
     let mut device = InputPortSpec::new(&MATRIX);
     device.device_model = Some(&COLOR);
-    program(
-        vec![
-            Mock::ported("a", Some(OutputPortSpec::new(&HSL).count(fixed(1))), None),
-            Mock::ported("b", None, Some(device)),
-        ],
-        vec![("a", None, None, 1)],
+    let mut b = builder(vec![
+        Mock::ported("a", Some(OutputPortSpec::new(&HSL).count(fixed(1))), None),
+        Mock::ported("b", None, Some(device)),
+    ]);
+    b.connect("a", "out", "b", "in", None, None, 1, None)
+        .unwrap();
+    let error = b.build(false).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "b.in's device model ColorPayload has no to_model: the crate that declares it must set \
+         PayloadType::to_model"
     );
+}
+
+/// A colour port built from sliced sources hands on the same type, tags and values at every
+/// pull: the first runs the model's `from_data`, later ones reuse its type and tags.
+#[test]
+fn a_sliced_colour_port_keeps_its_model_type_and_tags_at_every_pull() {
+    let graphs = common::fixtures::graphs();
+    let graph = &graphs
+        .iter()
+        .find(|(name, _)| name.as_str() == "sliced_colour_fan_in")
+        .expect("fixture")
+        .1;
+    let mut plan = common::fixtures::build(graph);
+    let colour = |rows: usize, value: f32| {
+        let data = Array2::from_shape_fn((rows, 3), |(r, c)| value + (r * 3 + c) as f32 / 100.0);
+        let tags = rasl_signal::Tags {
+            model: Some(Arc::from("srgb")),
+            encoding: None,
+        };
+        Frame::new("t", 0.0, MatrixPayload::of_type(&RGB, data, tags).unwrap())
+    };
+    let (a, b) = (colour(4, 0.1), colour(2, 0.5));
+    let resolve = |node: &str, _port: &str, _back: bool| match node {
+        "rgb" => Some(a.clone()),
+        _ => Some(b.clone()),
+    };
+    let program = plan
+        .input_programs
+        .iter_mut()
+        .find(|(key, _)| &*key.0 == "strip")
+        .expect("strip.in")
+        .1;
+    let pulls: Vec<_> = (0..3)
+        .map(|_| program.populate(&resolve).unwrap().expect("a frame"))
+        .collect();
+    for frame in &pulls {
+        let rasl_signal::Payload::Matrix(m) = frame.payload() else {
+            panic!("a matrix");
+        };
+        assert_eq!(m.payload_type().class_name, "RgbColorPayload");
+        assert_eq!(m.tags().model.as_deref(), Some("srgb"));
+        assert_eq!(m.tags().encoding, None);
+        assert_eq!(m.data().dim(), (5, 3));
+        assert_eq!(m.data().row(0)[0], 0.1);
+        assert_eq!(m.data().row(3)[0], 0.5);
+    }
 }

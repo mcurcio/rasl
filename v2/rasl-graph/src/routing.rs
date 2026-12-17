@@ -11,12 +11,13 @@ use std::sync::Arc;
 
 use ndarray::{s, Array2, ArrayView2};
 use rasl_signal::{
-    get_payload_type, Frame, MatrixPayload, Payload, PayloadCoercionError, PayloadType, MATRIX,
+    get_payload_type, Frame, MatrixPayload, Payload, PayloadCoercionError, PayloadType, Tags,
+    MATRIX,
 };
 
 use crate::counts::PortKey;
 use crate::edge::Edge;
-use crate::errors::{CoercionError, Endpoint};
+use crate::errors::{CoercionError, Endpoint, GraphError};
 use crate::node_map::NodeMap;
 use crate::order::{edge_key, EdgeKey};
 use crate::ports::spec::InputPortSpec;
@@ -171,7 +172,7 @@ pub enum EdgeOp {
 }
 
 impl EdgeOp {
-    fn source(&self) -> (&str, &str, bool) {
+    fn source(&self) -> (&Arc<str>, &Arc<str>, bool) {
         match self {
             EdgeOp::Copy(op) => (&op.source, &op.source_port, op.is_back_edge),
             EdgeOp::Repeat(op) => (&op.source, &op.source_port, op.is_back_edge),
@@ -236,7 +237,68 @@ pub struct InputPortProgram {
     pub device_model: Option<&'static PayloadType>,
     coercions: HashMap<&'static PayloadType, Coercion>,
     models: HashMap<(&'static PayloadType, Arc<str>), &'static PayloadType>,
-    buffer: Option<MatrixPayload>,
+    buffers: InputBuffers,
+    sources: Vec<(usize, MatrixPayload)>,
+    kept: Option<KeptModel>,
+}
+
+/// What the kept colour model's `from_data` made of this port's buffer at its first pull:
+/// later pulls retype the buffer and reuse these tags, so a colour port allocates no tags
+/// per pull. This relies on the contract that a model type's `from_data`, over a plain
+/// untagged matrix, retypes it and sets tags that depend only on the type.
+#[derive(Debug, Clone)]
+struct KeptModel {
+    model: &'static PayloadType,
+    ty: &'static PayloadType,
+    tags: Tags,
+}
+
+/// A buffered input port's arrays (Python's double buffer): the one last handed out and
+/// the other. A pull fills the other, so the frame handed out last pull is unchanged by
+/// this one, and an array is reused at the pull after next. Arrays are `Arc`s lent through
+/// `Arc::get_mut` and only grow, so the steady state allocates nothing. Where Python would
+/// refill an array a reader still holds, Rust never rewrites a held frame: it allocates a
+/// fresh array and counts it ([`InputPortProgram::fallbacks`]).
+#[derive(Debug, Clone, Default)]
+struct InputBuffers {
+    arrays: [Option<Arc<Array2<f32>>>; 2],
+    last: usize,
+    fallbacks: u64,
+}
+
+impl InputBuffers {
+    /// A zeroed array of `shape` that no reader holds, as an `Arc` the caller fills and
+    /// hands out; it becomes the last one.
+    fn fill(
+        &mut self,
+        shape: (usize, usize),
+        write: impl FnOnce(&mut Array2<f32>),
+    ) -> Arc<Array2<f32>> {
+        let unique = |a: &mut Option<Arc<Array2<f32>>>| {
+            a.as_mut().is_some_and(|a| Arc::get_mut(a).is_some())
+        };
+        let mut next = 1 - self.last;
+        if !unique(&mut self.arrays[next]) {
+            if unique(&mut self.arrays[self.last]) {
+                next = self.last;
+            } else {
+                if self.arrays[next].is_some() {
+                    self.fallbacks += 1;
+                }
+                self.arrays[next] = Some(Arc::new(Array2::zeros(shape)));
+            }
+        }
+        let array = Arc::get_mut(self.arrays[next].as_mut().expect("set above")).expect("unique");
+        if array.dim() != shape {
+            let (mut values, _) = std::mem::take(array).into_raw_vec_and_offset();
+            values.resize(shape.0 * shape.1, 0.0);
+            *array = Array2::from_shape_vec(shape, values).expect("sized above");
+        }
+        array.fill(0.0);
+        write(array);
+        self.last = next;
+        Arc::clone(self.arrays[next].as_ref().expect("set above"))
+    }
 }
 
 impl InputPortProgram {
@@ -283,14 +345,15 @@ impl InputPortProgram {
         let mut first: Option<Frame> = None;
         let mut rows = self.fixed_rows.unwrap_or(0);
         let mut cols = self.fixed_cols.unwrap_or(1);
-        let mut sources: Vec<(usize, MatrixPayload)> = Vec::new();
+        let mut sources = std::mem::take(&mut self.sources);
+        sources.clear();
         let mut kept: Option<&'static PayloadType> = None;
         let mut mixed: Option<usize> = None;
         let mut plain: Option<usize> = None;
 
         for index in 0..self.ops.len() {
             let (node, port, back) = self.ops[index].source();
-            let (node, port): (Arc<str>, Arc<str>) = (Arc::from(node), Arc::from(port));
+            let (node, port) = (Arc::clone(node), Arc::clone(port));
             let Some(frame) = resolve(&node, &port, back) else {
                 continue;
             };
@@ -326,12 +389,13 @@ impl InputPortProgram {
             if let Some(clash) = mixed.or(plain) {
                 if !self.takes_plain {
                     let (node, port, _) = self.ops[clash].source();
+                    let (node, port) = (Arc::clone(node), Arc::clone(port));
                     let reason = format!(
                         "colours of different models (or a colour and a plain matrix) cannot share \
                          {}.{}: convert them to one model with a Color node",
                         self.endpoint.0, self.endpoint.1
                     );
-                    return Err(self.error(node, port, reason));
+                    return Err(self.error(&node, &port, reason));
                 }
                 kept = None;
             } else if let Some(width) = model.components {
@@ -339,29 +403,27 @@ impl InputPortProgram {
             }
         }
 
-        let Some(first) = first else {
-            return Ok(None);
-        };
-        if rows == 0 || cols == 0 {
-            return Ok(None);
-        }
-
-        let mut buffer = match self.buffer.take() {
-            Some(m) if m.count() == rows && m.channels() == cols => m,
-            _ => MatrixPayload::new(Array2::zeros((rows, cols))),
-        };
-        {
-            let data = buffer.data_mut();
-            data.fill(0.0);
-            for (index, src) in &sources {
-                self.ops[*index].populate(data, src.view());
+        let built = match first {
+            Some(first) if rows > 0 && cols > 0 => {
+                let ops = &self.ops;
+                let data = self.buffers.fill((rows, cols), |data| {
+                    for (index, src) in &sources {
+                        ops[*index].populate(data, src.view());
+                    }
+                });
+                Some((first, MatrixPayload::shared(&MATRIX, data, Tags::default())))
             }
-        }
-        self.buffer = Some(buffer.clone());
-
+            _ => None,
+        };
+        // Hold no source frame past the pull: their outputs reuse their own buffers
+        sources.clear();
+        self.sources = sources;
+        let Some((first, buffer)) = built else {
+            return Ok(None);
+        };
+        let buffer = buffer.map_err(|e| self.error(&self.endpoint.0, &self.endpoint.1, e.0))?;
         let payload = match kept {
-            Some(model) => from_data(model, &buffer)
-                .map_err(|e| self.error(&self.endpoint.0, &self.endpoint.1, e.message))?,
+            Some(model) => self.kept_payload(model, buffer)?,
             None => self.buffer_payload(buffer)?,
         };
         Ok(Some(Frame::with_all(
@@ -370,6 +432,13 @@ impl InputPortProgram {
             payload,
             Arc::clone(first.metadata_arc()),
         )))
+    }
+
+    /// How many pulls allocated a fresh array because a reader still held both of the
+    /// port's arrays (a frame kept past the next pull): the real-time escape hatch, for
+    /// stats.
+    pub fn fallbacks(&self) -> u64 {
+        self.buffers.fallbacks
     }
 
     /// `payload` as the port takes it: `None` for as it is, else retyped.
@@ -444,6 +513,30 @@ impl InputPortProgram {
         )
     }
 
+    /// The buffer as the sources' colour model: `from_data` once, then the same type and
+    /// tags over each new buffer.
+    fn kept_payload(
+        &mut self,
+        model: &'static PayloadType,
+        buffer: MatrixPayload,
+    ) -> Result<Payload, Box<CoercionError>> {
+        let err =
+            |this: &Self, reason: String| this.error(&this.endpoint.0, &this.endpoint.1, reason);
+        if let Some(kept) = self.kept.as_ref().filter(|k| std::ptr::eq(k.model, model)) {
+            let retyped = buffer.retyped(kept.ty).map_err(|e| err(self, e.0))?;
+            return Ok(Payload::Matrix(retyped.with_tags(kept.tags.clone())));
+        }
+        let payload = from_data(model, &buffer).map_err(|e| err(self, e.message))?;
+        if let Payload::Matrix(m) = &payload {
+            self.kept = Some(KeptModel {
+                model,
+                ty: m.payload_type(),
+                tags: m.tags().clone(),
+            });
+        }
+        Ok(payload)
+    }
+
     fn buffer_payload(&self, matrix: MatrixPayload) -> Result<Payload, Box<CoercionError>> {
         if std::ptr::eq(self.buffer_type, &MATRIX) {
             return Ok(Payload::Matrix(matrix));
@@ -479,12 +572,16 @@ fn buffer_type(spec: &InputPortSpec) -> &'static PayloadType {
 /// An [`InputPortProgram`] for every connected input port, keyed by `(node, port)`. Edges
 /// to a port the target node lacks are left out. `input_counts` holds each port's count
 /// resolved when the plan was built: a buffered port's frame always has that many rows.
+///
+/// # Errors
+/// [`GraphError::Node`] for a port whose `device_model` has no [`PayloadType::to_model`]
+/// (the crate that declares the type did not set it).
 pub fn compile_input_programs(
     nodes: &NodeMap,
     incoming: &HashMap<Arc<str>, Vec<Edge>>,
     back_edges: &BTreeSet<EdgeKey>,
     input_counts: &BTreeMap<PortKey, usize>,
-) -> BTreeMap<PortKey, InputPortProgram> {
+) -> Result<BTreeMap<PortKey, InputPortProgram>, GraphError> {
     let mut programs = BTreeMap::new();
     for (node_id, node) in nodes.iter() {
         let Some(edges) = incoming.get(node_id) else {
@@ -501,6 +598,16 @@ pub fn compile_input_programs(
             let Some(spec) = node.inputs().get(port_name) else {
                 continue;
             };
+            if let Some(device) = spec.device_model.filter(|d| d.to_model.is_none()) {
+                return Err(GraphError::Node {
+                    node: node_id.to_string(),
+                    message: format!(
+                        "{node_id}.{port_name}'s device model {} has no to_model: the crate \
+                         that declares it must set PayloadType::to_model",
+                        device.class_name
+                    ),
+                });
+            }
             let endpoint: PortKey = (Arc::clone(node_id), Arc::clone(port_name));
             let fixed_rows = input_counts
                 .get(&endpoint)
@@ -516,18 +623,12 @@ pub fn compile_input_programs(
                 ops: Vec::new(),
                 buffer_type: &MATRIX,
                 takes_plain: true,
-                device_model: spec.device_model.inspect(|device| {
-                    assert!(
-                        device.to_model.is_some(),
-                        "{}.{}'s device model {} has no to_model: the crate that declares it must set PayloadType::to_model",
-                        node_id,
-                        port_name,
-                        device.class_name
-                    );
-                }),
+                device_model: spec.device_model,
                 coercions: HashMap::new(),
                 models: HashMap::new(),
-                buffer: None,
+                buffers: InputBuffers::default(),
+                sources: Vec::with_capacity(port_edges.len()),
+                kept: None,
             };
             if let [e] = port_edges[..] {
                 if e.source_slice.is_none()
@@ -578,5 +679,5 @@ pub fn compile_input_programs(
             programs.insert(endpoint, program);
         }
     }
-    programs
+    Ok(programs)
 }

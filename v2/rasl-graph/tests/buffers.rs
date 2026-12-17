@@ -212,7 +212,8 @@ fn a_commit_not_over_the_acquired_buffer_publishes_without_a_swap() {
 
 #[test]
 fn a_normalising_type_is_normalised_in_the_buffer_without_a_copy() {
-    // Python's BoolPayload copies (and loses previous); here the buffer is normalised.
+    // Python's BoolPayload copies; here the buffer is normalised in place, and, as in
+    // Python, there is no previous after the publish.
     let mut buffers = OutputBuffers::default();
     let header = header_of(&BOOL);
     let mut published = None;
@@ -231,7 +232,7 @@ fn a_normalising_type_is_normalised_in_the_buffer_without_a_copy() {
     assert_eq!(allocations(|| (0..50).for_each(|_| tick(&mut buffers))), 0);
     assert_eq!(values(published.as_ref().unwrap()), [1.0; 64]);
     buffers.acquire((64, 1));
-    assert!(buffers.previous().is_some());
+    assert!(buffers.previous().is_none());
 }
 
 #[test]

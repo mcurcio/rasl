@@ -462,8 +462,8 @@ mod test_monitor_on_updates {
         let mut monitor = NodeMonitor::new();
         for id in ["a", "b"] {
             monitor.record_success(id, 1.0);
-            monitor.record_failure(id, "x", 1.0);
-            monitor.record_failure(id, "x", 1.0);
+            monitor.record_failure(id, &"x", 1.0);
+            monitor.record_failure(id, &"x", 1.0);
         }
         monitor.forget(["a"]);
         monitor.end_streak(["b"]);

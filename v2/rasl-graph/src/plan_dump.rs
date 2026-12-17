@@ -103,6 +103,8 @@ impl ExecutionPlan {
             "output_counts": nested(&self.output_counts, |c| json!(c)),
             "output_types": nested(&self.output_types, |t| json!(t.class_name)),
             "routes": nested(&self.input_programs, route),
+            "cycle_warning": self.cycle_warning,
+            "describe": self.describe(),
         })
     }
 }

@@ -108,8 +108,16 @@ impl Node for Gain {
         if !Arc::ptr_eq(&self.header.topic, frame.topic_arc()) {
             self.header.topic = Arc::clone(frame.topic_arc());
         }
+        // A reload may have changed the base metadata: refresh it (pointer check, no alloc).
+        if !Arc::ptr_eq(&self.header.metadata, self.base.metadata_arc()) {
+            self.header.metadata = Arc::clone(self.base.metadata_arc());
+        }
         self.header.timestamp = frame.timestamp();
-        self.header.tags.clone_from(matrix.tags());
+        // Compare before cloning: a colour source may hand fresh tag Arcs each frame, and
+        // replacing equal tags would free the old ones here, on the show thread.
+        if self.header.tags != *matrix.tags() {
+            self.header.tags.clone_from(matrix.tags());
+        }
         io.commit("data", &self.header)
     }
     fn check_update(&self, update: &(dyn Any + Send)) -> Result<(), NodeConfigError> {
