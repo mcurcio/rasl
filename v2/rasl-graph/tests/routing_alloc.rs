@@ -2,7 +2,8 @@
 //! buffered input port of the builder-level fixture graphs (merged sources, slices,
 //! repeats, `repeat_until`, a graph input's slice) and every passthrough is populated many
 //! times, with the reader holding the previous frame as the runtime's input slot does, and
-//! must make no allocator call after the first pulls.
+//! must make no allocator call after the first pulls. That includes colour sources merged
+//! into a buffer (`sliced_colour_fan_in`), whose model type and tags are reused per pull.
 //!
 //! Known exception: a source that needs a new payload (a port's coercion to a type that
 //! normalises or reshapes values, and a colour converted to a port's `device_model` by
@@ -62,9 +63,13 @@ fn input_routing_allocates_nothing_in_the_steady_state() {
                 skipped.push(label);
                 continue;
             }
-            // Warm up: the first pulls allocate the port's two arrays
+            // Warm up: the first pulls allocate the port's two arrays, and a colour port's
+            // first pull runs its model's `from_data` once (the test types' copies the data,
+            // so its second array comes a pull later)
             let mut held = program.populate(&resolve).unwrap();
-            held = program.populate(&resolve).unwrap().or(held);
+            for _ in 0..2 {
+                held = program.populate(&resolve).unwrap().or(held);
+            }
             let calls = allocations(|| {
                 for _ in 0..50 {
                     let next = program.populate(&resolve).unwrap();

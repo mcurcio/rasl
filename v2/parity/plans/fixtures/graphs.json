@@ -80,6 +80,19 @@
     {"id": "out", "inputs": {"in": {"type": "MatrixPayload", "count": 512}}, "outputs": {}}
    ],
    "edges": [["recv", "dmx", "out", "in", null, null, 1, null]]
+  },
+  "sliced_colour_fan_in": {
+   "nodes": [
+    {"id": "rgb", "inputs": {}, "outputs": {"out": {"type": "RgbColorPayload", "count": 4}}},
+    {"id": "rgb2", "inputs": {}, "outputs": {"out": {"type": "RgbColorPayload", "count": 2}}},
+    {"id": "strip", "inputs": {"in": {"type": "ColorPayload"}}, "outputs": {}},
+    {"id": "wide", "inputs": {"in": {"type": "ColorPayload"}}, "outputs": {}}
+   ],
+   "edges": [
+    ["rgb", "out", "strip", "in", [0, 3], [0, 3], 1, null],
+    ["rgb2", "out", "strip", "in", null, [3, 5], 1, null],
+    ["rgb2", "out", "wide", "in", null, null, 3, null]
+   ]
   }
  }
 }
