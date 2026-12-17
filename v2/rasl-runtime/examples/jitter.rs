@@ -1,8 +1,11 @@
 //! Tick jitter on the system clock: a 10-node chain (9 transforms and a 60 Hz sink) run for
-//! a while, reporting how late each sink pull started after its due time. Its Python twin
-//! is `examples/jitter.py`; run both on the same machine to compare.
+//! a while, reporting how late each sink pull started after its due time and the CPU the
+//! process used. Its Python twin is `examples/jitter.py`; run both on the same machine.
 //!
-//! `cargo run --release -p rasl-runtime --example jitter -- [seconds]`
+//! `cargo run --release -p rasl-runtime --example jitter -- [seconds] [spin_us]`
+//!
+//! `spin_us` is [`SystemClock::with_spin`]'s spin (default [`SystemClock::DEFAULT_SPIN`]);
+//! 0 sleeps on tokio's timer alone, which is what the Python runtime does on asyncio's.
 
 use std::any::Any;
 use std::sync::{Arc, Mutex};
@@ -60,6 +63,13 @@ impl Node for Step {
     }
 }
 
+/// CPU time this process has used, in seconds (Linux: `/proc/self/schedstat`).
+fn cpu_seconds() -> Option<f64> {
+    let stat = std::fs::read_to_string("/proc/self/schedstat").ok()?;
+    let ns: f64 = stat.split_whitespace().next()?.parse().ok()?;
+    Some(ns / 1e9)
+}
+
 fn percentile(sorted: &[f64], p: f64) -> f64 {
     let i = ((sorted.len() - 1) as f64 * p).round() as usize;
     sorted[i]
@@ -71,7 +81,11 @@ async fn main() {
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(10.0);
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock::new());
+    let spin = std::env::args()
+        .nth(2)
+        .and_then(|s| s.parse().ok())
+        .map_or(SystemClock::DEFAULT_SPIN, std::time::Duration::from_micros);
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock::with_spin(spin));
     let lateness = Arc::new(Mutex::new(Vec::new()));
     let ids: Vec<String> = (0..10).map(|i| format!("n{i}")).collect();
     let mut plan = RunPlan::new(ids.iter().map(String::as_str));
@@ -99,13 +113,19 @@ async fn main() {
     };
     let mut runtime = Runtime::new(plan, nodes, options).unwrap();
     runtime.stop_after(seconds);
+    let (cpu0, wall0) = (cpu_seconds(), std::time::Instant::now());
     runtime.run().await.unwrap();
+    let cpu = cpu_seconds()
+        .zip(cpu0)
+        .map(|(b, a)| format!("{:.1}%", 100.0 * (b - a) / wall0.elapsed().as_secs_f64()))
+        .unwrap_or_else(|| "n/a".into());
 
     let mut late = lateness.lock().unwrap().clone();
     late.sort_by(f64::total_cmp);
     let mean = late.iter().sum::<f64>() / late.len() as f64;
     println!(
-        "rust: {} ticks in {seconds} s at 60 Hz, lateness ms: mean {:.3}, p50 {:.3}, p99 {:.3}, max {:.3}",
+        "rust (spin {} us): {} ticks in {seconds} s at 60 Hz, lateness ms: mean {:.3}, p50 {:.3}, p99 {:.3}, max {:.3}, cpu {cpu}",
+        spin.as_micros(),
         late.len(),
         mean,
         percentile(&late, 0.5),
