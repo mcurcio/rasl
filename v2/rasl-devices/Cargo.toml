@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+rasl-color.workspace = true
 rasl-graph.workspace = true
 rasl-signal.workspace = true
 rasl-units.workspace = true
@@ -21,3 +22,12 @@ inventory.workspace = true
 async-trait.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+socket2.workspace = true
+getrandom.workspace = true
+crc32fast.workspace = true
+
+[dev-dependencies]
+approx.workspace = true
