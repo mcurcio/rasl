@@ -148,7 +148,7 @@ mod test_panics {
         for n in 0..4 {
             ticker.tick(f64::from(n) * 0.02).await.unwrap();
         }
-        assert!(ticker.runtime.executor.disabled.contains("bad"));
+        assert!(ticker.runtime.executor().disabled.contains("bad"));
         ticker.finish().await;
     }
 

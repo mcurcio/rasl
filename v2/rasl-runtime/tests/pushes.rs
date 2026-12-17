@@ -20,7 +20,7 @@ fn tick(n: u64) -> TickContext {
 }
 
 fn latest(rt: &Runtime, node: &str) -> Option<Vec<f32>> {
-    values(rt.executor.latest.get(&(node.into(), "out".into())))
+    values(rt.executor().latest.get(&(node.into(), "out".into())))
 }
 
 #[tokio::test]

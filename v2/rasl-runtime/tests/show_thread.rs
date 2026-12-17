@@ -1,0 +1,238 @@
+//! The show on its own thread ([`ShowMode::Thread`]), on real time: short runs that check
+//! the thread split itself. Everything else about ticks is tested inline, on simulated time.
+
+mod common;
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use common::{plan, Probe, Writes};
+use rasl_graph::Node;
+use rasl_runtime::{
+    PlanUpdate, Runtime, RuntimeError, RuntimeOptions, ShowMode, ShowThreadOptions, SimClock,
+};
+
+fn threaded(plan: rasl_runtime::RunPlan, nodes: Vec<(String, Box<dyn Node>)>) -> Runtime {
+    Runtime::new(plan, nodes, RuntimeOptions::default()).unwrap()
+}
+
+/// Names of the threads a probe's pulls ran on.
+fn record_threads(probe: &Probe) -> Arc<Mutex<Vec<String>>> {
+    let names: Arc<Mutex<Vec<String>>> = Arc::default();
+    let n = Arc::clone(&names);
+    *probe.during.lock().unwrap() = Some(Box::new(move || {
+        let name = std::thread::current().name().unwrap_or("?").to_string();
+        n.lock().unwrap().push(name);
+    }));
+    names
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_ticks_run_on_the_show_thread_at_the_sinks_rate() {
+    let sink = Probe::sink("sink", 100.0);
+    let (log, names) = (sink.log.clone(), record_threads(&sink));
+    let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
+    rt.stop_after(0.3);
+    rt.run().await.unwrap();
+    let ticks = log.lock().unwrap().ticks.len();
+    assert!(
+        (28..=31).contains(&ticks),
+        "{ticks} ticks in 0.3 s at 100 Hz"
+    );
+    assert!(names.lock().unwrap().iter().all(|n| n == "rasl-show"));
+    // The show came back: its statistics and nodes are readable, and every node stopped
+    assert_eq!(
+        rt.monitor().get_stats("sink").unwrap().success_count as usize,
+        ticks
+    );
+    assert_eq!(log.lock().unwrap().stops, 1);
+    // Ticks run on the plan's grid
+    let times: Vec<f64> = log.lock().unwrap().ticks.iter().map(|t| t.t).collect();
+    for (n, t) in times.iter().enumerate() {
+        assert!((t - n as f64 * 0.01).abs() < 1e-9, "tick {n} at {t}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_an_update_starts_the_new_node_before_it_stops_the_old_one() {
+    let (old, sink) = (Probe::new("old"), Probe::sink("sink", 100.0));
+    let old_log = old.log.clone();
+    let mut rt = threaded(
+        plan(&["old", "sink"], &[("old", "sink")]),
+        vec![old.boxed(), sink.boxed()],
+    );
+    let handle = rt.handle();
+
+    let new = Probe::new("new").writes(Writes::PullCount);
+    let new_log = new.log.clone();
+    let old_running_at_start: Arc<Mutex<Option<bool>>> = Arc::default();
+    {
+        let (seen, old_log) = (Arc::clone(&old_running_at_start), Arc::clone(&old_log));
+        *new.on_start.lock().unwrap() = Some(Box::new(move || {
+            *seen.lock().unwrap() = Some(old_log.lock().unwrap().stops == 0);
+        }));
+    }
+    let mut update = PlanUpdate::new(plan(&["new", "sink"], &[("new", "sink")]));
+    update.added = vec!["new".into()];
+    update.removed = vec!["old".into()];
+    update.nodes = vec![("new".into(), new.boxed().1)];
+
+    let driver = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let applied = handle.request_update(update).unwrap();
+        applied.await.unwrap().unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        handle.stop();
+    });
+    rt.run().await.unwrap();
+    driver.await.unwrap();
+
+    assert_eq!(
+        *old_running_at_start.lock().unwrap(),
+        Some(true),
+        "make before break"
+    );
+    assert_eq!(old_log.lock().unwrap().stops, 1);
+    assert!(
+        new_log.lock().unwrap().ticks.len() >= 3,
+        "the new node is pulled"
+    );
+    assert!(rt.plan().contains("new") && !rt.plan().contains("old"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_refused_update_leaves_the_running_plan() {
+    let sink = Probe::sink("sink", 100.0);
+    let log = sink.log.clone();
+    let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
+    let handle = rt.handle();
+    let driver = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        // Names a node it brings no object for
+        let applied = handle
+            .request_update(PlanUpdate::new(plan(&["ghost", "sink"], &[])))
+            .unwrap();
+        let refused = applied.await.unwrap().is_err();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        handle.stop();
+        refused
+    });
+    rt.run().await.unwrap();
+    assert!(driver.await.unwrap());
+    assert!(!rt.plan().contains("ghost"));
+    assert!(log.lock().unwrap().ticks.len() >= 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_pushes_and_statistics_cross_between_the_sides() {
+    let src = Probe::push_source("src");
+    let pusher = Arc::clone(&src.pusher);
+    let reader = Probe::sink("reader", 200.0).writes(Writes::Nothing);
+    let log = reader.log.clone();
+    let mut rt = threaded(
+        plan(&["src", "reader"], &[("src", "reader")]),
+        vec![src.boxed(), reader.boxed()],
+    );
+    let handle = rt.handle();
+    let driver = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        let p = pusher.lock().unwrap().clone().unwrap();
+        p.push(common::matrix_frame(7.0, 1));
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let stats = handle.stats();
+        handle.stop();
+        stats
+    });
+    rt.run().await.unwrap();
+    let stats = driver.await.unwrap();
+    assert!(log.lock().unwrap().seen.contains(&Some(7.0)));
+    let seen = stats
+        .monitor
+        .get_stats("reader")
+        .map_or(0, |s| s.success_count);
+    assert!(
+        seen >= 20,
+        "published statistics lag by at most 0.1 s: {seen}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_node_whose_start_failed_joins_the_show_when_a_retry_starts_it() {
+    let sink = Probe::sink("sink", 100.0);
+    let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
+    let handle = rt.handle();
+    let mut late = Probe::new("late");
+    late.start_failures = 1;
+    let late_log = late.log.clone();
+    let mut update = PlanUpdate::new(plan(&["late", "sink"], &[("late", "sink")]));
+    update.added = vec!["late".into()];
+    update.nodes = vec![("late".into(), late.boxed().1)];
+    let driver = tokio::spawn(async move {
+        handle
+            .request_update(update)
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        // The retry is due a second after the failed start
+        tokio::time::sleep(Duration::from_millis(1300)).await;
+        handle.stop();
+    });
+    rt.run().await.unwrap();
+    driver.await.unwrap();
+    let log = late_log.lock().unwrap();
+    assert_eq!(log.starts, 2);
+    assert!(!log.ticks.is_empty(), "pulled once started");
+    assert!(rt.unstarted().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_real_time_settings_the_process_may_not_use_are_skipped() {
+    // An unprivileged process may not take SCHED_FIFO 99; the show runs on regardless
+    let sink = Probe::sink("sink", 100.0);
+    let log = sink.log.clone();
+    let options = RuntimeOptions {
+        show: ShowMode::Thread(ShowThreadOptions {
+            fifo_priority: Some(99),
+            cpu: Some(0),
+            ..ShowThreadOptions::default()
+        }),
+        ..RuntimeOptions::default()
+    };
+    let mut rt = Runtime::new(plan(&["sink"], &[]), [sink.boxed()], options).unwrap();
+    rt.stop_after(0.05);
+    rt.run().await.unwrap();
+    assert!(log.lock().unwrap().ticks.len() >= 4);
+}
+
+#[test]
+fn test_a_show_thread_needs_a_real_time_clock() {
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(SimClock::new())),
+        ..RuntimeOptions::default()
+    };
+    let error = Runtime::new(
+        plan(&["sink"], &[]),
+        [Probe::sink("sink", 10.0).boxed()],
+        options,
+    )
+    .expect_err("refused");
+    assert!(matches!(error, RuntimeError::Clock));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_with_no_rate_driver_the_show_thread_waits_for_the_stop() {
+    // No rate driver: the show thread parks until the stop
+    let node = Probe::new("idle");
+    let mut rt = threaded(plan(&["idle"], &[]), vec![node.boxed()]);
+    let handle = rt.handle();
+    let stopper = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        handle.stop();
+    });
+    tokio::time::timeout(Duration::from_secs(2), rt.run())
+        .await
+        .expect("stops")
+        .unwrap();
+    stopper.await.unwrap();
+}

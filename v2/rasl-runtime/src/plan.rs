@@ -56,7 +56,7 @@ pub type Resolve<'a> = dyn Fn(&str, &str, bool) -> Option<Frame> + 'a;
 
 /// The compiled steps that build one input port's frame each pull (Python's
 /// `InputPortProgram`): routing, slices, repeats, merges and coercion.
-pub trait InputProgram: Send {
+pub trait InputProgram: Send + Sync {
     /// The frame the port reads this pull, built from its sources' frames; `None` when no
     /// source has one.
     ///

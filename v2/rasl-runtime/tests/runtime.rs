@@ -82,7 +82,7 @@ mod test_what_is_driven {
             src_log.lock().unwrap().ticks.is_empty() && out_log.lock().unwrap().ticks.is_empty()
         );
         assert_eq!(src_log.lock().unwrap().starts, 1);
-        assert_eq!(rt.scheduler.tick_count, 0);
+        assert_eq!(rt.scheduler().tick_count, 0);
     }
 }
 
@@ -109,11 +109,11 @@ mod test_ticks {
     #[tokio::test(start_paused = true)]
     async fn test_the_scheduler_records_when_it_ran_and_last_ticked() {
         let mut rt = runtime(plan(&["out"], &[]), vec![Probe::sink("out", 50.0).boxed()]);
-        assert!(rt.scheduler.run_started_at == 0.0 && rt.scheduler.last_tick_at.is_none());
+        assert!(rt.scheduler().run_started_at == 0.0 && rt.scheduler().last_tick_at.is_none());
         let before = rt.clock().now();
         run_for(&mut rt, 0.2).await;
         let now = rt.clock().now();
-        let s = &rt.scheduler;
+        let s = &rt.scheduler();
         assert!(before <= s.run_started_at && s.run_started_at <= now);
         let last = s.last_tick_at.unwrap();
         assert!(s.run_started_at <= last && last <= now);
@@ -289,6 +289,7 @@ mod test_failures {
             rasl_runtime::RuntimeOptions {
                 max_consecutive_errors: max,
                 clock: None,
+                show: rasl_runtime::ShowMode::Inline,
             },
         )
         .unwrap()
@@ -330,7 +331,7 @@ mod test_failures {
         let (mut rt, bl, ol) = bad_out(None, None);
         run_for(&mut rt, 0.2).await;
         assert!(bl.lock().unwrap().ticks.len() >= 10 && ol.lock().unwrap().ticks.is_empty());
-        assert!(rt.executor.disabled.is_empty());
+        assert!(rt.executor().disabled.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -338,7 +339,10 @@ mod test_failures {
         let (mut rt, bl, ol) = bad_out(Some(3), None);
         run_for(&mut rt, 0.2).await;
         assert_eq!(bl.lock().unwrap().ticks.len(), 3); // pulled three times, then left alone
-        assert_eq!(rt.executor.disabled.iter().collect::<Vec<_>>(), vec!["bad"]);
+        assert_eq!(
+            rt.executor().disabled.iter().collect::<Vec<_>>(),
+            vec!["bad"]
+        );
         let out = ol.lock().unwrap();
         assert!(out.ticks.len() >= 10); // the sink runs again once the node is out of the way
         assert!(out.seen.iter().all(Option::is_none)); // it never wrote a frame
@@ -349,14 +353,17 @@ mod test_failures {
         let (mut rt, bl, _) = bad_out(Some(5), Some(2));
         run_for(&mut rt, 0.2).await;
         assert_eq!(bl.lock().unwrap().ticks.len(), 2);
-        assert_eq!(rt.executor.disabled.iter().collect::<Vec<_>>(), vec!["bad"]);
+        assert_eq!(
+            rt.executor().disabled.iter().collect::<Vec<_>>(),
+            vec!["bad"]
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn test_a_nodes_own_limit_of_zero_never_disables_it() {
         let (mut rt, bl, _) = bad_out(Some(3), Some(0));
         run_for(&mut rt, 0.2).await;
-        assert!(bl.lock().unwrap().ticks.len() >= 10 && rt.executor.disabled.is_empty());
+        assert!(bl.lock().unwrap().ticks.len() >= 10 && rt.executor().disabled.is_empty());
     }
 
     #[tokio::test(start_paused = true)]
@@ -378,7 +385,7 @@ mod test_failures {
             Some(3),
         );
         run_for(&mut rt, 0.2).await;
-        assert!(rt.executor.disabled.is_empty());
+        assert!(rt.executor().disabled.is_empty());
         assert_eq!(
             rt.monitor().get_stats("bad").unwrap().consecutive_failures,
             0
@@ -877,7 +884,7 @@ mod test_port_publishing {
     }
 
     fn latest(rt: &rasl_runtime::Runtime, node: &str, port: &str) -> Option<Vec<f32>> {
-        values(rt.executor.latest.get(&(node.into(), port.into())))
+        values(rt.executor().latest.get(&(node.into(), port.into())))
     }
 
     #[test]
@@ -1044,7 +1051,7 @@ mod test_port_publishing {
         src_pusher.push(matrix_frame(1.0, 2));
         ticker.tick(0.00).await.unwrap();
         src_pusher.push(matrix_frame(2.0, 2));
-        ticker.runtime.executor.forget(Vec::<String>::new());
+        ticker.runtime.executor_mut().forget(Vec::<String>::new());
         assert_eq!(latest(ticker.runtime, "src", "out"), Some(vec![1.0, 1.0]));
         ticker.tick(0.02).await.unwrap();
         ticker.finish().await;
@@ -1313,7 +1320,7 @@ mod test_outputs_carry_the_plans_types {
         ticker.tick(0.00).await.unwrap();
         let key = ("m".into(), "out".into());
         assert_eq!(
-            ticker.runtime.executor.latest[&key]
+            ticker.runtime.executor().latest[&key]
                 .payload()
                 .payload_type()
                 .class_name,
@@ -1329,7 +1336,7 @@ mod test_outputs_carry_the_plans_types {
         ticker.runtime.apply_update(update).await.unwrap();
         ticker.tick(0.05).await.unwrap();
         assert_eq!(
-            ticker.runtime.executor.latest[&key]
+            ticker.runtime.executor().latest[&key]
                 .payload()
                 .payload_type()
                 .class_name,

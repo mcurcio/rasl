@@ -15,6 +15,12 @@ pub trait Clock: Send + Sync + 'static {
 
     /// A future that finishes at `deadline` (at once if it has passed).
     fn sleep_until(&self, deadline: f64) -> Sleep;
+
+    /// Whether this is the system's monotonic clock, read the same from any thread: the
+    /// clock a show thread ([`crate::ShowMode::Thread`]) can time ticks on.
+    fn realtime(&self) -> bool {
+        false
+    }
 }
 
 /// The system's monotonic clock: [`rasl_signal::monotonic`], the clock frames are stamped
@@ -63,6 +69,10 @@ impl Default for SystemClock {
 impl Clock for SystemClock {
     fn now(&self) -> f64 {
         self.base_reading + self.base.elapsed().as_secs_f64()
+    }
+
+    fn realtime(&self) -> bool {
+        true
     }
 
     fn sleep_until(&self, deadline: f64) -> Sleep {

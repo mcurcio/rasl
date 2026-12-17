@@ -21,9 +21,11 @@ pub mod monitor;
 mod panic;
 pub mod plan;
 mod push;
+mod realtime;
 pub mod resources;
 pub mod runtime;
 pub mod scheduler;
+pub mod show;
 pub mod ticking;
 pub mod timing;
 
@@ -42,6 +44,7 @@ pub use runtime::{
     UpdateError, UpdatePending, UpdateRefused, START_RETRY_FIRST_SECONDS, START_RETRY_MAX_SECONDS,
 };
 pub use scheduler::Scheduler;
+pub use show::{ShowMode, ShowThreadOptions, Stats};
 pub use ticking::{TickOrderError, Ticker};
 pub use timing::{
     find_rate_drivers, find_undriven, pull_rate_of, DueTimes, NodeSet, RateError, Rates,

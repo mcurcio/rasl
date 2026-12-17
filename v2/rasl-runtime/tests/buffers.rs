@@ -127,7 +127,10 @@ impl Fixture {
     }
 
     fn published_frame(&self) -> Option<&Frame> {
-        self.rt.executor.latest.get(&("fill".into(), "out".into()))
+        self.rt
+            .executor()
+            .latest
+            .get(&("fill".into(), "out".into()))
     }
 }
 

@@ -1,0 +1,623 @@
+//! The show side of the runtime: the nodes, the plan they run and the ticks.
+//!
+//! [`Show`] owns everything a tick touches: the node objects, the [`Executor`] with its
+//! frames and statistics, the scheduler's state and the running plan. Nothing else holds
+//! them, so a tick takes no lock another thread can hold, awaits nothing and does no I/O
+//! (owner, 2026-12-17: "the core show thread should be hard real-time and sequestered
+//! from every other interaction via the appropriate double-buffering-esque techniques").
+//!
+//! It runs either on its own thread ([`ShowMode::Thread`], [`Show::run_thread`]), talking
+//! to the control side ([`crate::Runtime`], on tokio) only through two single-producer
+//! queues and lock-free buffers, or inline on the control task ([`ShowMode::Inline`]), for
+//! simulated time and hand-driven ticks. Both run the same steps in the same order.
+//!
+//! A plan update is made before it is broken, in three steps:
+//!
+//! 1. [`Show::prepare`]: at a tick boundary, every changed setting is checked with its node
+//!    and the new rates and routing are worked out; nothing changes yet.
+//! 2. The control side builds and starts the new nodes while the old plan runs on.
+//! 3. [`Show::swap`]: at a tick boundary, the new plan, the new nodes and the in-place
+//!    settings go in at once; the old nodes go back to the control side ([`Retired`]),
+//!    which stops and frees them.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rasl_graph::mailbox::Mailbox;
+use rasl_graph::{
+    commit_update, prepare_update, BaseNodeConfig, Node, PreparedUpdate, TickContext,
+};
+
+use crate::clock::Clock;
+use crate::diagnostics::{push_sample, TimingStats};
+use crate::executor::{panicked, Executor, Routing};
+use crate::lifecycle::{bind_ports, NodeMap, NodeRuntime};
+use crate::monitor::NodeMonitor;
+use crate::panic::catch;
+use crate::plan::{NodeObjectsError, PlanUpdate, RunPlan};
+use crate::push::PushHub;
+use crate::resources::ResourceRegistry;
+use crate::runtime::UpdateRefused;
+use crate::scheduler::Scheduler;
+use crate::timing::{find_rate_drivers, find_undriven, DueTimes, NodeSet, RateError, Rates};
+
+/// Where the show runs.
+#[derive(Debug, Clone)]
+pub enum ShowMode {
+    /// On a dedicated thread, timed on the system's monotonic clock. Needs a real-time
+    /// clock ([`Clock::realtime`]). The default.
+    Thread(ShowThreadOptions),
+    /// On the task that calls [`crate::Runtime::run`], sleeping on the runtime's clock:
+    /// for simulated time ([`crate::SimClock`], tokio's paused clock) and tests.
+    Inline,
+}
+
+impl Default for ShowMode {
+    fn default() -> Self {
+        Self::Thread(ShowThreadOptions::default())
+    }
+}
+
+/// How the show thread is set up. Every real-time setting is opt-in, and one the process
+/// may not use is logged once and skipped: the thread then runs at normal priority.
+#[derive(Debug, Clone)]
+pub struct ShowThreadOptions {
+    /// A sleep wakes this long before the tick and waits out the rest spinning: the
+    /// kernel's wake-up is late by tens of microseconds.
+    pub spin: Duration,
+    /// Run under `SCHED_FIFO` at this priority (1 to 99). Needs `CAP_SYS_NICE` or an
+    /// `RLIMIT_RTPRIO` that allows it.
+    pub fifo_priority: Option<u8>,
+    /// Pin the thread to this CPU.
+    pub cpu: Option<usize>,
+    /// Lock the process's memory (`mlockall`), so a tick never waits on a page fault.
+    pub lock_memory: bool,
+}
+
+impl Default for ShowThreadOptions {
+    fn default() -> Self {
+        Self {
+            spin: Duration::from_micros(100),
+            fifo_priority: None,
+            cpu: None,
+            lock_memory: false,
+        }
+    }
+}
+
+/// What the control side may read of the show while it runs: copies taken now and then
+/// ([`Show::STATS_INTERVAL`]), through a triple buffer.
+#[derive(Debug, Clone, Default)]
+pub struct Stats {
+    /// Per-node pull counts and errors.
+    pub monitor: NodeMonitor,
+    /// Tick latency, pull durations and dropped ticks.
+    pub timing: TimingStats,
+}
+
+/// Settings a running node takes in place: its id, base settings and own settings.
+pub(crate) type Commit = (Arc<str>, BaseNodeConfig, Box<dyn std::any::Any + Send>);
+
+/// Rates and routing worked out for a plan.
+pub(crate) struct Derived {
+    pub(crate) drivers: Rates,
+    pub(crate) undriven: Vec<String>,
+    pub(crate) routing: Routing,
+}
+
+/// An update the show checked: ready to start.
+pub(crate) struct Prepared {
+    pub(crate) update: PlanUpdate,
+    /// Settings the running nodes take in place, applied at the swap.
+    pub(crate) commits: Vec<Commit>,
+    pub(crate) derived: Derived,
+    /// The control side's unstarted nodes, lent for the check.
+    pub(crate) unstarted: NodeMap,
+}
+
+/// What [`Show::prepare`] found.
+pub(crate) enum PrepareOutcome {
+    Ready(Box<Prepared>),
+    Refused {
+        unstarted: NodeMap,
+        why: UpdateRefused,
+    },
+}
+
+/// A prepared update with its new nodes started: what the show swaps in.
+pub(crate) struct Swap {
+    pub(crate) plan: Arc<RunPlan>,
+    /// The new nodes that started.
+    pub(crate) started: NodeMap,
+    /// The new nodes whose start failed; the control side keeps them and retries.
+    pub(crate) failed: Vec<Arc<str>>,
+    /// The nodes the update removes or replaces.
+    pub(crate) stopping: Vec<Arc<str>>,
+    /// Settings running nodes take in place.
+    pub(crate) commits: Vec<Commit>,
+    /// Every node with new settings, running or not: each gets another chance.
+    pub(crate) updated: Vec<Arc<str>>,
+    pub(crate) derived: Derived,
+}
+
+/// The nodes a swap took out, in the order to stop them (downstream first).
+pub(crate) struct Retired {
+    pub(crate) nodes: Vec<(Arc<str>, NodeRuntime)>,
+}
+
+/// From the control side to the show thread.
+pub(crate) enum Cmd {
+    Prepare(Box<PlanUpdate>, NodeMap),
+    Swap(Box<Swap>),
+    /// A node whose start was retried and succeeded.
+    Attach(Arc<str>, Box<NodeRuntime>),
+    Stop,
+}
+
+/// From the show thread to the control side.
+pub(crate) enum Ret {
+    Prepared(Box<PrepareOutcome>),
+    Retired(Box<Retired>),
+    /// The run reached its stop time ([`crate::Runtime::stop_after`]).
+    Reached,
+}
+
+/// Node objects looked up in an update's incoming nodes first, then the running ones, then
+/// the unstarted ones.
+pub(crate) struct Lookup<'a> {
+    pub(crate) incoming: &'a [(Arc<str>, Box<dyn Node>)],
+    pub(crate) nodes: &'a NodeMap,
+    pub(crate) unstarted: &'a NodeMap,
+}
+
+impl NodeSet for Lookup<'_> {
+    fn node(&self, id: &str) -> Option<&dyn Node> {
+        self.incoming
+            .iter()
+            .find(|(i, _)| &**i == id)
+            .map(|(_, n)| n.as_ref())
+            .or_else(|| self.nodes.node(id))
+            .or_else(|| self.unstarted.node(id))
+    }
+}
+
+/// Work out the rates and routing of `plan` with the node objects of `nodes`.
+pub(crate) fn derive(
+    plan: &RunPlan,
+    nodes: &dyn NodeSet,
+    hub: &PushHub,
+) -> Result<Derived, RateError> {
+    let drivers = find_rate_drivers(plan, nodes)?;
+    let undriven = find_undriven(plan, nodes, &drivers);
+    Ok(Derived {
+        routing: Routing::new(plan, nodes, hub),
+        drivers,
+        undriven,
+    })
+}
+
+/// The show: what a tick touches. See the module docs.
+pub(crate) struct Show {
+    pub(crate) plan: Arc<RunPlan>,
+    pub(crate) nodes: NodeMap,
+    pub(crate) executor: Executor,
+    pub(crate) scheduler: Scheduler,
+    pub(crate) rate_drivers: Rates,
+    pub(crate) undriven: Vec<String>,
+    pub(crate) resources: Arc<ResourceRegistry>,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) hub: Arc<PushHub>,
+    stats: Mailbox<Stats>,
+    stats_at: f64,
+}
+
+impl Show {
+    /// How often, in clock seconds, the statistics the control side reads are refreshed.
+    pub const STATS_INTERVAL: f64 = 0.1;
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        plan: Arc<RunPlan>,
+        nodes: NodeMap,
+        executor: Executor,
+        derived: Derived,
+        resources: Arc<ResourceRegistry>,
+        clock: Arc<dyn Clock>,
+        hub: Arc<PushHub>,
+        stats: Mailbox<Stats>,
+    ) -> Self {
+        let mut show = Self {
+            plan,
+            nodes,
+            executor,
+            scheduler: Scheduler::default(),
+            rate_drivers: Vec::new(),
+            undriven: Vec::new(),
+            resources,
+            clock,
+            hub,
+            stats,
+            stats_at: f64::NEG_INFINITY,
+        };
+        show.install(derived);
+        show
+    }
+
+    fn install(&mut self, derived: Derived) {
+        self.executor.install(derived.routing);
+        self.rate_drivers = derived.drivers;
+        self.undriven = derived.undriven;
+        self.executor.timing.set_rates(&self.rate_drivers);
+    }
+
+    /// One tick: pull each due sink and what feeds it, then let the shared resources
+    /// finish the tick.
+    pub(crate) fn tick<S: AsRef<str>>(&mut self, tick: &TickContext, sinks: &[S]) {
+        self.executor.begin_tick(&mut self.nodes);
+        for sink in sinks {
+            let now = self.clock.now();
+            self.executor
+                .pull_sink(&mut self.nodes, sink.as_ref(), tick, now);
+        }
+        self.executor.ran_this_tick.clear();
+        self.resources.end_tick(tick);
+    }
+
+    /// The tick due at `target` for `sinks`: record how late it is, run it, and move the
+    /// due times on.
+    pub(crate) fn tick_due(&mut self, target: f64, sinks: &[String], due: &mut DueTimes) {
+        let now = self.clock.now();
+        let latency_ms = (now - target) * 1000.0;
+        {
+            let timing = &mut self.executor.timing;
+            timing.total_ticks += 1;
+            push_sample(&mut timing.latency_samples, latency_ms);
+            if latency_ms > timing.max_latency_ms {
+                timing.max_latency_ms = latency_ms;
+            }
+            if latency_ms > timing.jitter_threshold_ms {
+                timing.late_ticks += 1;
+                tracing::warn!(tick = self.scheduler.tick_count, latency_ms, sinks = ?sinks, "tick_late");
+            }
+        }
+
+        // The tick is the moment it was due, not the moment it was reached: nodes see
+        // evenly spaced times however the wake-up jitters
+        let tick = TickContext {
+            tick: self.scheduler.tick_count,
+            t: target - self.scheduler.t0,
+            dt: 0.0,
+            wall_time: target,
+        };
+        self.tick(&tick, sinks);
+        self.scheduler.tick_count += 1;
+
+        let now = self.clock.now();
+        self.scheduler.last_tick_at = Some(now);
+        let dropped = due.advance(sinks, now);
+        let timing = &mut self.executor.timing;
+        if !dropped.is_empty() {
+            timing.record_dropped(&dropped, now);
+        }
+        if now - timing.last_report_time >= timing.report_interval {
+            timing.report();
+            timing.last_report_time = now;
+        }
+        self.publish_stats(now, false);
+    }
+
+    /// Refresh the statistics the control side reads, if [`Show::STATS_INTERVAL`] has
+    /// passed (or `now` is forced).
+    pub(crate) fn publish_stats(&mut self, now: f64, force: bool) {
+        if !force && now - self.stats_at < Self::STATS_INTERVAL {
+            return;
+        }
+        self.stats_at = now;
+        let (monitor, timing) = (&self.executor.monitor, &self.executor.timing);
+        self.stats.put(|slot| {
+            slot.monitor.clone_from(monitor);
+            slot.timing.clone_from(timing);
+        });
+    }
+
+    /// The due times of the rate drivers from now on, after a start or a swap.
+    pub(crate) fn due_times(&mut self, resume: bool) -> DueTimes {
+        self.scheduler.run_started_at = self.clock.now();
+        tracing::info!(rates = ?self.rate_drivers, "scheduler_started");
+        DueTimes::new(
+            &self.rate_drivers,
+            self.scheduler.t0,
+            resume.then_some(self.scheduler.run_started_at),
+        )
+    }
+
+    /// Log the nodes nothing pulls, if any.
+    pub(crate) fn warn_undriven(&self) {
+        if self.undriven.is_empty() {
+            return;
+        }
+        let reason = if self.rate_drivers.is_empty() {
+            "no node drives the graph at a rate"
+        } else {
+            "not upstream of any node that drives the graph at a rate"
+        };
+        tracing::warn!(nodes = ?self.undriven, reason, "nodes_never_pulled");
+    }
+
+    /// Step 1 of a plan update: check it against the running nodes and the unstarted ones
+    /// (`unstarted`, lent by the control side), and work out its rates and routing.
+    /// Changes nothing.
+    pub(crate) fn prepare(&self, mut update: PlanUpdate, unstarted: NodeMap) -> PrepareOutcome {
+        // The plan and the objects travel apart: refuse an update where they disagree
+        // before anything is touched
+        if let Err(e) = self.check_update_objects(&update, &unstarted) {
+            return PrepareOutcome::Refused {
+                unstarted,
+                why: UpdateRefused(e.to_string()),
+            };
+        }
+        // Every changed setting is checked before anything changes: one refusal refuses
+        // the whole update. A node that cannot take its settings in place is rebuilt and
+        // restarted, never left on its old settings
+        let commits = match self.prepare_settings(&mut update, &unstarted) {
+            Ok(commits) => commits,
+            Err(why) => return PrepareOutcome::Refused { unstarted, why },
+        };
+        // The new rates and routing, before anything is stopped: if that fails, the old
+        // plan goes on running and nothing was touched
+        let lookup = Lookup {
+            incoming: &update.nodes,
+            nodes: &self.nodes,
+            unstarted: &unstarted,
+        };
+        let derived = match derive(&update.plan, &lookup, &self.hub) {
+            Ok(derived) => derived,
+            Err(e) => {
+                return PrepareOutcome::Refused {
+                    unstarted,
+                    why: UpdateRefused(e.to_string()),
+                }
+            }
+        };
+        PrepareOutcome::Ready(Box::new(Prepared {
+            update,
+            commits,
+            derived,
+            unstarted,
+        }))
+    }
+
+    /// Check every changed setting of `update` with its node, changing nothing on the
+    /// nodes. One the node takes in place becomes a [`Commit`]; for one it cannot, the node
+    /// built while preparing joins `update.nodes` and its id `update.restarted`.
+    fn prepare_settings(
+        &self,
+        update: &mut PlanUpdate,
+        unstarted: &NodeMap,
+    ) -> Result<Vec<Commit>, UpdateRefused> {
+        let mut commits = Vec::new();
+        let mut rebuilt = Vec::new();
+        for settings in &update.updated {
+            let id = &settings.id;
+            let replaced = update
+                .removed
+                .iter()
+                .chain(&update.restarted)
+                .any(|r| r == id);
+            let node = self.nodes.get(id).or_else(|| unstarted.get(id));
+            let Some(runtime) = node.filter(|_| !replaced) else {
+                return Err(UpdateRefused(format!(
+                    "node {id} has new settings but is not a running node the update keeps"
+                )));
+            };
+            let prepared = catch(|| {
+                prepare_update(runtime.node.as_ref(), settings.node_type, &settings.config)
+            })
+            .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
+            .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
+            match prepared {
+                PreparedUpdate::InPlace { base, own } => commits.push((Arc::clone(id), base, own)),
+                PreparedUpdate::Restart(node) => rebuilt.push((Arc::clone(id), node)),
+            }
+        }
+        for (id, node) in rebuilt {
+            update.updated.retain(|u| u.id != id);
+            update.restarted.push(Arc::clone(&id));
+            update.nodes.push((id, node));
+        }
+        Ok(commits)
+    }
+
+    /// An update brings exactly one object for each node it adds or restarts, and none for
+    /// any other; every other node of its plan must be one it keeps, started or not.
+    fn check_update_objects(
+        &self,
+        update: &PlanUpdate,
+        unstarted: &NodeMap,
+    ) -> Result<(), NodeObjectsError> {
+        let fresh: Vec<&str> = update
+            .added
+            .iter()
+            .chain(&update.restarted)
+            .map(|id| &**id)
+            .collect();
+        NodeObjectsError::check(
+            fresh.iter().copied(),
+            update.nodes.iter().map(|(id, _)| &**id),
+        )?;
+        let gone = |id: &str| {
+            update.removed.iter().any(|r| &**r == id) || update.restarted.iter().any(|r| &**r == id)
+        };
+        let held = |id: &str| self.nodes.contains_key(id) || unstarted.contains_key(id);
+        let mut missing: Vec<String> = update
+            .plan
+            .node_order()
+            .iter()
+            .filter(|id| !fresh.contains(&&***id) && (gone(id) || !held(id)))
+            .map(|id| id.to_string())
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        missing.sort();
+        Err(NodeObjectsError {
+            missing,
+            ..NodeObjectsError::default()
+        })
+    }
+
+    /// Step 3 of a plan update: swap in the new plan, its started nodes and the in-place
+    /// settings, and take out the nodes it removes or replaces.
+    pub(crate) fn swap(&mut self, swap: Swap) -> Retired {
+        let Swap {
+            plan,
+            started,
+            failed,
+            stopping,
+            commits,
+            updated,
+            derived,
+        } = swap;
+        let old_plan = std::mem::replace(&mut self.plan, plan);
+        let mut retired = Vec::new();
+        for id in old_plan.topological_order.iter().rev() {
+            if stopping.contains(id) {
+                if let Some(runtime) = self.nodes.remove(id) {
+                    retired.push((Arc::clone(id), runtime));
+                }
+            }
+        }
+
+        // Nothing computed or measured for the old plan may leak into the new one
+        let ids: Vec<&str> = stopping.iter().map(|s| &**s).collect();
+        self.executor.forget(ids.iter().copied());
+        self.executor.timing.forget(ids.iter().copied());
+        self.executor.monitor.forget(ids.iter().copied());
+        self.nodes.extend(started);
+        self.executor
+            .unstarted
+            .extend(failed.iter().map(|id| id.to_string()));
+
+        // Nodes that take new settings without a restart; one disabled for failing gets
+        // another chance with them
+        for id in &updated {
+            self.executor.disabled.remove(&**id);
+        }
+        self.executor
+            .monitor
+            .end_streak(updated.iter().map(|id| &**id));
+        for (id, base, own) in commits {
+            if let Some(runtime) = self.nodes.get_mut(&id) {
+                // Applying cannot fail; a panic is logged and the node runs on
+                if let Err(message) = catch(|| commit_update(runtime.node.as_mut(), &base, own)) {
+                    tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
+                }
+            }
+        }
+
+        self.install(derived);
+        bind_ports(&self.plan, &mut self.nodes);
+        Retired { nodes: retired }
+    }
+
+    /// A node whose start was retried and succeeded joins the running nodes.
+    pub(crate) fn attach(&mut self, id: Arc<str>, runtime: NodeRuntime) {
+        if self.plan.contains(&id) {
+            self.executor.unstarted.remove(&*id);
+            self.nodes.insert(id, runtime);
+        }
+    }
+
+    /// The nodes whose start failed and is being retried, sorted.
+    pub(crate) fn unstarted(&self) -> &BTreeSet<String> {
+        &self.executor.unstarted
+    }
+
+    /// Run on the show thread until the control side sends [`Cmd::Stop`]: tick each
+    /// rate driver at its due times, and at tick boundaries take the control side's
+    /// commands. Returns the show, for the control side to stop its nodes.
+    pub(crate) fn run_thread(
+        mut self,
+        mut cmds: rtrb::Consumer<Cmd>,
+        mut rets: rtrb::Producer<Ret>,
+        options: &ShowThreadOptions,
+        stop_at: Option<f64>,
+        wake_control: &(dyn Fn() + Send + Sync),
+    ) -> Self {
+        crate::realtime::set_up(options);
+        let mut send = |ret: Ret| {
+            // The control side has at most one request out, so the queue never fills
+            if rets.push(ret).is_err() {
+                tracing::error!("show_return_queue_full");
+            }
+            wake_control();
+        };
+        let mut due: Option<DueTimes> = None;
+        let mut resume = false;
+        let mut reached = false;
+        'boundary: loop {
+            while let Ok(cmd) = cmds.pop() {
+                match cmd {
+                    Cmd::Prepare(update, unstarted) => {
+                        let outcome = self.prepare(*update, unstarted);
+                        send(Ret::Prepared(Box::new(outcome)));
+                    }
+                    Cmd::Swap(swap) => {
+                        let retired = self.swap(*swap);
+                        send(Ret::Retired(Box::new(retired)));
+                        self.warn_undriven();
+                        due = None;
+                    }
+                    Cmd::Attach(id, runtime) => self.attach(id, *runtime),
+                    Cmd::Stop => {
+                        let now = self.clock.now();
+                        self.publish_stats(now, true);
+                        return self;
+                    }
+                }
+            }
+            if self.rate_drivers.is_empty() || reached {
+                // Nothing to tick: wait for the control side
+                std::thread::park();
+                continue;
+            }
+            let due_times = due.get_or_insert_with(|| {
+                let due_times = self.due_times(resume);
+                resume = true;
+                due_times
+            });
+            let Some((target, sinks)) = due_times.next() else {
+                std::thread::park();
+                continue;
+            };
+            if stop_at.is_some_and(|stop| target >= stop) {
+                reached = true;
+                send(Ret::Reached);
+                continue;
+            }
+            // Sleep on the kernel until just before the tick, then spin. A command that
+            // arrives meanwhile is taken at once while the tick is far enough off
+            loop {
+                let left = target - self.clock.now();
+                if left <= 0.0 {
+                    break;
+                }
+                let left = Duration::from_secs_f64(left);
+                if left > options.spin {
+                    std::thread::park_timeout(left - options.spin);
+                    if !cmds.is_empty() && target - self.clock.now() > COMMAND_SLACK_SECONDS {
+                        continue 'boundary;
+                    }
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+            self.tick_due(target, &sinks, due_times);
+        }
+    }
+}
+
+/// A command that arrives while the show thread sleeps is taken before the tick only if
+/// the tick is at least this far off; otherwise after it.
+const COMMAND_SLACK_SECONDS: f64 = 0.005;
