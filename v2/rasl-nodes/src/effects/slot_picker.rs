@@ -410,8 +410,18 @@ mod tests {
         fn write(&mut self, port: &str, frame: Frame) -> Result<(), NodeError> {
             self.inner.write(port, frame)
         }
-        fn take_previous(&mut self, port: &str) -> Option<Frame> {
-            self.inner.take_previous(port)
+        fn acquire(
+            &mut self,
+            port: &str,
+            rows: usize,
+        ) -> Result<rasl_graph::Acquired<'_>, NodeError> {
+            self.inner.acquire(port, rows)
+        }
+        fn commit(&mut self, port: &str, header: rasl_graph::FrameHeader) -> Result<(), NodeError> {
+            self.inner.commit(port, header)
+        }
+        fn previous(&self, port: &str) -> Option<ndarray::ArrayView2<'_, f32>> {
+            self.inner.previous(port)
         }
         fn connected(&self, port: &str) -> bool {
             port != "part" || self.part_connected
