@@ -1,6 +1,39 @@
 {
  "back_edges": [],
  "config": "pushed_output",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "recv",
+    "dmx",
+    "out",
+    "in"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "recv",
+    "inputs": [],
+    "outputs": [
+     "dmx"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "out",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   }
+  ],
+  "topological_order": [
+   "recv",
+   "out"
+  ]
+ },
  "edges": [
   [
    "recv",

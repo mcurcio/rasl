@@ -18,6 +18,8 @@ use rasl_signal::{
     PayloadType, Tags, MATRIX,
 };
 
+pub mod fixtures;
+
 type Validate = fn(&[Edge]) -> Result<(), String>;
 type Hook = Arc<
     dyn Fn(&BTreeMap<String, InputSize>) -> Result<BTreeMap<String, OutputSize>, InputCountError>

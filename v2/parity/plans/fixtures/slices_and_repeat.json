@@ -1,6 +1,77 @@
 {
  "back_edges": [],
  "config": "slices_and_repeat",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "a",
+    "out",
+    "b",
+    "in"
+   ],
+   [
+    "c",
+    "out",
+    "b",
+    "in"
+   ],
+   [
+    "b",
+    "out",
+    "d",
+    "in"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "a",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "c",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "b",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "d",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   }
+  ],
+  "topological_order": [
+   "a",
+   "c",
+   "b",
+   "d"
+  ]
+ },
  "edges": [
   [
    "a",

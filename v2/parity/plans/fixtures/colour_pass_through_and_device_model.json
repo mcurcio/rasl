@@ -1,6 +1,86 @@
 {
  "back_edges": [],
  "config": "colour_pass_through_and_device_model",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "rgb",
+    "out",
+    "pass",
+    "in"
+   ],
+   [
+    "rgb",
+    "out",
+    "lamp",
+    "in"
+   ],
+   [
+    "hsl",
+    "out",
+    "lamp",
+    "in"
+   ],
+   [
+    "pass",
+    "out",
+    "view",
+    "in"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "rgb",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "hsl",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "pass",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "lamp",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   },
+   {
+    "id": "view",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   }
+  ],
+  "topological_order": [
+   "rgb",
+   "hsl",
+   "pass",
+   "lamp",
+   "view"
+  ]
+ },
  "edges": [
   [
    "rgb",

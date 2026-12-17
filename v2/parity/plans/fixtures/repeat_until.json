@@ -1,6 +1,39 @@
 {
  "back_edges": [],
  "config": "repeat_until",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "a",
+    "out",
+    "b",
+    "in"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "a",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "b",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [],
+    "type": "Mock"
+   }
+  ],
+  "topological_order": [
+   "a",
+   "b"
+  ]
+ },
  "edges": [
   [
    "a",

@@ -8,6 +8,65 @@
   ]
  ],
  "config": "feedback_port",
+ "cycle_warning": null,
+ "describe": {
+  "edges": [
+   [
+    "src",
+    "out",
+    "mix",
+    "in"
+   ],
+   [
+    "mix",
+    "out",
+    "delay",
+    "in"
+   ],
+   [
+    "delay",
+    "out",
+    "mix",
+    "fb"
+   ]
+  ],
+  "nodes": [
+   {
+    "id": "src",
+    "inputs": [],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "mix",
+    "inputs": [
+     "in",
+     "fb"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   },
+   {
+    "id": "delay",
+    "inputs": [
+     "in"
+    ],
+    "outputs": [
+     "out"
+    ],
+    "type": "Mock"
+   }
+  ],
+  "topological_order": [
+   "src",
+   "mix",
+   "delay"
+  ]
+ },
  "edges": [
   [
    "src",
