@@ -7,8 +7,10 @@
 //!
 //! 1. **Which inputs** (control side, [`targets`]): every input port of a node the update
 //!    keeps whose upstream it changes: an edge into the port added, removed or changed, or a
-//!    node upstream of it (in the old plan or the new) added, removed, restarted or wired
-//!    differently. Worked out from the two plans and the update's added, removed and
+//!    node upstream of it (in the old plan or the new) added, removed, restarted, wired
+//!    differently, or given a setting in place that steps its output (one outside its
+//!    type's [`rasl_graph::NodeType::continuous`], such as a waveform's shape: settings
+//!    that ease need no crossfade). Worked out from the two plans and the update's added, removed and
 //!    restarted lists; its rerouted list is not needed.
 //! 2. **How big** (show, at prepare, [`fill_shapes`]): only rate drivers (the sinks) fade,
 //!    so one change is faded once, where it is shown, not again at every node below it; the
@@ -76,8 +78,13 @@ pub(crate) struct FadeTarget {
 
 /// The inputs of the nodes `update` keeps whose upstream it changes (step 1), in the new
 /// plan's node order, then port order. Runs on the control side. Relies on the update's
-/// `added`, `removed` and `restarted` (which the plans cannot show), not on `rerouted`.
-pub(crate) fn targets(current: &RunPlan, update: &PlanUpdate) -> Vec<FadeTarget> {
+/// `added`, `removed` and `restarted` (which the plans cannot show), not on `rerouted`, and on
+/// `stepped`, the kept nodes whose settings taken in place step their output.
+pub(crate) fn targets(
+    current: &RunPlan,
+    update: &PlanUpdate,
+    stepped: &[Arc<str>],
+) -> Vec<FadeTarget> {
     let fresh: HashSet<&str> = update
         .added
         .iter()
@@ -94,6 +101,7 @@ pub(crate) fn targets(current: &RunPlan, update: &PlanUpdate) -> Vec<FadeTarget>
         .iter()
         .chain(&update.removed)
         .chain(&update.restarted)
+        .chain(stepped)
         .map(|id| &**id)
         .collect();
     for id in update.plan.node_order() {
@@ -623,7 +631,7 @@ mod tests {
     }
 
     fn found(current: &RunPlan, update: &PlanUpdate) -> Vec<(String, String)> {
-        targets(current, update)
+        targets(current, update, &[])
             .into_iter()
             .map(|t| (t.node.to_string(), t.port.to_string()))
             .collect()

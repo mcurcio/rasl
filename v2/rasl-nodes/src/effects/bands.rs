@@ -352,6 +352,7 @@ register_node!(NodeType::new(
     schema::<BandsConfig>
 )
 .with_update(update)
+.with_continuous(&["blend", "drift"])
 .with_aliases(&["Bands"]));
 
 #[cfg(test)]

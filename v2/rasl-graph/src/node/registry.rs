@@ -95,6 +95,12 @@ pub struct NodeType {
     pub plan_warnings: Option<PlanWarningsFn>,
     /// The reload check; by default [`restart_on_update`].
     pub update: UpdateFn,
+    /// The settings an in-place update changes without a jump in the node's output (it
+    /// eases them over the update's transition, or they act only through time, such as a
+    /// smoothing time constant). A change to any other setting taken in place steps, so a
+    /// reload with a transition crossfades the sinks below the node instead. None by
+    /// default: every in-place change counts as a step.
+    pub continuous: &'static [&'static str],
 }
 
 impl NodeType {
@@ -109,6 +115,7 @@ impl NodeType {
             positional: None,
             plan_warnings: None,
             update: restart_on_update,
+            continuous: &[],
         }
     }
 
@@ -116,6 +123,27 @@ impl NodeType {
     pub const fn with_update(mut self, check: UpdateFn) -> Self {
         self.update = check;
         self
+    }
+
+    /// With the settings an in-place update changes without a jump ([`NodeType::continuous`]).
+    pub const fn with_continuous(mut self, settings: &'static [&'static str]) -> Self {
+        self.continuous = settings;
+        self
+    }
+
+    /// Whether changing `old` to `new` in place steps the node's output: a setting outside
+    /// [`NodeType::continuous`] differs between them (a setting missing from one counts as
+    /// differing).
+    pub fn steps(&self, old: &ConfigValue, new: &ConfigValue) -> bool {
+        let empty = serde_json::Map::new();
+        let (old, new) = (
+            old.as_object().unwrap_or(&empty),
+            new.as_object().unwrap_or(&empty),
+        );
+        old.keys()
+            .chain(new.keys())
+            .filter(|k| !self.continuous.contains(&k.as_str()))
+            .any(|k| old.get(k) != new.get(k))
     }
 
     /// With other names configs may use.

@@ -410,6 +410,7 @@ register_node!(NodeType::new(
     schema::<TwinkleConfig>
 )
 .with_update(update)
+.with_continuous(&["frequency_hz", "attack_ratio"])
 .with_aliases(&["TwinkleEffect"]));
 
 #[cfg(test)]

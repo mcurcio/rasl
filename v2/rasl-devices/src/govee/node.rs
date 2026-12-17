@@ -323,6 +323,12 @@ impl Node for GoveeLightNode {
         // Never offline: a parity run sends nothing but what Python sent
         // Nor while no SKU's segments are known: the scan could only warn "unknown model"
         // (and takes port 4002, which other Govee software on the host listens on)
+        if self.config.check == CheckMode::Refuse && !scan::any_known() {
+            tracing::info!(
+                parent: &self.span,
+                "device_check_unavailable: no Govee model's segments are known yet, so `check refuse` checks nothing"
+            );
+        }
         if self.config.check != CheckMode::Off
             && crate::net::offline().is_none()
             && scan::any_known()

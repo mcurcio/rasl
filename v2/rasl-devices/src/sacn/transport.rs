@@ -832,10 +832,18 @@ impl SacnReceiver {
                 }
                 return;
             }
-            // Synchronization stopped: what was held goes out now, then data as it comes
+            // Synchronization stopped: what was held goes out now, with this packet (one
+            // release, so one batch, visible at one tick as in Python), then data as it comes
             if let Some(i) = state.held.iter().position(|(k, _)| *k == key) {
                 let (_, held) = state.held.remove(i);
-                out.extend(held.into_iter().filter(|u| u.universe != frame.universe));
+                out.extend(
+                    held.into_iter()
+                        .filter(|u| u.universe != frame.universe)
+                        .map(|mut u| {
+                            u.release = frame.sequence;
+                            u
+                        }),
+                );
             }
         }
         out.push(update);

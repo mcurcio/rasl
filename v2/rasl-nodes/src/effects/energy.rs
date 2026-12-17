@@ -249,6 +249,7 @@ register_node!(NodeType::new(
     schema::<EnergyConfig>
 )
 .with_update(update)
+.with_continuous(&["gain", "smoothing", "cut_hold"])
 .with_aliases(&["Energy"]));
 
 #[cfg(test)]

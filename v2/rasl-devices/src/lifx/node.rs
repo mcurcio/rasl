@@ -60,7 +60,10 @@ pub struct LifxSinkConfig {
         description = "Throttle interval for unresolved-target warnings"
     )]
     pub log_unresolved_interval_s: f64,
-    /// Ask each target its product at start and check it shows one colour (Rust only).
+    /// Ask each target its product at start and check it shows one colour (Rust only): one
+    /// GetVersion per target from a second socket at each start and restart (a reload
+    /// included), one try with a 2 s timeout, so a lost packet only warns
+    /// (`device_check_no_answer`).
     #[serde(default)]
     #[schemars(
         description = "Capability check at start (Rust only): warn (default), refuse (stop sending to a target that fails) or off"

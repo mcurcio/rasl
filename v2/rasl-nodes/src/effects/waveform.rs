@@ -358,6 +358,7 @@ register_node!(NodeType::new(
     schema::<WaveformConfig>
 )
 .with_update(update)
+.with_continuous(&["frequency_hz", "attack_ratio", "duty"])
 .with_aliases(&["Waveform"]));
 
 #[cfg(test)]

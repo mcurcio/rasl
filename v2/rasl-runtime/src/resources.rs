@@ -1,10 +1,14 @@
 //! The runtime's registry of shared resources. A port of `runtime/resources.py`.
 //!
 //! Each resource is counted by holder. It opens on the first `acquire` and closes when the
-//! last holder releases it, except during a plan update: a swap stops the old nodes before
-//! it starts the new ones, so a resource both use would close and reopen in between (a
-//! socket rebound). While a swap runs ([`ResourceRegistry::begin_deferring`]) a resource
-//! nobody holds stays open, and closes when the swap ends only if nobody took it up again
+//! last holder releases it. A plan update is make-before-break: the new nodes start while
+//! the old ones still run and hold their resources, and the swap then retires the old ones,
+//! so a resource both use is taken up by the new holder before the old one lets go and is
+//! never closed and reopened in between (no socket rebound). For the short window between
+//! the new node's start and the swap both hold it (count 2): fine for UDP senders and the
+//! shared sACN receiver; untested on hardware for a Govee `razer` stream, whose start sends
+//! an enable. [`ResourceRegistry::begin_deferring`] (a resource nobody holds stays open until
+//! the deferral ends) is kept for a stop-before-start order, which the runtime no longer uses
 //! (owner, 2026-11-20, rasl-2lg.1).
 //!
 //! A resource's `open` may itself acquire other resources (an sACN output acquires its

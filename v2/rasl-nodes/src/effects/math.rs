@@ -539,6 +539,7 @@ register_node!(NodeType::new(
     schema::<MathConfig>
 )
 .with_update(update)
+.with_continuous(&["mix", "constant_a", "constant_b"])
 .with_aliases(&["Math"]));
 
 #[cfg(test)]

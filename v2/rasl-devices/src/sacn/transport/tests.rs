@@ -1050,6 +1050,9 @@ fn test_when_sync_stops_the_other_universes_held_data_is_delivered_not_dropped()
         .collect();
     seen.sort();
     assert_eq!(seen, vec![(1, vec![3]), (2, vec![2])]);
+    // One release, the packet's own, so one batch: visible at one tick, as in Python
+    let releases: Vec<u8> = got.lock().unwrap().iter().map(|u| u.release).collect();
+    assert_eq!(releases, vec![1, 1]);
 }
 
 #[test]

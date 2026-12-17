@@ -43,10 +43,11 @@ pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked
     }
     crate::clocks::check_clocks(&update.plan.clocks, &update.plan.node_clocks)
         .map_err(|e| UpdateRefused(e.to_string()))?;
-    let commits = prepare_settings(current, &mut update)?;
+    let (commits, stepped) = prepare_settings(current, &mut update)?;
     carry_settings(current, &mut update);
-    // After prepare_settings: a node rebuilt for its settings counts as restarted
-    let fades = crate::fade::targets(current, &update);
+    // After prepare_settings: a node rebuilt for its settings counts as restarted, and one
+    // whose output steps in place as changed
+    let fades = crate::fade::targets(current, &update, &stepped);
     Ok(Checked {
         update,
         commits,
@@ -100,12 +101,14 @@ fn check_objects(current: &RunPlan, update: &PlanUpdate) -> Result<(), NodeObjec
 
 /// Prepare every changed setting of `update` against the node's current ones, changing
 /// nothing. One the node takes in place becomes a [`Commit`]; for one it cannot, the node
-/// built while preparing joins `update.nodes` and its id `update.restarted`.
+/// built while preparing joins `update.nodes` and its id `update.restarted`. Also returns
+/// the nodes taking settings in place whose output steps ([`rasl_graph::NodeType::steps`]).
 fn prepare_settings(
     current: &RunPlan,
     update: &mut PlanUpdate,
-) -> Result<Vec<Commit>, UpdateRefused> {
+) -> Result<(Vec<Commit>, Vec<Arc<str>>), UpdateRefused> {
     let mut commits = Vec::new();
+    let mut stepped = Vec::new();
     let mut rebuilt = Vec::new();
     for settings in &update.updated {
         let id = &settings.id;
@@ -135,7 +138,12 @@ fn prepare_settings(
         .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
         .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
         match prepared {
-            PreparedUpdate::InPlace { base, own } => commits.push((Arc::clone(id), base, own)),
+            PreparedUpdate::InPlace { base, own } => {
+                if settings.node_type.steps(&old.config, &settings.config) {
+                    stepped.push(Arc::clone(id));
+                }
+                commits.push((Arc::clone(id), base, own));
+            }
             PreparedUpdate::Restart(node) => rebuilt.push((Arc::clone(id), node)),
         }
     }
@@ -153,7 +161,7 @@ fn prepare_settings(
         update.restarted.push(Arc::clone(&id));
         update.nodes.push((id, node));
     }
-    Ok(commits)
+    Ok((commits, stepped))
 }
 
 /// A node the update keeps, with no new settings and none in the update's plan, keeps its

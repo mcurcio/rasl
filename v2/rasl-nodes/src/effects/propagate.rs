@@ -116,6 +116,11 @@ impl PropagateNode {
 /// The most frames the history is sized for ahead of time (beyond that it grows as needed).
 const MAX_PRESIZED: usize = 4096;
 
+/// The most bytes of history made ahead of time in one pull (16 MiB), so a long spread on a
+/// wide input is not one burst of hundreds of megabytes on the show thread; beyond it the
+/// history grows a frame per pull as needed.
+const MAX_PRESIZED_BYTES: usize = 16 << 20;
+
 #[async_trait::async_trait]
 impl Node for PropagateNode {
     node_accessors!();
@@ -162,7 +167,11 @@ impl Node for PropagateNode {
             // longer spread or a faster rate later grows it again (a bounded ramp).
             self.sized = true;
             let reach = self.spread.value().max(self.spread.target()) / tick.dt;
-            let frames = (reach.ceil() as usize).saturating_add(2).min(MAX_PRESIZED);
+            let frame_bytes = (shape.0 * shape.1 * std::mem::size_of::<f32>()).max(1);
+            let frames = (reach.ceil() as usize)
+                .saturating_add(2)
+                .min(MAX_PRESIZED)
+                .min(MAX_PRESIZED_BYTES / frame_bytes);
             let have = self.history.len() + self.spare.len();
             self.history.reserve(frames);
             self.spare.reserve(frames);
@@ -222,6 +231,7 @@ register_node!(NodeType::new(
     schema::<PropagateConfig>
 )
 .with_update(update)
+.with_continuous(&["spread"])
 .with_aliases(&["Propagate"]));
 
 #[cfg(test)]

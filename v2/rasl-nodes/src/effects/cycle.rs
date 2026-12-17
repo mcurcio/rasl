@@ -182,6 +182,7 @@ register_node!(NodeType::new(
     schema::<CycleConfig>
 )
 .with_update(update_cycle)
+.with_continuous(&["frequency_hz"])
 .with_aliases(&["Cycle"]));
 
 /// Settings of a CycleBlend node.
@@ -343,6 +344,7 @@ register_node!(NodeType::new(
     schema::<CycleBlendConfig>
 )
 .with_update(update_blend)
+.with_continuous(&["mix"])
 .with_aliases(&["CycleBlend"]));
 
 #[cfg(test)]
