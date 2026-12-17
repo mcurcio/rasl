@@ -111,6 +111,17 @@ pub enum MixError {
         /// The second payload's model.
         b: &'static str,
     },
+    /// The payloads' width is not their model's (an `hsl` colour that is not 3 wide).
+    /// Payloads built by the constructors never are.
+    #[error("{model} values are {width} wide, got {columns} columns")]
+    Width {
+        /// The model.
+        model: &'static str,
+        /// The model's width.
+        width: usize,
+        /// The payloads' width.
+        columns: usize,
+    },
 }
 
 /// [`MixFn`] for values that blend linearly: `out = a + (b - a) * w`, element by element,
@@ -198,15 +209,26 @@ impl PayloadType {
     /// values are not checked and extrapolate). `w = 0` gives `a`; `w = 1` gives `b` to
     /// within rounding, so a fade that has ended uses `b` itself. The
     /// type's [`PayloadType::mix`] does the blend; a type without one copies `a` while `w`
-    /// is under 0.5 and `b` from 0.5 on.
+    /// is under 0.5 and `b` from 0.5 on (a NaN weight gives `b`).
+    ///
+    /// `out` holds numbers only. They are in `a`'s type and tags (for a colour, `a`'s
+    /// model), which `b` shares whenever the mix succeeds, so a caller publishes them under
+    /// `a`'s type and tags, as the Crossfade node keeps `input0`'s.
+    ///
+    /// Mixing is for matrix payloads ([`Payload::as_matrix`]); a caller holding another
+    /// kind (a [`COUNTER`]) has nothing to blend and cuts from one to the other.
     ///
     /// For the show thread: it allocates, locks and frees nothing, and neither does a
-    /// refusal. `out` is a buffer the caller sized beforehand.
+    /// refusal, provided any model tag is a canonical name (`srgb`, `oklch`), which every
+    /// constructor writes. `out` is a buffer the caller sized beforehand.
     ///
     /// # Errors
     /// [`MixError::Types`] unless both payloads are of exactly this type,
     /// [`MixError::Shapes`] unless `a`, `b` and `out` have one shape, and what the type's
-    /// own blend refuses ([`MixError::Models`] for colours of two models).
+    /// own blend refuses ([`MixError::Models`] for colours of two models, [`MixError::Width`]
+    /// for a colour whose width is not its model's). Two types are refused even when one
+    /// could be read as the other (an `HSL` payload and a `COLOR` tagged `hsl`): converting
+    /// would allocate.
     pub fn mix_into(
         &'static self,
         a: &MatrixPayload,

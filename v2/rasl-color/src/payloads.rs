@@ -191,37 +191,44 @@ pub fn model_of(payload: &MatrixPayload) -> Option<Model> {
 }
 
 /// [`MixFn`](rasl_signal::MixFn) for every colour type: both colours in their model
-/// ([`model_of`]), blended by [`crate::mix_into`], so hues go the short way round as the
-/// Crossfade node blends them. An untagged [`COLOR`] payload has no hue columns (it is read as
-/// sRGB) and blends linearly.
+/// ([`model_of`]; an untagged [`COLOR`] payload is sRGB, as it is read everywhere else),
+/// blended by [`crate::mix_into`], so hues go the short way round as the Crossfade node
+/// blends them.
 ///
 /// # Errors
 /// [`MixError::Models`] when the two colours are in different models, and
-/// [`MixError::Shapes`] when their width is not their model's.
+/// [`MixError::Width`] when their width is not their model's.
 fn color_mix(
     a: &MatrixPayload,
     b: &MatrixPayload,
     w: f32,
     out: ndarray::ArrayViewMut2<'_, f32>,
 ) -> Result<(), MixError> {
-    let (ma, mb) = (model_of(a), model_of(b));
+    let (ma, mb) = (
+        model_of(a).unwrap_or(Model::Srgb),
+        model_of(b).unwrap_or(Model::Srgb),
+    );
     if ma != mb {
-        let name = |m: Option<Model>| m.map_or("srgb", Model::name);
         return Err(MixError::Models {
-            a: name(ma),
-            b: name(mb),
+            a: ma.name(),
+            b: mb.name(),
         });
     }
-    let shape = |d: &[usize]| [d[0], d[1]];
-    let shapes = MixError::Shapes {
-        a: shape(a.data().shape()),
-        b: shape(b.data().shape()),
-        out: shape(out.shape()),
-    };
-    if ma.is_some_and(|m| m.components() != a.channels()) {
-        return Err(shapes);
+    if ma.components() != a.channels() {
+        return Err(MixError::Width {
+            model: ma.name(),
+            width: ma.components(),
+            columns: a.channels(),
+        });
     }
-    crate::mix_into(a.data().view(), b.data().view(), w, ma, out).map_err(|_| shapes)
+    // Shapes and width are checked, so this cannot refuse
+    crate::mix_into(a.data().view(), b.data().view(), w, Some(ma), out).map_err(|_| {
+        MixError::Width {
+            model: ma.name(),
+            width: ma.components(),
+            columns: a.channels(),
+        }
+    })
 }
 
 /// The encoding label a type's constructor gives when none is named: `hsbk`, `linear` and

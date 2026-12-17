@@ -137,3 +137,21 @@ fn test_mix_matches_the_crossfade_node() {
         }
     }
 }
+
+/// Every registered matrix type says how it mixes, unless it is known not to blend: the
+/// `mix` hook is not inherited, so a continuous type that forgot it would switch halfway
+/// through a fade instead of blending.
+#[test]
+fn test_every_matrix_type_declares_a_mix_or_is_known_not_to_blend() {
+    const SWITCHES: [&str; 2] = ["BoolPayload", "HueTablePayload"];
+    for (name, ty) in rasl_signal::payload_registry() {
+        if ty.kind != rasl_signal::PayloadKind::Matrix {
+            continue;
+        }
+        assert!(
+            ty.mix.is_some() || SWITCHES.contains(&ty.class_name),
+            "payload type {name} ({}) declares no mix: add one, or list it here if it must switch",
+            ty.class_name
+        );
+    }
+}

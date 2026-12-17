@@ -138,3 +138,102 @@ fn test_mix_keeps_nan() {
     RGB.mix_into(&a, &b, 0.5, out.view_mut()).unwrap();
     assert!(out[[0, 0]].is_nan());
 }
+
+/// An untagged `COLOR` payload is sRGB, so it mixes with one tagged `srgb` (a reload that
+/// adds or drops the tag must fade, not cut).
+#[test]
+fn test_untagged_colour_mixes_with_srgb_tagged_colour() {
+    let untagged =
+        MatrixPayload::of_type(&COLOR, array![[0.0, 0.2, 0.4]], Default::default()).unwrap();
+    assert!(untagged.tags().model.is_none());
+    let tagged = new_generic_color(Model::Srgb, array![[1.0, 0.6, 0.8]], None).unwrap();
+    let mut out = Array2::zeros((1, 3));
+    COLOR
+        .mix_into(&untagged, &tagged, 0.5, out.view_mut())
+        .unwrap();
+    same_bits(&out, &crossfade(untagged.data(), tagged.data(), 0.5, None));
+    COLOR
+        .mix_into(&tagged, &untagged, 0.5, out.view_mut())
+        .unwrap();
+    same_bits(&out, &crossfade(tagged.data(), untagged.data(), 0.5, None));
+}
+
+/// A colour whose width is not its model's is refused as such.
+#[test]
+fn test_mix_refuses_a_colour_of_the_wrong_width() {
+    let tags = rasl_signal::Tags {
+        model: Some("hsbk".into()),
+        encoding: None,
+    };
+    let three = MatrixPayload::of_type(&COLOR, array![[0.1, 0.2, 0.3]], tags).unwrap();
+    let mut out = Array2::zeros((1, 3));
+    assert_eq!(
+        COLOR.mix_into(&three, &three, 0.5, out.view_mut()),
+        Err(MixError::Width {
+            model: "hsbk",
+            width: 4,
+            columns: 3
+        })
+    );
+}
+
+/// The bit-exact claim outside the everyday range: negative and over-1 values, hues half a
+/// turn apart, the wrap at 0 and 1, signed zeros, infinities and NaN, and weights outside
+/// 0..1 (including NaN). The mix must stay the Crossfade formula's same f32 operations in
+/// the same order; an "optimised" rewrite that changes one breaks this.
+#[test]
+fn test_mix_into_matches_crossfade_on_edge_values() {
+    let edge: [f32; 21] = [
+        -2.5,
+        -1.0,
+        -0.5,
+        -0.25,
+        -1e-7,
+        -0.0,
+        0.0,
+        1e-7,
+        0.25,
+        0.4999999,
+        0.5,
+        0.5000001,
+        0.75,
+        0.9999999,
+        1.0,
+        1.25,
+        1.5,
+        3.75,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+    let weights = [
+        -1.0f32,
+        -0.5,
+        0.0,
+        1e-7,
+        1.0 / 3.0,
+        0.5,
+        0.9999999,
+        1.0,
+        1.5,
+        2.0,
+        f32::NAN,
+    ];
+    for ty in MODEL_TYPES {
+        let model = model_of_type(ty);
+        let cols = model.unwrap().components();
+        // Every pair of edge values, in every column
+        let n = edge.len() * edge.len();
+        let a = Array2::from_shape_fn((n, cols), |(i, _)| edge[i / edge.len()]);
+        let b = Array2::from_shape_fn((n, cols), |(i, _)| edge[i % edge.len()]);
+        let (pa, pb) = (
+            MatrixPayload::of_type(ty, a, Default::default()).unwrap(),
+            MatrixPayload::of_type(ty, b, Default::default()).unwrap(),
+        );
+        for w in weights {
+            let mut out = Array2::zeros((n, cols));
+            ty.mix_into(&pa, &pb, w, out.view_mut()).unwrap();
+            same_bits(&out, &crossfade(pa.data(), pb.data(), w, model));
+        }
+    }
+}
