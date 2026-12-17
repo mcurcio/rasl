@@ -139,9 +139,7 @@ async def test_the_fade_and_the_filters_have_moved_but_not_arrived() -> None:
     slew = await _final_output(NODES["Smooth (slew_period)"], SCHEDULES["20 and 30 Hz"])
     np.testing.assert_allclose(slew[:, 0], [0.25, 0.25], atol=1e-4)  # 0.5 s of a 2 s full-scale slew
     assert (await _final_output(NODES["Threshold (below_for 0.45s)"], SCHEDULES["30 Hz"])).item() == 1.0
-    assert (
-        await _final_output(NODES["Threshold (below_for 0.55s)"], SCHEDULES["20 and 30 Hz"])
-    ).item() == 0.0
+    assert (await _final_output(NODES["Threshold (below_for 0.55s)"], SCHEDULES["20 and 30 Hz"])).item() == 0.0
 
 
 async def _frame_steps_at(hz: int, rate: float) -> np.ndarray:
@@ -154,11 +152,7 @@ async def _frame_steps_at(hz: int, rate: float) -> np.ndarray:
         picture = int(round(t * 1000)) // 25  # the newest picture at time t
         value = 0.2 if picture == 0 else 0.9
         node.inputs.input._write(
-            Frame(
-                topic="test",
-                timestamp=picture * 0.025,
-                payload=MatrixPayload(np.full((3, 1), value, np.float32)),
-            )
+            Frame(topic="test", timestamp=picture * 0.025, payload=MatrixPayload(np.full((3, 1), value, np.float32)))
         )
         node.inputs.rate._write(_matrix(rate))
         await node.pull(TickContext(tick=n, t=t, dt=0.0 if n == 0 else 1 / hz, wall_time=t))

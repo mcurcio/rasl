@@ -1,4 +1,5 @@
-"""The compiled graph a runtime executes."""
+"""The compiled graph a runtime executes.
+"""
 
 from __future__ import annotations
 
@@ -105,26 +106,22 @@ class ExecutionPlan:
             node = self.nodes[node_id]
             inputs = get_inputs(node)
             outputs = get_outputs(node)
-            nodes_desc.append(
-                {
-                    "id": node.id,
-                    "type": type(node).__name__,
-                    "inputs": list(inputs.names),
-                    "outputs": list(outputs.names),
-                }
-            )
+            nodes_desc.append({
+                "id": node.id,
+                "type": type(node).__name__,
+                "inputs": list(inputs.names),
+                "outputs": list(outputs.names),
+            })
 
         edges_desc: List[Tuple[str, str, str, str]] = []
         for source_id, edge_list in self.adjacency.items():
             for edge in edge_list:
-                edges_desc.append(
-                    (
-                        edge.source,
-                        edge.source_port,
-                        edge.target,
-                        edge.target_port,
-                    )
-                )
+                edges_desc.append((
+                    edge.source,
+                    edge.source_port,
+                    edge.target,
+                    edge.target_port,
+                ))
 
         return {
             "nodes": nodes_desc,

@@ -24,19 +24,13 @@ def _tick(n: int = 0) -> TickContext:
 
 
 async def _sum(
-    table: np.ndarray | MatrixPayload,
-    slots: list[list[float]] | np.ndarray,
-    *,
-    stamps: tuple[float, float] = (1.0, 0.5),
-    **settings: object,
+    table: np.ndarray | MatrixPayload, slots: list[list[float]] | np.ndarray, *, stamps: tuple[float, float] = (1.0, 0.5), **settings: object
 ) -> Frame:
     """``table`` summed over ``slots`` by a new SlotSum node (``extras 2`` unless set): the written frame."""
     node = SlotSumNode(SlotSumNode.Config(id="sums", **{"extras": 2, **settings}))
     payload = table if isinstance(table, MatrixPayload) else MatrixPayload(np.asarray(table, np.float32))
     node.inputs.table._write(Frame(topic="t", timestamp=stamps[0], payload=payload))
-    node.inputs.slots._write(
-        Frame(topic="s", timestamp=stamps[1], payload=MatrixPayload(np.asarray(slots, np.float32)))
-    )
+    node.inputs.slots._write(Frame(topic="s", timestamp=stamps[1], payload=MatrixPayload(np.asarray(slots, np.float32))))
     await node.pull(_tick())
     frame = node.outputs.sums._publish()
     assert frame is not None
@@ -44,14 +38,9 @@ async def _sum(
 
 
 async def test_each_slot_sums_its_window_or_its_extra_row_and_an_empty_or_malformed_slot_sums_zeros() -> None:
-    table = _measure(
-        _cells((_lch(0.75, 0.12, np.arange(0.5, 360.0, 1.0)), 1), ((0.5, 0.5, 0.5), 40), ((0, 0, 0), 20)),
-        0.07,
-    )
+    table = _measure(_cells((_lch(0.75, 0.12, np.arange(0.5, 360.0, 1.0)), 1), ((0.5, 0.5, 0.5), 40), ((0, 0, 0), 20)), 0.07)
     values = table.data.astype(np.float64)
-    frame = await _sum(
-        table, [[1, 100.5 / 360, 22 / 360], [2, 0, NAN], [2, 1, NAN], [0, NAN, NAN], [1, 29, 40]]
-    )
+    frame = await _sum(table, [[1, 100.5 / 360, 22 / 360], [2, 0, NAN], [2, 1, NAN], [0, NAN, NAN], [1, 29, 40]])
     sums = np.asarray(frame.payload, dtype=np.float64)
     assert sums.shape == (5, 7) and type(frame.payload) is MatrixPayload  # a plain matrix: sums are no table
     np.testing.assert_allclose(sums[0], values[89:111].sum(axis=0), rtol=1e-6)  # 22 bins round bin 100
@@ -69,11 +58,7 @@ async def test_overlapping_slots_count_a_row_in_each() -> None:
 async def test_linear_and_extras_settings_read_any_binned_table() -> None:
     table = np.arange(9.0).reshape(9, 1)  # 8 bins and one extra row
     out = await _sum(table, [[1, 0.5 / 8, 3 / 8], [2, 0, NAN], [2, 1, NAN]], extras=1, circular=False)
-    assert np.asarray(out.payload)[:, 0].tolist() == [
-        0.0 + 1.0,
-        8.0,
-        0.0,
-    ]  # bin -1 cut; extra 1 does not exist
+    assert np.asarray(out.payload)[:, 0].tolist() == [0.0 + 1.0, 8.0, 0.0]  # bin -1 cut; extra 1 does not exist
     out = await _sum(table, [[1, 0.5 / 9, 3 / 9]], extras=0, circular=True)
     assert np.asarray(out.payload)[:, 0].tolist() == [8.0 + 0.0 + 1.0]  # 9 bins, wrapping
 
@@ -83,21 +68,15 @@ async def test_written_on_every_pull_once_both_have_a_frame_stamped_with_the_new
     node.inputs.table._write(Frame(topic="t", timestamp=2.0, payload=_measure(_cells((RED, 10)), 0.07)))
     await node.pull(_tick(0))
     assert node.outputs.sums._publish() is None  # no slots yet
-    node.inputs.slots._write(
-        Frame(topic="s", timestamp=5.0, payload=MatrixPayload(np.float32([[1, 29.5 / 360, 22 / 360]])))
-    )
+    node.inputs.slots._write(Frame(topic="s", timestamp=5.0, payload=MatrixPayload(np.float32([[1, 29.5 / 360, 22 / 360]]))))
     seen = []
     for n in range(1, 4):
         await node.pull(_tick(n))
         frame = node.outputs.sums._publish()
         assert frame is not None and frame.timestamp == 5.0  # the newer of the two
-        assert not any(
-            np.shares_memory(np.asarray(frame.payload), s) for s in seen
-        )  # a fresh payload each pull
+        assert not any(np.shares_memory(np.asarray(frame.payload), s) for s in seen)  # a fresh payload each pull
         seen.append(np.asarray(frame.payload))
-    node.inputs.table._write(
-        Frame(topic="t", timestamp=7.0, payload=_measure(_cells((RED, 5), ((0, 0, 0), 5)), 0.07))
-    )
+    node.inputs.table._write(Frame(topic="t", timestamp=7.0, payload=_measure(_cells((RED, 5), ((0, 0, 0), 5)), 0.07)))
     await node.pull(_tick(4))
     frame = node.outputs.sums._publish()
     assert frame is not None and frame.timestamp == 7.0
@@ -106,12 +85,8 @@ async def test_written_on_every_pull_once_both_have_a_frame_stamped_with_the_new
 
 def test_the_sums_are_k_by_the_tables_width_when_the_plan_is_built() -> None:
     node = SlotSumNode(SlotSumNode.Config(id="sums", extras=2))
-    assert node.output_counts({"table": InputSize(362, 7), "slots": InputSize(4, 3)}) == {
-        "sums": InputSize(4, 7)
-    }
-    assert node.output_counts({"table": InputSize(None, None), "slots": InputSize(None, 3)}) == {
-        "sums": InputSize(None, None)
-    }
+    assert node.output_counts({"table": InputSize(362, 7), "slots": InputSize(4, 3)}) == {"sums": InputSize(4, 7)}
+    assert node.output_counts({"table": InputSize(None, None), "slots": InputSize(None, 3)}) == {"sums": InputSize(None, None)}
     plan = parse_config(
         "graph { node literal t matrix [[1, 2], [3, 4], [5, 6]]; node literal s matrix [[1, 0.5, 1], [2, 0, 0]];"
         " node SlotSum sums { extras 1; connect t table; connect s slots; }"
@@ -151,9 +126,5 @@ def test_slots_of_another_width_are_refused_when_the_config_loads(literal: str) 
     """The port takes rows of 3: a flat 3 x 1 matrix is not regrouped into one slot (that is Reshape's job)."""
     table = "node literal t matrix [[1], [2], [3]];"
     with pytest.raises(ConfigError, match=r"sums\.slots takes rows of 3"):
-        parse_config(
-            f"graph {{ {table} node literal s matrix {literal}; node SlotSum sums {{ connect t table; connect s slots; }} }}"
-        )
-    parse_config(
-        f"graph {{ {table} node literal s matrix [[1, 0.08, 0.11]]; node SlotSum sums {{ connect t table; connect s slots; }} }}"
-    )
+        parse_config(f"graph {{ {table} node literal s matrix {literal}; node SlotSum sums {{ connect t table; connect s slots; }} }}")
+    parse_config(f"graph {{ {table} node literal s matrix [[1, 0.08, 0.11]]; node SlotSum sums {{ connect t table; connect s slots; }} }}")

@@ -28,7 +28,6 @@ class RASLContext(BaseContext):
     Attributes:
         state: The server's ``AppState`` (runtime, plan and start time).
     """
-
     state: Any
 
 
@@ -44,7 +43,6 @@ class Edge:
         target: ID of the node that receives frames.
         target_port: Name of the input port on the target node.
     """
-
     source: str
     source_port: str
     target: str
@@ -61,7 +59,6 @@ class GraphNode:
         inputs: Names of the node's input ports.
         outputs: Names of the node's output ports.
     """
-
     id: str
     type: str
     inputs: List[str]
@@ -77,7 +74,6 @@ class Graph:
         edges: Every connection between nodes.
         topological_order: Node IDs in execution order: sources first, sinks last.
     """
-
     nodes: List[GraphNode]
     edges: List[Edge]
     topological_order: List[str]
@@ -107,7 +103,6 @@ class NodeMetrics:
             clock (not Unix time, so not comparable with ``MetricsSnapshot.timestamp``); null if
             no call has failed.
     """
-
     node_id: str
     handle_count: int
     success_count: int
@@ -128,7 +123,6 @@ class MetricsSnapshot:
         timestamp: Unix time in seconds when the snapshot was taken.
         nodes: One entry per node that has been pulled at least once.
     """
-
     timestamp: float
     nodes: List[NodeMetrics]
 
@@ -154,7 +148,6 @@ class Health:
         last_reload_error: Why the last reload failed; null unless it failed.
         last_reload_at: When the last reload attempt ended, in Unix seconds.
     """
-
     status: str
     uptime_seconds: float
     tick_count: int
@@ -179,7 +172,6 @@ class Node:
         edges: The edges that leave this node. Edges that arrive at it are not listed.
         metrics: The node's pull() counters; null until its first pull() is recorded.
     """
-
     id: str
     type: str
     inputs: List[str]
@@ -226,7 +218,8 @@ def _graph_from_plan(plan: Any) -> Graph:
     ]
 
     edges = [
-        Edge(source=s, source_port=sp, target=t, target_port=tp) for (s, sp, t, tp) in desc.get("edges", [])
+        Edge(source=s, source_port=sp, target=t, target_port=tp)
+        for (s, sp, t, tp) in desc.get("edges", [])
     ]
 
     return Graph(
@@ -240,7 +233,6 @@ def _graph_from_plan(plan: Any) -> Graph:
 class Query(EditorQuery):
     """Root query type: views of the server, the running graph, node metrics, and the
     config files as written (the editor's, from ``EditorQuery``)."""
-
     @strawberry.field
     def health(self, info: Info[RASLContext, None]) -> Health:
         """Server health: ok, degraded or stalled, and the facts behind it."""
@@ -316,7 +308,6 @@ class Query(EditorQuery):
 @strawberry.type
 class Subscription(EditorSubscription):
     """Root subscription type: live node metrics, and changes to the config files."""
-
     @strawberry.subscription
     async def metrics_stream(
         self, info: Info[RASLContext, None], interval_ms: int = 1000

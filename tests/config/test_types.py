@@ -23,8 +23,7 @@ class TestKinds:
     def test_a_plain_matrix_of_another_width_does_not_feed_a_generic_color_input(self) -> None:
         # Owner, 2026-12-05: a matrix coerces into the generic ColorPayload (as sRGB), 3 columns wide
         with pytest.raises(
-            ConfigError,
-            match=r"wave.out emits 1 columns, but bulbs.color takes ColorPayload \(3 components\)",
+            ConfigError, match=r"wave.out emits 1 columns, but bulbs.color takes ColorPayload \(3 components\)"
         ):
             parse_config(_graph(WAVE, LIFX.format(source="wave")))
 
@@ -57,20 +56,13 @@ class TestKinds:
             )
         )
         # A color literal is a ColorPayload that carries its model
-        assert issubclass(
-            get_outputs(plan.nodes["warm"]).get("out").spec.resolve_payload_types()[0], ColorPayload
-        )
-        assert (
-            get_outputs(plan.nodes["hsl"]).get("out").spec.resolve_payload_types()[0].__name__
-            == "HslColorPayload"
-        )
+        assert issubclass(get_outputs(plan.nodes["warm"]).get("out").spec.resolve_payload_types()[0], ColorPayload)
+        assert get_outputs(plan.nodes["hsl"]).get("out").spec.resolve_payload_types()[0].__name__ == "HslColorPayload"
 
 
 class TestPassThrough:
     def test_color_through_a_pass_through_node_feeds_a_color_input(self) -> None:
-        parse_config(
-            _graph(WAVE, COLOR, "node Smooth calm { connect rgb input; }", LIFX.format(source="calm"))
-        )
+        parse_config(_graph(WAVE, COLOR, "node Smooth calm { connect rgb input; }", LIFX.format(source="calm")))
 
     def test_a_plain_matrix_of_another_width_through_it_is_refused_on_the_line_it_feeds(self) -> None:
         # The width a pass-through carries is known once the counts are (errata E14): checked as a

@@ -58,7 +58,7 @@ class TestColorConvert:
         """Red in sRGB converts to expected OKLCH."""
         red_rgb = np.array([[1.0, 0.0, 0.0]], dtype=np.float32)
         oklch = convert(red_rgb, "srgb", "oklch")
-
+        
         # Red should have high lightness, high chroma, hue around 0.08 (29°)
         assert oklch[0, 0] > 0.5  # L > 0.5
         assert oklch[0, 1] > 0.1  # C > 0.1
@@ -73,7 +73,7 @@ class TestColorConvert:
 
     def test_roundtrip_srgb_okhsl(self) -> None:
         """sRGB → OkHSL → sRGB roundtrip preserves values.
-
+        
         Note: OkHSL uses approximations for gamut mapping, so precision
         is limited compared to exact color spaces like OKLCH.
         """
@@ -85,27 +85,24 @@ class TestColorConvert:
 
     def test_okhsv_produces_valid_rgb(self) -> None:
         """OkHSV → sRGB produces valid in-gamut colors.
-
+        
         Note: OkHSV uses simplified gamut mapping, so roundtrip precision
         is limited. The primary use case is generating colors from HSV inputs.
         """
         # Create colors at various hue/saturation/value combinations
-        okhsv = np.array(
-            [
-                [0.0, 0.8, 0.8],  # Red-ish
-                [0.33, 0.8, 0.8],  # Green-ish
-                [0.66, 0.8, 0.8],  # Blue-ish
-                [0.5, 0.5, 0.5],  # Mid gray-ish
-            ],
-            dtype=np.float32,
-        )
-
+        okhsv = np.array([
+            [0.0, 0.8, 0.8],   # Red-ish
+            [0.33, 0.8, 0.8],  # Green-ish
+            [0.66, 0.8, 0.8],  # Blue-ish
+            [0.5, 0.5, 0.5],   # Mid gray-ish
+        ], dtype=np.float32)
+        
         rgb = convert(okhsv, "okhsv", "srgb")
-
+        
         # All colors should be valid (in gamut)
         assert np.all(rgb >= 0.0)
         assert np.all(rgb <= 1.0)
-
+        
         # Should produce distinct colors
         assert rgb.shape == (4, 3)
 
@@ -113,38 +110,32 @@ class TestColorConvert:
         """OkHSL hue should be more uniform than OKLCH."""
         # Create colors at evenly spaced hues in OkHSL
         hues = np.linspace(0, 1, 7)[:-1]  # 0, 1/6, 2/6, 3/6, 4/6, 5/6
-        okhsl = np.stack(
-            [
-                hues,
-                np.full_like(hues, 0.8),  # saturation
-                np.full_like(hues, 0.5),  # lightness
-            ],
-            axis=-1,
-        ).astype(np.float32)
-
+        okhsl = np.stack([
+            hues,
+            np.full_like(hues, 0.8),  # saturation
+            np.full_like(hues, 0.5),  # lightness
+        ], axis=-1).astype(np.float32)
+        
         rgb = convert(okhsl, "okhsl", "srgb")
-
+        
         # All colors should be valid (in gamut)
         assert np.all(rgb >= 0.0)
         assert np.all(rgb <= 1.0)
-
+        
         # Should produce distinct colors
         assert rgb.shape == (6, 3)
 
     def test_batch_conversion(self) -> None:
         """Convert multiple colors at once."""
-        colors = np.array(
-            [
-                [1.0, 0.0, 0.0],  # Red
-                [0.0, 1.0, 0.0],  # Green
-                [0.0, 0.0, 1.0],  # Blue
-            ],
-            dtype=np.float32,
-        )
-
+        colors = np.array([
+            [1.0, 0.0, 0.0],  # Red
+            [0.0, 1.0, 0.0],  # Green
+            [0.0, 0.0, 1.0],  # Blue
+        ], dtype=np.float32)
+        
         oklch = convert(colors, "srgb", "oklch")
         assert oklch.shape == (3, 3)
-
+        
         # Each color should have different hue
         hues = oklch[:, 2]
         assert not np.allclose(hues[0], hues[1])
@@ -152,14 +143,11 @@ class TestColorConvert:
 
     def test_rec709_linear_roundtrip(self) -> None:
         """Rec.709 R′G′B′ gamma encoding roundtrips with linear RGB."""
-        linear = np.array(
-            [
-                [0.0, 0.0, 0.0],
-                [0.02, 0.1, 0.5],
-                [1.0, 0.5, 0.25],
-            ],
-            dtype=np.float32,
-        )
+        linear = np.array([
+            [0.0, 0.0, 0.0],
+            [0.02, 0.1, 0.5],
+            [1.0, 0.5, 0.25],
+        ], dtype=np.float32)
 
         rec = convert(linear, "linear", "rec709_rgb_prime")
         recovered = convert(rec, "rec709_rgb_prime", "linear")
@@ -200,10 +188,10 @@ class TestColorConvert:
         """HSBK → sRGB → HSBK keeps hue/sat/brightness roughly stable."""
         hsbk = np.array(
             [
-                [0.0, 1.0, 1.0, 0.2],  # warm red
+                [0.0, 1.0, 1.0, 0.2],   # warm red
                 [0.33, 0.5, 0.8, 0.5],  # mid
-                [0.66, 0.75, 0.6, 0.9],  # cool
-                [0.0, 0.0, 0.5, 0.0],  # kelvin-only warm white
+                [0.66, 0.75, 0.6, 0.9], # cool
+                [0.0, 0.0, 0.5, 0.0],   # kelvin-only warm white
             ],
             dtype=np.float32,
         )
@@ -228,36 +216,27 @@ class TestColorRoundtrips:
     """Comprehensive roundtrip tests for all color space conversions."""
 
     # Primary colors that should roundtrip well
-    PRIMARY_COLORS = np.array(
-        [
-            [1.0, 0.0, 0.0],  # Red
-            [0.0, 1.0, 0.0],  # Green
-            [0.0, 0.0, 1.0],  # Blue
-        ],
-        dtype=np.float32,
-    )
-
+    PRIMARY_COLORS = np.array([
+        [1.0, 0.0, 0.0],  # Red
+        [0.0, 1.0, 0.0],  # Green
+        [0.0, 0.0, 1.0],  # Blue
+    ], dtype=np.float32)
+    
     # Secondary colors
-    SECONDARY_COLORS = np.array(
-        [
-            [1.0, 1.0, 0.0],  # Yellow
-            [0.0, 1.0, 1.0],  # Cyan
-            [1.0, 0.0, 1.0],  # Magenta
-        ],
-        dtype=np.float32,
-    )
-
+    SECONDARY_COLORS = np.array([
+        [1.0, 1.0, 0.0],  # Yellow
+        [0.0, 1.0, 1.0],  # Cyan
+        [1.0, 0.0, 1.0],  # Magenta
+    ], dtype=np.float32)
+    
     # Grayscale
-    GRAYS = np.array(
-        [
-            [0.0, 0.0, 0.0],  # Black
-            [0.25, 0.25, 0.25],
-            [0.5, 0.5, 0.5],
-            [0.75, 0.75, 0.75],
-            [1.0, 1.0, 1.0],  # White
-        ],
-        dtype=np.float32,
-    )
+    GRAYS = np.array([
+        [0.0, 0.0, 0.0],  # Black
+        [0.25, 0.25, 0.25],
+        [0.5, 0.5, 0.5],
+        [0.75, 0.75, 0.75],
+        [1.0, 1.0, 1.0],  # White
+    ], dtype=np.float32)
 
     def test_rgb_oklch_rgb_primaries(self) -> None:
         """RGB → OKLCH → RGB roundtrip for primary colors."""
@@ -280,7 +259,7 @@ class TestColorRoundtrips:
 
     def test_rgb_oklab_rgb_primaries(self) -> None:
         """RGB → Oklab → RGB roundtrip for primary colors.
-
+        
         Note: Oklab goes through XYZ hub in colour-science which can
         cause precision loss for some colors.
         """
@@ -305,27 +284,24 @@ class TestColorRoundtrips:
         """OkHSL rainbow should produce full spectrum of colors."""
         # Create rainbow at full saturation, mid lightness
         hues = np.linspace(0, 1, 12, endpoint=False)
-        okhsl = np.stack(
-            [
-                hues,
-                np.ones_like(hues),  # Full saturation
-                np.full_like(hues, 0.5),  # Mid lightness
-            ],
-            axis=-1,
-        ).astype(np.float32)
-
+        okhsl = np.stack([
+            hues,
+            np.ones_like(hues),  # Full saturation
+            np.full_like(hues, 0.5),  # Mid lightness
+        ], axis=-1).astype(np.float32)
+        
         rgb = convert(okhsl, "okhsl", "srgb")
-
+        
         # All colors should be valid
         assert np.all(rgb >= 0.0)
         assert np.all(rgb <= 1.0)
-
+        
         # Should have variety - not all same color
         # Check that we have different dominant channels
         dominant = np.argmax(rgb, axis=1)
         unique_dominant = len(np.unique(dominant))
         assert unique_dominant >= 2, "Rainbow should have multiple dominant color channels"
-
+        
         # Check that colors span a reasonable range
         assert rgb.max() > 0.8, "Should have bright colors"
         assert rgb.min() < 0.2, "Should have dark components"
@@ -335,7 +311,7 @@ class TestColorRoundtrips:
         # Grays have S=0, so hue doesn't matter
         okhsl = convert(self.GRAYS, "srgb", "okhsl")
         recovered = convert(okhsl, "okhsl", "srgb")
-
+        
         # Grays should roundtrip well since they don't depend on gamut mapping
         np.testing.assert_array_almost_equal(recovered, self.GRAYS, decimal=2)
 
@@ -343,11 +319,11 @@ class TestColorRoundtrips:
         """OKLCH and OkHSL should have the same hue for a given color."""
         oklch = convert(self.PRIMARY_COLORS, "srgb", "oklch")
         okhsl = convert(self.PRIMARY_COLORS, "srgb", "okhsl")
-
+        
         # Hue is the third component in OKLCH and first in OkHSL
         oklch_hue = oklch[:, 2]
         okhsl_hue = okhsl[:, 0]
-
+        
         # Hues should match (both derived from Oklab a, b)
         np.testing.assert_array_almost_equal(oklch_hue, okhsl_hue, decimal=4)
 
@@ -367,7 +343,7 @@ class TestColorPayloadToModel:
         data = np.array([[1.0, 0.0, 0.0]], dtype=np.float32)
         payload = RgbColorPayload(data)
         result = payload.to_model(OklchColorPayload)
-
+        
         assert result.model == "oklch"
         assert isinstance(result, OklchColorPayload)
         assert result is not payload
@@ -377,7 +353,7 @@ class TestColorPayloadToModel:
         data = np.array([[0.8, 0.3, 0.5]], dtype=np.float32)
         payload = RgbColorPayload(data)
         result = payload.to_model(OkhslColorPayload)
-
+        
         assert result.model == "okhsl"
         assert isinstance(result, OkhslColorPayload)
         # H, S, L should all be in [0, 1]
@@ -389,7 +365,7 @@ class TestColorPayloadToModel:
         data = np.array([[0.5, 0.5, 0.5]], dtype=np.float32)
         payload = ColorPayload(data, model="srgb", encoding="linear")
         result = payload.to_model(OklchColorPayload)
-
+        
         assert result.encoding == "srgb"
 
     def test_to_model_requires_subclass(self) -> None:
@@ -405,7 +381,7 @@ class TestColorPayloadToModel:
         payload = RgbColorPayload(data)
         oklch = payload.to_model(OklchColorPayload)
         recovered = oklch.to_model(RgbColorPayload)
-
+        
         np.testing.assert_array_almost_equal(recovered.data, data, decimal=4)
 
     def test_to_model_rec709(self) -> None:
@@ -440,14 +416,7 @@ class TestOklabIsSigned:
 
     @pytest.mark.parametrize(
         "rgb",
-        [
-            [1.0, 0.0, 0.0],
-            [0.0, 1.0, 0.0],
-            [0.0, 0.0, 1.0],
-            [0.2, 0.6, 0.9],
-            [1.0, 1.0, 0.0],
-            [0.5, 0.5, 0.5],
-        ],
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.2, 0.6, 0.9], [1.0, 1.0, 0.0], [0.5, 0.5, 0.5]],
     )
     def test_srgb_round_trips_through_oklab(self, rgb) -> None:
         pixels = np.array([rgb], dtype=np.float32)

@@ -43,12 +43,7 @@ def test_both_select_columns_of_hue_slice_take_the_n_column() -> None:
 
 def test_the_off_part_is_the_dark_row_of_n() -> None:
     plan = parse_config(CONFIG)
-    off = [
-        e
-        for edges in plan.adjacency.values()
-        for e in edges
-        if (e.target, e.target_port) == ("x/shares", "off")
-    ]
+    off = [e for edges in plan.adjacency.values() for e in edges if (e.target, e.target_port) == ("x/shares", "off")]
     assert len(off) == 1 and off[0].source == "x/n" and off[0].source_slice is not None
     assert (off[0].source_slice.start, off[0].source_slice.end) == (DARK_ROW, DARK_ROW + 1)
 
@@ -76,16 +71,9 @@ def test_the_cover_and_score_slices_end_after_the_neutral_row_leaving_dark_out()
 
 def test_the_part_slot_picker_holds_to_part_eps_is_1_minus_the_dark_row_of_n() -> None:
     plan = parse_config(CONFIG)
-    part = [
-        e
-        for edges in plan.adjacency.values()
-        for e in edges
-        if (e.target, e.target_port) == ("y/pick", "part")
-    ]
+    part = [e for edges in plan.adjacency.values() for e in edges if (e.target, e.target_port) == ("y/pick", "part")]
     assert len(part) == 1 and part[0].source == "y/lit"
-    dark = [
-        e for edges in plan.adjacency.values() for e in edges if (e.target, e.target_port) == ("y/lit", "b")
-    ]
+    dark = [e for edges in plan.adjacency.values() for e in edges if (e.target, e.target_port) == ("y/lit", "b")]
     assert len(dark) == 1 and dark[0].source == "y/n" and dark[0].source_slice is not None
     assert (dark[0].source_slice.start, dark[0].source_slice.end) == (DARK_ROW, DARK_ROW + 1)
     lit = _settings("y/lit")

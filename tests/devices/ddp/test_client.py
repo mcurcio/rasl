@@ -70,9 +70,7 @@ def test_the_sequence_number_runs_1_to_15_and_wraps(client: DDPClient, receiver:
     assert [p[1] for p in _packets(receiver, 17)] == [*range(1, 16), 1, 2]
 
 
-def test_send_nonblocking_returns_0_when_the_whole_frame_went(
-    client: DDPClient, receiver: socket.socket
-) -> None:
+def test_send_nonblocking_returns_0_when_the_whole_frame_went(client: DDPClient, receiver: socket.socket) -> None:
     assert client.send_nonblocking(np.zeros(2000, dtype=np.uint8)) == 0
     packets = _packets(receiver, 2)
     assert [p[0] & _PUSH for p in packets] == [0, _PUSH]

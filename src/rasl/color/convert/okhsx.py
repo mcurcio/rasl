@@ -1,4 +1,5 @@
-"""Okhsl and Okhsv (Bjorn Ottosson's perceptual HSL and HSV), to and from sRGB."""
+"""Okhsl and Okhsv (Bjorn Ottosson's perceptual HSL and HSV), to and from sRGB.
+"""
 
 from __future__ import annotations
 
@@ -15,7 +16,11 @@ _K3 = (1.0 + _K1) / (1.0 + _K2)
 def _toe(x: float | NDArray) -> float | NDArray:
     """Map Oklab lightness L to the lightness estimate Lr that Okhsl and Okhsv use."""
     x = np.asarray(x, dtype=np.float64)
-    return 0.5 * (_K3 * x - _K1 + np.sqrt((_K3 * x - _K1) ** 2 + 4 * _K2 * _K3 * x))
+    return 0.5 * (
+        _K3 * x
+        - _K1
+        + np.sqrt((_K3 * x - _K1) ** 2 + 4 * _K2 * _K3 * x)
+    )
 
 
 def _toe_inv(x: float | NDArray) -> float | NDArray:
@@ -112,12 +117,7 @@ def _st_mid(a: NDArray, b: NDArray) -> tuple[NDArray, NDArray]:
     t = 0.11239642 + 1.0 / (
         1.61320320
         - 0.68124379 * b
-        + a
-        * (
-            0.40370612
-            + 0.90148123 * b
-            + a * (-0.27087943 + 0.61223990 * b + a * (0.00299215 - 0.45399568 * b - 0.14661872 * a))
-        )
+        + a * (0.40370612 + 0.90148123 * b + a * (-0.27087943 + 0.61223990 * b + a * (0.00299215 - 0.45399568 * b - 0.14661872 * a)))
     )
     return s, t
 

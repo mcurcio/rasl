@@ -519,9 +519,7 @@ class TestSyncPackets:
         raw[45:47] = b"\x00\x00"
         assert decode_sync(bytes(raw)) is None
 
-    @pytest.mark.parametrize(
-        "args", [(b"short", 1, 0), (bytes(16), 0, 0), (bytes(16), 64000, 0), (bytes(16), 1, 256)]
-    )
+    @pytest.mark.parametrize("args", [(b"short", 1, 0), (bytes(16), 0, 0), (bytes(16), 64000, 0), (bytes(16), 1, 256)])
     def test_bad_arguments_raise(self, args) -> None:
         from rasl.devices.sacn.protocol import encode_sync
 

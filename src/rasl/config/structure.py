@@ -82,9 +82,7 @@ ROUTING_KEYWORDS: Final[frozenset[str]] = frozenset({"connect", "edge"})
 _PARAM_TARGET: Final[re.Pattern[str]] = re.compile(rf"^(?P<node>{ID_PATTERN})\.(?P<key>{ID_PATTERN})\Z")
 """What a ``param`` line points at: ``<inner node>.<setting key>``."""
 
-_OUTPUT_TARGET: Final[re.Pattern[str]] = re.compile(
-    rf"^(?P<node>{ID_PATTERN})(?:\.(?P<port>{ID_PATTERN}))?\Z"
-)
+_OUTPUT_TARGET: Final[re.Pattern[str]] = re.compile(rf"^(?P<node>{ID_PATTERN})(?:\.(?P<port>{ID_PATTERN}))?\Z")
 """What an ``output`` line points at: ``<inner node>`` or ``<inner node>.<output port>``."""
 
 
@@ -565,9 +563,7 @@ def _required_settings(
     if graph_type is None:
         ensure_nodes_loaded()
         fields = getattr(getattr(get_node_class(type_name), "Config", None), "model_fields", {})
-        return frozenset(
-            field.alias or name for name, field in fields.items() if field.is_required() and name != "id"
-        )
+        return frozenset(field.alias or name for name, field in fields.items() if field.is_required() and name != "id")
     return frozenset(
         param.name
         for param in graph_type.params
@@ -747,16 +743,10 @@ def _read_type(
                     "rasl/graph-type-scope",
                 )
 
-    def pointer(
-        line: Directive, kind: str, form: str, value: str, pattern: re.Pattern[str]
-    ) -> re.Match[str] | None:
+    def pointer(line: Directive, kind: str, form: str, value: str, pattern: re.Pattern[str]) -> re.Match[str] | None:
         match = pattern.match(value)
         if match is None:
-            problem(
-                line,
-                f"graph {name}: {kind} '{value}' is not '{form.split(' ', 2)[2]}'",
-                "rasl/graph-type-line",
-            )
+            problem(line, f"graph {name}: {kind} '{value}' is not '{form.split(' ', 2)[2]}'", "rasl/graph-type-line")
             return None
         if match.group("node") not in local:
             problem(
@@ -784,9 +774,7 @@ def _read_type(
                 return None
             found = ParamTarget(match.group("node"), match.group("key"))
             if found in targets:
-                problem(
-                    line, f"graph {name}: param '{values[0]}' gives '{value}' twice", "rasl/graph-type-line"
-                )
+                problem(line, f"graph {name}: param '{values[0]}' gives '{value}' twice", "rasl/graph-type-line")
                 return None
             targets.append(found)
         return tuple(targets)
@@ -798,9 +786,7 @@ def _read_type(
             problem(line, f"graph {name}: output takes two values, like '{form}'", "rasl/graph-type-line")
             return None
         if "[" in values[1]:
-            problem(
-                line, f"graph {name}: an output port takes no slice, like '{form}'", "rasl/graph-type-line"
-            )
+            problem(line, f"graph {name}: an output port takes no slice, like '{form}'", "rasl/graph-type-line")
             return None
         return pointer(line, "output", form, values[1], _OUTPUT_TARGET)
 

@@ -150,7 +150,9 @@ async def test_crossfade_count_mismatch_is_error() -> None:
     node = CrossfadeNode(CrossfadeNode.Config(id="x", seconds=0.0))
 
     c0 = ColorPayload(np.array([[0.1, 0.2, 0.3]], dtype=np.float32), model="hsl")
-    c1 = ColorPayload(np.array([[0.9, 0.8, 0.7], [0.8, 0.7, 0.6]], dtype=np.float32), model="hsl")
+    c1 = ColorPayload(
+        np.array([[0.9, 0.8, 0.7], [0.8, 0.7, 0.6]], dtype=np.float32), model="hsl"
+    )
 
     node.inputs.input0._write(_frame(c0))
     node.inputs.input1._write(_frame(c1))
@@ -208,19 +210,10 @@ async def test_oklab_input0_takes_srgb_input1_converted_and_ends_at_it_in_oklab(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("model", "expected"),
-    [
-        ("hsl", HslColorPayload),
-        ("oklab", OklabColorPayload),
-        ("rgb", RgbColorPayload),
-        ("plain", RgbColorPayload),
-    ],
+    [("hsl", HslColorPayload), ("oklab", OklabColorPayload), ("rgb", RgbColorPayload), ("plain", RgbColorPayload)],
 )
 async def test_in_a_graph_the_built_output_type_is_the_type_it_writes(model: str, expected: type) -> None:
-    a = (
-        "node literal a matrix [[1, 0.5, 0], [0.2, 0.2, 0.9]];"
-        if model == "plain"
-        else f"node Color a {model} {{ connect warm; }}"
-    )
+    a = "node literal a matrix [[1, 0.5, 0], [0.2, 0.2, 0.9]];" if model == "plain" else f"node Color a {model} {{ connect warm; }}"
     config = f"""
 graph {{
     node literal warm color:srgb [[1, 0.5, 0], [0.2, 0.2, 0.9]];

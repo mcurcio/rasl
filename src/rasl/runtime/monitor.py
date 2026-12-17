@@ -112,7 +112,9 @@ class NodeMonitor:
         stats.consecutive_failures = 0
         stats.total_execution_time_ms += execution_time_ms
 
-    def record_failure(self, node_id: str, error: Exception, execution_time_ms: float = 0.0) -> int:
+    def record_failure(
+        self, node_id: str, error: Exception, execution_time_ms: float = 0.0
+    ) -> int:
         """Record a failed pull() call for a node.
 
         Args:

@@ -62,7 +62,5 @@ def frames_of(chains: Iterable[tuple[str, ...]]) -> tuple[Frame, ...]:
             assert key is not None  # depth >= 1
             if key not in frames:
                 path = prefix[-1]
-                frames[key] = Frame(
-                    id=key, label=PurePath(path).name, path=path, parent=frame_id(prefix[:-1])
-                )
+                frames[key] = Frame(id=key, label=PurePath(path).name, path=path, parent=frame_id(prefix[:-1]))
     return tuple(frames.values())

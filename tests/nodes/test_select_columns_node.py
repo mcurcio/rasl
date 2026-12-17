@@ -63,16 +63,12 @@ def test_a_column_past_the_inputs_width_is_a_load_error_on_its_connection() -> N
         node.output_counts({"input": InputSize(362, 7)})
     assert caught.value.port == "input"
     with pytest.raises(ConfigError, match=r"columns \[3\] reach past the input's 3 columns") as error:
-        parse_config(
-            "graph {\n    node literal m matrix [[1, 2, 3]];\n    node SelectColumns pick { columns [3]; connect m; }\n}"
-        )
+        parse_config("graph {\n    node literal m matrix [[1, 2, 3]];\n    node SelectColumns pick { columns [3]; connect m; }\n}")
     assert error.value.line == 3  # the connect line's statement
 
 
 async def test_a_column_past_a_width_known_only_at_run_time_raises() -> None:
-    with pytest.raises(
-        ValueError, match=r"SelectColumns pick: columns \[0, 3\] reach past the input's 2 columns"
-    ):
+    with pytest.raises(ValueError, match=r"SelectColumns pick: columns \[0, 3\] reach past the input's 2 columns"):
         await _select(MatrixPayload(np.zeros((2, 2), np.float32)), [0, 3])
 
 

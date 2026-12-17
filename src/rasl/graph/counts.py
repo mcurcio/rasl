@@ -225,7 +225,8 @@ class CountResolver:
             sizing = forward + [
                 e
                 for e in edges
-                if self._is_back(e) and (self._end_without_source(e) or self._source_count(e) is not None)
+                if self._is_back(e)
+                and (self._end_without_source(e) or self._source_count(e) is not None)
             ]
             if forward and all((e.source, e.source_port) in self._uncounted for e in forward):
                 sizes[port.name] = InputSize(None, None)  # carries no elements (a counter)

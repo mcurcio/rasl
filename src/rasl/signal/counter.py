@@ -47,7 +47,9 @@ class RollingCounter(FramePayload):
         if self.modulus < 2:
             raise ValueError(f"RollingCounter modulus must be at least 2, got {self.modulus}")
         if not 0 <= self.value < self.modulus:
-            raise ValueError(f"RollingCounter value must be in [0, {self.modulus}), got {self.value}")
+            raise ValueError(
+                f"RollingCounter value must be in [0, {self.modulus}), got {self.value}"
+            )
 
     def advanced(self, by: int = 1) -> RollingCounter:
         """A new counter ``by`` steps on, wrapped into ``[0, modulus)``; this one is unchanged.
@@ -63,7 +65,9 @@ class RollingCounter(FramePayload):
             ValueError: If ``previous`` has another modulus.
         """
         if previous.modulus != self.modulus:
-            raise ValueError(f"Cannot compare counters of modulus {self.modulus} and {previous.modulus}")
+            raise ValueError(
+                f"Cannot compare counters of modulus {self.modulus} and {previous.modulus}"
+            )
         return (self.value - previous.value) % self.modulus
 
     @classmethod

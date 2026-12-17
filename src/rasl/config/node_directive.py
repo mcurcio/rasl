@@ -114,7 +114,9 @@ def _metadata(directive: Directive, tree: Rendered) -> dict[str, str] | None:
 
     def put(key: str, value: str, at: Directive) -> None:
         if key in metadata:
-            raise config_error(at, f"metadata key '{key}' is given twice", code="rasl/metadata", tree=tree)
+            raise config_error(
+                at, f"metadata key '{key}' is given twice", code="rasl/metadata", tree=tree
+            )
         metadata[key] = value
 
     for item in found:
@@ -221,7 +223,9 @@ def node_config(
     """
     node_class = get_node_class(node_type)
     if node_class is None:
-        raise config_error(directive, f"Unknown node type '{node_type}'", code="rasl/unknown-node", tree=tree)
+        raise config_error(
+            directive, f"Unknown node type '{node_type}'", code="rasl/unknown-node", tree=tree
+        )
 
     config_class = getattr(node_class, "Config", None)
     if config_class is None:
@@ -243,7 +247,9 @@ def node_config(
     # (BaseNodeConfig.from_positional refuses any, for a type that takes none)
     words = arg_texts(directive)[2:]
     try:
-        raw_config.update(config_class.from_positional(words, [value.text for value in directive.values[2:]]))
+        raw_config.update(
+            config_class.from_positional(words, [value.text for value in directive.values[2:]])
+        )
     except ValueError as e:
         raise config_error(directive, str(e), code="rasl/node-syntax", tree=tree) from None
 
@@ -271,13 +277,16 @@ def node_config(
         # Place the error on the directive that set the first failing key
         at = directive
         for err in failures:
-            if err["loc"]:
-                key = str(err["loc"][0])
+            if err['loc']:
+                key = str(err['loc'][0])
                 if key in placed:
                     at = placed[key]
                     break
 
-        errors = "; ".join(f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}" for err in failures)
+        errors = "; ".join(
+            f"{'.'.join(str(x) for x in err['loc'])}: {err['msg']}"
+            for err in failures
+        )
         raise config_error(
             at,
             f"Invalid config for node '{node_id}': {errors}",

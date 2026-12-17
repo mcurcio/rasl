@@ -23,6 +23,7 @@ from rasl.units import Frequency
 
 
 class BaseNodeConfig(BaseModel):
+
     """Base configuration shared by all nodes.
 
     Attributes:

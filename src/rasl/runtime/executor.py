@@ -249,14 +249,14 @@ class Executor:
         self._timing.sink_last_target_time[sink_id] = target_time
 
         start_time = time.perf_counter()
-
+        
         # Create tick trace for detailed timing
         self._timing.current_trace = TickTrace(
             tick=tick.tick,
             sink_id=sink_id,
             start_time=start_time,
         )
-
+        
         try:
             try:
                 await self._pull_node(sink_id, tick)
@@ -380,7 +380,7 @@ class Executor:
         self._monitor.record_success(node_id, pull_ms)
         if self._timing.current_trace:
             self._timing.current_trace.add_node(node_id, pull_ms)
-
+        
         # Track per-node stats
         if node_id not in self._timing.node_duration_samples:
             self._timing.node_duration_samples[node_id] = deque(maxlen=100)

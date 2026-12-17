@@ -74,9 +74,7 @@ def _sunset(n: int, shift: float = 0.0) -> np.ndarray:
 def _average(tables: list[HueTablePayload], weights: list[float] | None = None) -> HueTablePayload:
     """The weighted average of ``tables`` (equal weights by default): what smoothing makes of them."""
     w = np.full(len(tables), 1.0 / len(tables)) if weights is None else np.asarray(weights)
-    return HueTablePayload(
-        np.tensordot(w, np.stack([t.data.astype(np.float64) for t in tables]), 1).astype(np.float32)
-    )
+    return HueTablePayload(np.tensordot(w, np.stack([t.data.astype(np.float64) for t in tables]), 1).astype(np.float32))
 
 
 def _valid() -> np.ndarray:
@@ -89,9 +87,7 @@ def _valid() -> np.ndarray:
 def test_a_cell_is_dark_under_0_11_on_its_largest_channel_whatever_its_hue() -> None:
     # one float32 step under the limit, and the limit: read through linear light, neither crosses it
     under, at = float(np.nextafter(np.float32(DARK_PEAK), np.float32(0.0))), DARK_PEAK
-    cells = np.array(
-        [[under, 0, 0], [0, under, 0], [0, 0, under], [under] * 3, [at, 0, 0], [0, 0, at], [at] * 3]
-    )
+    cells = np.array([[under, 0, 0], [0, under, 0], [0, 0, under], [under] * 3, [at, 0, 0], [0, 0, at], [at] * 3])
     peak = ht.read_cells(MatrixPayload(cells.astype(np.float32))).peak
     assert ht.is_dark(peak).tolist() == [True, True, True, True, False, False, False]
     assert ht.is_dark(np.zeros(0)).shape == (0,)
@@ -120,20 +116,15 @@ def test_each_coloured_cell_sits_in_the_row_of_its_hue_and_every_value_is_a_sum_
     hue_rows = np.floor(np.degrees(np.arctan2(lab[:, 2], lab[:, 1]))).astype(int) % 360
     assert hue_rows[[0, 2, 5]].tolist() == [29, 264, 359]
     for row, members in ((29, [0, 1]), (264, [2]), (359, [5]), (NEUTRAL_ROW, [3]), (DARK_ROW, [4])):
-        want = (
-            np.array(
-                [
-                    len(members),
-                    cells[members].max(axis=1).sum(),
-                    lab[members, 0].sum(),
-                    lab[members, 1].sum(),
-                    lab[members, 2].sum(),
-                    chroma[members].sum(),
-                    sum(chroma[i] ** 2 / lab[i, 0] if lab[i, 0] > 0 else 0.0 for i in members),
-                ]
-            )
-            / 6
-        )
+        want = np.array([
+            len(members),
+            cells[members].max(axis=1).sum(),
+            lab[members, 0].sum(),
+            lab[members, 1].sum(),
+            lab[members, 2].sum(),
+            chroma[members].sum(),
+            sum(chroma[i] ** 2 / lab[i, 0] if lab[i, 0] > 0 else 0.0 for i in members),
+        ]) / 6
         np.testing.assert_allclose(table.data[row], want, atol=1e-6)
     assert float(table.data[:, Col.N].sum()) == pytest.approx(1.0, abs=1e-6)
     assert table.data[DARK_ROW, Col.SATW] == 0.0  # L = 0: no saturation
@@ -162,9 +153,7 @@ def test_read_cells_of_an_srgb_picture_is_its_largest_channel_and_oklab_clipped_
 
 
 def test_an_oklab_picture_gives_the_table_of_the_same_picture_in_srgb() -> None:
-    picture = _cells(
-        (RED, 5), (BLUE, 4), (GREY, 7), ((0.9, 0.7, 0.2), 6), (BLACK, 3), ((0.02, 0.03, 0.02), 2)
-    )
+    picture = _cells((RED, 5), (BLUE, 4), (GREY, 7), ((0.9, 0.7, 0.2), 6), (BLACK, 3), ((0.02, 0.03, 0.02), 2))
     srgb = ht.measure(ht.read_cells(RgbColorPayload(picture)), 0.07)
     lab = ht.measure(ht.read_cells(OklabColorPayload(convert(picture, "srgb", "oklab"))), 0.07)
     np.testing.assert_allclose(lab.data, srgb.data, atol=1e-5)
@@ -188,18 +177,14 @@ def test_an_out_of_gamut_oklab_cell_is_binned_by_its_own_hue_not_its_clipped_one
     ],
     ids=["a 1e30", "a inf", "a -inf b 1e30", "chroma 1e30", "chroma inf"],
 )
-def test_an_infinite_or_huge_chroma_is_held_with_its_hue_and_the_table_stays_finite(
-    kind: type, row: list
-) -> None:
+def test_an_infinite_or_huge_chroma_is_held_with_its_hue_and_the_table_stays_finite(kind: type, row: list) -> None:
     """OKLab's a and b and OKLCH's chroma have no upper bound: a fault upstream must not stop the histogram."""
     good = [0.7, 0.1, 0.05] if kind is OklabColorPayload else [0.7, 0.11, 0.07]
     with warnings.catch_warnings():
         warnings.simplefilter("error")  # no overflow on the way either
         table = ht.measure(ht.read_cells(kind(np.array([row, good], np.float32))), 0.07)
     assert np.isfinite(table.data).all() and float(table.data[:, Col.N].sum()) == pytest.approx(1.0)
-    lab = (
-        convert(np.array([row], np.float32), kind.model_name, "oklab")[0] if np.isfinite(row).all() else None
-    )
+    lab = convert(np.array([row], np.float32), kind.model_name, "oklab")[0] if np.isfinite(row).all() else None
     if lab is not None:  # a finite one stays in the row of its own hue
         own = int(np.floor(np.arctan2(lab[2], lab[1]) / (2 * np.pi) % 1.0 * HUE_ROWS))
         assert table.data[own, Col.N] == pytest.approx(0.5)
@@ -298,7 +283,6 @@ def test_the_average_of_two_pictures_tables_is_the_table_of_both_pictures() -> N
 
 def _distance_by_the_rule(x: HueTablePayload, y: HueTablePayload) -> float:
     """The distance written out from its definition."""
-
     def kinds(t: HueTablePayload) -> np.ndarray:
         n = t.data[:, Col.N].astype(np.float64)
         return np.array([n[:HUE_ROWS].sum(), n[NEUTRAL_ROW], n[DARK_ROW]])
@@ -364,16 +348,14 @@ def test_a_few_cells_crossing_the_dark_limit_cost_their_share_not_a_whole_bright
     # 1000 cells: one lit cell against none, and one bright cell against a dim one
     one_lit = _measure(_cells(((0.5, 0.5, 0.5), 1), (BLACK, 999)), 0.07)
     none_lit = _measure(_cells((BLACK, 1000)), 0.07)
-    assert ht.distance(one_lit, none_lit) == pytest.approx(
-        0.5 * 2 / 1000, rel=1e-4
-    )  # the kinds move by one cell
+    assert ht.distance(one_lit, none_lit) == pytest.approx(0.5 * 2 / 1000, rel=1e-4)  # the kinds move by one cell
     bright = _measure(_cells(((0.9, 0.9, 0.9), 1), (BLACK, 999)), 0.07)
     dim = _measure(_cells(((0.12, 0.12, 0.12), 1), (BLACK, 999)), 0.07)
     assert ht.distance(bright, dim) == pytest.approx((0.9 - 0.12) / 1000, rel=1e-3)
     # A whole picture dimming keeps its full weight
-    assert ht.distance(
-        _measure(_cells((GREY, 10)), 0.07), _measure(_cells(((0.25, 0.25, 0.25), 10)), 0.07)
-    ) == (pytest.approx(0.25, abs=1e-3))
+    assert ht.distance(_measure(_cells((GREY, 10)), 0.07), _measure(_cells(((0.25, 0.25, 0.25), 10)), 0.07)) == (
+        pytest.approx(0.25, abs=1e-3)
+    )
 
 
 def _noisy_frames(n: int, frames: int, seed: int = 2) -> list[HueTablePayload]:
@@ -419,21 +401,14 @@ def test_the_readings_of_a_picture() -> None:
     assert ht.saturation(table) == pytest.approx(float((sat * c).sum() / c.sum()), rel=1e-5)
     hues = ht.hues(table)
     assert hues.shape == (360,) and hues.dtype == np.float64
-    assert np.flatnonzero(hues).tolist() == sorted(
-        np.floor(np.degrees(np.arctan2(lab[:, 2], lab[:, 1]))).astype(int)
-    )
+    assert np.flatnonzero(hues).tolist() == sorted(np.floor(np.degrees(np.arctan2(lab[:, 2], lab[:, 1]))).astype(int))
     assert float(hues.sum()) == pytest.approx(60 / 144, abs=1e-6)
     assert ht.dark(table) + ht.neutral(table) + float(hues.sum()) == pytest.approx(1.0, abs=1e-6)
 
 
 def test_each_reading_is_0_when_its_part_is_none() -> None:
     black, grey, red = (_measure(_cells((c, 144)), 0.07) for c in (BLACK, GREY, RED))
-    assert (ht.lit(black), ht.brightness(black), ht.neutral(black), ht.saturation(black)) == (
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-    )
+    assert (ht.lit(black), ht.brightness(black), ht.neutral(black), ht.saturation(black)) == (0.0, 0.0, 0.0, 0.0)
     assert not ht.hues(black).any() and ht.dark(black) == 1.0
     assert ht.dark_depth(red) == 0.0 and ht.dark(red) == 0.0 and ht.neutral(red) == 0.0
     assert ht.saturation(grey) == 0.0 and not ht.hues(grey).any() and ht.neutral(grey) == 1.0
@@ -507,10 +482,7 @@ def test_a_wide_range_slot_of_two_hues_keeps_its_chroma() -> None:
     sums = _sums(picture, [np.arange(0, 180)])
     lab = ht.slot_colors(sums, [SlotKind.RANGE])[0]
     cells = convert(picture, "srgb", "oklab").astype(np.float64)
-    kept = float(
-        np.mean(np.hypot(cells[:, 1], cells[:, 2]) ** 2 / cells[:, 0])
-        / np.mean(np.hypot(cells[:, 1], cells[:, 2]))
-    )
+    kept = float(np.mean(np.hypot(cells[:, 1], cells[:, 2]) ** 2 / cells[:, 0]) / np.mean(np.hypot(cells[:, 1], cells[:, 2])))
     assert np.hypot(lab[1], lab[2]) / lab[0] == pytest.approx(kept, rel=1e-6)  # summed satw / summed chroma
     assert np.degrees(np.arctan2(lab[2], lab[1])) == pytest.approx(90.0, abs=1.0)
     assert lab[0] == pytest.approx(cells[:, 0].mean(), rel=1e-6)

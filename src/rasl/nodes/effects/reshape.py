@@ -88,13 +88,10 @@ class ReshapeNode(BaseNode):
         values = np.asarray(frame.payload.data, dtype=np.float32).reshape(-1)
         if values.size % self._components != 0:
             raise ValueError(
-                f"Reshape {self.id}: {values.size} values is not a multiple of {self._components} components"
+                f"Reshape {self.id}: {values.size} values is not a multiple of "
+                f"{self._components} components"
             )
         regrouped = np.array(values, dtype=np.float32, copy=True).reshape(-1, self._components)
         carried = self.outputs.output.carries
-        payload = (
-            carried(regrouped)
-            if getattr(carried, "model_name", None) is not None
-            else MatrixPayload(regrouped)
-        )
+        payload = carried(regrouped) if getattr(carried, "model_name", None) is not None else MatrixPayload(regrouped)
         self.outputs.output.write(frame.with_payload(payload))

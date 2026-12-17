@@ -51,12 +51,15 @@ class LifxSinkNode(BaseNode):
             description="Throttle interval for unresolved-target warnings",
         )
 
+
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         self._config = config
         self._input_port = "color"
 
-        self.inputs = PortGroup.inputs(color=InputPortSpec(ColorPayload))
+        self.inputs = PortGroup.inputs(
+            color=InputPortSpec(ColorPayload)
+        )
 
         self._fps = config.fps.hz
         self._interval_s = config.fps.period.seconds
@@ -153,7 +156,11 @@ class LifxSinkNode(BaseNode):
             )
 
         try:
-            hsbk = payload if isinstance(payload, HsbkColorPayload) else payload.to_model(HsbkColorPayload)
+            hsbk = (
+                payload
+                if isinstance(payload, HsbkColorPayload)
+                else payload.to_model(HsbkColorPayload)
+            )
         except Exception as exc:
             self._frames_dropped += 1
             if self._ctx:

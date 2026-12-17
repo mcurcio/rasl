@@ -63,9 +63,7 @@ degrees (owner, 2026-12-05, PR #29: "My preference is to normalize to 0..1").
 MODELS: frozenset[str] = frozenset(MODEL_COLUMNS)
 """The canonical model names."""
 
-MODEL_COMPONENTS: Mapping[str, int] = MappingProxyType(
-    {model: len(cols) for model, cols in MODEL_COLUMNS.items()}
-)
+MODEL_COMPONENTS: Mapping[str, int] = MappingProxyType({model: len(cols) for model, cols in MODEL_COLUMNS.items()})
 """Components per element of each model."""
 
 _HUE_COLUMNS: Mapping[str, tuple[int, ...]] = MappingProxyType(
@@ -201,6 +199,7 @@ def _resolve_components(model: str, override: int | None) -> int:
     components = MODEL_COMPONENTS.get(model)
     if components is None:
         raise ValueError(
-            f"Conversion requires component count for model '{model}', but no default is registered."
+            f"Conversion requires component count for model '{model}', "
+            "but no default is registered."
         )
     return components

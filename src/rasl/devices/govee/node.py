@@ -38,6 +38,7 @@ class GoveeLightNode(BaseNode):
             description="Override discovered channel count (3=RGB, 4=RGBW)",
         )
 
+
     def __init__(self, config: Config) -> None:
         super().__init__(config)
         self._config = config
@@ -48,7 +49,9 @@ class GoveeLightNode(BaseNode):
         self._interval_s = config.fps.period.seconds
         self._segment_channels_override = config.segment_channels
 
-        self.inputs = PortGroup.inputs(**{self._input_port: InputPortSpec(ColorPayload)})
+        self.inputs = PortGroup.inputs(
+            **{self._input_port: InputPortSpec(ColorPayload)}
+        )
 
         self._client: GoveeLightClient | None = None
         self._ctx: NodeContext | None = None
@@ -56,7 +59,9 @@ class GoveeLightNode(BaseNode):
         self._device_info: GoveeDeviceInfo | None = None
         self._segments: list[GoveeSegmentInfo] = []
         self._segment_count: int | None = None
-        self._channels_per_segment: int = self._segment_channels_override or 3
+        self._channels_per_segment: int = (
+            self._segment_channels_override or 3
+        )
 
         self._frames_sent = 0
         self._frames_dropped = 0
@@ -151,7 +156,9 @@ class GoveeLightNode(BaseNode):
             self._frames_dropped += 1
             return
 
-        target_cls = RgbwColorPayload if self._channels_per_segment == 4 else RgbColorPayload
+        target_cls = (
+            RgbwColorPayload if self._channels_per_segment == 4 else RgbColorPayload
+        )
         if not isinstance(payload, target_cls):
             try:
                 payload = payload.to_model(target_cls)
@@ -185,7 +192,9 @@ class GoveeLightNode(BaseNode):
         if self._segment_count is None:
             self._segment_count = count
             if not self._segments:
-                self._segments = [GoveeSegmentInfo(segment_id=index) for index in range(count)]
+                self._segments = [
+                    GoveeSegmentInfo(segment_id=index) for index in range(count)
+                ]
 
         segment_ids = self._resolve_segment_ids(count)
         if segment_ids is None:

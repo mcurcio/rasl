@@ -1,6 +1,7 @@
 """The config document layer: directives and values, port references, connect
 directives, and one device config read end to end."""
 
+
 import pytest
 
 from rasl.config.build import parse_config
@@ -119,7 +120,9 @@ class TestDocument:
 
     def test_load_document_with_include(self, tmp_path):
         """A file is loaded with the files it includes, each include with its own variables."""
-        (tmp_path / "main.conf").write_text('graph {\n    @include "sink.conf" { @set $name leds; }\n}\n')
+        (tmp_path / "main.conf").write_text(
+            'graph {\n    @include "sink.conf" { @set $name leds; }\n}\n'
+        )
         (tmp_path / "sink.conf").write_text("node DdpSink $name;\n")
 
         tree = load_document(tmp_path / "main.conf")
@@ -166,7 +169,9 @@ class TestDocument:
         assert error.message == "Unknown node type 'Mystery'"
         assert error.line == 2
         assert str(error) == (
-            "config:2:5: rasl/unknown-node: Unknown node type 'Mystery'\n    node Mystery m;\n    ^^^^"
+            "config:2:5: rasl/unknown-node: Unknown node type 'Mystery'\n"
+            "    node Mystery m;\n"
+            "    ^^^^"
         )
 
 

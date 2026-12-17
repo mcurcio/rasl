@@ -33,7 +33,9 @@ class RangeMapNode(BaseNode):
 
         @field_validator("ranges")
         @classmethod
-        def validate_ranges(cls, value: Sequence[Sequence[float]]) -> List[Tuple[float, float]]:
+        def validate_ranges(
+            cls, value: Sequence[Sequence[float]]
+        ) -> List[Tuple[float, float]]:
             """Require ``[min, max]`` pairs with max above min; convert them to float tuples."""
             normalized: List[Tuple[float, float]] = []
             for idx, pair in enumerate(value):

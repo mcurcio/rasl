@@ -66,7 +66,9 @@ class ConsoleSinkNode(BaseNode):
         self._input_port = config.input_port
 
         # Build dynamic input port
-        self.inputs = PortGroup.inputs(**{self._input_port: InputPortSpec(MatrixPayload)})
+        self.inputs = PortGroup.inputs(
+            **{self._input_port: InputPortSpec(MatrixPayload)}
+        )
 
         self._max_channels = config.max_channels
         self._as_bytes = config.as_bytes

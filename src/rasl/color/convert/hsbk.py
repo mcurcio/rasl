@@ -1,4 +1,5 @@
-"""HSBK (hue, saturation, brightness, kelvin), to and from sRGB."""
+"""HSBK (hue, saturation, brightness, kelvin), to and from sRGB.
+"""
 
 from __future__ import annotations
 

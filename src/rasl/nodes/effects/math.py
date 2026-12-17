@@ -72,10 +72,7 @@ class MathNode(BaseNode):
         constant_a: float | None = Field(None, description="Constant value for input a if not connected")
         constant_b: float | None = Field(None, description="Constant value for input b if not connected")
         mix: float = Field(0.5, ge=0.0, le=1.0, description="Mix factor for lerp operation")
-        clamp: bool = Field(
-            True,
-            description="Keep the result inside the output's range: a colour's model range (hue wrapped, OKLab a and b unlimited), else 0..1",
-        )
+        clamp: bool = Field(True, description="Keep the result inside the output's range: a colour's model range (hue wrapped, OKLab a and b unlimited), else 0..1")
 
     inputs = PortGroup.inputs(
         a=InputPortSpec(MatrixPayload),
@@ -139,9 +136,7 @@ class MathNode(BaseNode):
         frame = frame_a if frame_a is not None else frame_b
         assert frame is not None
         result = result.astype(np.float32, copy=False)
-        self.outputs.out.write(
-            frame.with_payload(MatrixPayload(result) if model_type is None else model_type(result))
-        )
+        self.outputs.out.write(frame.with_payload(MatrixPayload(result) if model_type is None else model_type(result)))
 
     @staticmethod
     def _numbers(payload: FramePayload, model_type: type[ColorPayload] | None) -> NDArray[np.float32]:

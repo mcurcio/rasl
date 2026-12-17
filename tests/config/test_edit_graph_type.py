@@ -97,16 +97,9 @@ class TestNodeEditsInsideAType:
     """Acceptance 1: every existing edit kind works in a type's graph, by local id."""
 
     def test_add_and_connect_place_the_node_in_the_types_graph(self, root: Path) -> None:
-        result = _apply(
-            root,
-            AddNode("Smooth", "calm", settings=(("smooth_period", "4s"),)),
-            Connect("halo", "calm", "input"),
-        )
+        result = _apply(root, AddNode("Smooth", "calm", settings=(("smooth_period", "4s"),)), Connect("halo", "calm", "input"))
         assert result.ok, result.error
-        assert (
-            "    node Smooth halo { smooth_period 3s; connect smooth input; }\n    node Smooth calm {\n"
-            in _types(root)
-        )
+        assert "    node Smooth halo { smooth_period 3s; connect smooth input; }\n    node Smooth calm {\n" in _types(root)
         assert root.read_text() == ROOT and _room(root) == ROOM
         assert {"left/calm", "right/calm"} <= set(load_config(root).nodes)
         assert result.nodes_of_type == ("left", "right")
@@ -122,10 +115,7 @@ class TestNodeEditsInsideAType:
         assert "halo" not in _types(root)
 
     def test_a_node_a_setting_or_port_names_is_not_removed(self, root: Path) -> None:
-        with pytest.raises(
-            EditRefused,
-            match="setting 'period', output 'out' of graph Glow: remove the setting or port first",
-        ):
+        with pytest.raises(EditRefused, match="setting 'period', output 'out' of graph Glow: remove the setting or port first"):
             _apply(root, RemoveNode("smooth"))
 
     def test_rename_rewrites_the_connect_param_and_output_lines(self, root: Path) -> None:
@@ -139,31 +129,19 @@ class TestNodeEditsInsideAType:
 
     def test_a_node_only_a_params_second_target_names_is_not_removed(self, root: Path) -> None:
         # Mutation probe: looking at targets[0] only would remove halo
-        (root.parent / "types.conf").write_text(
-            TYPES.replace(
-                "param period smooth.smooth_period;", "param period smooth.smooth_period halo.smooth_period;"
-            )
-        )
+        (root.parent / "types.conf").write_text(TYPES.replace("param period smooth.smooth_period;", "param period smooth.smooth_period halo.smooth_period;"))
         with pytest.raises(EditRefused, match="Node 'halo' is named by the setting 'period' of graph Glow"):
             _apply(root, RemoveNode("halo"))
 
     def test_rename_rewrites_a_params_second_target_and_leaves_the_first(self, root: Path) -> None:
-        (root.parent / "types.conf").write_text(
-            TYPES.replace(
-                "param period smooth.smooth_period;", "param period smooth.smooth_period halo.smooth_period;"
-            )
-        )
+        (root.parent / "types.conf").write_text(TYPES.replace("param period smooth.smooth_period;", "param period smooth.smooth_period halo.smooth_period;"))
         result = _apply(root, RenameNode("halo", "glow"))
         assert result.ok, result.error
         assert "param period smooth.smooth_period glow.smooth_period;" in _types(root)
         assert "left/glow" in load_config(root).nodes
 
     def test_setting_a_fan_out_param_writes_the_one_target_given(self, root: Path) -> None:
-        (root.parent / "types.conf").write_text(
-            TYPES.replace(
-                "param period smooth.smooth_period;", "param period smooth.smooth_period halo.smooth_period;"
-            )
-        )
+        (root.parent / "types.conf").write_text(TYPES.replace("param period smooth.smooth_period;", "param period smooth.smooth_period halo.smooth_period;"))
         result = _apply(root, SetParam("period", "halo", "smooth_period"))
         assert result.ok, result.error
         assert "param period halo.smooth_period;" in _types(root)
@@ -203,15 +181,8 @@ class TestPorts:
         """Acceptance 2; mutation probe (a): a reader in an included file left behind."""
         result = _preview(root, RenamePort("raw", "direct"))
         assert result.ok, result.error
-        assert [Path(change.path).name for change in result.changes] == [
-            "rasl.conf",
-            "types.conf",
-            "room.conf",
-        ]
-        assert (
-            "+    node ConsoleSink sink { connect left dmx[0~3]; connect left.direct dmx[3~6]; }"
-            in result.diff
-        )
+        assert [Path(change.path).name for change in result.changes] == ["rasl.conf", "types.conf", "room.conf"]
+        assert "+    node ConsoleSink sink { connect left dmx[0~3]; connect left.direct dmx[3~6]; }" in result.diff
         assert "+node ConsoleSink sink2 { connect right.direct; }" in result.diff
         assert "+    output direct wave;" in result.diff
         assert result.nodes_of_type == ("left", "right")
@@ -272,9 +243,7 @@ class TestParams:
         assert result.nodes_of_type == ("left", "right")
 
     def test_a_new_setting_goes_after_the_others_and_an_existing_one_is_retargeted(self, root: Path) -> None:
-        result = _apply(
-            root, SetParam("glow", "halo", "smooth_period"), SetParam("period", "halo", "smooth_period")
-        )
+        result = _apply(root, SetParam("glow", "halo", "smooth_period"), SetParam("period", "halo", "smooth_period"))
         assert result.ok, result.error
         assert _types(root).startswith(
             "graph Glow {\n    param rate wave.fps;\n    param period halo.smooth_period;\n"
@@ -309,10 +278,7 @@ class TestRenameAndRemoveTheType:
         path.write_text("graph G { node Waveform w; output out w; }\ngraph {\n    node solo { type G; }\n}\n")
         result = _apply(path, RenameGraphType("H"), graph_type="G")
         assert result.ok, result.error
-        assert (
-            path.read_text()
-            == "graph H { node Waveform w; output out w; }\ngraph {\n    node solo { type H; }\n}\n"
-        )
+        assert path.read_text() == "graph H { node Waveform w; output out w; }\ngraph {\n    node solo { type H; }\n}\n"
 
     @pytest.mark.parametrize(
         ("name", "message"),
@@ -403,25 +369,14 @@ class TestScopeAndLocks:
         view = describe_config(root)
         assert view.error is None
         (glow,) = view.graph_types
-        assert (glow.name, glow.place.line, glow.locked, glow.used_by, glow.error) == (
-            "Glow",
-            1,
-            None,
-            ("left", "right"),
-            None,
-        )
+        assert (glow.name, glow.place.line, glow.locked, glow.used_by, glow.error) == ("Glow", 1, None, ("left", "right"), None)
         assert [(p.name, [(t.node, t.key) for t in p.targets]) for p in glow.params] == [
             ("rate", [("wave", "fps")]),
             ("period", [("smooth", "smooth_period")]),
         ]
         assert [(p.name, p.types, p.default) for p in glow.inputs] == [("level", ("matrix",), True)]
         assert [(p.name, p.default) for p in glow.outputs] == [("out", True), ("raw", False)]
-        assert [(n.id, n.plan_nodes) for n in glow.nodes] == [
-            ("wave", ()),
-            ("smooth", ()),
-            ("halo", ()),
-            ("tint", ()),
-        ]
+        assert [(n.id, n.plan_nodes) for n in glow.nodes] == [("wave", ()), ("smooth", ()), ("halo", ()), ("tint", ())]
         assert ("level", "smooth", "reset") in [(e.source_node, e.target, e.target_port) for e in glow.edges]
 
 

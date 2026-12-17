@@ -39,13 +39,9 @@ class TestValidate:
         assert main(["--validate", str(config)]) == 1
         assert "bad.conf:2:5" in capsys.readouterr().err
 
-    def test_a_good_config_is_reported_valid(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_a_good_config_is_reported_valid(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         config = tmp_path / "good.conf"
-        config.write_text(
-            "graph {\n    node cron minute;\n    node ConsoleSink sink { fps 1; connect minute; }\n}\n"
-        )
+        config.write_text("graph {\n    node cron minute;\n    node ConsoleSink sink { fps 1; connect minute; }\n}\n")
         assert main(["--validate", str(config)]) == 0
         out, err = capsys.readouterr()
         assert "Config valid: 2 nodes" in out
@@ -59,9 +55,7 @@ class TestValidate:
         assert main(["--validate", str(config)]) == 0  # it loads: the nodes just never run
         assert "never run" in capsys.readouterr().err
 
-    def test_an_unknown_node_type_is_an_error(
-        self, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-    ) -> None:
+    def test_an_unknown_node_type_is_an_error(self, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
         config = tmp_path / "bad.conf"
         config.write_text("graph {\n    node NoSuchNode x;\n}\n")
         assert main(["--validate", str(config)]) == 1

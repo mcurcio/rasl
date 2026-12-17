@@ -54,9 +54,7 @@ class SlotPickerNode(BaseNode):
         """Settings of a SlotPicker node."""
 
         count: int = Field(4, ge=1, le=64, description="How many slots (rows of slots)")
-        extras: int = Field(
-            0, ge=0, description="Rows after the bins that are extra rows (each competes alone)"
-        )
+        extras: int = Field(0, ge=0, description="Rows after the bins that are extra rows (each competes alone)")
         circular: bool = Field(True, description="Whether position 1 wraps to 0 (an angle, such as hue)")
         width: float = Field(
             DEFAULT_WIDTH,
@@ -68,10 +66,7 @@ class SlotPickerNode(BaseNode):
             ),
         )
         min_coverage: float = Field(
-            0.03,
-            ge=0.0,
-            le=1.0,
-            description="Least cover (sum of cover over its rows) a slot needs to be taken",
+            0.03, ge=0.0, le=1.0, description="Least cover (sum of cover over its rows) a slot needs to be taken"
         )
         stickiness: float = Field(
             1.2,
@@ -101,9 +96,7 @@ class SlotPickerNode(BaseNode):
         ),
     )
     outputs = PortGroup.outputs(
-        slots=OutputPortSpec(
-            MatrixPayload, components=SLOT_COLUMNS, description=f"The slots ({SLOTS_LAYOUT})"
-        )
+        slots=OutputPortSpec(MatrixPayload, components=SLOT_COLUMNS, description=f"The slots ({SLOTS_LAYOUT})")
     )
 
     def __init__(self, config: Config) -> None:
@@ -114,10 +107,7 @@ class SlotPickerNode(BaseNode):
         self._circular = bool(config.circular)
         self.outputs = PortGroup.outputs(
             slots=OutputPortSpec(
-                MatrixPayload,
-                components=SLOT_COLUMNS,
-                count=self._count,
-                description=f"The slots ({SLOTS_LAYOUT})",
+                MatrixPayload, components=SLOT_COLUMNS, count=self._count, description=f"The slots ({SLOTS_LAYOUT})"
             )
         )
         self._apply_settings(config)
@@ -167,9 +157,7 @@ class SlotPickerNode(BaseNode):
         cover, score = inputs.get("cover"), inputs.get("score")
         rows = None if cover is None else cover.count
         if rows is None:
-            raise InputCountError(
-                "cover", f"SlotPicker {self.id}: cover's rows must be known when the graph is built"
-            )
+            raise InputCountError("cover", f"SlotPicker {self.id}: cover's rows must be known when the graph is built")
         if rows - self._extras < 1:
             raise InputCountError(
                 "cover", f"SlotPicker {self.id}: cover's {rows} rows with extras {self._extras} leave no bin"
@@ -182,9 +170,7 @@ class SlotPickerNode(BaseNode):
             ) from error
         if score is None or score.count != rows:
             got = "not known" if score is None or score.count is None else f"{score.count}"
-            raise InputCountError(
-                "score", f"SlotPicker {self.id}: score has the rows of cover ({rows}), got {got}"
-            )
+            raise InputCountError("score", f"SlotPicker {self.id}: score has the rows of cover ({rows}), got {got}")
         return {}
 
     async def pull(self, tick: TickContext) -> None:
@@ -211,9 +197,7 @@ class SlotPickerNode(BaseNode):
             self._slots = self._decide(
                 np.asarray(cover.payload.data, dtype=np.float64),
                 np.asarray(score.payload.data, dtype=np.float64),
-                None
-                if part is None
-                else float(np.asarray(part.payload.data, dtype=np.float64).reshape(-1)[0]),
+                None if part is None else float(np.asarray(part.payload.data, dtype=np.float64).reshape(-1)[0]),
             )
             # Taken only once decided: timestamps whose decision raised are decided again on the next pull, and
             # the old slots are never written under their stamp
@@ -222,12 +206,7 @@ class SlotPickerNode(BaseNode):
         if self._slots is None:
             return
         self.outputs.slots.write(
-            Frame(
-                topic=self._topic,
-                timestamp=self._stamp,
-                payload=self._slots.detached(),
-                metadata=self._metadata,
-            )
+            Frame(topic=self._topic, timestamp=self._stamp, payload=self._slots.detached(), metadata=self._metadata)
         )
 
     def _binning(self, rows: int) -> Binning:
