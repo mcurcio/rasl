@@ -1,0 +1,93 @@
+{
+  "duplicate_id": {
+    "error": "config:5:5: rasl/duplicate-id: Node id 'a' is also written at config:2\n    node ConsoleSink a;\n    ^^^^"
+  },
+  "graph_syntax": {
+    "error": "config:1:1: rasl/graph-syntax: A 'graph' line takes a block, and at most one name: 'graph { ... }' or 'graph Name { ... }'\ngraph one two { }\n^^^^^\nconfig:2:1: rasl/graph-syntax: A 'graph' line takes a block, and at most one name: 'graph { ... }' or 'graph Name { ... }'\ngraph;\n^^^^^"
+  },
+  "knobly_snippet": {
+    "error": "config:2:10: E5003: unknown snippet: nothing\n    @use nothing;\n         ^^^^^^^"
+  },
+  "knobly_variable": {
+    "error": "config:2:27: E5001: unknown variable: $rate\n    node Waveform w { fps $rate; }\n                          ^^^^^"
+  },
+  "no_graph": {
+    "error": "config:1:1: rasl/no-graph: No 'graph' block found in configuration\nui { port 8080; }\n^"
+  },
+  "node_id": {
+    "error": "config:2:5: rasl/node-id: Node id 'a/b' holds '/': rasl names the nodes inside a node of a graph type '<node>/<inner>', so a written id may not hold it\n    node Smooth a/b;\n    ^^^^"
+  },
+  "node_syntax": {
+    "error": "config:2:5: rasl/node-syntax: Node directive requires a name\n    node;\n    ^^^^\nconfig:3:5: rasl/node-syntax: Node 'lonely' requires 'type' directive\n    node lonely;\n    ^^^^"
+  },
+  "settings_ok": {
+    "nodes": [
+      "w"
+    ],
+    "ui": [
+      true,
+      "0.0.0.0",
+      9000
+    ],
+    "runtime": [
+      0,
+      true
+    ]
+  },
+  "settings_port": {
+    "error": "config:2:5: rasl/settings: 'port' must be a whole number from 1 to 65535, got '99999'\n    port 99999;\n    ^^^^"
+  },
+  "settings_runtime": {
+    "error": "config:2:5: rasl/settings: 'debug_frames' must be true or false, got 'maybe'\n    debug_frames maybe;\n    ^^^^^^^^^^^^"
+  },
+  "settings_unknown": {
+    "error": "config:3:5: rasl/settings: Unknown runtime setting 'speed' (known: max_consecutive_errors, debug_frames)\n    speed 2;\n    ^^^^^"
+  },
+  "snippet_graph": {
+    "error": "config:1:16: rasl/graph-type-place: graph Kit is made by a @use of a snippet; a named graph is written at the top level of the root file or of a file included once\n@snippet kit { graph Kit { node Waveform w; output out w; } }\n               ^^^^^\n  via use kit at config:2:1"
+  },
+  "tabs_and_unicode": {
+    "error": "config:3:37: rasl/unknown-directive: Unknown directive 'group' in a graph block: it holds only 'node' lines\n\tnode Waveform w { label \"héllo\"; } group g;\n\t                                   ^^^^^"
+  },
+  "type_clash": {
+    "error": "config:2:1: rasl/type-name-clash: graph A is also written at config:1\ngraph A { node Waveform v; }\n^^^^^"
+  },
+  "type_cycle": {
+    "error": "config:1:1: rasl/graph-type-cycle: graph Solo uses itself: Solo -> Solo\ngraph Solo { node Solo s; }\n^^^^^\nconfig:2:1: rasl/graph-type-cycle: graph Pair uses itself: Pair -> Other -> Pair\ngraph Pair { node Other o; }\n^^^^^"
+  },
+  "type_lines": {
+    "error": "config:8:5: rasl/graph-type-line: graph Pulse: input 'wave' has the id of a node of this graph; give the input another name\n    input wave;\n    ^^^^^\nconfig:3:5: rasl/graph-type-line: graph Pulse: param takes a setting and one or more targets, like 'param <setting> <node>.<key> [<node>.<key> ...]'\n    param rate;\n    ^^^^^\nconfig:4:5: rasl/graph-type-line: graph Pulse: param 'wave' is not '<node>.<key>'\n    param rate wave;\n    ^^^^^\nconfig:5:5: rasl/graph-type-line: graph Pulse: 'other' is not a node of this graph\n    param rate other.fps;\n    ^^^^^\nconfig:6:5: rasl/graph-type-line: graph Pulse: an output port takes no slice, like 'output <port> <node>[.<port>]'\n    output out wave[0~3];\n    ^^^^^^\nconfig:7:5: rasl/graph-type-line: graph Pulse: 'nowhere' is not a node of this graph\n    output raw nowhere;\n    ^^^^^^"
+  },
+  "type_scope": {
+    "error": "config:3:26: rasl/graph-type-scope: graph Pulse: 'sink' is not a node or input of this graph; a node type's graph connects only its own nodes and inputs (smooth, wave)\n    node Smooth smooth { connect sink input; }\n                         ^^^^^^^"
+  },
+  "type_setting": {
+    "error": "config:3:20: rasl/invalid-node: Invalid config for node 'p': Pulse has no setting 'speed' (its settings: rate)\n    node Pulse p { speed 3; }\n                   ^^^^^\nconfig:4:5: rasl/node-syntax: Node 'q' of type Pulse takes no values after its id; write its settings in its block\n    node Pulse q extra;\n    ^^^^"
+  },
+  "types_ok": {
+    "nodes": [
+      "w",
+      "r/x",
+      "r/left/a",
+      "r/left/s",
+      "r/right/a",
+      "r/right/s",
+      "k"
+    ],
+    "ui": [
+      false,
+      "127.0.0.1",
+      8080
+    ],
+    "runtime": [
+      10,
+      false
+    ]
+  },
+  "unknown_directive": {
+    "error": "config:3:5: rasl/unknown-directive: Unknown directive 'group' in a graph block: it holds only 'node' lines\n    group g;\n    ^^^^^"
+  },
+  "use_via": {
+    "error": "config:2:20: rasl/node-id: Node id 'bad/id' holds '/': rasl names the nodes inside a node of a graph type '<node>/<inner>', so a written id may not hold it\n@snippet one $id { node Waveform $id; }\n                   ^^^^\n  via use one at config:4:5"
+  }
+}

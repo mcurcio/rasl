@@ -52,6 +52,9 @@ socket2 = { version = "0.5", features = ["all"] }
 getrandom = "0.3"
 crc32fast = "1"
 num-traits = "0.2"
+regex = "1"
+# knobly's Rust binding (mcurcio/knobly PR 26); only rasl-config depends on it. Its build script runs python3.
+knobly = { git = "https://github.com/mcurcio/knobly", rev = "c00bc6a" }
 
 [workspace.lints.rust]
 # deny, not forbid: ndarray's s! macro allows unsafe_code locally, which forbid refuses.
