@@ -119,6 +119,12 @@ const MODELS: &[(&str, TimeModel, &str, &str)] = &[
         "keeps the unwrapped difference of its two cycles",
     ),
     (
+        "CueStackNode",
+        Stateful,
+        r#"{"cues": [{}, {"fade": 1.0}]}"#,
+        "keeps its cue, its triggers' last values and its fade timers",
+    ),
+    (
         "cron",
         External,
         r#"{"schedule": "* * * * *"}"#,
