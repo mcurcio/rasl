@@ -13,6 +13,12 @@
 //! Python's `IdleCollector` has no counterpart: Rust has no garbage collector to keep out
 //! of a tick.
 
+#[cfg(test)]
+mod alloc_check;
+#[cfg(test)]
+#[global_allocator]
+static ALLOCATOR: rasl_graph::testing::alloc::CountingAllocator =
+    rasl_graph::testing::alloc::CountingAllocator;
 pub mod clock;
 pub mod diagnostics;
 mod events;
@@ -49,5 +55,5 @@ pub use scheduler::Scheduler;
 pub use show::{Counters, ShowMode, ShowThreadOptions, Stats};
 pub use ticking::{TickOrderError, Ticker};
 pub use timing::{
-    find_rate_drivers, find_undriven, pull_rate_of, DueTimes, NodeSet, RateError, Rates,
+    find_rate_drivers, find_undriven, pull_rate_of, DueSinks, DueTimes, NodeSet, RateError, Rates,
 };

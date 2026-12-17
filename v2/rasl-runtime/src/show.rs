@@ -38,7 +38,9 @@ use crate::push::{NewSlot, SlotOutput};
 use crate::resources::{EndTicks, ResourceRegistry};
 use crate::runtime::UpdateRefused;
 use crate::scheduler::Scheduler;
-use crate::timing::{find_rate_drivers, find_undriven, DueTimes, NodeSet, RateError, Rates};
+use crate::timing::{
+    find_rate_drivers, find_undriven, DueSinks, DueTimes, NodeSet, RateError, Rates,
+};
 
 /// Where the show runs.
 #[derive(Debug, Clone)]
@@ -378,8 +380,8 @@ impl Show {
         };
         let (monitor, timing) = (&self.executor.monitor, &self.executor.timing);
         self.stats.put(|slot| {
-            slot.monitor.clone_from(monitor);
-            slot.timing.clone_from(timing);
+            slot.monitor.copy_from(monitor);
+            slot.timing.copy_from(timing);
             slot.counters = counters;
         });
     }
@@ -594,6 +596,7 @@ impl Show {
         stop_at: Option<f64>,
     ) {
         let mut due: Option<DueTimes> = None;
+        let mut sinks = DueSinks::default();
         let mut resume = false;
         let mut reached = false;
         'boundary: loop {
@@ -636,7 +639,7 @@ impl Show {
                 resume = true;
                 due_times
             });
-            let Some((target, sinks)) = due_times.next() else {
+            let Some(target) = due_times.next_into(&mut sinks) else {
                 std::thread::park();
                 continue;
             };
@@ -662,7 +665,7 @@ impl Show {
                     std::hint::spin_loop();
                 }
             }
-            self.tick_due(target, &sinks, due_times);
+            self.tick_due(target, sinks.as_slice(), due_times);
         }
     }
 }
