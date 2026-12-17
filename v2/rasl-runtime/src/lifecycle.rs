@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use rasl_graph::{Node, NodeContext, NodeError, Pusher, Resources};
+use rasl_graph::{Node, NodeContext, NodeError, Pusher};
 use rasl_signal::{Frame, PayloadType};
 use tokio::task::AbortHandle;
 
 use crate::plan::{PortKey, RunPlan};
+use crate::resources::{ResourceHolder, ResourceRegistry};
 use crate::timing::NodeSet;
 
 /// One output port's state.
@@ -88,6 +89,8 @@ pub struct NodeRuntime {
     pub(crate) ports: NodePorts,
     /// Its context, once started.
     pub(crate) ctx: Option<NodeContext>,
+    /// Its holds on shared resources, since it last started.
+    pub(crate) holder: Option<Arc<ResourceHolder>>,
     /// The tick time the node last ran at (its start time before its first run).
     pub last_invoke_time: f64,
     /// Its background tasks; aborted when it stops.
@@ -113,6 +116,7 @@ impl NodeRuntime {
             node,
             ports,
             ctx: None,
+            holder: None,
             last_invoke_time: 0.0,
             background: Arc::default(),
             stopped: false,
@@ -122,6 +126,16 @@ impl NodeRuntime {
     /// Whether the node was started and not stopped since.
     pub fn started(&self) -> bool {
         self.ctx.is_some() && !self.stopped
+    }
+
+    /// The frame an input port holds now: what its last good fill gave it. A fill that
+    /// fails (a source's payload the port cannot take) leaves it as it was.
+    pub fn input(&self, port: &str) -> Option<&Frame> {
+        self.ports
+            .inputs
+            .iter()
+            .find(|s| &*s.name == port)
+            .and_then(|s| s.frame.as_ref())
     }
 }
 
@@ -174,13 +188,14 @@ pub(crate) async fn start_node(
     plan: &RunPlan,
     nodes: &mut NodeMap,
     id: &Arc<str>,
-    resources: &Arc<dyn Resources>,
+    resources: &Arc<ResourceRegistry>,
     now: f64,
 ) -> Result<(), NodeError> {
     let runtime = nodes
         .get_mut(id)
         .ok_or_else(|| NodeError::new(format!("no node {id:?}")))?;
     let background = Arc::clone(&runtime.background);
+    let node_id = Arc::clone(id);
     let pushers: HashMap<Arc<str>, Arc<Mutex<Option<Frame>>>> = runtime
         .ports
         .outputs
@@ -188,11 +203,22 @@ pub(crate) async fn start_node(
         .filter(|o| o.pushed)
         .map(|o| (Arc::clone(&o.name), Arc::clone(&o.push)))
         .collect();
+    // Each start holds its resources through its own holder, so the node can never release
+    // a hold it did not take
+    let holder = Arc::new(ResourceHolder::new(Arc::clone(resources)));
+    runtime.holder = Some(Arc::clone(&holder));
     let ctx = NodeContext::new(
         Arc::clone(id),
-        Arc::clone(resources),
+        holder,
         plan.wiring(id),
         move |task| {
+            // A panicking background task is logged; it ends only that task
+            let node_id = Arc::clone(&node_id);
+            let task = async move {
+                if let Err(message) = crate::panic::catch_async(task).await {
+                    tracing::error!(node_id = %node_id, error = %message, "node_task_panicked");
+                }
+            };
             let handle = tokio::spawn(task).abort_handle();
             background.lock().expect("background lock").push(handle);
         },
@@ -206,7 +232,9 @@ pub(crate) async fn start_node(
     runtime.ctx = Some(ctx.clone());
     runtime.stopped = false;
     runtime.last_invoke_time = now;
-    runtime.node.start(&ctx).await?;
+    crate::panic::catch_async(runtime.node.start(&ctx))
+        .await
+        .unwrap_or_else(|m| Err(crate::executor::panicked(&m)))?;
     tracing::debug!(node_id = %id, "node_started");
     Ok(())
 }
@@ -223,9 +251,19 @@ pub(crate) async fn stop_node(nodes: &mut NodeMap, id: &str) {
         return;
     }
     runtime.stopped = true;
-    match runtime.node.stop(&ctx).await {
+    let stopped = crate::panic::catch_async(runtime.node.stop(&ctx))
+        .await
+        .unwrap_or_else(|m| Err(crate::executor::panicked(&m)));
+    match stopped {
         Ok(()) => tracing::debug!(node_id = %id, "node_stopped"),
         Err(e) => tracing::warn!(node_id = %id, error = %e, "node_stop_failed"),
+    }
+    if let Some(holder) = &runtime.holder {
+        let held = holder.held();
+        if !held.is_empty() {
+            let held: Vec<String> = held.iter().map(|(k, n)| format!("{k} x{n}")).collect();
+            tracing::warn!(node_id = %id, resources = ?held, "node_stopped_holding_resources");
+        }
     }
     for handle in runtime
         .background

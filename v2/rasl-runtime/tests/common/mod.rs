@@ -65,6 +65,13 @@ pub struct Probe {
     pub pusher: Arc<Mutex<Option<Pusher>>>,
     /// Called inside pull, after reading.
     pub during: During,
+    /// Called at the start of `start`, before it can fail.
+    pub on_start: During,
+    /// Panics in `pull`, `pull_rate`, `start` or `end_tick` while set.
+    pub pull_panics: Arc<AtomicBool>,
+    pub rate_panics: Arc<AtomicBool>,
+    pub start_panics: Arc<AtomicBool>,
+    pub end_tick_panics: Arc<AtomicBool>,
     has_pull: bool,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
@@ -86,6 +93,11 @@ impl Probe {
             pushes: Arc::default(),
             pusher: Arc::default(),
             during: Arc::default(),
+            on_start: Arc::default(),
+            pull_panics: Arc::default(),
+            rate_panics: Arc::default(),
+            start_panics: Arc::default(),
+            end_tick_panics: Arc::default(),
             has_pull: true,
             inputs: PortSpecs::new([("in", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([(
@@ -154,6 +166,12 @@ impl Probe {
         self.inputs = PortSpecs::empty();
     }
 
+    /// Panic inside every pull.
+    pub fn panicking(self) -> Self {
+        self.pull_panics.store(true, Ordering::SeqCst);
+        self
+    }
+
     pub fn broken(self) -> Self {
         self.broken.store(true, Ordering::SeqCst);
         self
@@ -198,6 +216,9 @@ impl Node for Probe {
         self.max_errors
     }
     fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
+        if self.rate_panics.load(Ordering::SeqCst) {
+            panic!("1000 / an interval that is None");
+        }
         self.hz
     }
     fn has_pull(&self) -> bool {
@@ -205,6 +226,12 @@ impl Node for Probe {
     }
 
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
+        if let Some(on_start) = self.on_start.lock().unwrap().as_mut() {
+            on_start();
+        }
+        if self.start_panics.load(Ordering::SeqCst) {
+            panic!("start exploded");
+        }
         let starts = {
             let mut log = self.log.lock().unwrap();
             log.starts += 1;
@@ -250,6 +277,9 @@ impl Node for Probe {
         if let Some(during) = self.during.lock().unwrap().as_mut() {
             during();
         }
+        if self.pull_panics.load(Ordering::SeqCst) {
+            panic!("index out of bounds");
+        }
         if self.broken.load(Ordering::SeqCst) {
             return Err(NodeError::new("boom"));
         }
@@ -266,6 +296,9 @@ impl Node for Probe {
 
     fn end_tick(&mut self, tick: &TickContext) {
         self.log.lock().unwrap().end_ticks.push(tick.tick);
+        if self.end_tick_panics.load(Ordering::SeqCst) {
+            panic!("end of tick exploded");
+        }
     }
 
     fn as_any(&self) -> &dyn Any {

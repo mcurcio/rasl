@@ -69,13 +69,36 @@ impl InputProgram for GraphInput {
     }
 }
 
+/// A plan has device-model input ports, which convert colours, and no converter was given.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("input ports with a device model need a colour converter, and none was given: {}", .ports.join(", "))]
+pub struct MissingConverter {
+    /// The ports, as `node.port`, sorted.
+    pub ports: Vec<String>,
+}
+
 impl RunPlan {
     /// The plan the graph builder made, as the runtime runs it, and its node objects in the
     /// order they were added. `to_model` converts colours for sinks' device-model ports.
+    ///
+    /// # Errors
+    /// If `to_model` is `None` and an input port has a device model: every colour it reads
+    /// would fail the node's pull, so the plan is refused before it runs.
     pub fn from_execution_plan(
         mut plan: rasl_graph::ExecutionPlan,
         to_model: Option<rasl_graph::ToModelFn>,
-    ) -> (Self, Vec<NamedNode>) {
+    ) -> Result<(Self, Vec<NamedNode>), MissingConverter> {
+        if to_model.is_none() {
+            let ports: Vec<String> = plan
+                .input_programs
+                .iter()
+                .filter(|(_, program)| program.device_model.is_some())
+                .map(|((node, port), _)| format!("{node}.{port}"))
+                .collect();
+            if !ports.is_empty() {
+                return Err(MissingConverter { ports });
+            }
+        }
         let nodes = plan.take_nodes();
         let input_programs = std::mem::take(&mut plan.input_programs)
             .into_iter()
@@ -94,7 +117,7 @@ impl RunPlan {
             output_types: std::mem::take(&mut plan.output_types),
             input_programs,
         };
-        (run, nodes)
+        Ok((run, nodes))
     }
 }
 
@@ -323,7 +346,8 @@ impl InputProgram for SimpleInput {
 pub struct PlanUpdate {
     /// The new plan.
     pub plan: RunPlan,
-    /// The new node objects: one for each id in `added` and `restarted`.
+    /// The new node objects: exactly one for each id in `added` and `restarted`, and none
+    /// for any other id. The runtime refuses an update that breaks this.
     pub nodes: Vec<(Arc<str>, Box<dyn Node>)>,
     /// Nodes to start.
     pub added: Vec<Arc<str>>,
@@ -373,5 +397,63 @@ impl PlanUpdate {
             && self.restarted.is_empty()
             && self.updated.is_empty()
             && self.rerouted.is_empty())
+    }
+}
+
+/// Node objects that do not match the plan they came with: a node the plan runs with no
+/// object, an object for a node it does not expect one for, or two objects for one node.
+#[derive(Debug, Clone, PartialEq, Eq, Default, thiserror::Error)]
+#[error("{}", self.describe())]
+pub struct NodeObjectsError {
+    /// Nodes that need an object and have none, sorted.
+    pub missing: Vec<String>,
+    /// Objects for nodes that should not have one, sorted.
+    pub unexpected: Vec<String>,
+    /// Nodes given more than one object, sorted.
+    pub duplicated: Vec<String>,
+}
+
+impl NodeObjectsError {
+    fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        for (what, ids) in [
+            ("no object for", &self.missing),
+            ("an object not expected for", &self.unexpected),
+            ("more than one object for", &self.duplicated),
+        ] {
+            if !ids.is_empty() {
+                parts.push(format!("{what} {}", ids.join(", ")));
+            }
+        }
+        format!("node objects do not match the plan: {}", parts.join("; "))
+    }
+
+    /// Check that `given` names each of `expected` exactly once and nothing else.
+    ///
+    /// # Errors
+    /// Naming every id that is missing, not expected, or given twice.
+    pub fn check<'a>(
+        expected: impl IntoIterator<Item = &'a str>,
+        given: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), Self> {
+        let expected: BTreeSet<&str> = expected.into_iter().collect();
+        let mut seen = BTreeSet::new();
+        let mut error = Self::default();
+        for id in given {
+            if !seen.insert(id) {
+                error.duplicated.push(id.to_string());
+            } else if !expected.contains(id) {
+                error.unexpected.push(id.to_string());
+            }
+        }
+        error.missing = expected.difference(&seen).map(|s| s.to_string()).collect();
+        error.unexpected.sort();
+        error.duplicated.sort();
+        error.duplicated.dedup();
+        if error == Self::default() {
+            Ok(())
+        } else {
+            Err(error)
+        }
     }
 }

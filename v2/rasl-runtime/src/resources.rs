@@ -19,6 +19,8 @@ use rasl_graph::node::context::{CloseFn, OpenFn, SharedResource};
 use rasl_graph::{EndOfTick, ResourceError, ResourceKey, Resources, TickContext};
 use tokio::sync::watch;
 
+use crate::panic::panic_message;
+
 /// Where an entry is in its life, as its waiters see it.
 #[derive(Debug, Clone, PartialEq)]
 enum Phase {
@@ -239,7 +241,7 @@ impl ResourceRegistry {
                 let last = inner.end_tick_errors.get(&key).copied();
                 if last.is_none_or(|last| now - last >= Self::END_TICK_ERROR_LOG_SECONDS) {
                     inner.end_tick_errors.insert(key.clone(), now);
-                    tracing::error!(resource = %key, error = %panic_message(&panic), "resource_end_tick_failed");
+                    tracing::error!(resource = %key, error = %panic_message(&*panic), "resource_end_tick_failed");
                 }
             }
         }
@@ -259,23 +261,13 @@ impl ResourceRegistry {
     }
 }
 
-fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
-    if let Some(s) = panic.downcast_ref::<&str>() {
-        (*s).to_string()
-    } else if let Some(s) = panic.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "panic".to_string()
-    }
-}
-
 /// Run a future, turning a panic into its message.
 async fn futures_catch<F: std::future::Future<Output = ()> + Send + 'static>(
     fut: F,
 ) -> Result<(), String> {
     match tokio::spawn(fut).await {
         Ok(()) => Ok(()),
-        Err(e) if e.is_panic() => Err(panic_message(&e.into_panic())),
+        Err(e) if e.is_panic() => Err(panic_message(&*e.into_panic())),
         Err(e) => Err(e.to_string()),
     }
 }
@@ -434,5 +426,86 @@ impl ResourceRegistry {
                 Err(error)
             }
         }
+    }
+}
+
+/// One holder's view of a [`ResourceRegistry`]: what a node's context hands it.
+///
+/// The registry counts holds by key. A holder counts its own, so a release beyond what it
+/// acquired (a `stop` that releases a key its failed `start` never took, or a second
+/// release) is ignored instead of taking away another holder's hold. This is what Python's
+/// per-lease `released` flag gives.
+pub struct ResourceHolder {
+    registry: Arc<ResourceRegistry>,
+    held: Mutex<HashMap<ResourceKey, usize>>,
+}
+
+impl std::fmt::Debug for ResourceHolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ResourceHolder")
+            .field("held", &*self.held.lock().expect("held lock"))
+            .finish()
+    }
+}
+
+impl ResourceHolder {
+    /// A holder with no holds, on `registry`.
+    pub fn new(registry: Arc<ResourceRegistry>) -> Self {
+        Self {
+            registry,
+            held: Mutex::default(),
+        }
+    }
+
+    /// The keys this holder still holds, with how many holds each, sorted.
+    pub fn held(&self) -> Vec<(ResourceKey, usize)> {
+        let mut held: Vec<(ResourceKey, usize)> = self
+            .held
+            .lock()
+            .expect("held lock")
+            .iter()
+            .map(|(k, n)| (k.clone(), *n))
+            .collect();
+        held.sort();
+        held
+    }
+}
+
+#[async_trait::async_trait]
+impl Resources for ResourceHolder {
+    async fn acquire(
+        &self,
+        key: ResourceKey,
+        open: OpenFn,
+        close: CloseFn,
+    ) -> Result<SharedResource, ResourceError> {
+        let value = self.registry.acquire(key.clone(), open, close).await?;
+        *self.held.lock().expect("held lock").entry(key).or_default() += 1;
+        Ok(value)
+    }
+
+    async fn release(&self, key: &ResourceKey) {
+        let ours = {
+            let mut held = self.held.lock().expect("held lock");
+            match held.get_mut(key) {
+                Some(n) => {
+                    *n -= 1;
+                    if *n == 0 {
+                        held.remove(key);
+                    }
+                    true
+                }
+                None => false,
+            }
+        };
+        if ours {
+            self.registry.release(key).await;
+        } else {
+            tracing::debug!(resource = %key, "resource_release_not_held");
+        }
+    }
+
+    fn on_end_tick(&self, key: &ResourceKey, hook: Arc<dyn EndOfTick>) {
+        self.registry.on_end_tick(key, hook);
     }
 }

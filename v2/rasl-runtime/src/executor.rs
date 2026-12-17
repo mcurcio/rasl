@@ -11,8 +11,14 @@ use rasl_signal::{Frame, PayloadType};
 use crate::diagnostics::{push_sample, TickTrace, TimingStats};
 use crate::lifecycle::{NodeMap, NodePorts};
 use crate::monitor::NodeMonitor;
+use crate::panic::catch;
 use crate::plan::{InputProgram, PortKey, RunPlan};
 use crate::timing::{is_pushed, NodeSet};
+
+/// The error a node's panic counts as.
+pub(crate) fn panicked(message: &str) -> NodeError {
+    NodeError::new(format!("panicked: {message}"))
+}
 
 /// A node's pull failed. Already recorded against that node; it only ends the pull of the
 /// sink being served.
@@ -338,7 +344,13 @@ impl Executor {
         }
     }
 
-    fn node_failed(&mut self, nodes: &NodeMap, id: &Arc<str>, error: &NodeError, elapsed_ms: f64) {
+    pub(crate) fn node_failed(
+        &mut self,
+        nodes: &NodeMap,
+        id: &Arc<str>,
+        error: &NodeError,
+        elapsed_ms: f64,
+    ) {
         let message = error.to_string();
         let consecutive = self
             .monitor
@@ -395,7 +407,9 @@ impl Executor {
             {
                 let runtime = nodes.get_mut(id).expect("checked");
                 for (port, program) in programs.iter_mut() {
-                    match program.populate(&|n, p, b| self.resolve(n, p, b)) {
+                    let populated = catch(|| program.populate(&|n, p, b| self.resolve(n, p, b)))
+                        .unwrap_or_else(|m| Err(panicked(&m)));
+                    match populated {
                         Ok(frame) => {
                             if let Some(slot) = runtime.ports.input_mut(port) {
                                 slot.frame = frame;
@@ -427,7 +441,9 @@ impl Executor {
                 ports: &mut runtime.ports,
                 latest: &mut self.latest,
             };
-            let result = runtime.node.pull(&node_tick, &mut io);
+            // A panic is the node failing, as an exception is in Python
+            let result = catch(|| runtime.node.pull(&node_tick, &mut io))
+                .unwrap_or_else(|m| Err(panicked(&m)));
             if let Err(error) = result {
                 // What the failed pull produced is never published (rasl-v1e)
                 Self::settle_outputs(&mut runtime.ports, &mut self.latest, false);

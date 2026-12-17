@@ -1163,7 +1163,7 @@ mod test_start_retries {
         update.added = vec!["late".into()];
         let applied = handle.request_update(update).unwrap();
         let stopper = tokio::spawn(async move {
-            applied.await.unwrap();
+            applied.await.unwrap().unwrap();
             // The retry is due a second after the failed start; nothing ticks meanwhile
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             handle.stop();
@@ -1266,8 +1266,10 @@ mod test_outputs_carry_the_plans_types {
     use super::*;
     use rasl_signal::LEVELS;
 
+    /// Python's `tests/graph/test_ports.py::TestOutputPortCarries` test: in Rust the
+    /// runtime's output slots carry the type, so it is tested here.
     #[tokio::test]
-    async fn test_an_output_carries_its_produced_type_until_a_plan_is_bound() {
+    async fn test_it_is_the_produced_type_until_the_runtime_binds_one() {
         let typed = nodes::Typed::new("m");
         let carried = Arc::clone(&typed.carried);
         let mut rt = runtime(

@@ -18,6 +18,7 @@ pub mod diagnostics;
 pub mod executor;
 pub mod lifecycle;
 pub mod monitor;
+mod panic;
 pub mod plan;
 pub mod resources;
 pub mod runtime;
@@ -31,13 +32,13 @@ pub use executor::Executor;
 pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{
-    edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, PlanUpdate, PortKey, RunPlan,
-    SimpleInput,
+    edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, NodeObjectsError, PlanUpdate, PortKey,
+    RunPlan, SimpleInput,
 };
-pub use resources::ResourceRegistry;
+pub use resources::{ResourceHolder, ResourceRegistry};
 pub use runtime::{
     start_retry_delay, Runtime, RuntimeError, RuntimeHandle, RuntimeOptions, StartRetry,
-    UpdatePending, START_RETRY_FIRST_SECONDS, START_RETRY_MAX_SECONDS,
+    UpdateError, UpdatePending, UpdateRefused, START_RETRY_FIRST_SECONDS, START_RETRY_MAX_SECONDS,
 };
 pub use scheduler::Scheduler;
 pub use ticking::{TickOrderError, Ticker};

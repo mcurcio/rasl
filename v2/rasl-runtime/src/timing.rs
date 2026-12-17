@@ -30,13 +30,20 @@ pub(crate) fn py_float(value: f64) -> String {
 /// The rate in Hz a node drives at, given its wiring, or `None` if it drives nothing.
 ///
 /// # Errors
-/// If the declared rate is not a positive, finite number.
+/// If the declared rate is not a positive, finite number, or the node's rate function
+/// panics.
 pub fn pull_rate_of(
     node_id: &str,
     node: &dyn Node,
     wiring: &rasl_graph::Wiring,
 ) -> Result<Option<f64>, RateError> {
-    match node.pull_rate(wiring) {
+    // A rate function that panics is reported as itself, not as a rate of the wrong kind
+    let rate = crate::panic::catch(|| node.pull_rate(wiring)).map_err(|message| {
+        RateError(format!(
+            "Node '{node_id}': its pull rate function panicked: {message}"
+        ))
+    })?;
+    match rate {
         None => Ok(None),
         Some(hz) if hz.is_finite() && hz > 0.0 => Ok(Some(hz)),
         Some(hz) => Err(RateError(format!(

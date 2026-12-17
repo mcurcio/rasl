@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use rasl_graph::node::context::{CloseFn, OpenFn, SharedResource};
 use rasl_graph::{EndOfTick, ResourceError, ResourceKey, Resources, TickContext};
-use rasl_runtime::ResourceRegistry;
+use rasl_runtime::{ResourceHolder, ResourceRegistry};
 use tokio::sync::Notify;
 
 fn key(kind: &str, params: &[&str]) -> ResourceKey {
@@ -89,24 +89,45 @@ async fn test_holders_share_one_resource_and_the_last_release_closes_it() {
     assert_eq!(t.events(), vec!["open thing", "close thing"]);
 }
 
-/// Python's leases make a second release by one holder a no-op. Rust releases by key, one
-/// hold at a time, so what carries over is: releasing more holds than were taken does not
-/// close twice or go below zero.
+/// Each node holds its resources through its own [`ResourceHolder`], as each Python lease
+/// is its own: a second release by one holder does nothing.
 #[tokio::test]
 async fn test_releasing_twice_counts_once() {
-    let (registry, t) = (ResourceRegistry::new(), Tracker::default());
-    registry
+    let (registry, t) = (Arc::new(ResourceRegistry::new()), Tracker::default());
+    let first = ResourceHolder::new(Arc::clone(&registry));
+    let second = ResourceHolder::new(Arc::clone(&registry));
+    first
         .acquire(thing(), t.opener("thing"), t.close())
         .await
         .unwrap();
-    registry.release(&thing()).await;
-    registry.release(&thing()).await;
-    assert_eq!(t.events(), vec!["open thing", "close thing"]);
-    registry
+    second
         .acquire(thing(), t.opener("thing"), t.close())
         .await
         .unwrap();
+    first.release(&thing()).await;
+    first.release(&thing()).await;
+    assert_eq!(t.events(), vec!["open thing"]);
+    second.release(&thing()).await;
+    assert_eq!(t.events().last().map(String::as_str), Some("close thing"));
+}
+
+/// A holder that never acquired a key cannot release someone else's hold on it (a node's
+/// `stop` after its `start` failed before acquiring).
+#[tokio::test]
+async fn test_a_holder_cannot_release_what_it_never_acquired() {
+    let (registry, t) = (Arc::new(ResourceRegistry::new()), Tracker::default());
+    let holder = ResourceHolder::new(Arc::clone(&registry));
+    let stranger = ResourceHolder::new(Arc::clone(&registry));
+    holder
+        .acquire(thing(), t.opener("thing"), t.close())
+        .await
+        .unwrap();
+    stranger.release(&thing()).await;
     assert_eq!(registry.holders(&thing()), Some(1));
+    assert_eq!(holder.held(), vec![(thing(), 1)]);
+    holder.release(&thing()).await;
+    assert!(holder.held().is_empty());
+    assert_eq!(t.events(), vec!["open thing", "close thing"]);
 }
 
 #[tokio::test]

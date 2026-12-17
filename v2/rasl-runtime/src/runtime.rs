@@ -10,15 +10,16 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use rasl_graph::{Node, NodeError, Resources, TickContext, UpdateOutcome};
+use rasl_graph::{Node, NodeError, TickContext, UpdateOutcome};
 use tokio::sync::{oneshot, Notify};
 
 use crate::clock::{Clock, SystemClock};
 use crate::diagnostics::{push_sample, TimingStats};
-use crate::executor::Executor;
+use crate::executor::{panicked, Executor};
 use crate::lifecycle::{bind_ports, start_node, stop_all, stop_node, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
-use crate::plan::{PlanUpdate, RunPlan};
+use crate::panic::catch;
+use crate::plan::{NodeObjectsError, PlanUpdate, RunPlan};
 use crate::resources::ResourceRegistry;
 use crate::scheduler::{sleep_until, Scheduler};
 use crate::timing::{find_rate_drivers, find_undriven, DueTimes, NodeSet, RateError, Rates};
@@ -52,12 +53,15 @@ impl StartRetry {
     }
 }
 
-/// Why a run could not start.
+/// Why a runtime could not be set up, or a run could not start.
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     /// A node declares a rate that is not a positive, finite number.
     #[error(transparent)]
     Rate(#[from] RateError),
+    /// The node objects do not match the plan.
+    #[error(transparent)]
+    Nodes(#[from] NodeObjectsError),
     /// A node failed to start when the run began.
     #[error("node '{node}' failed to start: {source}")]
     Start {
@@ -76,6 +80,25 @@ pub struct UpdatePending(
     /// The update that was refused.
     pub Box<PlanUpdate>,
 );
+
+/// The runtime refused a plan update; the old plan goes on running untouched.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("plan update refused: {0}")]
+pub struct UpdateRefused(
+    /// Why: node objects that do not match the plan, or a rate that is not valid.
+    pub String,
+);
+
+/// Why [`Runtime::apply_update`] did not apply an update.
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateError {
+    /// An earlier update is still waiting or being applied.
+    #[error(transparent)]
+    Pending(#[from] UpdatePending),
+    /// The update was refused.
+    #[error(transparent)]
+    Refused(#[from] UpdateRefused),
+}
 
 /// Settings for a [`Runtime`].
 #[derive(Clone, Default)]
@@ -96,11 +119,13 @@ impl std::fmt::Debug for RuntimeOptions {
     }
 }
 
-type Pending = Option<(PlanUpdate, oneshot::Sender<()>)>;
+type Pending = Option<(PlanUpdate, oneshot::Sender<Result<(), UpdateRefused>>)>;
 
 #[derive(Default)]
 struct Shared {
     pending: Mutex<Pending>,
+    /// Set while an update is being applied: another is refused until it is done.
+    applying: AtomicBool,
     stop: AtomicBool,
     wake: Notify,
 }
@@ -135,17 +160,18 @@ impl RuntimeHandle {
     /// settings in place get them, and every other node keeps running untouched while the
     /// routing and the rates are rebuilt around it.
     ///
-    /// Returns a receiver that completes once the update has been applied (or dropped,
-    /// when the runtime stops first).
+    /// Returns a receiver that completes once the update has been applied (`Ok`) or
+    /// refused (`Err`, and the old plan runs on). It fails (its sender dropped) when the run
+    /// stops before the update is applied.
     ///
     /// # Errors
-    /// If an earlier update is still waiting.
+    /// If an earlier update is still waiting or being applied.
     pub fn request_update(
         &self,
         update: PlanUpdate,
-    ) -> Result<oneshot::Receiver<()>, UpdatePending> {
+    ) -> Result<oneshot::Receiver<Result<(), UpdateRefused>>, UpdatePending> {
         let mut pending = self.shared.pending.lock().expect("pending lock");
-        if pending.is_some() {
+        if pending.is_some() || self.shared.applying.load(Ordering::SeqCst) {
             return Err(UpdatePending(Box::new(update)));
         }
         let (tx, rx) = oneshot::channel();
@@ -161,14 +187,15 @@ impl RuntimeHandle {
         self.shared.wake.notify_one();
     }
 
-    /// Per-node pull counts and errors.
-    pub fn monitor(&self) -> MutexGuard<'_, NodeMonitor> {
-        self.monitor.lock().expect("monitor lock")
+    /// A copy of the per-node pull counts and errors now. A copy, so a reader never holds
+    /// the lock the tick path takes on every pull.
+    pub fn monitor(&self) -> NodeMonitor {
+        self.monitor.lock().expect("monitor lock").clone()
     }
 
-    /// Tick latency, pull durations and dropped ticks.
-    pub fn timing(&self) -> MutexGuard<'_, TimingStats> {
-        self.timing.lock().expect("timing lock")
+    /// A copy of the tick latency, pull durations and dropped ticks now.
+    pub fn timing(&self) -> TimingStats {
+        self.timing.lock().expect("timing lock").clone()
     }
 }
 
@@ -221,23 +248,30 @@ impl NodeSet for Overlay<'_> {
 }
 
 impl Runtime {
-    /// Set up to run `plan` with its node objects.
+    /// Set up to run `plan` with its node objects, exactly one for each node of the plan.
     ///
     /// # Errors
-    /// If a node declares a rate that is not a positive, finite number.
+    /// [`RuntimeError::Nodes`] if a node of the plan has no object, an object names no node
+    /// of the plan, or a node has two; [`RuntimeError::Rate`] if a node declares a rate that
+    /// is not a positive, finite number.
     pub fn new(
         plan: RunPlan,
         nodes: impl IntoIterator<Item = (impl Into<Arc<str>>, Box<dyn Node>)>,
         options: RuntimeOptions,
-    ) -> Result<Self, RateError> {
+    ) -> Result<Self, RuntimeError> {
         let clock = options
             .clock
             .unwrap_or_else(|| Arc::new(SystemClock::new()));
         let monitor = Arc::new(Mutex::new(NodeMonitor::new()));
         let timing = Arc::new(Mutex::new(TimingStats::default()));
+        let nodes: Vec<(Arc<str>, Box<dyn Node>)> =
+            nodes.into_iter().map(|(id, n)| (id.into(), n)).collect();
+        NodeObjectsError::check(
+            plan.node_order().iter().map(|id| &**id),
+            nodes.iter().map(|(id, _)| &**id),
+        )?;
         let mut map = NodeMap::new();
         for (id, node) in nodes {
-            let id: Arc<str> = id.into();
             let runtime = NodeRuntime::new(&id, node);
             map.insert(id, runtime);
         }
@@ -367,7 +401,7 @@ impl Runtime {
     pub async fn start_nodes(&mut self) -> Result<(), RuntimeError> {
         self.scheduler.start(self.clock.now());
         bind_ports(&self.plan, &mut self.nodes);
-        let resources: Arc<dyn Resources> = self.resources.clone();
+        let resources = Arc::clone(&self.resources);
         for id in self.plan.topological_order.clone() {
             if let Err(source) = start_node(
                 &self.plan,
@@ -422,6 +456,8 @@ impl Runtime {
             }
             resume = true;
         }
+        // An update that was still waiting is dropped: its receiver fails
+        drop(self.shared.pending.lock().expect("pending lock").take());
         self.stop_nodes().await;
         // A run stops once; a later run starts afresh
         self.shared.stop.store(false, Ordering::SeqCst);
@@ -527,8 +563,13 @@ impl Runtime {
                 .pull_sink(&mut self.nodes, sink.as_ref(), tick, now);
         }
         for id in std::mem::take(&mut self.executor.ran_this_tick) {
-            if let Some(runtime) = self.nodes.get_mut(&id) {
-                runtime.node.end_tick(tick);
+            let Some(runtime) = self.nodes.get_mut(&id) else {
+                continue;
+            };
+            // A panic here is the node failing this tick, as a failed pull is
+            if let Err(message) = catch(|| runtime.node.end_tick(tick)) {
+                self.executor
+                    .node_failed(&self.nodes, &id, &panicked(&message), 0.0);
             }
         }
         self.resources.end_tick(tick);
@@ -571,11 +612,29 @@ impl Runtime {
 
     /// Swap in the waiting plan. Runs between ticks, never during one.
     pub(crate) async fn apply_pending_update(&mut self) {
-        let Some((mut update, done)) = self.shared.pending.lock().expect("pending lock").take()
-        else {
+        let Some((update, done)) = ({
+            let mut pending = self.shared.pending.lock().expect("pending lock");
+            let taken = pending.take();
+            if taken.is_some() {
+                self.shared.applying.store(true, Ordering::SeqCst);
+            }
+            taken
+        }) else {
             return;
         };
+        let outcome = self.apply(update).await;
+        self.shared.applying.store(false, Ordering::SeqCst);
+        let _ = done.send(outcome);
+    }
+
+    async fn apply(&mut self, mut update: PlanUpdate) -> Result<(), UpdateRefused> {
         let started = std::time::Instant::now();
+        // The plan and the objects travel apart: refuse an update where they disagree
+        // before anything is touched
+        if let Err(e) = self.check_update_objects(&update) {
+            tracing::error!(error = %e, "plan_update_failed");
+            return Err(UpdateRefused(e.to_string()));
+        }
         let mut incoming = NodeMap::new();
         for (id, node) in std::mem::take(&mut update.nodes) {
             let runtime = NodeRuntime::new(&id, node);
@@ -589,8 +648,7 @@ impl Runtime {
             self.derive_from_plan(None)
                 .expect("the running plan derived before");
             tracing::error!(error = %e, "plan_update_failed");
-            let _ = done.send(());
-            return;
+            return Err(UpdateRefused(e.to_string()));
         }
         // A resource the stopped nodes release and the started ones take up again stays
         // open across the swap
@@ -606,7 +664,40 @@ impl Runtime {
             duration_ms = started.elapsed().as_secs_f64() * 1000.0,
             "plan_updated"
         );
-        let _ = done.send(());
+        Ok(())
+    }
+
+    /// An update brings exactly one object for each node it adds or restarts, and none for
+    /// any other; every other node of its plan must be one already running that it keeps.
+    fn check_update_objects(&self, update: &PlanUpdate) -> Result<(), NodeObjectsError> {
+        let fresh: Vec<&str> = update
+            .added
+            .iter()
+            .chain(&update.restarted)
+            .map(|id| &**id)
+            .collect();
+        NodeObjectsError::check(
+            fresh.iter().copied(),
+            update.nodes.iter().map(|(id, _)| &**id),
+        )?;
+        let gone = |id: &str| {
+            update.removed.iter().any(|r| &**r == id) || update.restarted.iter().any(|r| &**r == id)
+        };
+        let mut missing: Vec<String> = update
+            .plan
+            .node_order()
+            .iter()
+            .filter(|id| !fresh.contains(&&***id) && (gone(id) || !self.nodes.contains_key(&***id)))
+            .map(|id| id.to_string())
+            .collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        missing.sort();
+        Err(NodeObjectsError {
+            missing,
+            ..NodeObjectsError::default()
+        })
     }
 
     /// Stop the nodes `update` removes or restarts, apply new settings, and start the nodes
@@ -654,13 +745,16 @@ impl Runtime {
             .end_streak(update.updated.iter().map(|(id, _)| &**id));
         for (id, config) in &update.updated {
             if let Some(runtime) = self.nodes.get_mut(id) {
-                match runtime.node.update_config(config) {
-                    UpdateOutcome::Applied => {}
-                    UpdateOutcome::Invalid(e) => {
+                match catch(|| runtime.node.update_config(config)) {
+                    Ok(UpdateOutcome::Applied) => {}
+                    Ok(UpdateOutcome::Invalid(e)) => {
                         tracing::error!(node_id = %id, error = %e.message, "node_update_failed");
                     }
-                    UpdateOutcome::Unsupported => {
+                    Ok(UpdateOutcome::Unsupported) => {
                         tracing::error!(node_id = %id, error = "the node cannot take new settings in place", "node_update_failed");
+                    }
+                    Err(message) => {
+                        tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
                     }
                 }
             }
@@ -688,7 +782,7 @@ impl Runtime {
 
     /// Start a node of the running plan; on failure stop what it started and log it.
     async fn try_start(&mut self, id: &Arc<str>, first: bool) -> bool {
-        let resources: Arc<dyn Resources> = self.resources.clone();
+        let resources = Arc::clone(&self.resources);
         let now = self.clock.now();
         match start_node(&self.plan, &mut self.nodes, id, &resources, now).await {
             Ok(()) => true,
@@ -731,10 +825,11 @@ impl Runtime {
     /// that drive ticks themselves ([`crate::Ticker`]).
     ///
     /// # Errors
-    /// If an earlier update is still waiting.
-    pub async fn apply_update(&mut self, update: PlanUpdate) -> Result<(), UpdatePending> {
-        let _done = self.handle().request_update(update)?;
+    /// If an earlier update is still waiting, or this one is refused.
+    pub async fn apply_update(&mut self, update: PlanUpdate) -> Result<(), UpdateError> {
+        let done = self.handle().request_update(update)?;
         self.apply_pending_update().await;
+        done.await.expect("applied above")?;
         Ok(())
     }
 

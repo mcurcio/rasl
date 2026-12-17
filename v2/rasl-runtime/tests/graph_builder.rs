@@ -10,7 +10,7 @@ use rasl_signal::MATRIX;
 
 fn built(builder: GraphBuilder, allow_cycles: bool) -> rasl_runtime::Runtime {
     let plan = builder.build(allow_cycles).expect("builds");
-    let (plan, nodes) = RunPlan::from_execution_plan(plan, None);
+    let (plan, nodes) = RunPlan::from_execution_plan(plan, None).expect("no device-model ports");
     rasl_runtime::Runtime::new(plan, nodes, rasl_runtime::RuntimeOptions::default()).unwrap()
 }
 
@@ -129,4 +129,25 @@ async fn a_loop_through_a_feedback_port_runs_every_node_every_tick() {
     let mut want = vec![None];
     want.extend(f(&[0.0, 1.0, 2.0, 3.0]));
     assert_eq!(al.lock().unwrap().seen_rate, want);
+}
+
+/// A plan whose sink converts colours to its device's model cannot run without a colour
+/// converter: it is refused when converted, not at its first tick.
+#[test]
+fn a_device_model_port_without_a_converter_is_refused() {
+    let mut builder = GraphBuilder::new();
+    builder.add_node(Probe::new("a").boxed().1).unwrap();
+    let mut sink = Probe::sink("leds", 50.0);
+    let mut port = InputPortSpec::new(&MATRIX);
+    port.device_model = Some(&MATRIX);
+    sink.set_inputs(PortSpecs::new([("in", port)]));
+    builder.add_node(sink.boxed().1).unwrap();
+    builder
+        .connect("a", "out", "leds", "in", None, None, 1, None)
+        .unwrap();
+    let plan = builder.build(false).expect("builds");
+    let error = RunPlan::from_execution_plan(plan, None)
+        .err()
+        .expect("refused");
+    assert_eq!(error.ports, vec!["leds.in".to_string()]);
 }
