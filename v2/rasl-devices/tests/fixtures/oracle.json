@@ -1,4 +1,11 @@
 {
+ "_platform": {
+  "numpy": "2.3.5",
+  "kernels": "baseline",
+  "machine": "x86_64",
+  "libc": "glibc",
+  "libc_version": "2.39"
+ },
  "sacn": {
   "library_data": [
    {

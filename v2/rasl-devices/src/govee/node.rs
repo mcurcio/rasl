@@ -3,37 +3,42 @@
 
 use std::any::Any;
 
-use rasl_graph::node::config::parse_config;
+use rasl_graph::node::config::{node_config_schema, parse_node_config};
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
-    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
-    TypeRef, Wiring,
+    register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeBase,
+    NodeConfigError, NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs,
+    TickContext, TypeRef, Wiring,
 };
-use rasl_signal::{MatrixPayload, Metadata};
+use rasl_signal::MatrixPayload;
 use rasl_units::Frequency;
 use serde::Deserialize;
-use serde_json::json;
 
 use super::client::{GoveeLightClient, DEFAULT_GOVEE_PORT};
-use crate::color;
-use crate::common::{check_range, frame_metadata, node_schema, rounded_byte, Events};
+use crate::common::{check_range, rounded_byte, Events};
 
-/// `GoveeLight`'s settings (Python's `GoveeLightNode.Config`).
-#[derive(Debug, Clone, Deserialize)]
+/// `GoveeLight`'s own settings (Python's `GoveeLightNode.Config` less the base settings).
+/// The schema's descriptions are Python's.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "Config")]
 pub struct GoveeLightConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
-    pub base: BaseNodeConfig,
     /// The device's IPv4 address or host name.
+    #[schemars(description = "Target Govee device IPv4/hostname")]
     pub host: String,
     /// The device's LAN control port.
     #[serde(default = "default_port")]
+    #[schemars(
+        range(min = 1, max = 65535),
+        description = "Govee LAN UDP control port (default 4003)"
+    )]
     pub port: i64,
     /// Pulls a second.
     #[serde(default = "default_fps")]
+    #[schemars(description = "Pull rate (e.g. '30', '30hz', '30fps')")]
     pub fps: Frequency,
     /// The input port's name.
     #[serde(default = "default_input_port")]
+    #[schemars(description = "Input ColorPayload port name")]
     pub input_port: String,
 }
 
@@ -50,14 +55,14 @@ fn default_input_port() -> String {
 }
 
 impl GoveeLightConfig {
-    /// The settings from a config, checked.
+    /// The base settings and these from a config, checked.
     ///
     /// # Errors
-    /// [`NodeConfigError`] for a missing `host` or a `port` outside 1..65535.
-    pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
-        let config: Self = parse_config(value)?;
+    /// [`NodeConfigError`] for an unknown setting, a missing `host` or a `port` outside 1..65535.
+    pub fn parse(value: &ConfigValue) -> Result<(BaseNodeConfig, Self), NodeConfigError> {
+        let (base, config): (BaseNodeConfig, Self) = parse_node_config(value)?;
         check_range("port", config.port, 1, 65535)?;
-        Ok(config)
+        Ok((base, config))
     }
 }
 
@@ -70,8 +75,8 @@ impl GoveeLightConfig {
 /// never fails the pull: the first failed send logs `govee_send_failed`, the next good one
 /// `govee_send_recovered`.
 pub struct GoveeLightNode {
+    base: NodeBase,
     config: GoveeLightConfig,
-    metadata: Metadata,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     client: Option<GoveeLightClient>,
@@ -84,13 +89,13 @@ pub struct GoveeLightNode {
 }
 
 impl GoveeLightNode {
-    /// A node from its settings.
-    pub fn new(config: GoveeLightConfig) -> Self {
+    /// A node from its base and own settings (as [`GoveeLightConfig::parse`] gives them).
+    pub fn new((base, config): (BaseNodeConfig, GoveeLightConfig)) -> Self {
         let port = InputPortSpec::new(TypeRef::from("color"))
             .count(CountSpec::Fixed(1))
             .describe("one colour of any model, converted to rgb: the whole light's colour");
         Self {
-            metadata: frame_metadata(&config.base),
+            base: NodeBase::new(&base),
             inputs: PortSpecs::new([(config.input_port.clone(), port)]),
             outputs: PortSpecs::default(),
             config,
@@ -109,18 +114,7 @@ impl GoveeLightNode {
     }
 
     fn schema() -> serde_json::Value {
-        node_schema(
-            "Config",
-            "sink",
-            json!({
-                "host": {"type": "string", "description": "Target Govee device IPv4/hostname"},
-                "port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 4003,
-                         "description": "Govee LAN UDP control port (default 4003)"},
-                "fps": {"default": "20hz", "description": "Pull rate (e.g. '30', '30hz', '30fps')"},
-                "input_port": {"type": "string", "default": "light", "description": "Input ColorPayload port name"},
-            }),
-            &["host"],
-        )
+        node_config_schema::<GoveeLightConfig>()
     }
 
     /// Frames sent and frames dropped since the node was made.
@@ -130,11 +124,13 @@ impl GoveeLightNode {
 
     /// The payload's one row as rgb bytes, or `None` (logged) when it cannot be sent.
     pub(crate) fn rgb_row(&mut self, payload: &MatrixPayload) -> Option<[u8; 3]> {
-        let rgb = match color::to_model(payload, color::SRGB) {
+        let rgb = match rasl_color::coerce_color(&payload.clone().into())
+            .and_then(|c| rasl_color::to_model(&c, &rasl_color::RGB))
+        {
             Ok(rgb) => rgb,
             Err(e) => {
                 tracing::error!(parent: &self.span, event = "govee_convert_failed", error = %e,
-                    source_model = ?color::model_of(payload));
+                    source_model = ?rasl_color::payloads::model_of(payload));
                 self.events.note("govee_convert_failed", &e);
                 return None;
             }
@@ -165,20 +161,17 @@ impl GoveeLightNode {
 
 #[async_trait::async_trait]
 impl Node for GoveeLightNode {
-    fn id(&self) -> &str {
-        &self.config.base.id
+    fn base(&self) -> &NodeBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut NodeBase {
+        &mut self.base
     }
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
         &self.inputs
     }
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
-    }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
-    }
-    fn max_consecutive_errors(&self) -> Option<u32> {
-        self.config.base.max_consecutive_errors
     }
     fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
         Some(self.config.fps.hz())

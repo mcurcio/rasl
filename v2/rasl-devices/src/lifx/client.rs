@@ -162,10 +162,25 @@ pub struct LifxLanClient {
     pub(crate) errors_since_log: u64,
 }
 
+/// The source id every new client takes while set (`u64::MAX`: none, a random one each).
+static FIXED_SOURCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64::MAX);
+
+/// Give every client made from now on `source` as its source id, or a random one again
+/// with `None`. For parity traces, which fix it as Python's tracer patches
+/// `secrets.randbits` (`v2/parity/run-rules.json`, `lifx_source`); process-wide.
+pub fn fix_source(source: Option<u32>) {
+    FIXED_SOURCE.store(
+        source.map_or(u64::MAX, u64::from),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 impl LifxLanClient {
-    /// A client for `endpoint`, with a random source id unless one is given.
+    /// A client for `endpoint`, with a random source id unless one is given (or fixed by
+    /// [`fix_source`]).
     pub fn new(endpoint: LifxEndpoint, source_id: Option<u32>) -> Self {
-        let source_id = source_id.unwrap_or_else(|| {
+        let fixed = u32::try_from(FIXED_SOURCE.load(std::sync::atomic::Ordering::Relaxed)).ok();
+        let source_id = source_id.or(fixed).unwrap_or_else(|| {
             let mut bytes = [0u8; 4];
             getrandom::fill(&mut bytes).expect("system randomness");
             u32::from_le_bytes(bytes)

@@ -1,19 +1,7 @@
-//! Helpers the device nodes share: a monotonic clock, pydantic-shaped config errors, and
+//! Helpers the device nodes share: pydantic-shaped config errors, and
 //! the float-to-byte rules Python's numpy code applies.
 
-use std::sync::OnceLock;
-use std::time::Instant;
-
-use rasl_graph::{BaseNodeConfig, NodeConfigError};
-use rasl_signal::{MetaValue, Metadata};
-use serde_json::{json, Value};
-
-/// Seconds on a monotonic clock that started when it was first read (Python's
-/// `time.monotonic()`, which the frames a receiver pushes are stamped with).
-pub fn monotonic() -> f64 {
-    static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_secs_f64()
-}
+use rasl_graph::NodeConfigError;
 
 /// pydantic's message for a number below a `ge` bound, on `field`.
 pub(crate) fn check_ge<T: PartialOrd + std::fmt::Display>(
@@ -73,50 +61,6 @@ pub(crate) fn level_byte(v: f32) -> u8 {
 #[inline]
 pub(crate) fn rounded_byte(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0f32 + 0.5f32) as u8
-}
-
-/// A node's settings schema as the editor and the config loader read it: `properties`
-/// (the base settings, `kind`, then the type's own) and `required` (`id` and the type's).
-pub(crate) fn node_schema(title: &str, kind: &str, own: Value, required: &[&str]) -> Value {
-    let mut properties = serde_json::Map::new();
-    properties.insert("id".into(), json!({"type": "string", "title": "Id"}));
-    properties.insert(
-        "metadata".into(),
-        json!({"type": "object", "additionalProperties": {"type": "string"}, "title": "Metadata"}),
-    );
-    properties.insert(
-        "max_consecutive_errors".into(),
-        json!({"anyOf": [{"type": "integer", "minimum": 0}, {"type": "null"}], "default": null,
-               "title": "Max Consecutive Errors"}),
-    );
-    properties.insert(
-        "kind".into(),
-        json!({"const": kind, "default": kind, "type": "string", "title": "Kind"}),
-    );
-    if let Value::Object(own) = own {
-        properties.extend(own);
-    }
-    // A rate takes the units crate's Frequency schema (number or "20hz"), as derived configs do
-    if let Some(Value::Object(fps)) = properties.get_mut("fps") {
-        if let Ok(Value::Object(freq)) =
-            serde_json::to_value(schemars::schema_for!(rasl_units::Frequency).schema)
-        {
-            for (k, v) in freq {
-                fps.entry(k).or_insert(v);
-            }
-        }
-    }
-    let mut req = vec![Value::from("id")];
-    req.extend(required.iter().map(|r| Value::from(*r)));
-    json!({"title": title, "type": "object", "properties": properties, "required": req})
-}
-
-/// The base settings' `metadata` as frame metadata.
-pub(crate) fn frame_metadata(base: &BaseNodeConfig) -> Metadata {
-    base.metadata
-        .iter()
-        .map(|(k, v)| (k.as_str().into(), MetaValue::Str(v.as_str().into())))
-        .collect()
 }
 
 /// `host` resolved to one address on `port`, IPv4 first (Python's senders open

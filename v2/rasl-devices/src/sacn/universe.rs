@@ -13,24 +13,24 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ndarray::Array2;
-use rasl_graph::node::config::parse_config;
+use rasl_graph::node::config::{node_config_schema, parse_node_config};
 use rasl_graph::{
     get_node_type, register_node, BaseNodeConfig, ConfigValue, CountSpec, Edge, InputPortSpec,
-    Node, NodeConfigError, NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PlanView,
-    PlanWarning, PortIo, PortSpecs, Pusher, TickContext, Wiring,
+    Node, NodeBase, NodeConfigError, NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec,
+    PlanView, PlanWarning, PortIo, PortSpecs, Pusher, TickContext, Wiring,
 };
-use rasl_signal::{Frame, MatrixPayload, MetaValue, Metadata, Tags, BOOL, COUNTER, MATRIX};
+use rasl_signal::{
+    monotonic, Frame, MatrixPayload, MetaValue, Metadata, Tags, BOOL, COUNTER, MATRIX,
+};
 use rasl_units::{fmt_g, Frequency};
 use serde::Deserialize;
-use serde_json::json;
 
 use super::protocol::E131_PORT;
 use super::transport::{
-    output_key, receiver_key, SacnOutput, SacnReceiver, Subscription, UniverseUpdate,
+    open_output, open_receiver, Held, SacnOutput, SacnReceiver, Subscription, UniverseUpdate,
     UpdateCallback,
 };
-use crate::color;
-use crate::common::{check_range, frame_metadata, level_byte, monotonic, node_schema, value_error};
+use crate::common::{check_range, level_byte, value_error};
 
 /// Settings that only matter when the node sends.
 const SEND_SETTINGS: [&str; 7] = [
@@ -43,29 +43,78 @@ const SEND_SETTINGS: [&str; 7] = [
     "sync",
 ];
 
-/// The settings as written; `None` where the config leaves a setting out.
-#[derive(Debug, Deserialize)]
+/// The settings as written; `None` where the config leaves a setting out (so the plan can
+/// warn about send settings on a receive-only node). Its schema is the node's, with
+/// Python's descriptions; [`SacnUniverseNode`]'s schema adds the defaults.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "Config")]
 struct Written {
-    #[serde(flatten)]
-    base: BaseNodeConfig,
+    #[schemars(range(min = 0, max = 63999), description = "sACN universe number")]
     universe: i64,
+    #[schemars(
+        range(min = 1, max = 512),
+        description = "DMX channels (slots) on the dmx output and in packets sent"
+    )]
+    #[serde(default, deserialize_with = "present")]
     channels: Option<i64>,
+    #[schemars(
+        description = "Local address: the interface multicast groups are joined on, and the one packets are sent from"
+    )]
+    #[serde(default, deserialize_with = "present")]
     bind: Option<String>,
+    #[schemars(range(min = 1, max = 65535), description = "UDP port to receive on")]
+    #[serde(default, deserialize_with = "present")]
     port: Option<i64>,
+    #[schemars(
+        description = "Send to this IP address by unicast; unset sends to the universe's multicast group"
+    )]
     target: Option<String>,
+    #[schemars(description = "Packets sent per second (1 to 1000)")]
+    #[serde(default, deserialize_with = "present")]
     fps: Option<Frequency>,
+    #[schemars(
+        range(min = 0, max = 200),
+        description = "sACN priority of packets sent"
+    )]
+    #[serde(default, deserialize_with = "present")]
     priority: Option<i64>,
+    #[schemars(description = "sACN source name of packets sent (UTF-8, 63 bytes at most)")]
+    #[serde(default, deserialize_with = "present")]
     source_name: Option<String>,
+    #[schemars(
+        range(min = 1, max = 255),
+        description = "Time to live of multicast packets sent"
+    )]
+    #[serde(default, deserialize_with = "present")]
     ttl: Option<i64>,
+    #[schemars(
+        range(min = 0, max = 65535),
+        description = "Local UDP port to send from; 0 picks one"
+    )]
+    #[serde(default, deserialize_with = "present")]
     send_port: Option<i64>,
+    #[schemars(
+        range(min = 0, max = 63999),
+        description = "Synchronization universe of packets sent; 0 for none"
+    )]
+    #[serde(default, deserialize_with = "present")]
     sync: Option<i64>,
 }
 
-/// `SacnUniverse`'s settings (Python's `SacnUniverseNode.Config`), checked.
+/// A setting that may be left out but, as in Python, not written as null.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// `SacnUniverse`'s own settings (Python's `SacnUniverseNode.Config` less the base
+/// settings), checked.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SacnUniverseConfig {
-    /// The settings every node has.
-    pub base: BaseNodeConfig,
     /// The universe, 0..63999.
     pub universe: u16,
     /// DMX channels (slots) on the `dmx` output and in packets sent, 1..512.
@@ -93,13 +142,13 @@ pub struct SacnUniverseConfig {
 }
 
 impl SacnUniverseConfig {
-    /// The settings from a config, checked as Python's model checks them.
+    /// The base settings and these from a config, checked as Python's model checks them.
     ///
     /// # Errors
-    /// [`NodeConfigError`] with pydantic's words for a setting out of range, a source
-    /// name over 63 bytes, or an `fps` outside 1..1000 Hz.
-    pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
-        let w: Written = parse_config(value)?;
+    /// [`NodeConfigError`] with pydantic's words for an unknown setting, a setting out of
+    /// range, a source name over 63 bytes, or an `fps` outside 1..1000 Hz.
+    pub fn parse(value: &ConfigValue) -> Result<(BaseNodeConfig, Self), NodeConfigError> {
+        let (base, w): (BaseNodeConfig, Written) = parse_node_config(value)?;
         check_range("universe", w.universe, 0, 63999)?;
         let channels = w.channels.unwrap_or(512);
         check_range("channels", channels, 1, 512)?;
@@ -147,8 +196,7 @@ impl SacnUniverseConfig {
         debug_assert!(send_settings
             .iter()
             .all(|s| SEND_SETTINGS.contains(&s.as_str())));
-        Ok(Self {
-            base: w.base,
+        let config = Self {
             universe: w.universe as u16,
             channels: channels as usize,
             bind: w.bind.unwrap_or_else(|| "0.0.0.0".into()),
@@ -161,7 +209,8 @@ impl SacnUniverseConfig {
             send_port: send_port as u16,
             sync: sync as u16,
             send_settings,
-        })
+        };
+        Ok((base, config))
     }
 }
 
@@ -263,21 +312,21 @@ impl Receiving {
 /// its stream (and no other is live), false again when data arrives. The receiver on
 /// (`bind`, `port`) is shared with every other universe received there.
 pub struct SacnUniverseNode {
+    base: NodeBase,
     config: SacnUniverseConfig,
-    metadata: Metadata,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    receiver: Option<(Arc<SacnReceiver>, Subscription, Arc<Receiving>)>,
-    output: Option<Arc<SacnOutput>>,
+    receiver: Option<(Held<SacnReceiver>, Subscription, Arc<Receiving>)>,
+    output: Option<Held<SacnOutput>>,
     slots: Vec<u8>,
 }
 
 impl SacnUniverseNode {
-    /// A node from its settings.
-    pub fn new(config: SacnUniverseConfig) -> Self {
+    /// A node from its base and own settings (as [`SacnUniverseConfig::parse`] gives them).
+    pub fn new((base, config): (BaseNodeConfig, SacnUniverseConfig)) -> Self {
         let mut dmx_in = InputPortSpec::new(&MATRIX)
             .describe("Values to send: a plain matrix raw, a colour of any model as sRGB");
-        dmx_in.device_model = color::model_type(color::SRGB);
+        dmx_in.device_model = Some(&rasl_color::RGB);
         let outputs = PortSpecs::new([
             (
                 "dmx",
@@ -296,7 +345,7 @@ impl SacnUniverseNode {
         ])
         .with_default("dmx");
         Self {
-            metadata: frame_metadata(&config.base),
+            base: NodeBase::new(&base),
             inputs: PortSpecs::new([("dmx", dmx_in)]),
             outputs,
             slots: vec![0; config.channels],
@@ -313,60 +362,74 @@ impl SacnUniverseNode {
 
     /// The shared output it sends through, while started and sending.
     pub fn output(&self) -> Option<&Arc<SacnOutput>> {
-        self.output.as_ref()
+        self.output.as_ref().map(Held::get)
     }
 
     /// The shared receiver, while started and receiving.
     pub fn receiver(&self) -> Option<&Arc<SacnReceiver>> {
-        self.receiver.as_ref().map(|(r, _, _)| r)
+        self.receiver.as_ref().map(|(r, _, _)| r.get())
     }
 
     fn build(value: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
         Ok(Box::new(Self::new(SacnUniverseConfig::parse(value)?)))
     }
 
+    /// The derived schema with Python's defaults, which the written settings (all optional,
+    /// to see which a config sets) cannot carry.
     fn schema() -> serde_json::Value {
-        node_schema(
-            "Config",
-            "transform",
-            json!({
-                "universe": {"type": "integer", "minimum": 0, "maximum": 63999, "description": "sACN universe number"},
-                "channels": {"type": "integer", "minimum": 1, "maximum": 512, "default": 512,
-                             "description": "DMX channels (slots) on the dmx output and in packets sent"},
-                "bind": {"type": "string", "default": "0.0.0.0",
-                         "description": "Local address: the interface multicast groups are joined on, and the one packets are sent from"},
-                "port": {"type": "integer", "minimum": 1, "maximum": 65535, "default": 5568, "description": "UDP port to receive on"},
-                "target": {"anyOf": [{"type": "string"}, {"type": "null"}], "default": null,
-                           "description": "Send to this IP address by unicast; unset sends to the universe's multicast group"},
-                "fps": {"default": "40hz", "description": "Packets sent per second (1 to 1000)"},
-                "priority": {"type": "integer", "minimum": 0, "maximum": 200, "default": 100, "description": "sACN priority of packets sent"},
-                "source_name": {"type": "string", "default": "RASL", "description": "sACN source name of packets sent (UTF-8, 63 bytes at most)"},
-                "ttl": {"type": "integer", "minimum": 1, "maximum": 255, "default": 8, "description": "Time to live of multicast packets sent"},
-                "send_port": {"type": "integer", "minimum": 0, "maximum": 65535, "default": 0, "description": "Local UDP port to send from; 0 picks one"},
-                "sync": {"type": "integer", "minimum": 0, "maximum": 63999, "default": 0, "description": "Synchronization universe of packets sent; 0 for none"},
-            }),
-            &["universe"],
-        )
+        let mut schema = node_config_schema::<Written>();
+        let defaults = [
+            ("channels", serde_json::json!(512)),
+            ("bind", serde_json::json!("0.0.0.0")),
+            ("port", serde_json::json!(E131_PORT)),
+            ("target", serde_json::Value::Null),
+            ("fps", serde_json::json!("40hz")),
+            ("priority", serde_json::json!(100)),
+            ("source_name", serde_json::json!("RASL")),
+            ("ttl", serde_json::json!(8)),
+            ("send_port", serde_json::json!(0)),
+            ("sync", serde_json::json!(0)),
+        ];
+        if let Some(properties) = schema["properties"].as_object_mut() {
+            for (name, default) in defaults {
+                if let Some(serde_json::Value::Object(p)) = properties.get_mut(name) {
+                    // Only target may be null, as in Python
+                    if name != "target" {
+                        if let Some(serde_json::Value::Array(types)) = p.get("type") {
+                            let types: Vec<_> =
+                                types.iter().filter(|t| *t != "null").cloned().collect();
+                            if let [one] = types.as_slice() {
+                                p.insert("type".into(), one.clone());
+                            }
+                        }
+                        if let Some(serde_json::Value::Array(any)) = p.remove("anyOf") {
+                            let mut any: Vec<_> =
+                                any.into_iter().filter(|t| t["type"] != "null").collect();
+                            if let [serde_json::Value::Object(one)] = any.as_mut_slice() {
+                                for (k, v) in std::mem::take(one) {
+                                    p.entry(k).or_insert(v);
+                                }
+                            } else {
+                                p.insert("anyOf".into(), any.into());
+                            }
+                        }
+                    }
+                    p.insert("default".into(), default);
+                }
+            }
+        }
+        schema
     }
 
-    async fn release(&mut self, ctx: &NodeContext) {
+    /// Stop receiving and give back the shared receiver and output with their holds.
+    async fn release(&mut self) {
         if let Some((receiver, subscription, receiving)) = self.receiver.take() {
             receiving.active.store(false, Ordering::Release);
-            receiver.unsubscribe(subscription);
-            ctx.resources
-                .release(&receiver_key(&self.config.bind, self.config.port))
-                .await;
+            receiver.get().unsubscribe(subscription);
+            receiver.release().await;
         }
-        if self.output.take().is_some() {
-            let c = &self.config;
-            ctx.resources
-                .release(&output_key(
-                    &c.bind,
-                    c.send_port,
-                    c.universe,
-                    c.target.as_deref(),
-                ))
-                .await;
+        if let Some(output) = self.output.take() {
+            output.release().await;
         }
     }
 
@@ -376,36 +439,29 @@ impl SacnUniverseNode {
         sends: bool,
         receives: bool,
     ) -> Result<(), NodeError> {
+        let error = |e: rasl_graph::ResourceError| NodeError::new(e.0);
         let c = &self.config;
         if sends {
-            let output = SacnOutput::acquire(
-                &ctx.resources,
-                &c.bind,
-                c.send_port,
-                c.universe,
-                c.target.as_deref(),
-            )
-            .await
-            .map_err(|e| NodeError::new(e.0))?;
+            let output = open_output(ctx, &c.bind, c.send_port, c.universe, c.target.as_deref())
+                .await
+                .map_err(error)?;
             self.output = Some(output);
         }
         if receives {
-            let receiver = SacnReceiver::acquire(&ctx.resources, &c.bind, c.port)
-                .await
-                .map_err(|e| NodeError::new(e.0))?;
+            let receiver = open_receiver(ctx, &c.bind, c.port).await.map_err(error)?;
             let receiving = Arc::new(Receiving {
                 active: AtomicBool::new(true),
                 terminated: Mutex::new(None),
                 universe: c.universe,
                 channels: c.channels,
-                metadata: self.metadata.clone(),
+                metadata: self.base.metadata().clone(),
                 dmx: ctx.pusher("dmx"),
                 count: ctx.pusher("count"),
                 terminated_out: ctx.pusher("terminated"),
             });
             let callback_state = Arc::clone(&receiving);
             let callback: UpdateCallback = Arc::new(move |u| callback_state.on_update(u));
-            let subscription = receiver.subscribe(c.universe, callback);
+            let subscription = receiver.get().subscribe(c.universe, callback);
             self.receiver = Some((receiver, subscription, receiving));
         }
         Ok(())
@@ -414,20 +470,17 @@ impl SacnUniverseNode {
 
 #[async_trait::async_trait]
 impl Node for SacnUniverseNode {
-    fn id(&self) -> &str {
-        &self.config.base.id
+    fn base(&self) -> &NodeBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut NodeBase {
+        &mut self.base
     }
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
         &self.inputs
     }
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
-    }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
-    }
-    fn max_consecutive_errors(&self) -> Option<u32> {
-        self.config.base.max_consecutive_errors
     }
     fn pull_rate(&self, wiring: &Wiring) -> Option<f64> {
         wiring.has_input("dmx").then(|| self.config.fps.hz())
@@ -442,7 +495,7 @@ impl Node for SacnUniverseNode {
         if sends && self.config.universe == 0 && self.config.target.is_none() {
             return Err(format!(
                 "Node '{}': universe 0 has no multicast group; set target to send it",
-                self.config.base.id
+                self.base.id()
             ));
         }
         Ok(())
@@ -459,7 +512,7 @@ impl Node for SacnUniverseNode {
             return Ok(());
         }
         if let Err(e) = self.open(ctx, sends, receives).await {
-            self.release(ctx).await;
+            self.release().await;
             return Err(e);
         }
         Ok(())
@@ -468,7 +521,7 @@ impl Node for SacnUniverseNode {
     /// Send the `dmx` input's latest frame as one data packet, when sending. A full
     /// buffer only drops the packet; any other send failure fails the pull.
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let Some(output) = &self.output else {
+        let Some(output) = self.output.as_ref().map(Held::get) else {
             return Ok(());
         };
         let Some(frame) = io.read("dmx")? else {
@@ -488,8 +541,8 @@ impl Node for SacnUniverseNode {
     }
 
     /// Stop receiving and give up the shared receiver and output.
-    async fn stop(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
-        self.release(ctx).await;
+    async fn stop(&mut self, _ctx: &NodeContext) -> Result<(), NodeError> {
+        self.release().await;
         Ok(())
     }
 
@@ -593,7 +646,12 @@ pub fn plan_warnings(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<PlanWarning>
     let edges = plan.edges();
     let configs: BTreeMap<&str, SacnUniverseConfig> = node_ids
         .iter()
-        .filter_map(|id| Some((*id, SacnUniverseConfig::parse(plan.node_config(id)?).ok()?)))
+        .filter_map(|id| {
+            Some((
+                *id,
+                SacnUniverseConfig::parse(plan.node_config(id)?).ok()?.1,
+            ))
+        })
         .collect();
     let sends = |id: &str| {
         edges

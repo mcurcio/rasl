@@ -148,30 +148,53 @@ fn bad_settings_are_refused_with_pythons_words() {
 #[test]
 fn the_schema_lists_every_setting() {
     let schema = (get_node_type("DdpSink").unwrap().schema)();
-    let props: Vec<&str> = schema["properties"]
+    let mut props: Vec<&str> = schema["properties"]
         .as_object()
         .unwrap()
         .keys()
         .map(String::as_str)
         .collect();
+    props.sort_unstable();
     assert_eq!(
         props,
         vec![
-            "id",
-            "metadata",
-            "max_consecutive_errors",
-            "kind",
-            "input_port",
-            "target",
             "fps",
+            "id",
+            "input_port",
+            "max_consecutive_errors",
             "max_count",
-            "push_every_packet"
+            "metadata",
+            "push_every_packet",
+            "target",
         ]
     );
-    assert_eq!(schema["required"], json!(["id", "target"]));
-    assert_eq!(schema["properties"]["fps"]["default"], json!("20hz"));
+    let mut required: Vec<&str> = schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    required.sort_unstable();
+    assert_eq!(required, vec!["id", "target"]);
+    assert_eq!(schema["additionalProperties"], json!(false));
+    let fps = &schema["properties"]["fps"];
     assert_eq!(
-        schema["properties"]["fps"]["anyOf"][1]["format"],
-        json!("rasl-frequency")
+        fps["description"],
+        json!("Pull rate (e.g. '30', '30hz', '30fps')")
     );
+    assert_eq!(fps["anyOf"][1]["format"], json!("rasl-frequency"), "{fps}");
+    assert_eq!(schema["properties"]["max_count"]["minimum"], json!(1.0));
+    assert_eq!(
+        schema["properties"]["input_port"]["default"],
+        json!("input")
+    );
+}
+
+#[test]
+fn an_unknown_setting_is_refused_by_name() {
+    let ty = get_node_type("DdpSink").unwrap();
+    let error = (ty.build)(&json!({"id": "leds", "target": "x", "fsp": 30}))
+        .err()
+        .unwrap();
+    assert_eq!(error.field.as_deref(), Some("fsp"), "{error:?}");
 }

@@ -4,41 +4,48 @@
 use std::any::Any;
 use std::time::Instant;
 
-use rasl_graph::node::config::parse_config;
+use rasl_graph::node::config::{node_config_schema, parse_node_config};
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeContext,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
+    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError,
+    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    Wiring,
 };
-use rasl_signal::{Metadata, MATRIX};
+use rasl_signal::MATRIX;
 use rasl_units::Frequency;
 use serde::Deserialize;
-use serde_json::json;
 
 use super::client::{DdpClient, DDP_PORT};
-use crate::color;
-use crate::common::{
-    check_ge, frame_metadata, level_byte, monotonic, node_schema, resolve, value_error,
-};
+use crate::common::{check_ge, level_byte, resolve, value_error};
 
-/// `DdpSink`'s settings (Python's `DdpSinkNode.Config`).
-#[derive(Debug, Clone, Deserialize)]
+/// `DdpSink`'s own settings (Python's `DdpSinkNode.Config` less the base settings). The
+/// schema's descriptions are Python's.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "Config")]
 pub struct DdpSinkConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
-    pub base: BaseNodeConfig,
     /// The input port's name.
     #[serde(default = "default_input_port")]
+    #[schemars(description = "Input port name")]
     pub input_port: String,
     /// The device's IP address or host name.
+    #[schemars(description = "Target IP address (required)")]
     pub target: String,
     /// Pulls a second (at most 1000 Hz).
     #[serde(default = "default_fps")]
+    #[schemars(description = "Pull rate (e.g. '30', '30hz', '30fps')")]
     pub fps: Frequency,
     /// Most elements (pixels) sent; the rest of a longer frame is cut.
     #[serde(default)]
+    #[schemars(
+        range(min = 1),
+        description = "Maximum number of elements to send (e.g. pixels)."
+    )]
     pub max_count: Option<u64>,
     /// Set DDP's push flag on every packet, not only a frame's last.
     #[serde(default)]
+    #[schemars(
+        description = "Send DDP_PUSH flag on every packet (instead of only the last packet)."
+    )]
     pub push_every_packet: bool,
 }
 
@@ -51,19 +58,20 @@ fn default_fps() -> Frequency {
 }
 
 impl DdpSinkConfig {
-    /// The settings from a config, checked as Python's validators check them.
+    /// The base settings and these from a config, checked as Python's validators check them.
     ///
     /// # Errors
-    /// [`NodeConfigError`] for a missing `target`, an `fps` above 1000 Hz or a `max_count` below 1.
-    pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
-        let config: Self = parse_config(value)?;
+    /// [`NodeConfigError`] for an unknown setting, a missing `target`, an `fps` above
+    /// 1000 Hz or a `max_count` below 1.
+    pub fn parse(value: &ConfigValue) -> Result<(BaseNodeConfig, Self), NodeConfigError> {
+        let (base, config): (BaseNodeConfig, Self) = parse_node_config(value)?;
         if let Some(max_count) = config.max_count {
             check_ge("max_count", max_count, 1)?;
         }
         if config.fps.hz() > 1000.0 {
             return Err(value_error("fps", "fps too high (max 1000hz)"));
         }
-        Ok(config)
+        Ok((base, config))
     }
 }
 
@@ -75,8 +83,8 @@ impl DdpSinkConfig {
 /// a frame the socket cannot take whole is counted as dropped. A send error is logged,
 /// never raised.
 pub struct DdpSinkNode {
+    base: NodeBase,
     config: DdpSinkConfig,
-    metadata: Metadata,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     client: Option<DdpClient>,
@@ -89,15 +97,15 @@ pub struct DdpSinkNode {
 }
 
 impl DdpSinkNode {
-    /// A node from its settings.
-    pub fn new(config: DdpSinkConfig) -> Self {
+    /// A node from its base and own settings (as [`DdpSinkConfig::parse`] gives them).
+    pub fn new((base, config): (BaseNodeConfig, DdpSinkConfig)) -> Self {
         let mut port = InputPortSpec::new(&MATRIX).describe(
             "any matrix, sent as clip(0..1) x 255: a colour of any model is converted to sRGB \
              on input; a plain matrix is sent raw at any width",
         );
-        port.device_model = color::model_type(color::SRGB);
+        port.device_model = Some(&rasl_color::RGB);
         Self {
-            metadata: frame_metadata(&config.base),
+            base: NodeBase::new(&base),
             inputs: PortSpecs::new([(config.input_port.clone(), port)]),
             outputs: PortSpecs::default(),
             config,
@@ -123,20 +131,7 @@ impl DdpSinkNode {
     }
 
     fn schema() -> serde_json::Value {
-        node_schema(
-            "Config",
-            "sink",
-            json!({
-                "input_port": {"type": "string", "default": "input", "description": "Input port name"},
-                "target": {"type": "string", "description": "Target IP address (required)"},
-                "fps": {"default": "20hz", "description": "Pull rate (e.g. '30', '30hz', '30fps')"},
-                "max_count": {"anyOf": [{"type": "integer", "minimum": 1}, {"type": "null"}], "default": null,
-                              "description": "Maximum number of elements to send (e.g. pixels)."},
-                "push_every_packet": {"type": "boolean", "default": false,
-                                      "description": "Send DDP_PUSH flag on every packet (instead of only the last packet)."},
-            }),
-            &["target"],
-        )
+        node_config_schema::<DdpSinkConfig>()
     }
 
     /// Frames sent whole, and frames dropped (not sent whole), since the node was made.
@@ -175,20 +170,17 @@ impl DdpSinkNode {
 
 #[async_trait::async_trait]
 impl Node for DdpSinkNode {
-    fn id(&self) -> &str {
-        &self.config.base.id
+    fn base(&self) -> &NodeBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut NodeBase {
+        &mut self.base
     }
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
         &self.inputs
     }
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
-    }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
-    }
-    fn max_consecutive_errors(&self) -> Option<u32> {
-        self.config.base.max_consecutive_errors
     }
     fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
         Some(self.config.fps.hz())
@@ -268,7 +260,7 @@ impl Diagnostics {
         if bytes.is_empty() {
             return;
         }
-        let now = monotonic();
+        let now = rasl_signal::monotonic();
         let should_log = now - self.last_log >= 1.0;
         let checksum = crc32fast::hash(bytes);
         let white = bytes.iter().filter(|&&b| b == 255).count();

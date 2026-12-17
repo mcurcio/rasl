@@ -612,3 +612,11 @@ async fn test_end_to_end_two_synchronized_universes_send_data_then_one_sync_per_
     assert_eq!(kinds.iter().filter(|k| *k == "end 1").count(), 3);
     assert_eq!(kinds.iter().filter(|k| *k == "end 2").count(), 3);
 }
+
+#[test]
+fn a_setting_written_as_null_is_refused_except_target() {
+    assert!(
+        SacnUniverseConfig::parse(&json!({"id": "u", "universe": 1, "channels": null})).is_err()
+    );
+    assert!(SacnUniverseConfig::parse(&json!({"id": "u", "universe": 1, "target": null})).is_ok());
+}

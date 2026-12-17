@@ -8,7 +8,44 @@ rasl's own encoder; the LIFX, Govee and DDP packets from rasl's Python clients.
 from __future__ import annotations
 
 import json
+import os
+import platform
+import subprocess
+import sys
 from pathlib import Path
+
+_FLAG = "RASL_PARITY_BASELINE"
+
+
+def _ensure_baseline() -> None:
+    """Re-run this script with numpy's dispatched CPU kernels disabled and the hash seed
+    pinned, as ``tools/parity/baseline.py`` (PR 34) runs a module; inline here because this
+    is a script, not a module. Returns only in the baseline process."""
+    if os.environ.get(_FLAG) == "1":
+        return
+    dispatched = subprocess.run(
+        [sys.executable, "-c", "from numpy._core._multiarray_umath import __cpu_dispatch__ as d; print(' '.join(d))"],
+        check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    env = dict(os.environ, NPY_DISABLE_CPU_FEATURES=dispatched, PYTHONHASHSEED="0", **{_FLAG: "1"})
+    sys.stdout.flush()
+    os.execve(sys.executable, [sys.executable, *sys.argv], env)
+
+
+def _platform() -> dict:
+    """What the goldens were made with: numpy, its kernels, and the C library."""
+    import numpy as np
+    from numpy._core._multiarray_umath import __cpu_dispatch__, __cpu_features__
+
+    disabled = set(os.environ.get("NPY_DISABLE_CPU_FEATURES", "").replace(",", " ").split())
+    baseline = (
+        os.environ.get("PYTHONHASHSEED") == "0"
+        and set(__cpu_dispatch__) <= disabled
+        and not any(__cpu_features__.get(f) for f in __cpu_dispatch__)
+    )
+    libc, version = platform.libc_ver()
+    return {"numpy": np.__version__, "kernels": "baseline" if baseline else "dispatched",
+            "machine": platform.machine(), "libc": libc, "libc_version": version}
 
 from sacn.messages.data_packet import DataPacket
 from sacn.messages.sync_packet import SyncPacket
@@ -161,7 +198,8 @@ def govee() -> list:
 
 
 def main() -> None:
-    data = {"sacn": sacn(), "lifx": lifx(), "lifx_targets": lifx_targets(), "lifx_rows": lifx_rows(),
+    _ensure_baseline()
+    data = {"_platform": _platform(), "sacn": sacn(), "lifx": lifx(), "lifx_targets": lifx_targets(), "lifx_rows": lifx_rows(),
             "ddp": ddp(), "govee": govee()}
     path = Path(__file__).with_name("oracle.json")
     path.write_text(json.dumps(data, indent=1, ensure_ascii=False) + "\n")

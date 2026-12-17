@@ -30,12 +30,12 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use rasl_graph::{EndOfTick, ResourceError, ResourceKey, Resources, TickContext};
+use rasl_graph::{EndOfTick, Lease, NodeContext, ResourceError, ResourceKey, TickContext};
 use rasl_signal::RollingCounter;
 use rasl_units::py_repr_str;
 
 use super::protocol::{self, Cid, DataFrame, SourceInfo, SyncFrame, Verdict};
-use crate::common::monotonic;
+use rasl_signal::monotonic;
 
 /// The resource kind of the runtime's CID.
 pub const CID_KIND: &str = "sacn.cid";
@@ -85,38 +85,137 @@ pub fn output_key(
 fn resource_error(e: impl std::fmt::Display) -> ResourceError {
     ResourceError(e.to_string())
 }
+static FIXED_CID: Mutex<Option<Cid>> = Mutex::new(None);
 
-/// A share of the runtime's CID: 16 random bytes (a UUID4's), opened by the first
-/// transport. Release it with `resources.release(&cid_key())`.
+/// Make every CID opened from now on `cid`, or a random UUID4 again with `None`. For
+/// parity traces, which fix it as Python's tracer patches `uuid.uuid4`
+/// (`v2/parity/run-rules.json`, `sacn_cid`); process-wide.
+pub fn fix_cid(cid: Option<Cid>) {
+    *FIXED_CID.lock().expect("lock") = cid;
+}
+
+/// A hold on the runtime's CID, made (a version 4 UUID) by its first holder. A node that
+/// sends or receives holds it while it holds its sender or receiver, so it outlives them
+/// and a live reload keeps it.
 ///
 /// # Errors
-/// If the system has no randomness to give.
-pub async fn acquire_cid(resources: &Arc<dyn Resources>) -> Result<Cid, ResourceError> {
-    let open: rasl_graph::node::context::OpenFn = Box::new(|| {
-        Box::pin(async {
+/// If the system has no randomness.
+pub async fn acquire_cid(ctx: &NodeContext) -> Result<(Lease, Cid), ResourceError> {
+    let (lease, cid) = acquire_typed(
+        ctx,
+        cid_key(),
+        || async {
+            if let Some(cid) = *FIXED_CID.lock().expect("lock") {
+                return Ok(Arc::new(cid));
+            }
             let mut cid = [0u8; 16];
             getrandom::fill(&mut cid).map_err(resource_error)?;
             // A version 4, variant 1 UUID, as Python's uuid4().bytes
             cid[6] = (cid[6] & 0x0F) | 0x40;
             cid[8] = (cid[8] & 0x3F) | 0x80;
-            Ok(Arc::new(cid) as Arc<dyn Any + Send + Sync>)
-        })
-    });
-    let close: rasl_graph::node::context::CloseFn = Box::new(|_| Box::pin(async {}));
-    let shared = resources.acquire(cid_key(), open, close).await?;
-    let cid = shared
-        .downcast::<Cid>()
-        .map_err(|_| ResourceError("sacn.cid holds something else".into()))?;
-    Ok(*cid)
+            Ok(Arc::new(cid))
+        },
+        |_| async {},
+    )
+    .await?;
+    Ok((lease, *cid))
 }
 
-/// Acquire a resource of type `T` under `key`, opened with `open` and closed with `close`.
+/// A shared resource and the holds a node keeps for it (the CID first): what
+/// [`open_receiver`] and [`open_output`] give. [`Held::release`] gives them back, last
+/// acquired first.
+pub struct Held<T> {
+    value: Arc<T>,
+    leases: Vec<Lease>,
+}
+
+impl<T> Held<T> {
+    /// The resource.
+    pub fn get(&self) -> &Arc<T> {
+        &self.value
+    }
+
+    /// Give back every hold, last acquired first: an output closes (sending its
+    /// stream-terminated packets) before its sender, and the CID last.
+    pub async fn release(mut self) {
+        while let Some(lease) = self.leases.pop() {
+            lease.release().await;
+        }
+    }
+}
+
+async fn release_all(mut leases: Vec<Lease>) {
+    while let Some(lease) = leases.pop() {
+        lease.release().await;
+    }
+}
+
+/// The receiver on (`bind_address`, `port`) with the runtime's CID, as a node holds them.
+///
+/// # Errors
+/// If the socket cannot be bound; nothing stays held.
+pub async fn open_receiver(
+    ctx: &NodeContext,
+    bind_address: &str,
+    port: u16,
+) -> Result<Held<SacnReceiver>, ResourceError> {
+    let (cid_lease, cid) = acquire_cid(ctx).await?;
+    match SacnReceiver::acquire(ctx, bind_address, port, cid).await {
+        Ok((lease, value)) => Ok(Held {
+            value,
+            leases: vec![cid_lease, lease],
+        }),
+        Err(e) => {
+            cid_lease.release().await;
+            Err(e)
+        }
+    }
+}
+
+/// `universe` sent to `destination` from (`bind_address`, `send_port`), with its sender and
+/// the runtime's CID, as a node holds them.
+///
+/// # Errors
+/// If the sender's socket cannot be bound or the destination does not resolve; nothing
+/// stays held.
+pub async fn open_output(
+    ctx: &NodeContext,
+    bind_address: &str,
+    send_port: u16,
+    universe: u16,
+    destination: Option<&str>,
+) -> Result<Held<SacnOutput>, ResourceError> {
+    let (cid_lease, cid) = acquire_cid(ctx).await?;
+    let mut leases = vec![cid_lease];
+    let sender = match SacnSender::acquire(ctx, bind_address, send_port, cid).await {
+        Ok((lease, sender)) => {
+            leases.push(lease);
+            sender
+        }
+        Err(e) => {
+            release_all(leases).await;
+            return Err(e);
+        }
+    };
+    match SacnOutput::acquire(ctx, &sender, bind_address, send_port, universe, destination).await {
+        Ok((lease, value)) => {
+            leases.push(lease);
+            Ok(Held { value, leases })
+        }
+        Err(e) => {
+            release_all(leases).await;
+            Err(e)
+        }
+    }
+}
+
+/// A hold on a resource of type `T` under `key`, opened with `open` and closed with `close`.
 async fn acquire_typed<T, O, OF, C, CF>(
-    resources: &Arc<dyn Resources>,
+    ctx: &NodeContext,
     key: ResourceKey,
     open: O,
     close: C,
-) -> Result<Arc<T>, ResourceError>
+) -> Result<(Lease, Arc<T>), ResourceError>
 where
     T: Send + Sync + 'static,
     O: FnOnce() -> OF + Send + 'static,
@@ -135,11 +234,14 @@ where
             }
         })
     });
-    resources
-        .acquire(key, open, close)
-        .await?
-        .downcast::<T>()
-        .map_err(|_| ResourceError(format!("{what} holds something else")))
+    let lease = ctx.acquire(key, open, close).await?;
+    match lease.get::<T>() {
+        Some(typed) => Ok((lease, typed)),
+        None => {
+            lease.release().await;
+            Err(ResourceError(format!("{what} holds something else")))
+        }
+    }
 }
 
 // ---- receiving --------------------------------------------------------------------------
@@ -304,43 +406,27 @@ impl SacnReceiver {
         }
     }
 
-    /// A share of the receiver on (`bind_address`, `port`), opening it if needed (the opener
-    /// registers its end-of-tick hook). Release with `resources.release(&receiver_key(..))`.
+    /// A hold on the receiver on (`bind_address`, `port`), opened if needed with the
+    /// runtime's `cid`, its end-of-tick hook registered. Release the lease in `stop`.
     ///
     /// # Errors
     /// If the socket cannot be bound.
     pub async fn acquire(
-        resources: &Arc<dyn Resources>,
+        ctx: &NodeContext,
         bind_address: &str,
         port: u16,
-    ) -> Result<Arc<SacnReceiver>, ResourceError> {
-        let key = receiver_key(bind_address, port);
-        let (r_open, r_close) = (Arc::clone(resources), Arc::clone(resources));
+        cid: Cid,
+    ) -> Result<(Lease, Arc<SacnReceiver>), ResourceError> {
         let bind = bind_address.to_string();
-        let hook_key = key.clone();
-        let receiver = acquire_typed(
-            resources,
-            key.clone(),
-            move || async move {
-                let cid = acquire_cid(&r_open).await?;
-                match Self::open(&bind, port, cid).await {
-                    Ok(receiver) => {
-                        r_open.on_end_tick(&hook_key, Arc::clone(&receiver) as Arc<dyn EndOfTick>);
-                        Ok(receiver)
-                    }
-                    Err(e) => {
-                        r_open.release(&cid_key()).await;
-                        Err(resource_error(e))
-                    }
-                }
-            },
-            move |receiver: Arc<SacnReceiver>| async move {
-                receiver.close();
-                r_close.release(&cid_key()).await;
-            },
+        let (lease, receiver) = acquire_typed(
+            ctx,
+            receiver_key(bind_address, port),
+            move || async move { Self::open(&bind, port, cid).await.map_err(resource_error) },
+            |receiver: Arc<SacnReceiver>| async move { receiver.close() },
         )
         .await?;
-        Ok(receiver)
+        lease.on_end_tick(Arc::clone(&receiver) as Arc<dyn EndOfTick>);
+        Ok((lease, receiver))
     }
 
     async fn open(bind_address: &str, port: u16, cid: Cid) -> io::Result<Arc<SacnReceiver>> {
@@ -663,13 +749,14 @@ impl SacnReceiver {
 impl EndOfTick for SacnReceiver {
     /// Deliver the updates received in the tick, then leave the groups of universes
     /// nobody subscribed to again since the last tick, and forget their arbitration.
-    fn end_tick(&self, _tick: &TickContext) {
+    fn end_tick(&self, _tick: &TickContext) -> Result<(), ResourceError> {
         self.deliver();
         let mut state = self.state.lock().expect("lock");
         let idle: Vec<u16> = std::mem::take(&mut state.idle).into_iter().collect();
         for universe in idle {
             self.drop_universe(&mut state, universe);
         }
+        Ok(())
     }
 }
 
@@ -768,44 +855,31 @@ impl SacnSender {
         }
     }
 
-    /// A share of the sender on (`bind_address`, `send_port`), opening it if needed (the
-    /// opener registers its end-of-tick hook). Release with `resources.release(&sender_key(..))`.
+    /// A hold on the sender on (`bind_address`, `send_port`), opened if needed with the
+    /// runtime's `cid`, its end-of-tick hook registered. Release the lease in `stop`, after
+    /// the outputs sent through it.
     ///
     /// # Errors
-    /// If the socket cannot be bound; the CID is released again.
+    /// If the socket cannot be bound.
     pub async fn acquire(
-        resources: &Arc<dyn Resources>,
+        ctx: &NodeContext,
         bind_address: &str,
         send_port: u16,
-    ) -> Result<Arc<SacnSender>, ResourceError> {
-        let key = sender_key(bind_address, send_port);
-        let (r_open, r_close) = (Arc::clone(resources), Arc::clone(resources));
+        cid: Cid,
+    ) -> Result<(Lease, Arc<SacnSender>), ResourceError> {
         let bind = bind_address.to_string();
-        let hook_key = key.clone();
-        let sender = acquire_typed(
-            resources,
-            key.clone(),
+        let (lease, sender) = acquire_typed(
+            ctx,
+            sender_key(bind_address, send_port),
             move || async move {
-                let cid = acquire_cid(&r_open).await?;
-                match open_send_socket(&bind, send_port) {
-                    Ok(socket) => {
-                        let sender = Arc::new(SacnSender::with_socket(cid, Box::new(socket)));
-                        r_open.on_end_tick(&hook_key, Arc::clone(&sender) as Arc<dyn EndOfTick>);
-                        Ok(sender)
-                    }
-                    Err(e) => {
-                        r_open.release(&cid_key()).await;
-                        Err(resource_error(e))
-                    }
-                }
+                let socket = open_send_socket(&bind, send_port).map_err(resource_error)?;
+                Ok(Arc::new(SacnSender::with_socket(cid, Box::new(socket))))
             },
-            move |sender: Arc<SacnSender>| async move {
-                sender.close();
-                r_close.release(&cid_key()).await;
-            },
+            |sender: Arc<SacnSender>| async move { sender.close() },
         )
         .await?;
-        Ok(sender)
+        lease.on_end_tick(Arc::clone(&sender) as Arc<dyn EndOfTick>);
+        Ok((lease, sender))
     }
 
     /// The CID this sender's packets carry.
@@ -913,12 +987,10 @@ impl SacnSender {
 }
 
 impl EndOfTick for SacnSender {
-    /// [`SacnSender::send_syncs`]; an error is logged (Python's runtime logs what a
-    /// resource's `end_tick` raises).
-    fn end_tick(&self, _tick: &TickContext) {
-        if let Err(e) = self.send_syncs() {
-            tracing::error!(event = "resource_end_tick_failed", resource = "sacn.sender", error = %e);
-        }
+    /// [`SacnSender::send_syncs`]; the runtime logs an error, rate-limited, as Python's
+    /// logs what a resource's `end_tick` raises.
+    fn end_tick(&self, _tick: &TickContext) -> Result<(), ResourceError> {
+        self.send_syncs().map_err(|e| ResourceError(e.to_string()))
     }
 }
 
@@ -979,7 +1051,6 @@ struct OutputState {
 /// and the stream-terminated packets sent when it closes, if it ever sent data.
 pub struct SacnOutput {
     sender: Arc<SacnSender>,
-    sender_key: ResourceKey,
     /// The universe.
     pub universe: u16,
     /// The destination as configured (`None`: the multicast group).
@@ -1001,44 +1072,40 @@ impl SacnOutput {
     /// Stream-terminated packets sent at close (E1.31 6.2.6).
     pub const TERMINATION_PACKETS: usize = 3;
 
-    /// A share of `universe` sent to `destination`, on the sender for (`bind_address`,
-    /// `send_port`), opening both if needed. Release with `resources.release(&output_key(..))`.
+    /// A hold on `universe` sent to `destination` through `sender` (the one on
+    /// (`bind_address`, `send_port`), which the caller holds), opened if needed. Release it
+    /// before the sender: closing sends the stream-terminated packets through it.
     ///
     /// # Errors
-    /// If the destination does not resolve, or the sender's socket cannot be bound.
+    /// If the destination does not resolve.
     pub async fn acquire(
-        resources: &Arc<dyn Resources>,
+        ctx: &NodeContext,
+        sender: &Arc<SacnSender>,
         bind_address: &str,
         send_port: u16,
         universe: u16,
         destination: Option<&str>,
-    ) -> Result<Arc<SacnOutput>, ResourceError> {
+    ) -> Result<(Lease, Arc<SacnOutput>), ResourceError> {
         let key = output_key(bind_address, send_port, universe, destination);
-        let (r_open, r_close) = (Arc::clone(resources), Arc::clone(resources));
-        let bind = bind_address.to_string();
         let dest = destination.map(str::to_string);
+        let sender = Arc::clone(sender);
         acquire_typed(
-            resources,
+            ctx,
             key,
             move || async move {
                 let address = match &dest {
                     Some(host) => Some(resolve_target(host).await.map_err(resource_error)?),
                     None => None,
                 };
-                let sender = SacnSender::acquire(&r_open, &bind, send_port).await?;
                 Ok(Arc::new(SacnOutput {
                     sender,
-                    sender_key: sender_key(&bind, send_port),
                     universe,
                     destination: dest,
                     address,
                     state: Mutex::default(),
                 }))
             },
-            move |output: Arc<SacnOutput>| async move {
-                output.terminate();
-                r_close.release(&output.sender_key).await;
-            },
+            |output: Arc<SacnOutput>| async move { output.terminate() },
         )
         .await
     }

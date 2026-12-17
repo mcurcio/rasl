@@ -102,10 +102,30 @@ impl Membership for Calls {
     }
 }
 
+/// A context on `registry`, as a node's.
+fn ctx(registry: &Arc<Registry>) -> NodeContext {
+    NodeContext::new(
+        "t",
+        registry.as_resources(),
+        rasl_graph::Wiring::default(),
+        |_| {},
+        |_| None,
+    )
+}
+
+/// The resource of `held`, its holds kept until the registry closes everything.
+fn keep<T>(held: Held<T>) -> Arc<T> {
+    let value = Arc::clone(held.get());
+    std::mem::forget(held);
+    value
+}
+
+async fn held_receiver(registry: &Arc<Registry>, bind: &str) -> Held<SacnReceiver> {
+    open_receiver(&ctx(registry), bind, 0).await.unwrap()
+}
+
 async fn receiver(registry: &Arc<Registry>) -> Arc<SacnReceiver> {
-    SacnReceiver::acquire(&registry.as_resources(), "127.0.0.1", 0)
-        .await
-        .unwrap()
+    keep(held_receiver(registry, "127.0.0.1").await)
 }
 
 fn with_calls(receiver: &SacnReceiver) -> Calls {
@@ -120,9 +140,7 @@ async fn test_receivers_on_one_address_and_port_are_one_socket() {
     let first = receiver(&registry).await;
     let second = receiver(&registry).await;
     assert!(Arc::ptr_eq(&first, &second));
-    let third = SacnReceiver::acquire(&registry.as_resources(), "127.0.0.2", 0)
-        .await
-        .unwrap();
+    let third = keep(held_receiver(&registry, "127.0.0.2").await);
     assert!(!Arc::ptr_eq(&first, &third));
     registry.close_all().await;
 }
@@ -177,7 +195,7 @@ async fn a_sync_release_is_delivered_whole_in_one_end_of_tick() {
     receiver.on_packet(synced(2, 0, &[2], 500), 0.01);
     receiver.on_packet(sync(OTHER_CID, 1), 0.02);
     assert!(got.lock().unwrap().is_empty());
-    receiver.end_tick(&TICK);
+    receiver.end_tick(&TICK).unwrap();
     let universes: Vec<u16> = got.lock().unwrap().iter().map(|u| u.universe).collect();
     assert_eq!(universes, vec![1, 2]);
 }
@@ -266,9 +284,7 @@ async fn test_packets_carrying_the_runtimes_own_cid_are_dropped() {
 async fn test_the_cid_is_one_per_runtime() {
     let registry = Registry::new();
     let a = receiver(&registry).await;
-    let b = SacnReceiver::acquire(&registry.as_resources(), "127.0.0.2", 0)
-        .await
-        .unwrap();
+    let b = keep(held_receiver(&registry, "127.0.0.2").await);
     assert_eq!(a.cid(), b.cid());
     assert_eq!(a.cid()[6] >> 4, 4, "a UUID4");
     assert!(registry.is_open(&cid_key()));
@@ -290,7 +306,7 @@ async fn test_the_first_subscriber_joins_the_group_and_the_last_leaves() {
     receiver.unsubscribe(b);
     receiver.unsubscribe(zero);
     assert_eq!(calls.log(), vec!["join 239.255.1.2"]);
-    receiver.end_tick(&TICK);
+    receiver.end_tick(&TICK).unwrap();
     assert_eq!(calls.log(), vec!["join 239.255.1.2", "leave 239.255.1.2"]);
     registry.close_all().await;
 }
@@ -343,9 +359,10 @@ async fn test_hostile_packets_do_not_end_the_receive_thread() {
 #[tokio::test]
 async fn test_closing_stops_the_thread_and_closes_the_socket() {
     let registry = Registry::new();
-    let receiver = receiver(&registry).await;
+    let held = held_receiver(&registry, "127.0.0.1").await;
+    let receiver = Arc::clone(held.get());
     let addr = loopback(&receiver);
-    registry.release(&receiver_key("127.0.0.1", 0)).await;
+    held.release().await;
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(!receiver.is_receiving());
     assert!(!registry.is_open(&cid_key()), "the CID is released with it");
@@ -392,20 +409,32 @@ impl SendSocket for FakeSocket {
     }
 }
 
+async fn held_output(
+    registry: &Arc<Registry>,
+    universe: u16,
+    destination: Option<&str>,
+) -> Held<SacnOutput> {
+    open_output(&ctx(registry), "127.0.0.1", 0, universe, destination)
+        .await
+        .unwrap()
+}
+
 async fn output(
     registry: &Arc<Registry>,
     universe: u16,
     destination: Option<&str>,
 ) -> Arc<SacnOutput> {
-    SacnOutput::acquire(
-        &registry.as_resources(),
-        "127.0.0.1",
-        0,
-        universe,
-        destination,
-    )
-    .await
-    .unwrap()
+    keep(held_output(registry, universe, destination).await)
+}
+
+async fn fake_held_output(
+    registry: &Arc<Registry>,
+    universe: u16,
+) -> (Held<SacnOutput>, FakeSocket) {
+    let output = held_output(registry, universe, None).await;
+    let sock = FakeSocket::default();
+    output.get().sender().set_socket(Box::new(sock.clone()));
+    (output, sock)
 }
 
 async fn fake_output(registry: &Arc<Registry>, universe: u16) -> (Arc<SacnOutput>, FakeSocket) {
@@ -478,9 +507,9 @@ async fn test_a_full_buffer_drops_the_packet_and_other_errors_raise() {
 #[tokio::test]
 async fn test_closing_an_output_sends_three_terminated_packets_once() {
     let registry = Registry::new();
-    let (output, sock) = fake_output(&registry, 1).await;
-    output.send(&[5], 120, "x", 8, 0).unwrap();
-    registry.release(&output_key("127.0.0.1", 0, 1, None)).await;
+    let (output, sock) = fake_held_output(&registry, 1).await;
+    output.get().send(&[5], 120, "x", 8, 0).unwrap();
+    output.release().await;
     let frames: Vec<DataFrame> = sock
         .sent()
         .iter()
@@ -505,18 +534,18 @@ async fn test_closing_an_output_sends_three_terminated_packets_once() {
 #[tokio::test]
 async fn test_an_output_that_never_sent_terminates_nothing() {
     let registry = Registry::new();
-    let (_output, sock) = fake_output(&registry, 1).await;
-    registry.release(&output_key("127.0.0.1", 0, 1, None)).await;
+    let (output, sock) = fake_held_output(&registry, 1).await;
+    output.release().await;
     assert!(sock.sent().is_empty());
 }
 
 #[tokio::test]
 async fn test_a_reload_that_keeps_the_universe_sends_no_termination() {
     let registry = Registry::new();
-    let (first, sock) = fake_output(&registry, 1).await;
-    first.send(&[5], 100, "x", 8, 0).unwrap();
+    let (first, sock) = fake_held_output(&registry, 1).await;
+    first.get().send(&[5], 100, "x", 8, 0).unwrap();
     registry.begin_deferring();
-    registry.release(&output_key("127.0.0.1", 0, 1, None)).await;
+    first.release().await;
     let second = output(&registry, 1, None).await;
     registry.end_deferring().await;
     second.send(&[6], 100, "x", 8, 0).unwrap();
@@ -709,7 +738,7 @@ fn test_a_universe_resubscribed_within_a_tick_keeps_its_group_and_arbitration() 
     receiver.deliver();
     receiver.unsubscribe(first);
     receiver.subscribe(1, callback);
-    receiver.end_tick(&TICK);
+    receiver.end_tick(&TICK).unwrap();
     assert_eq!(calls.log(), vec!["join 239.255.0.1"]);
     // The arbiter kept its sequence record: 10 again is out of order
     receiver.on_packet(Packet::decode(&data(1, 10)).unwrap(), 0.1);
@@ -723,7 +752,7 @@ fn test_a_universe_nobody_resubscribes_is_left_at_the_end_of_the_tick() {
     let s = receiver.subscribe(1, Arc::new(|_| {}));
     receiver.unsubscribe(s);
     assert_eq!(calls.log(), vec!["join 239.255.0.1"]);
-    receiver.end_tick(&TICK);
+    receiver.end_tick(&TICK).unwrap();
     assert_eq!(calls.log(), vec!["join 239.255.0.1", "leave 239.255.0.1"]);
     assert!(!receiver.arbitrating(1));
 }
@@ -739,15 +768,10 @@ async fn test_a_target_is_resolved_once_when_the_output_opens() {
 #[tokio::test]
 async fn test_a_target_that_cannot_be_resolved_names_itself() {
     let registry = Registry::new();
-    let error = SacnOutput::acquire(
-        &registry.as_resources(),
-        "127.0.0.1",
-        0,
-        1,
-        Some("10.0.0.300"),
-    )
-    .await
-    .unwrap_err();
+    let error = open_output(&ctx(&registry), "127.0.0.1", 0, 1, Some("10.0.0.300"))
+        .await
+        .err()
+        .unwrap();
     assert!(
         error.0.contains("target '10.0.0.300' cannot be resolved"),
         "{}",
@@ -801,10 +825,8 @@ fn test_a_failed_sync_join_does_not_stop_a_data_subscription_joining() {
 #[tokio::test]
 async fn test_a_sender_whose_socket_cannot_bind_releases_the_cid() {
     let registry = Registry::new();
-    assert!(
-        SacnOutput::acquire(&registry.as_resources(), "10.9.9.9", 0, 1, None)
-            .await
-            .is_err()
-    );
+    assert!(open_output(&ctx(&registry), "10.9.9.9", 0, 1, None)
+        .await
+        .is_err());
     assert_eq!(registry.open_count(), 0);
 }

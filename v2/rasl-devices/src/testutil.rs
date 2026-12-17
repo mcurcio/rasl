@@ -115,7 +115,7 @@ impl Registry {
                 .collect()
         };
         for hook in hooks {
-            hook.end_tick(tick);
+            hook.end_tick(tick).expect("end of tick");
         }
     }
 

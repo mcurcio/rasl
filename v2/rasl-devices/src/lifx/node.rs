@@ -3,44 +3,54 @@
 
 use std::any::Any;
 
-use rasl_graph::node::config::parse_config;
+use rasl_graph::node::config::{node_config_schema, parse_node_config};
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeContext,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, TypeRef, Wiring,
+    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError,
+    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    TypeRef, Wiring,
 };
-use rasl_signal::{MatrixPayload, Metadata};
+use rasl_signal::{monotonic, MatrixPayload};
 use rasl_units::Frequency;
 use serde::Deserialize;
-use serde_json::json;
 
 use super::client::{parse_target_list, LifxEndpoint, LifxLanClient, SetColor};
-use crate::color;
-use crate::common::{check_ge, check_range, frame_metadata, monotonic, node_schema, Events};
+use crate::common::{check_ge, check_range, Events};
 
 const UINT16_MAX: f32 = 65535.0;
 const MIN_KELVIN: f32 = 1500.0;
 const MAX_KELVIN: f32 = 9000.0;
 const KELVIN_RANGE: f32 = MAX_KELVIN - MIN_KELVIN;
 
-/// `LifxSink`'s settings (Python's `LifxSinkNode.Config`).
-#[derive(Debug, Clone, Deserialize)]
+/// `LifxSink`'s own settings (Python's `LifxSinkNode.Config` less the base settings). The
+/// schema's descriptions are Python's.
+#[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "Config")]
 pub struct LifxSinkConfig {
-    /// The settings every node has.
-    #[serde(flatten)]
-    pub base: BaseNodeConfig,
     /// Comma-separated targets, each `ip`, `ip:port` or `mac@ip:port`.
+    #[schemars(description = "Comma separated LIFX IP targets (optionally 'mac@ip:port')")]
     pub target: String,
     /// Pulls a second.
     #[serde(default = "default_fps")]
+    #[schemars(description = "Pull rate (e.g. '30', '30hz', '30fps')")]
     pub fps: Frequency,
     /// Fade per command, milliseconds, 0..60000.
     #[serde(default)]
+    #[schemars(
+        range(min = 0, max = 60000),
+        description = "Per-command fade duration in milliseconds"
+    )]
     pub duration_ms: f64,
     /// The rapid flag (sent as no acknowledgement either way, as Python sends it).
     #[serde(default)]
+    #[schemars(description = "Set rapid flag to bypass reliability/ack overhead")]
     pub rapid: bool,
-    /// Seconds between unresolved-target warnings, at least 0.5.
+    /// Seconds between unresolved-target warnings (and send-error logs), at least 0.5.
     #[serde(default = "default_log_interval")]
+    #[schemars(
+        range(min = 0.5),
+        description = "Throttle interval for unresolved-target warnings"
+    )]
     pub log_unresolved_interval_s: f64,
 }
 
@@ -53,20 +63,20 @@ fn default_log_interval() -> f64 {
 }
 
 impl LifxSinkConfig {
-    /// The settings from a config, checked.
+    /// The base settings and these from a config, checked.
     ///
     /// # Errors
-    /// [`NodeConfigError`] for a missing target, a fade outside 0..60000 ms, or an
+    /// [`NodeConfigError`] for an unknown setting, a missing target, a fade outside 0..60000 ms, or an
     /// interval below 0.5 s.
-    pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
-        let config: Self = parse_config(value)?;
+    pub fn parse(value: &ConfigValue) -> Result<(BaseNodeConfig, Self), NodeConfigError> {
+        let (base, config): (BaseNodeConfig, Self) = parse_node_config(value)?;
         check_range("duration_ms", config.duration_ms, 0.0, 60000.0)?;
         check_ge(
             "log_unresolved_interval_s",
             config.log_unresolved_interval_s,
             0.5,
         )?;
-        Ok(config)
+        Ok((base, config))
     }
 }
 
@@ -78,8 +88,8 @@ impl LifxSinkConfig {
 /// target; one target gets the first row. Any other combination drops the frame. A frame
 /// counts as sent when at least one target was sent a packet.
 pub struct LifxSinkNode {
+    base: NodeBase,
     config: LifxSinkConfig,
-    metadata: Metadata,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     endpoints: Vec<LifxEndpoint>,
@@ -92,11 +102,11 @@ pub struct LifxSinkNode {
 }
 
 impl LifxSinkNode {
-    /// A node from its settings.
+    /// A node from its base and own settings (as [`LifxSinkConfig::parse`] gives them).
     ///
     /// # Errors
     /// [`NodeConfigError`] when `target` names no address or a target does not parse.
-    pub fn new(config: LifxSinkConfig) -> Result<Self, NodeConfigError> {
+    pub fn new((base, config): (BaseNodeConfig, LifxSinkConfig)) -> Result<Self, NodeConfigError> {
         let endpoints = parse_target_list(&config.target).map_err(NodeConfigError::node)?;
         if endpoints.is_empty() {
             return Err(NodeConfigError::node(
@@ -104,7 +114,7 @@ impl LifxSinkNode {
             ));
         }
         Ok(Self {
-            metadata: frame_metadata(&config.base),
+            base: NodeBase::new(&base),
             inputs: PortSpecs::new([("color", InputPortSpec::new(TypeRef::from("color")))]),
             outputs: PortSpecs::default(),
             config,
@@ -123,20 +133,7 @@ impl LifxSinkNode {
     }
 
     fn schema() -> serde_json::Value {
-        node_schema(
-            "Config",
-            "sink",
-            json!({
-                "target": {"type": "string", "description": "Comma separated LIFX IP targets (optionally 'mac@ip:port')"},
-                "fps": {"default": "30hz", "description": "Pull rate (e.g. '30', '30hz', '30fps')"},
-                "duration_ms": {"type": "number", "minimum": 0.0, "maximum": 60000.0, "default": 0.0,
-                                "description": "Per-command fade duration in milliseconds"},
-                "rapid": {"type": "boolean", "default": false, "description": "Set rapid flag to bypass reliability/ack overhead"},
-                "log_unresolved_interval_s": {"type": "number", "minimum": 0.5, "default": 5.0,
-                                              "description": "Throttle interval for unresolved-target warnings"},
-            }),
-            &["target"],
-        )
+        node_config_schema::<LifxSinkConfig>()
     }
 
     /// Frames sent and frames dropped since the node was made.
@@ -161,11 +158,13 @@ impl LifxSinkNode {
     }
 
     fn hsbk_of(&mut self, payload: &MatrixPayload) -> Option<MatrixPayload> {
-        match color::to_model(payload, color::HSBK) {
+        match rasl_color::coerce_color(&payload.clone().into())
+            .and_then(|c| rasl_color::to_model(&c, &rasl_color::HSBK))
+        {
             Ok(hsbk) => Some(hsbk),
             Err(e) => {
                 tracing::error!(parent: &self.span, event = "lifx_hsbk_convert_failed",
-                    source_model = ?color::model_of(payload), payload_shape = ?payload.data().dim(), error = %e);
+                    source_model = ?rasl_color::payloads::model_of(payload), payload_shape = ?payload.data().dim(), error = %e);
                 self.events.note("lifx_hsbk_convert_failed", &e);
                 None
             }
@@ -175,20 +174,17 @@ impl LifxSinkNode {
 
 #[async_trait::async_trait]
 impl Node for LifxSinkNode {
-    fn id(&self) -> &str {
-        &self.config.base.id
+    fn base(&self) -> &NodeBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut NodeBase {
+        &mut self.base
     }
     fn inputs(&self) -> &PortSpecs<InputPortSpec> {
         &self.inputs
     }
     fn outputs(&self) -> &PortSpecs<OutputPortSpec> {
         &self.outputs
-    }
-    fn metadata(&self) -> &Metadata {
-        &self.metadata
-    }
-    fn max_consecutive_errors(&self) -> Option<u32> {
-        self.config.base.max_consecutive_errors
     }
     fn pull_rate(&self, _wiring: &Wiring) -> Option<f64> {
         Some(self.config.fps.hz())

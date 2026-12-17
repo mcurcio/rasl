@@ -15,7 +15,6 @@
 //! None of this has been run against real lights from the port: the tests check bytes on a
 //! loopback socket.
 
-pub mod color;
 pub mod ddp;
 pub mod govee;
 pub mod lifx;
@@ -24,5 +23,3 @@ pub mod sacn;
 mod common;
 #[cfg(test)]
 mod testutil;
-
-pub use common::monotonic;
