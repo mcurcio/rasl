@@ -116,6 +116,16 @@ fn taking_eased_settings_allocates_nothing() {
             json!({"id": "p", "spread": "1s"}),
             json!({"id": "p", "spread": "0.2s"}),
         ),
+        (
+            "WaveformNode",
+            json!({"id": "w", "frequency_hz": 1.0, "attack_ratio": 0.2, "output_channels": 64}),
+            json!({"id": "w", "frequency_hz": 3.0, "attack_ratio": 0.6, "output_channels": 64}),
+        ),
+        (
+            "TwinkleEffectNode",
+            json!({"id": "t", "frequency_hz": 1.0}),
+            json!({"id": "t", "frequency_hz": 2.5}),
+        ),
     ];
     for (name, old, new) in cases {
         let ty = get_node_type(name).unwrap();
@@ -183,4 +193,24 @@ async fn a_new_node_s_first_pull_frees_nothing() {
     for (name, settings) in cases {
         assert_eq!(first_pull_calls(name, settings).await, 0, "{name}");
     }
+}
+
+/// A Waveform whose frequency eases after a reload (its phase integrating) still pulls
+/// without allocating.
+#[test]
+fn a_waveform_pull_allocates_nothing_while_its_frequency_eases() {
+    let ty = get_node_type("WaveformNode").unwrap();
+    let old = json!({"id": "w", "frequency_hz": 1.0, "output_channels": 530});
+    let new = json!({"id": "w", "frequency_hz": 5.0, "output_channels": 530});
+    let mut node = build("WaveformNode", old.clone());
+    let mut io = TestIo::for_node(node.as_ref());
+    let column = |v: f32| MatrixPayload::new(Array2::from_elem((200, 1), v));
+    io.set("speed", Frame::new("s", 0.0, column(1.5)));
+    io.clear("phase");
+    node.pull(&tick(0), &mut io).unwrap();
+    match rasl_graph::prepare_update(ty, &old, ty, &new).unwrap() {
+        rasl_graph::PreparedUpdate::InPlace { own, .. } => node.apply_update_eased(own, 100.0),
+        rasl_graph::PreparedUpdate::Restart(_) => panic!("expected in place"),
+    }
+    assert_eq!(steady_pull_calls(node.as_mut(), &mut io), 0);
 }

@@ -227,7 +227,8 @@ impl Node for BandsNode {
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        self.offset = mod_f64(self.offset + self.drift * tick.dt, self.count as f64);
+        // Drift follows the node's show clock (time model): on the root clock show.dt is dt
+        self.offset = mod_f64(self.offset + self.drift * tick.show.dt, self.count as f64);
         self.blend.at(tick.t);
         let (Some(colors), Some(shares)) =
             (io.read("colors")?.cloned(), io.read("shares")?.cloned())

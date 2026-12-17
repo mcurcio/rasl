@@ -12,6 +12,8 @@ pub use rasl_graph::NodeBase;
 
 pub mod fade;
 pub use fade::Eased;
+pub mod phase;
+pub use phase::Phase;
 
 /// Frames a node makes: its own topic, and the metadata from its base settings.
 pub trait MakeFrame {

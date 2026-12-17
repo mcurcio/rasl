@@ -14,8 +14,8 @@
 //! a setting that selects, thresholds or counts steps. At 0 s an [`Eased`] returns the new
 //! value bit for bit, so a node computes what it computed before fades existed.
 //!
-//! Rates whose phase is `rate * t` (Waveform and Twinkle frequencies) are not here: easing
-//! them needs a phase model decision first.
+//! A rate whose phase is integrated (Waveform's and Twinkle's frequencies) eases through
+//! [`crate::support::Phase`], which keeps the phase continuous.
 
 use rasl_signal::quintic;
 
