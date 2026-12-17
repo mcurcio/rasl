@@ -383,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn test_different_seed_different_values() {
+    fn test_twinkle_different_seed_different_values() {
         let mut a = twinkle(json!({"seed": 42}));
         let mut b = twinkle(json!({"seed": 99}));
         a.initialize_for_size(100);

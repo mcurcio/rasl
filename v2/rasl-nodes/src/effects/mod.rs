@@ -24,6 +24,8 @@ pub mod slot_sum;
 pub mod smooth;
 pub mod threshold;
 pub mod twinkle;
+#[cfg(test)]
+mod varying_dt;
 pub mod waveform;
 
 #[cfg(test)]

@@ -115,7 +115,7 @@ fn test_oklab_in_gives_oklab_out_with_a_black_last_row() {
 }
 
 #[test]
-fn test_a_hue_table_in_gives_a_plain_matrix_out() {
+fn test_pad_rows_a_hue_table_in_gives_a_plain_matrix_out() {
     // tests/nodes/test_pad_rows_node.py: n no longer sums to 1
     let out = pulled(
         node("PadRows", json!({"value": 1.0})).as_mut(),

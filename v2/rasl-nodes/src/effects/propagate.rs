@@ -390,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn test_no_frame_writes_nothing() {
+    fn test_propagate_no_frame_writes_nothing() {
         let mut node = PropagateNode::new(&parse(&with_id("pr", json!({"spread": "1s"}))).unwrap());
         let mut io = TestIo::for_node(&node);
         node.pull(&tick(0, 0.0, 0.0), &mut io).unwrap();

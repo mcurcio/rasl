@@ -214,7 +214,7 @@ mod tests {
     }
 
     #[test]
-    fn test_different_seed_different_values() {
+    fn test_seeded_random_different_seed_different_values() {
         let a = values(json!({"seed": 12345, "output_channels": 100, "output_type": "phase"}));
         let b = values(json!({"seed": 54321, "output_channels": 100, "output_type": "phase"}));
         assert_ne!(a, b);
