@@ -311,7 +311,7 @@ mod test_reloads {
 
     #[tokio::test]
     async fn test_a_transition_below_zero_or_not_finite_is_refused_and_applies_nothing() {
-        for bad in [-0.5, f64::NAN, f64::INFINITY] {
+        for bad in [-0.5, f64::NAN, f64::INFINITY, 3600.5, 1e300] {
             let (p, a, b) = two_sinks();
             let applied = Arc::clone(&a.applied);
             let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
@@ -322,7 +322,7 @@ mod test_reloads {
             let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
             ticker.finish().await;
             assert!(
-                why.starts_with("transition must be 0 or more seconds"),
+                why.starts_with("transition must be 0 to 3600 seconds"),
                 "{why}"
             );
             assert!(applied.lock().unwrap().is_empty());

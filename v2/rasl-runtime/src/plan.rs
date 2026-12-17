@@ -374,6 +374,10 @@ impl InputProgram for SimpleInput {
     }
 }
 
+/// The longest transition a reload may ask for, in seconds (an hour): longer would leave a
+/// node fading, and its output dependent on when the reload came, for good.
+pub const MAX_TRANSITION_S: f64 = 3600.0;
+
 /// A new plan for a running runtime, and how it differs from the running one (Python's
 /// `PlanUpdate`). A node id appears in at most one of `added`, `removed`, `restarted`,
 /// `updated` and `rerouted`.
@@ -401,7 +405,7 @@ pub struct PlanUpdate {
     pub changes: Vec<String>,
     /// The changes among them that have no effect until a restart.
     pub ignored: Vec<String>,
-    /// The reload's transition, in seconds (0 or more, finite; default 0): a running node
+    /// The reload's transition, in seconds (0 to [`MAX_TRANSITION_S`]; default 0): a running node
     /// that takes new settings in place and eases them moves to them over this time
     /// ([`rasl_graph::Node::apply_update_eased`]). 0 applies every change at once.
     pub transition: f64,
