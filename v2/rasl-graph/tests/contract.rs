@@ -108,6 +108,10 @@ impl Node for Gain {
         if !Arc::ptr_eq(&self.header.topic, frame.topic_arc()) {
             self.header.topic = Arc::clone(frame.topic_arc());
         }
+        // A reload may have changed the base metadata: refresh it (pointer check, no alloc).
+        if !Arc::ptr_eq(&self.header.metadata, self.base.metadata_arc()) {
+            self.header.metadata = Arc::clone(self.base.metadata_arc());
+        }
         self.header.timestamp = frame.timestamp();
         self.header.tags.clone_from(matrix.tags());
         io.commit("data", &self.header)
