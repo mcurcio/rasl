@@ -63,7 +63,15 @@ pub struct BaseNodeConfig {
 pub fn parse_config<T: serde::de::DeserializeOwned>(
     value: &ConfigValue,
 ) -> Result<T, NodeConfigError> {
-    T::deserialize(value).map_err(|e| NodeConfigError::node(e.to_string()))
+    serde_path_to_error::deserialize(value).map_err(|e| {
+        let path = e.path().to_string();
+        let message = e.into_inner().to_string();
+        if path.is_empty() || path == "." {
+            NodeConfigError::node(message)
+        } else {
+            NodeConfigError::field(path, message)
+        }
+    })
 }
 
 /// Settings every source node has (Python's `SourceNodeConfig`): [`BaseNodeConfig`] and an
