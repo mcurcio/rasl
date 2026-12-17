@@ -226,7 +226,9 @@ def survey() -> Dict[str, Domain]:
             crate = moved.group(1) if moved else f"rasl-{domain.name}"
             if test_id not in renames and bare[test_id.rsplit("::", 1)[1]] > 1:
                 domain.ambiguous.add(test_id)
-                if reason and not moved:
+                if moved:
+                    domain.deferred[test_id] = crate
+                elif reason:
                     domain.exempt[test_id] = reason
             elif is_ported(test_id, crate, names, renames):
                 domain.ported.add(test_id)
@@ -267,7 +269,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         totals = [a + b for a, b in zip(totals, row)]
         print(f"{name:<10} {'rasl-' + name:<14} " + " ".join(f"{n:>8}" for n in row))
     print(f"{'total':<10} {'':<14} " + " ".join(f"{n:>8}" for n in totals))
-    ambiguous = sum(len(d.ambiguous - d.ported - set(d.exempt)) for d in domains.values())
+    ambiguous = sum(len(set(d.missing) & d.ambiguous) for d in domains.values())
     if ambiguous:
         print(f"{ambiguous} missing tests share a name with another test of their domain: see --missing")
     return 1 if args.fail and (totals[3] or totals[4]) else 0

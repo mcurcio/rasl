@@ -49,6 +49,21 @@ fn without_error_types(mut trace: Trace) -> Trace {
     trace
 }
 
+/// Stricter than the S0 contract's tolerance (4 ULP or 1e-6), which stays the comparer's
+/// default: Rust is bit-exact with the goldens, so every float64 and every float32 must be
+/// equal, except a float32 within 1e-18 of the golden. That floor admits only cancellation
+/// residue around zero. In hyperhdr's 300-tick golden, three `rec709_to_rgb` values are `0.0` in
+/// Python and at most `6.2e-19` in Rust (tick 148 `[3,0]`; tick 149 `[105,0]` and one more),
+/// because colour-science's `XYZ_to_RGB` sums its matrix product in OpenBLAS's order and Rust in
+/// index order. Their copies downstream (`leds_random_map`, `leds.pixels`) pass by the same
+/// floor. The long goldens and every other golden pass with no floor at all. Any float32 of
+/// magnitude above about 1e-11 that moves by one ULP fails.
+const BIT_EXACT: Tolerance = Tolerance {
+    f32_ulps: 0,
+    f32_abs: 1e-18,
+    f64_tol: 0.0,
+};
+
 fn check(golden: PathBuf) -> rasl_parity::Report {
     let golden_trace =
         Trace::read_path(&golden).unwrap_or_else(|e| panic!("{}: {e}", golden.display()));
@@ -64,7 +79,7 @@ fn check(golden: PathBuf) -> rasl_parity::Report {
     let report = compare(
         &without_error_types(golden_trace),
         &candidate,
-        &Tolerance::default(),
+        &BIT_EXACT,
         5,
     );
     assert!(report.passed(), "{}: {report}", golden.display());

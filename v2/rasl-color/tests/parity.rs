@@ -34,13 +34,34 @@ fn compare(rust: &Array2<f32>, python: &Array2<f32>) -> (u64, f32, usize) {
     (worst_ulp, worst_abs, bad)
 }
 
+/// Whether this host is the parity reference ([`rasl_color::maths_drift`]). Off it, the
+/// numeric tests are skipped with a message, since another glibc or CPU rounds differently; in
+/// CI (`CI` set, as GitHub Actions does) the host must be the reference, so a runner image
+/// that moves glibc fails here instead of passing unnoticed.
+fn on_reference_host(test: &str) -> bool {
+    match rasl_color::maths_drift() {
+        None => true,
+        Some(why) if std::env::var_os("CI").is_some() => {
+            panic!("CI must run on the parity reference host: {why}")
+        }
+        Some(why) => {
+            eprintln!("{test}: skipped, this host is not the parity reference: {why}");
+            false
+        }
+    }
+}
+
 #[test]
 fn the_maths_functions_are_the_c_library_s() {
-    // Without them (a static or non-glibc build) results move from Python's by up to 1e-4
-    assert!(
-        rasl_color::system_maths(),
-        "rasl-color is using Rust's own maths functions, not the C library's"
-    );
+    // Without them (a static or non-glibc build), or on another glibc, results move from
+    // Python's by 1e-4 to 5e-4 (rasl-c3m)
+    if on_reference_host("the_maths_functions_are_the_c_library_s") {
+        assert!(rasl_color::system_maths());
+        assert_eq!(
+            rasl_color::libc_version().as_deref(),
+            Some(rasl_color::REFERENCE_LIBC)
+        );
+    }
 }
 
 #[test]
@@ -61,6 +82,9 @@ fn the_fixtures_are_from_the_parity_reference() {
 
 #[test]
 fn every_conversion_matches_python_within_1e_12() {
+    if !on_reference_host("every_conversion_matches_python_within_1e_12") {
+        return;
+    }
     let data = fixtures();
     let mut failures = Vec::new();
     let mut overall = 0;
@@ -93,6 +117,9 @@ fn every_conversion_matches_python_within_1e_12() {
 
 #[test]
 fn srgb_transfer_function_matches_python() {
+    if !on_reference_host("srgb_transfer_function_matches_python") {
+        return;
+    }
     let s = &fixtures()["srgb"];
     let values = f64s(&s["values"]);
     for (name, want, f) in [
@@ -111,6 +138,9 @@ fn srgb_transfer_function_matches_python() {
 
 #[test]
 fn peak_and_scaled_light_match_python() {
+    if !on_reference_host("peak_and_scaled_light_match_python") {
+        return;
+    }
     let light = fixtures()["light"].as_object().expect("light");
     for (name, entry) in light {
         let model: Model = name.parse().unwrap();
@@ -133,6 +163,9 @@ fn peak_and_scaled_light_match_python() {
 
 #[test]
 fn hue_tables_match_python() {
+    if !on_reference_host("hue_tables_match_python") {
+        return;
+    }
     use rasl_color::hue_table::{self as ht, COLUMNS, ROWS};
     use rasl_signal::bins::SlotKind;
     use rasl_signal::MatrixPayload;

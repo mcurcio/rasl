@@ -88,6 +88,222 @@ pub(crate) async fn resolve(host: &str, port: u16) -> std::io::Result<std::net::
         })
 }
 
+/// [`resolve`] on the calling thread, through the system resolver (the offline network only).
+fn resolve_blocking(host: &str, port: u16) -> std::io::Result<std::net::SocketAddr> {
+    use std::net::ToSocketAddrs;
+    let addrs: Vec<std::net::SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{host:?} cannot be resolved: {e}")))?
+        .collect();
+    addrs
+        .iter()
+        .find(|a| a.is_ipv4())
+        .or_else(|| addrs.first())
+        .copied()
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("{host:?} cannot be resolved: no address"),
+            )
+        })
+}
+
+/// How long a host name's address is used before it is looked up again (so a device whose
+/// DHCP address changes is followed), and the longest wait between failed lookups.
+pub(crate) const RESOLVE_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
+/// The wait after the first failed lookup, or after a send error, before the host is looked up
+/// again; each further failure doubles it, up to [`RESOLVE_REFRESH`].
+pub(crate) const RESOLVE_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A function that looks a host name up (the real one is [`resolve`]; tests pass their own).
+type LookupFn = std::sync::Arc<
+    dyn Fn(
+            String,
+            u16,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = std::io::Result<std::net::SocketAddr>> + Send>,
+        > + Send
+        + Sync,
+>;
+
+/// A device's address, looked up in the background, never at start and never in the way of a
+/// send: a host that does not resolve (DNS not up yet, a typo) leaves that device dark and
+/// the show running, as Python's per-packet `sendto` did.
+///
+/// - An IP literal is parsed once and never looked up.
+/// - A host name is looked up on a spawned task. Until the first lookup succeeds there is no
+///   address and frames are dropped; after that, sends go to the last good address while the
+///   next lookup runs, so a DNS outage never stalls a device that is still up.
+/// - A good address is looked up again every [`RESOLVE_REFRESH`], and [`RESOLVE_RETRY`] after a
+///   send error. A failed lookup is retried after [`RESOLVE_RETRY`], doubling per failure up to
+///   [`RESOLVE_REFRESH`].
+/// - On the offline network (`net::set_offline`, the parity tracer) a host name is looked up
+///   inline and blocking, so a trace does not depend on how fast the lookup returns.
+pub(crate) struct Resolver {
+    host: String,
+    port: u16,
+    literal: bool,
+    addr: Option<std::net::SocketAddr>,
+    resolved_at: Option<tokio::time::Instant>,
+    retry_at: Option<tokio::time::Instant>,
+    failures: u32,
+    pending: Option<tokio::task::JoinHandle<std::io::Result<std::net::SocketAddr>>>,
+    lookup_fn: LookupFn,
+}
+
+impl std::fmt::Debug for Resolver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Resolver")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("addr", &self.addr)
+            .field("failures", &self.failures)
+            .field("pending", &self.pending.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`Resolver::lookup`] found.
+#[derive(Debug)]
+pub(crate) struct Lookup {
+    /// The address to send to, if there is one yet.
+    pub addr: Option<std::net::SocketAddr>,
+    /// Whether it differs from the address the last lookup gave (the socket must reopen).
+    pub changed: bool,
+    /// The lookup that failed, once per outage: set on the first failure after a success (or
+    /// at start), not on the retries after it, so the caller logs an outage once.
+    pub error: Option<std::io::Error>,
+    /// A lookup succeeded after this many failed ones (the caller logs the recovery).
+    pub recovered_after: Option<u32>,
+}
+
+impl Resolver {
+    /// The device at `host` (an IP address or a host name) and `port`.
+    pub(crate) fn new(host: &str, port: u16) -> Self {
+        Self::with_lookup(
+            host,
+            port,
+            std::sync::Arc::new(|host, port| Box::pin(async move { resolve(&host, port).await })),
+        )
+    }
+
+    fn with_lookup(host: &str, port: u16, lookup_fn: LookupFn) -> Self {
+        let literal = host.parse::<std::net::IpAddr>().ok();
+        Self {
+            host: host.to_string(),
+            port,
+            literal: literal.is_some(),
+            addr: literal.map(|ip| std::net::SocketAddr::new(ip, port)),
+            resolved_at: None,
+            retry_at: None,
+            failures: 0,
+            pending: None,
+            lookup_fn,
+        }
+    }
+
+    /// The address to send to now. Collects a finished background lookup, and starts the next
+    /// one when it is due; never waits for one (except on the offline network).
+    pub(crate) async fn lookup(&mut self) -> Lookup {
+        let mut out = Lookup {
+            addr: self.addr,
+            changed: false,
+            error: None,
+            recovered_after: None,
+        };
+        if self.literal {
+            return out;
+        }
+        if crate::net::offline().is_some() && self.pending.is_none() && self.due() {
+            // `send_now` polls an offline send once, so this must not wait on another task
+            let result = resolve_blocking(&self.host, self.port);
+            self.finish(result, &mut out);
+            return out;
+        }
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(tokio::task::JoinHandle::is_finished)
+        {
+            let handle = self.pending.take().expect("a finished lookup");
+            let result = handle.await.unwrap_or_else(|e| {
+                Err(std::io::Error::other(format!(
+                    "{:?} lookup task failed: {e}",
+                    self.host
+                )))
+            });
+            self.finish(result, &mut out);
+        }
+        if self.pending.is_none() && self.due() {
+            let lookup = (self.lookup_fn)(self.host.clone(), self.port);
+            self.pending = Some(tokio::spawn(lookup));
+        }
+        out
+    }
+
+    fn due(&self) -> bool {
+        let now = tokio::time::Instant::now();
+        let stale = self
+            .resolved_at
+            .is_none_or(|at| now.duration_since(at) >= RESOLVE_REFRESH);
+        stale && self.retry_at.is_none_or(|at| now >= at)
+    }
+
+    fn finish(&mut self, result: std::io::Result<std::net::SocketAddr>, out: &mut Lookup) {
+        let now = tokio::time::Instant::now();
+        match result {
+            Ok(addr) => {
+                out.changed = self.addr != Some(addr);
+                if self.failures > 0 {
+                    out.recovered_after = Some(self.failures);
+                }
+                self.addr = Some(addr);
+                self.resolved_at = Some(now);
+                self.retry_at = None;
+                self.failures = 0;
+            }
+            Err(error) => {
+                if self.failures == 0 {
+                    out.error = Some(error);
+                }
+                self.failures = self.failures.saturating_add(1);
+                let backoff = RESOLVE_RETRY
+                    .saturating_mul(1 << (self.failures - 1).min(8))
+                    .min(RESOLVE_REFRESH);
+                self.retry_at = Some(now + backoff);
+            }
+        }
+        out.addr = self.addr;
+    }
+
+    /// A send failed: look the host name up again once [`RESOLVE_RETRY`] has passed (the
+    /// address may have moved). Does nothing for an IP literal.
+    pub(crate) fn send_failed(&mut self) {
+        if !self.literal {
+            self.resolved_at = None;
+            if self.retry_at.is_none() {
+                self.retry_at = Some(tokio::time::Instant::now() + RESOLVE_RETRY);
+            }
+        }
+    }
+
+    /// Wait for the background lookup in flight, if any (tests).
+    #[cfg(test)]
+    async fn settle(&mut self) {
+        while self.pending.as_ref().is_some_and(|h| !h.is_finished()) {
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
+impl Drop for Resolver {
+    fn drop(&mut self) {
+        if let Some(handle) = self.pending.take() {
+            handle.abort();
+        }
+    }
+}
+
 /// The names of the log events a node wrote, kept only in tests (the Python tests read
 /// structlog's captured events; the logs here go to `tracing`).
 #[derive(Debug, Default)]
@@ -370,6 +586,120 @@ impl RawMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn an_ip_literal_is_its_own_address_and_never_looked_up() {
+        let mut r = Resolver::new("192.0.2.20", 4048);
+        let first = r.lookup().await;
+        assert_eq!(first.addr, Some("192.0.2.20:4048".parse().unwrap()));
+        assert!(!first.changed && first.error.is_none());
+        r.send_failed();
+        assert!(r.lookup().await.error.is_none());
+        assert!(r.pending.is_none());
+    }
+
+    /// A scripted DNS: each lookup takes the next answer (`None` = the name does not resolve),
+    /// and repeats the last one when the script runs out.
+    fn scripted(answers: &[Option<&str>]) -> (Resolver, Arc<std::sync::atomic::AtomicUsize>) {
+        let answers: Vec<Option<std::net::SocketAddr>> = answers
+            .iter()
+            .map(|a| a.map(|a| a.parse().expect("an address")))
+            .collect();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = calls.clone();
+        let lookup: LookupFn = Arc::new(move |host, _port| {
+            let n = counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let answer = answers[n.min(answers.len() - 1)];
+            Box::pin(async move {
+                answer.ok_or_else(|| std::io::Error::other(format!("{host:?} cannot be resolved")))
+            })
+        });
+        (Resolver::with_lookup("device.example", 4048, lookup), calls)
+    }
+
+    async fn lookup_settled(r: &mut Resolver) -> Lookup {
+        let first = r.lookup().await;
+        r.settle().await;
+        let second = r.lookup().await;
+        Lookup {
+            addr: second.addr,
+            changed: first.changed || second.changed,
+            error: first.error.or(second.error),
+            recovered_after: first.recovered_after.or(second.recovered_after),
+        }
+    }
+
+    /// The first lookup runs in the background: no address (frames dropped) until it lands.
+    #[tokio::test(start_paused = true)]
+    async fn a_host_name_is_looked_up_in_the_background() {
+        let (mut r, calls) = scripted(&[Some("192.0.2.7:4048")]);
+        assert!(r.lookup().await.addr.is_none());
+        r.settle().await;
+        let found = r.lookup().await;
+        assert_eq!(found.addr, Some("192.0.2.7:4048".parse().unwrap()));
+        assert!(found.changed);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// DNS goes down after a good lookup: sends keep the last good address without waiting,
+    /// the outage is reported once, retries back off, and the recovery is reported.
+    #[tokio::test(start_paused = true)]
+    async fn a_dns_outage_keeps_the_last_address_and_is_reported_once() {
+        let (mut r, calls) = scripted(&[
+            Some("192.0.2.7:4048"),
+            None,
+            None,
+            None,
+            Some("192.0.2.7:4048"),
+        ]);
+        let addr = lookup_settled(&mut r).await.addr.expect("resolved");
+        tokio::time::advance(RESOLVE_REFRESH).await;
+        let down = lookup_settled(&mut r).await;
+        assert_eq!(down.addr, Some(addr), "the last good address is kept");
+        assert!(down.error.is_some(), "the first failure is reported");
+        // retries after 5 s, then 10 s: neither reported again, and none sooner
+        tokio::time::advance(RESOLVE_RETRY / 2).await;
+        lookup_settled(&mut r).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        tokio::time::advance(RESOLVE_RETRY / 2).await;
+        let retry = lookup_settled(&mut r).await;
+        assert!(retry.error.is_none() && retry.addr == Some(addr));
+        tokio::time::advance(RESOLVE_RETRY).await;
+        lookup_settled(&mut r).await;
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "the second retry waits 10 s"
+        );
+        tokio::time::advance(RESOLVE_RETRY).await;
+        lookup_settled(&mut r).await;
+        tokio::time::advance(RESOLVE_RETRY * 4).await;
+        let back = lookup_settled(&mut r).await;
+        assert_eq!(back.recovered_after, Some(3));
+        assert!(!back.changed && back.error.is_none());
+    }
+
+    /// A DHCP move is followed at the next refresh, and reported as a change.
+    #[tokio::test(start_paused = true)]
+    async fn a_moved_device_is_followed_at_the_refresh() {
+        let (mut r, _) = scripted(&[Some("192.0.2.7:4048"), Some("192.0.2.8:4048")]);
+        lookup_settled(&mut r).await;
+        assert!(!lookup_settled(&mut r).await.changed);
+        tokio::time::advance(RESOLVE_REFRESH).await;
+        let moved = lookup_settled(&mut r).await;
+        assert!(moved.changed);
+        assert_eq!(moved.addr, Some("192.0.2.8:4048".parse().unwrap()));
+    }
+
+    /// `.invalid` never resolves (RFC 6761), through the real lookup.
+    #[tokio::test]
+    async fn a_host_that_does_not_resolve_has_no_address() {
+        let mut r = Resolver::new("rasl-test.invalid", 4048);
+        let first = lookup_settled(&mut r).await;
+        assert!(first.addr.is_none());
+        assert!(first.error.is_some());
+    }
 
     #[test]
     fn level_bytes_truncate_like_numpy() {
