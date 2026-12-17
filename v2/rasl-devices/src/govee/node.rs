@@ -16,7 +16,7 @@ use serde::Deserialize;
 
 use super::client::{GoveeLightClient, DEFAULT_GOVEE_PORT};
 use crate::common::{
-    check_range, rounded_byte, spawn_outlet, Events, Outbox, Outlet, RawMatrix, SinkStats,
+    check_range, rounded_byte, spawn_outlet, Events, Outbox, Outlet, RawMatrix, Resolver, SinkStats,
 };
 
 /// `GoveeLight`'s own settings (Python's `GoveeLightNode.Config` less the base settings).
@@ -196,17 +196,18 @@ impl Node for GoveeLightNode {
         Some(self.config.fps.hz())
     }
 
-    /// Open the UDP socket to the device. Sends nothing and waits for no answer; a host
-    /// that does not resolve or has no route fails the start (the runtime retries it).
+    /// Start the sending task. It looks the host up and opens the UDP socket itself
+    /// ([`Resolver`]): a host that does not resolve or has no route never fails the start,
+    /// so one dark light never stops the show (Python logged a failed discovery and went on).
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.span = ctx.span.clone();
-        let mut client = GoveeLightClient::new(&self.config.host, self.config.port as u16);
-        client.start().await?;
+        let client = GoveeLightClient::new(&self.config.host, self.config.port as u16);
         self.outbox = Some(spawn_outlet(
             ctx,
             RawMatrix::with_capacity(RAW_CAPACITY),
             &self.stats,
             GoveeOutlet {
+                resolver: Resolver::new(&self.config.host, self.config.port as u16),
                 client,
                 host: self.config.host.clone(),
                 port: self.config.port,
@@ -259,6 +260,8 @@ impl Node for GoveeLightNode {
 
 /// The sending task's side of a [`GoveeLightNode`].
 struct GoveeOutlet {
+    resolver: Resolver,
+    /// Its socket opens on the first send with an address, and again when the address changes.
     client: GoveeLightClient,
     host: String,
     port: i64,
@@ -288,6 +291,22 @@ impl Outlet for GoveeOutlet {
         let Some([r, g, b]) = self.rgb.rgb_row(&payload, raw.rows_seen()) else {
             return;
         };
+        let lookup = self.resolver.lookup().await;
+        if let Some(e) = &lookup.error {
+            tracing::warn!(parent: &self.span, event = "govee_resolve_failed", host = %self.host,
+                port = self.port, error = %e, have_address = lookup.addr.is_some());
+            self.events.note("govee_resolve_failed", e.to_string());
+        }
+        let Some(addr) = lookup.addr else {
+            return;
+        };
+        if lookup.changed || !self.client.is_started() {
+            if let Err(e) = self.client.start_at(addr) {
+                tracing::error!(parent: &self.span, event = "govee_socket_error", host = %self.host,
+                    port = self.port, error = %e);
+                return;
+            }
+        }
         let sent = match self
             .client
             .send_color(i64::from(r), i64::from(g), i64::from(b))
@@ -301,6 +320,9 @@ impl Outlet for GoveeOutlet {
         };
         let error = self.client.take_error();
         if error.is_some() || !sent {
+            if error.is_some() {
+                self.resolver.send_failed();
+            }
             if !self.failing {
                 let error = error.map_or_else(|| "send buffer full".to_string(), |e| e.to_string());
                 tracing::warn!(parent: &self.span, event = "govee_send_failed", host = %self.host,
