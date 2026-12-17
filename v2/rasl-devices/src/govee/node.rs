@@ -109,12 +109,15 @@ impl GoveeLightConfig {
 /// first failed send logs `govee_send_failed`, the next good one `govee_send_recovered`.
 ///
 /// With `segments` (Rust only, **untested on hardware**) it streams instead: the input
-/// takes 1 to `segments` rows, row i lighting zone i with no resampling, sent as one
-/// `razer` frame per pull ([`super::razer`]), after three enables half a second apart; stop
-/// sends the disable. `gradient` asks the device to blend between the colours.
+/// takes 1 to `segments` rows, sent with no resampling as one `razer` frame per pull
+/// ([`super::razer`]). The device spreads the n colours it gets evenly along the string,
+/// so row i lights zone i only when n is the device's own segment count: feed exactly that
+/// many rows. Streaming starts with three enables half a second apart and sends one every
+/// 10 s after; stop sends the disable. `gradient` asks the device to blend between the colours.
 ///
 /// At start a background task runs the capability check ([`crate::check`], `check`
-/// setting): a LAN scan ([`super::scan`]) for the device's SKU.
+/// setting): a LAN scan ([`super::scan`]) for the device's SKU. No SKU's segments are
+/// known yet ([`scan::any_known`]), so today the check does nothing for Govee.
 pub struct GoveeLightNode {
     base: NodeBase,
     config: GoveeLightConfig,
@@ -286,6 +289,30 @@ impl Node for GoveeLightNode {
         Some(self.config.fps.hz())
     }
 
+    /// With `segments`, an input known at load to have more rows than that is refused
+    /// there (too many colours turn the string dark). Without, nothing is checked here: a
+    /// frame of more than one row is dropped as it always was.
+    fn output_counts(
+        &self,
+        inputs: &std::collections::BTreeMap<String, rasl_graph::InputSize>,
+    ) -> Result<
+        std::collections::BTreeMap<String, rasl_graph::OutputSize>,
+        rasl_graph::InputCountError,
+    > {
+        let port = &self.config.input_port;
+        match (self.config.segments, inputs.get(port).and_then(|s| s.count)) {
+            (Some(segments), Some(n)) if n > segments as usize => {
+                Err(rasl_graph::InputCountError {
+                    port: port.clone(),
+                    message: format!(
+                        "GoveeLight streams at most segments={segments} rows, got {n}"
+                    ),
+                })
+            }
+            _ => Ok(std::collections::BTreeMap::new()),
+        }
+    }
+
     /// Open the UDP socket to the device. Sends nothing and waits for no answer; a host
     /// that does not resolve or has no route fails the start (the runtime retries it).
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
@@ -294,7 +321,12 @@ impl Node for GoveeLightNode {
         client.start().await?;
         let gates = Gates::new(1);
         // Never offline: a parity run sends nothing but what Python sent
-        if self.config.check != CheckMode::Off && crate::net::offline().is_none() {
+        // Nor while no SKU's segments are known: the scan could only warn "unknown model"
+        // (and takes port 4002, which other Govee software on the host listens on)
+        if self.config.check != CheckMode::Off
+            && crate::net::offline().is_none()
+            && scan::any_known()
+        {
             let (mode, span, gates) = (self.config.check, self.span.clone(), gates.clone());
             let (host, port) = (self.config.host.clone(), self.config.port as u16);
             let segments = self.config.segments.map(|n| n as usize);
@@ -361,9 +393,10 @@ impl Node for GoveeLightNode {
         self.outbox = None;
         if self.config.segments.is_some() && crate::net::offline().is_none() {
             // Hand the light back to its own effects
+            // tokio resolves the host off this task's thread (no blocking lookup here)
             let to = (self.config.host.as_str(), self.config.port as u16);
-            if let Ok(socket) = std::net::UdpSocket::bind("0.0.0.0:0") {
-                let _ = socket.send_to(&razer::encode_enable(false), to);
+            if let Ok(socket) = tokio::net::UdpSocket::bind("0.0.0.0:0").await {
+                let _ = socket.send_to(&razer::encode_enable(false), to).await;
             }
         }
         let (frames_sent, frames_dropped) = self.stats();
@@ -397,7 +430,9 @@ struct GoveeOutlet {
 struct Razer {
     gradient: bool,
     /// Enables sent so far (three, half a second apart: one alone is sometimes ignored
-    /// right after power-on), and when the next is due.
+    /// right after power-on), and when the next is due. After those, one every
+    /// [`REENABLE_S`]: a device leaves streaming after about a minute without frames, a
+    /// reboot or the Govee app taking over, and only an enable brings it back.
     enables_sent: u8,
     next_enable: f64,
     colors: Vec<[u8; 3]>,
@@ -406,6 +441,8 @@ struct Razer {
 /// How many enables a stream starts with, and how far apart.
 const ENABLES: u8 = 3;
 const ENABLE_INTERVAL_S: f64 = 0.5;
+/// Seconds between the enables a stream keeps sending once started.
+const REENABLE_S: f64 = 10.0;
 
 /// Values a Govee mailbox slot holds without allocating: the one row it copies, of any
 /// colour model's width.
@@ -428,10 +465,15 @@ impl Outlet for GoveeOutlet {
         };
         let sent = if let Some(razer) = self.razer.as_mut() {
             let now = rasl_signal::monotonic();
-            if razer.enables_sent < ENABLES && now >= razer.next_enable {
+            if now >= razer.next_enable {
                 let _ = self.client.send_datagram(&razer::encode_enable(true));
-                razer.enables_sent += 1;
-                razer.next_enable = now + ENABLE_INTERVAL_S;
+                razer.enables_sent = razer.enables_sent.saturating_add(1);
+                razer.next_enable = now
+                    + if razer.enables_sent < ENABLES {
+                        ENABLE_INTERVAL_S
+                    } else {
+                        REENABLE_S
+                    };
             }
             if !self
                 .rgb

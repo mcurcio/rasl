@@ -208,6 +208,26 @@ fn with_segments_the_input_takes_up_to_that_many_rows_and_gradient_needs_them() 
     assert!(refuse(json!({"gradient": true})));
 }
 
+#[test]
+fn with_segments_an_input_known_to_have_more_rows_is_refused_at_load() {
+    use rasl_graph::{InputSize, Node};
+    let node = strip(4003, json!({"segments": 10}));
+    let sized = |n| {
+        std::collections::BTreeMap::from([(
+            "light".to_string(),
+            InputSize {
+                count: Some(n),
+                components: Some(3),
+            },
+        )])
+    };
+    assert!(node.output_counts(&sized(10)).is_ok());
+    let e = node.output_counts(&sized(11)).unwrap_err();
+    assert!(e.message.contains("segments=10"), "{}", e.message);
+    // Without segments nothing changes at load
+    assert!(strip(4003, json!({})).output_counts(&sized(5)).is_ok());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn with_segments_it_enables_streaming_then_sends_one_razer_frame_per_pull() {
     use crate::govee::razer;

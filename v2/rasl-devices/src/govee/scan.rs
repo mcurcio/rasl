@@ -42,6 +42,12 @@ pub fn decode_answer(packet: &[u8]) -> Option<(IpAddr, String)> {
     Some((ip, sku))
 }
 
+/// Whether any SKU's segments are known: until one is, the capability check does not scan
+/// (it could only report every device as an unknown model).
+pub fn any_known() -> bool {
+    false
+}
+
 /// Segments the string of `sku` has, when measured. Empty until Matt's devices are
 /// measured.
 pub fn known_segments(sku: &str) -> Option<usize> {

@@ -62,6 +62,9 @@ pub fn judge(vendor: u32, pid: u32) -> Verdict {
         return Verdict::Unknown(format!("product {pid}"));
     };
     let name = format!("{} (product {pid})", p.name);
+    if p.relays {
+        return Verdict::Fails(format!("{name} is a switch, not a light"));
+    }
     if !p.color {
         return Verdict::Fails(format!("{name} is white only: colour is lost"));
     }
@@ -142,6 +145,7 @@ mod tests {
         // 31 LIFX Z (multizone), 55 LIFX Tile (matrix)
         assert!(matches!(judge(1, 1), Verdict::Fits(_)));
         assert!(matches!(judge(1, 10), Verdict::Fails(w) if w.contains("white only")));
+        assert!(matches!(judge(1, 70), Verdict::Fails(w) if w.contains("a switch, not a light")));
         assert!(matches!(judge(1, 31), Verdict::Fails(w) if w.contains("multizone")));
         assert!(matches!(judge(1, 55), Verdict::Fails(w) if w.contains("matrix")));
         assert!(matches!(judge(1, 99_999), Verdict::Unknown(_)));
