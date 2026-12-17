@@ -329,3 +329,51 @@ pub fn feed_of(runtime: &rasl_runtime::Runtime, id: &str) -> Option<Feed> {
         .and_then(|n| n.as_any().downcast_ref::<PictureSource>())
         .map(|p| Arc::clone(&p.feed))
 }
+
+/// A runtime for `plan`, its show inline (ticked by hand on the caller's task).
+pub fn inline_runtime(plan: ExecutionPlan) -> rasl_runtime::Runtime {
+    let (plan, nodes) = rasl_runtime::RunPlan::from_execution_plan(plan);
+    let options = rasl_runtime::RuntimeOptions {
+        show: rasl_runtime::ShowMode::Inline,
+        ..rasl_runtime::RuntimeOptions::default()
+    };
+    rasl_runtime::Runtime::new(plan, nodes, options).expect("a runtime")
+}
+
+/// What a tick showed: the last frame each node input was filled with, and each node's last
+/// failure.
+#[derive(Default)]
+pub struct Seen {
+    /// (node, port) -> the last frame the input was filled with.
+    pub inputs: BTreeMap<(String, String), Frame>,
+    /// node -> its last failure's message.
+    pub failures: BTreeMap<String, String>,
+}
+
+/// An executor observer that keeps what it sees in a [`Seen`] the test reads.
+pub struct Recorder(pub Arc<Mutex<Seen>>);
+
+impl rasl_runtime::TickObserver for Recorder {
+    fn published(&mut self, _node: &str, _port: &str, _frame: &Frame) {}
+    fn input(&mut self, node: &str, port: &str, frame: &Frame) {
+        self.0
+            .lock()
+            .expect("seen")
+            .inputs
+            .insert((node.to_string(), port.to_string()), frame.clone());
+    }
+    fn failed(&mut self, node: &str, error: &NodeError) {
+        self.0
+            .lock()
+            .expect("seen")
+            .failures
+            .insert(node.to_string(), error.to_string());
+    }
+}
+
+/// Watch `runtime`'s inputs and failures.
+pub fn record(runtime: &mut rasl_runtime::Runtime) -> Arc<Mutex<Seen>> {
+    let seen = Arc::new(Mutex::new(Seen::default()));
+    runtime.executor_mut().observer = Some(Box::new(Recorder(Arc::clone(&seen))));
+    seen
+}
