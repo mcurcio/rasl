@@ -698,3 +698,19 @@ async fn test_it_passes_on_the_rows_its_outside_connect_fills() {
     assert_eq!(scaled.dim(), (2, 1));
     assert!((scaled[[0, 0]] - 0.2).abs() <= 1e-6 && (scaled[[1, 0]] - 0.3).abs() <= 1e-6);
 }
+
+// --- Reshape: the multiple hint ----------------------------------------------------------------
+
+/// Python's `tests/devices/sacn/test_universe.py` test: 5 rows x 2 columns into Reshape 3:
+/// 3 rows (6 values) fit, not 4 (8 values).
+#[test]
+fn test_the_multiple_hint_suggests_rows_that_really_fit() {
+    let error = parse_config(
+        "graph {\n    node TestFixedRowsSource src { rows 5; columns 2; }\n    node Reshape r { components 3; connect src.out; }\n}\n",
+    )
+    .expect_err("refused");
+    assert!(
+        error.to_string().contains("connect src.out[0~3]"),
+        "{error}"
+    );
+}

@@ -23,7 +23,7 @@ use crate::connect::{
 use crate::document::{children, line_of};
 use crate::error::{config_error, config_warning, ConfigError};
 use crate::expand::{expand, ConnectBlock, ExpandedNode, Expansion, PlanNodeKind};
-use crate::load::{load_document, parse_document, LoadError};
+use crate::load::{is_program_code, load_document, parse_document, LoadError};
 use crate::node_directive::node_settings;
 use crate::structure::{parse_port_ref, read_graph_lines};
 use crate::tree::{Directive, Rendered};
@@ -205,7 +205,10 @@ fn log_plan_warnings(
                 }
             };
         for warning in warnings {
-            match places.get(&warning.node_id) {
+            match places
+                .get(&warning.node_id)
+                .filter(|_| is_program_code(&warning.code))
+            {
                 Some(place) => {
                     config_warning(place, &warning.message, &warning.code, tree);
                 }

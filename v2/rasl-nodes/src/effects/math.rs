@@ -369,6 +369,20 @@ mod tests {
 
     // TestMathNode (tests/nodes/test_twinkle_nodes.py)
 
+    /// Python's `tests/runtime/test_runtime.py::TestOutputsCarryThePlansTypes` test: before
+    /// a plan binds a type to `out` (no carried type), Math writes a plain MatrixPayload.
+    #[test]
+    fn test_an_output_carries_its_produced_type_until_a_plan_is_bound() {
+        let mut node = math(json!({"constant_b": 1.0}));
+        let mut io = TestIo::for_node(&node);
+        io.set(
+            "a",
+            frame(0.0, MatrixPayload::new(array![[0.5_f32, 0.25, 1.0]])),
+        );
+        rasl_graph::testing::pull(&mut node, &tick(0, 0.0, 0.0), &mut io).unwrap();
+        let out = io.last("out").unwrap();
+        assert_eq!(out.payload().payload_type().class_name, "MatrixPayload");
+    }
     #[test]
     fn test_multiply_operation() {
         almost(

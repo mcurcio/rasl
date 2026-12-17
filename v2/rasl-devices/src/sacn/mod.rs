@@ -10,4 +10,6 @@ pub mod protocol;
 pub mod transport;
 mod universe;
 
-pub use universe::{plan_warnings, set_stamp_clock, SacnUniverseConfig, SacnUniverseNode, StampClock};
+pub use universe::{
+    plan_warnings, set_stamp_clock, SacnUniverseConfig, SacnUniverseNode, StampClock,
+};

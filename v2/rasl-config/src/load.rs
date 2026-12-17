@@ -148,6 +148,12 @@ fn processor_with(source: Arc<dyn DocumentSource>, shipped: &[(&str, &str)]) -> 
     )
 }
 
+/// Whether `code` is a program's own diagnostic code, `<namespace>/<name>` (knobly's program
+/// code pattern; Python's knobly refuses any other code a program places).
+pub fn is_program_code(code: &str) -> bool {
+    knobly::shared::is_program_code(code)
+}
+
 /// Load a config file, and every file it includes (shipped ones too), as a rendered tree.
 ///
 /// # Errors
