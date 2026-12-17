@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use ndarray::{Array1, Array2, ArrayView1, Axis};
 use rasl_signal::{
-    register_payload_type, MatrixPayload, Payload, PayloadCoercionError, PayloadKind, PayloadType,
-    Tags, MATRIX,
+    register_payload_type, MatrixPayload, Payload, PayloadCoercionError, PayloadError, PayloadKind,
+    PayloadType, Tags, MATRIX,
 };
 
 use crate::error::ColorError;
@@ -42,10 +42,12 @@ pub static COLOR: PayloadType = PayloadType {
 };
 
 macro_rules! model_type {
-    ($(#[$doc:meta])* $name:ident, $class:literal, $components:literal) => {
+    ($(#[$doc:meta])* $name:ident, $class:literal, $model:literal, $components:literal) => {
         $(#[$doc])*
         pub static $name: PayloadType = PayloadType {
             from_data: Some(model_from_data),
+            model: Some($model),
+            to_model: Some(convert_into),
             ..PayloadType::plain(
                 $class,
                 "color",
@@ -59,45 +61,45 @@ macro_rules! model_type {
 
 model_type!(
     /// `RgbColorPayload`: sRGB, 0..1. Names `color:srgb`, `color:rgb`.
-    RGB, "RgbColorPayload", 3
+    RGB, "RgbColorPayload", "srgb", 3
 );
 model_type!(
     /// `LinearRgbColorPayload`: linear-light sRGB primaries, 0..1. Name `color:linear`.
-    LINEAR, "LinearRgbColorPayload", 3
+    LINEAR, "LinearRgbColorPayload", "linear", 3
 );
 model_type!(
     /// `Rec709RgbPrimeColorPayload`: Rec. 709 R'G'B' video levels (0 is code 0, 1 is code 255).
     /// Name `color:rec709_rgb_prime`.
-    REC709_RGB_PRIME, "Rec709RgbPrimeColorPayload", 3
+    REC709_RGB_PRIME, "Rec709RgbPrimeColorPayload", "rec709_rgb_prime", 3
 );
 model_type!(
     /// `RgbwColorPayload`: sRGB plus a white channel. Name `color:rgbw`.
-    RGBW, "RgbwColorPayload", 4
+    RGBW, "RgbwColorPayload", "rgbw", 4
 );
 model_type!(
     /// `HslColorPayload`: hue (turns), saturation, lightness. Name `color:hsl`.
-    HSL, "HslColorPayload", 3
+    HSL, "HslColorPayload", "hsl", 3
 );
 model_type!(
     /// `OkhslColorPayload`: OkHSL hue (turns), saturation, lightness. Name `color:okhsl`.
-    OKHSL, "OkhslColorPayload", 3
+    OKHSL, "OkhslColorPayload", "okhsl", 3
 );
 model_type!(
     /// `OkhsvColorPayload`: OkHSV hue (turns), saturation, value. Name `color:okhsv`.
-    OKHSV, "OkhsvColorPayload", 3
+    OKHSV, "OkhsvColorPayload", "okhsv", 3
 );
 model_type!(
     /// `HsbkColorPayload`: hue (turns), saturation, brightness, kelvin (0..1 over 1500 K to
     /// 9000 K). Name `color:hsbk`.
-    HSBK, "HsbkColorPayload", 4
+    HSBK, "HsbkColorPayload", "hsbk", 4
 );
 model_type!(
     /// `OklabColorPayload`: OKLab L, a, b. Name `color:oklab`.
-    OKLAB, "OklabColorPayload", 3
+    OKLAB, "OklabColorPayload", "oklab", 3
 );
 model_type!(
     /// `OklchColorPayload`: OKLCH lightness, chroma, hue (turns). Name `color:oklch`.
-    OKLCH, "OklchColorPayload", 3
+    OKLCH, "OklchColorPayload", "oklch", 3
 );
 
 register_payload_type!(COLOR, "color");
@@ -283,6 +285,14 @@ fn color_coerced_type(
     } else {
         &RGB
     }
+}
+
+/// A colour payload converted into the model of `target` (the contract's `ToModelFn`): [`to_model`].
+fn convert_into(
+    target: &'static PayloadType,
+    color: &MatrixPayload,
+) -> Result<MatrixPayload, PayloadError> {
+    to_model(color, target).map_err(|e| PayloadError(e.message().to_string()))
 }
 
 /// The generic type from bare data: an sRGB payload, the one reading of a plain matrix as a

@@ -70,19 +70,19 @@ jobs:
         # The Rust port in v2/ (one crate per Python domain): format, lint with warnings as
         # errors (missing docs included), and test.
         name: Rust (v2)
-        # glibc 2.39, the one rasl-color's fixtures were written with: Python's colour maths
-        # calls glibc's cbrtf, powf and atan2f, which newer glibc (2.41+, ubuntu-26.04) rounds
-        # differently, so Python's own numbers change with it (rasl-c3m).
+        # glibc 2.39, the one the parity fixtures are recorded on: Python's maths calls glibc's
+        # libm, which newer glibc (2.41+, ubuntu-26.04) rounds differently (rasl-c3m).
         runs-on: ubuntu-24.04
         defaults:
             run:
                 working-directory: v2
         steps:
             - uses: actions/checkout@v4
-            - uses: dtolnay/rust-toolchain@master
-              with:
-                  toolchain: "1.97.0"
-                  components: rustfmt, clippy
+            # the workspace's rust-version, installed by the runner's own rustup
+            - name: Toolchain
+              run: |
+                  rustup toolchain install 1.97.0 --profile minimal --component rustfmt,clippy
+                  rustup default 1.97.0
             - uses: Swatinem/rust-cache@v2
               with:
                   workspaces: v2
