@@ -574,8 +574,8 @@ mod tests {
             d.pull_lab(0.025);
         }
         let per_pull = start.elapsed().as_secs_f64() / 200.0;
-        // Unoptimised test builds are slower than release: the budget is 1 ms in release
-        let budget = if cfg!(debug_assertions) { 0.01 } else { 0.001 };
+        // Python's 1 ms budget, in debug builds too (CI tests those): about 0.5 ms there
+        let budget = 0.001;
         assert!(per_pull < budget, "{:.3} ms per pull", per_pull * 1000.0);
     }
 

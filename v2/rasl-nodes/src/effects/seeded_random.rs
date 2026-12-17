@@ -148,8 +148,20 @@ impl SeededRandomNode {
         let n = config.output_channels as usize;
         let base = &config.base;
         let values = Array2::from_shape_vec((n, 1), seeded_values(config)).expect("n x 1");
+        // The header shares this base's metadata, so the first pull frees nothing
+        let node_base = NodeBase::new(base);
+        let header = header(
+            &node_base,
+            &config
+                .topic
+                .clone()
+                .unwrap_or_else(|| format!("seeded_random.{}", base.id))
+                .into(),
+            0.0,
+            &MATRIX,
+        );
         Self {
-            base: NodeBase::new(base),
+            base: node_base,
             inputs: PortSpecs::empty(),
             outputs: PortSpecs::new([(
                 "out",
@@ -157,16 +169,7 @@ impl SeededRandomNode {
                     .count(CountSpec::Fixed(n))
                     .components(1),
             )]),
-            header: header(
-                &NodeBase::new(base),
-                &config
-                    .topic
-                    .clone()
-                    .unwrap_or_else(|| format!("seeded_random.{}", base.id))
-                    .into(),
-                0.0,
-                &MATRIX,
-            ),
+            header,
             values: Arc::new(values),
         }
     }

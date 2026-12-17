@@ -176,8 +176,20 @@ impl WaveformNode {
     pub fn new(config: &WaveformConfig) -> Self {
         let channels = config.output_channels as usize;
         let base = &config.base;
+        // The header shares this base's metadata, so the first pull frees nothing
+        let node_base = NodeBase::new(base);
+        let header = header(
+            &node_base,
+            &config
+                .topic
+                .clone()
+                .unwrap_or_else(|| format!("waveform.{}", base.id))
+                .into(),
+            0.0,
+            &MATRIX,
+        );
         Self {
-            base: NodeBase::new(base),
+            base: node_base,
             inputs: PortSpecs::new([
                 ("phase", InputPortSpec::new(&MATRIX)),
                 ("speed", InputPortSpec::new(&MATRIX)),
@@ -188,16 +200,7 @@ impl WaveformNode {
                     .components(1)
                     .count(CountSpec::Fixed(channels)),
             )]),
-            header: header(
-                &NodeBase::new(base),
-                &config
-                    .topic
-                    .clone()
-                    .unwrap_or_else(|| format!("waveform.{}", base.id))
-                    .into(),
-                0.0,
-                &MATRIX,
-            ),
+            header,
             channels,
             shape: config.shape,
             frequency_hz: config.frequency_hz,
