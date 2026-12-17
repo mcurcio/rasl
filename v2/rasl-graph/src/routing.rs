@@ -239,6 +239,18 @@ pub struct InputPortProgram {
     models: HashMap<(&'static PayloadType, Arc<str>), &'static PayloadType>,
     buffers: InputBuffers,
     sources: Vec<(usize, MatrixPayload)>,
+    kept: Option<KeptModel>,
+}
+
+/// What the kept colour model's `from_data` made of this port's buffer at its first pull:
+/// later pulls retype the buffer and reuse these tags, so a colour port allocates no tags
+/// per pull. This relies on the contract that a model type's `from_data`, over a plain
+/// untagged matrix, retypes it and sets tags that depend only on the type.
+#[derive(Debug, Clone)]
+struct KeptModel {
+    model: &'static PayloadType,
+    ty: &'static PayloadType,
+    tags: Tags,
 }
 
 /// A buffered input port's arrays (Python's double buffer): the one last handed out and
@@ -411,8 +423,7 @@ impl InputPortProgram {
         };
         let buffer = buffer.map_err(|e| self.error(&self.endpoint.0, &self.endpoint.1, e.0))?;
         let payload = match kept {
-            Some(model) => from_data(model, &buffer)
-                .map_err(|e| self.error(&self.endpoint.0, &self.endpoint.1, e.message))?,
+            Some(model) => self.kept_payload(model, buffer)?,
             None => self.buffer_payload(buffer)?,
         };
         Ok(Some(Frame::with_all(
@@ -500,6 +511,30 @@ impl InputPortProgram {
                     get_payload_type(&format!("{}:{}", ty.domain, model)).unwrap_or(ty)
                 }),
         )
+    }
+
+    /// The buffer as the sources' colour model: `from_data` once, then the same type and
+    /// tags over each new buffer.
+    fn kept_payload(
+        &mut self,
+        model: &'static PayloadType,
+        buffer: MatrixPayload,
+    ) -> Result<Payload, Box<CoercionError>> {
+        let err =
+            |this: &Self, reason: String| this.error(&this.endpoint.0, &this.endpoint.1, reason);
+        if let Some(kept) = self.kept.as_ref().filter(|k| std::ptr::eq(k.model, model)) {
+            let retyped = buffer.retyped(kept.ty).map_err(|e| err(self, e.0))?;
+            return Ok(Payload::Matrix(retyped.with_tags(kept.tags.clone())));
+        }
+        let payload = from_data(model, &buffer).map_err(|e| err(self, e.message))?;
+        if let Payload::Matrix(m) = &payload {
+            self.kept = Some(KeptModel {
+                model,
+                ty: m.payload_type(),
+                tags: m.tags().clone(),
+            });
+        }
+        Ok(payload)
     }
 
     fn buffer_payload(&self, matrix: MatrixPayload) -> Result<Payload, Box<CoercionError>> {
@@ -593,6 +628,7 @@ pub fn compile_input_programs(
                 models: HashMap::new(),
                 buffers: InputBuffers::default(),
                 sources: Vec::with_capacity(port_edges.len()),
+                kept: None,
             };
             if let [e] = port_edges[..] {
                 if e.source_slice.is_none()
