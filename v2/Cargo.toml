@@ -8,6 +8,7 @@ resolver = "2"
 members = [
     "rasl-units",
     "rasl-signal",
+    "rasl-color",
     "rasl-graph",
     "rasl-nodes",
     "rasl-devices",
@@ -27,6 +28,7 @@ publish = false
 [workspace.dependencies]
 rasl-units = { path = "rasl-units" }
 rasl-signal = { path = "rasl-signal" }
+rasl-color = { path = "rasl-color" }
 rasl-graph = { path = "rasl-graph" }
 rasl-nodes = { path = "rasl-nodes" }
 rasl-devices = { path = "rasl-devices" }
@@ -48,6 +50,7 @@ tracing = "0.1"
 async-trait = "0.1"
 base64 = "0.22"
 approx = "0.5"
+num-traits = "0.2"
 
 [workspace.lints.rust]
 # deny, not forbid: ndarray's s! macro allows unsafe_code locally, which forbid refuses.
