@@ -995,13 +995,15 @@ impl Runtime {
         self.start_retries
             .retain(|id, _| !stopping.iter().any(|s| &**s == id) && plan.contains(id));
 
-        // Unstarted nodes take their new settings now; running ones at the swap
+        // Unstarted nodes take their new settings now, at once (they have shown nothing to
+        // ease from); running ones at the swap, over the update's transition
         let updated: Vec<Arc<str>> = commits.iter().map(|(id, _, _)| Arc::clone(id)).collect();
         let mut running = Vec::new();
         for (id, base, own) in commits {
             match unstarted.get_mut(&id) {
                 Some(runtime) => {
-                    if let Err(message) = catch(|| commit_update(runtime.node.as_mut(), &base, own))
+                    if let Err(message) =
+                        catch(|| commit_update(runtime.node.as_mut(), &base, own, 0.0))
                     {
                         tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
                     }
@@ -1051,6 +1053,7 @@ impl Runtime {
             failed,
             stopping,
             commits: running,
+            transition: update.transition,
             updated,
             derived,
             gone_slots,

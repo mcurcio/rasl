@@ -405,10 +405,14 @@ pub struct PlanUpdate {
     pub changes: Vec<String>,
     /// The changes among them that have no effect until a restart.
     pub ignored: Vec<String>,
-    /// Seconds over which the update is shown, measured on tick time (`tick.t`). A sink the
-    /// update keeps, whose input it changes, fades from the last frame it was given to the
-    /// new graph's output over this time (crossfade on reload). 0 (the default) switches at
-    /// once, as before. Refused outside 0 to [`MAX_TRANSITION_S`].
+    /// The reload's transition, in seconds (0 to [`MAX_TRANSITION_S`]; default 0), measured
+    /// on tick time. It drives two things: a running node that takes new settings in place and
+    /// eases them moves to them over this time ([`rasl_graph::Node::apply_update_eased`]), and
+    /// a sink the update keeps, whose input it changes, fades from the last frame it was given
+    /// to the new graph's output over it (crossfade on reload). 0 applies every change and
+    /// switches at once. A fade already running goes on with its own length unless the reload
+    /// changes that setting's value: a reload that changes only the transition, or sends the
+    /// same value at 0 s, does not cut it short (a node restart does).
     pub transition: f64,
 }
 

@@ -94,6 +94,54 @@ fn a_waveform_pull_allocates_nothing_with_or_without_modulation() {
     }
 }
 
+/// Taking eased settings in place (`apply_update_eased`, on the show thread at a swap)
+/// allocates nothing: it makes no more allocator calls than dropping the prepared settings
+/// would (the frees of the box, or of the settings it replaces, rasl-v22e). Checked as a
+/// fade starts, mid-fade, and at 0 s.
+#[test]
+fn taking_eased_settings_allocates_nothing() {
+    let cases = [
+        (
+            "MathNode",
+            json!({"id": "m", "operation": "lerp", "mix": 0.2, "constant_b": 0.1}),
+            json!({"id": "m", "operation": "lerp", "mix": 0.9, "constant_b": 0.7}),
+        ),
+        (
+            "EnergyNode",
+            json!({"id": "e", "gain": 1.0}),
+            json!({"id": "e", "gain": 6.0}),
+        ),
+        (
+            "BandsNode",
+            json!({"id": "b", "count": 30, "blend": 0.1}),
+            json!({"id": "b", "count": 30, "blend": 0.8}),
+        ),
+        (
+            "PropagateNode",
+            json!({"id": "p", "spread": "1s"}),
+            json!({"id": "p", "spread": "0.2s"}),
+        ),
+    ];
+    for (name, old, new) in cases {
+        let ty = get_node_type(name).unwrap();
+        let prepared =
+            |from: &serde_json::Value, to: &serde_json::Value| match rasl_graph::prepare_update(
+                ty, from, ty, to,
+            )
+            .unwrap()
+            {
+                rasl_graph::PreparedUpdate::InPlace { own, .. } => own,
+                rasl_graph::PreparedUpdate::Restart(_) => panic!("{name}: expected in place"),
+            };
+        let mut node = build(name, old.clone());
+        for (from, to, seconds) in [(&old, &new, 2.0), (&new, &old, 2.0), (&old, &new, 0.0)] {
+            let (own, same) = (prepared(from, to), prepared(from, to));
+            let applying = allocations(|| node.apply_update_eased(own, seconds));
+            assert_eq!(applying, allocations(|| drop(same)), "{name} {seconds} s");
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_started_cron_pull_allocates_nothing() {
     let mut node = build("cron", json!({"id": "c", "schedule": "* * * * *"}));

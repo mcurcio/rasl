@@ -293,6 +293,43 @@ mod test_reloads {
     }
 
     #[tokio::test]
+    async fn test_a_running_node_gets_the_updates_transition_and_zero_by_default() {
+        let (p, a, b) = two_sinks();
+        let transitions = Arc::clone(&a.transitions);
+        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let ticker = Ticker::start(&mut rt).await.unwrap();
+        let mut update = PlanUpdate::new(p.clone());
+        update.updated = vec![settings("a", "brighter")];
+        ticker.runtime.apply_update(update).await.unwrap();
+        let mut update = PlanUpdate::new(p);
+        update.updated = vec![settings("a", "dimmer")];
+        update.transition = 0.75;
+        ticker.runtime.apply_update(update).await.unwrap();
+        ticker.finish().await;
+        assert_eq!(*transitions.lock().unwrap(), vec![0.0, 0.75]);
+    }
+
+    #[tokio::test]
+    async fn test_a_transition_below_zero_or_not_finite_is_refused_and_applies_nothing() {
+        for bad in [-0.5, f64::NAN, f64::INFINITY, 3600.5, 1e300] {
+            let (p, a, b) = two_sinks();
+            let applied = Arc::clone(&a.applied);
+            let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+            let ticker = Ticker::start(&mut rt).await.unwrap();
+            let mut update = PlanUpdate::new(p);
+            update.updated = vec![settings("a", "brighter")];
+            update.transition = bad;
+            let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+            ticker.finish().await;
+            assert!(
+                why.starts_with("transition must be 0 to 3600 seconds"),
+                "{why}"
+            );
+            assert!(applied.lock().unwrap().is_empty());
+        }
+    }
+
+    #[tokio::test]
     async fn test_one_refused_setting_refuses_the_whole_update_and_applies_none() {
         let (p, a, b) = two_sinks();
         let applied = Arc::clone(&a.applied);

@@ -30,7 +30,7 @@ pub use payload::{
     PayloadType, ToModelFn, BOOL, COUNTER, FRAME_PAYLOAD, LEVELS, MATRIX,
 };
 pub use rng::RngError;
-pub use smoothing::share;
+pub use smoothing::{quintic, share};
 
 #[doc(hidden)]
 pub use inventory as __inventory;

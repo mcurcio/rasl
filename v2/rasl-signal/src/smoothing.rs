@@ -21,6 +21,20 @@ pub fn share(dt: f64, period: f64, rate: f64) -> f64 {
     -(-dt * (1.0 / period + extra)).exp_m1()
 }
 
+/// The quintic ease ("smootherstep") at `x`, the fraction of a fade gone by:
+/// `6x^5 - 15x^4 + 10x^3`, continuous in value, speed and acceleration at both ends. `x` is
+/// clamped to 0..1 first (a NaN reads as 0), and every `x >= 1` gives exactly 1.0, so a
+/// fade that has ended lands exactly on its target.
+pub fn quintic(x: f64) -> f64 {
+    if x >= 1.0 {
+        return 1.0;
+    }
+    if x.is_nan() || x <= 0.0 {
+        return 0.0;
+    }
+    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+}
+
 /// [`share`] with one rate per value, as float32 (Python's array overload): the f64 rate of
 /// each value, then the share cast to f32.
 pub fn share_each(dt: f64, period: f64, rates: &[f32]) -> Vec<f32> {
@@ -30,16 +44,29 @@ pub fn share_each(dt: f64, period: f64, rates: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-/// The quintic ease (smootherstep) `6x^5 - 15x^4 + 10x^3`, continuous in value, speed and
-/// acceleration at both ends: the curve every transition fade follows. `x` is the share of
-/// the fade's time gone; it is clamped to 0..1, and the result is exactly 1.0 at `x >= 1`
-/// (and 0.0 for NaN).
-pub fn quintic(x: f64) -> f64 {
-    if x >= 1.0 {
-        return 1.0;
+#[cfg(test)]
+mod quintic_tests {
+    use super::quintic;
+
+    #[test]
+    fn ends_exactly_and_is_symmetric() {
+        assert_eq!(quintic(0.0), 0.0);
+        assert_eq!(quintic(1.0), 1.0);
+        assert_eq!(quintic(7.0), 1.0);
+        assert_eq!(quintic(-1.0), 0.0);
+        assert_eq!(quintic(f64::NAN), 0.0);
+        assert!((quintic(0.5) - 0.5).abs() < 1e-15);
+        for i in 1..100 {
+            let x = f64::from(i) / 100.0;
+            assert!((quintic(x) + quintic(1.0 - x) - 1.0).abs() < 1e-12);
+            assert!(quintic(x) > quintic(x - 0.01));
+        }
     }
-    if x.is_nan() || x <= 0.0 {
-        return 0.0;
+
+    #[test]
+    fn starts_and_ends_flat() {
+        let h = 1e-6;
+        assert!(quintic(h) / h < 1e-9);
+        assert!((1.0 - quintic(1.0 - h)) / h < 1e-9);
     }
-    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
 }

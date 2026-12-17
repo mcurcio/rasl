@@ -10,6 +10,9 @@ use rasl_signal::{Frame, MatrixPayload, Payload, MATRIX};
 
 pub use rasl_graph::NodeBase;
 
+pub mod fade;
+pub use fade::Eased;
+
 /// Frames a node makes: its own topic, and the metadata from its base settings.
 pub trait MakeFrame {
     /// A frame with `topic`, `timestamp` and `payload`, carrying the node's metadata.
@@ -430,6 +433,17 @@ pub mod testing {
         old: &serde_json::Value,
         new: &serde_json::Value,
     ) -> Reloaded {
+        reload_eased(type_name, node, old, new, 0.0)
+    }
+
+    /// [`reload`] with a transition of `seconds` ([`rasl_graph::Node::apply_update_eased`]).
+    pub fn reload_eased(
+        type_name: &str,
+        node: &mut dyn rasl_graph::Node,
+        old: &serde_json::Value,
+        new: &serde_json::Value,
+        seconds: f64,
+    ) -> Reloaded {
         let node_type = rasl_graph::get_node_type(type_name).expect("a registered type");
         match rasl_graph::prepare_update(node_type, old, node_type, new) {
             Err(e) => Reloaded::Refused(e),
@@ -440,7 +454,7 @@ pub mod testing {
                 match prepared {
                     rasl_graph::PreparedUpdate::Restart(_) => Reloaded::Restart,
                     rasl_graph::PreparedUpdate::InPlace { base, own } => {
-                        rasl_graph::commit_update(node, &base, own);
+                        rasl_graph::commit_update(node, &base, own, seconds);
                         Reloaded::Applied
                     }
                 }

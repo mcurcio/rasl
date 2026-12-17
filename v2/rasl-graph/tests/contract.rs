@@ -306,7 +306,7 @@ fn reload(node: &mut dyn Node, old: &ConfigValue, config: ConfigValue) {
     let prepared = prepare_update(ty, old, ty, &config).unwrap();
     check_update(node, &prepared).unwrap();
     match prepared {
-        PreparedUpdate::InPlace { base, own } => commit_update(node, &base, own),
+        PreparedUpdate::InPlace { base, own } => commit_update(node, &base, own, 0.0),
         PreparedUpdate::Restart(_) => panic!("expected an in-place update"),
     }
 }

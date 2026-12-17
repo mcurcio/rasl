@@ -16,7 +16,7 @@ use rasl_signal::{MatrixPayload, Payload, PayloadType, MATRIX};
 use serde::Deserialize;
 
 use crate::support::{
-    check, node_accessors, np_maximum, np_minimum, np_resize, parse, schema, NodeBase,
+    check, node_accessors, np_maximum, np_minimum, np_resize, parse, schema, Eased, NodeBase,
 };
 
 /// A Math operation.
@@ -98,6 +98,19 @@ pub struct MathNode {
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     config: MathConfig,
+    /// `mix`, `constant_a` and `constant_b` as this pull uses them: each eases over a
+    /// reload's transition ([`Eased`]); a constant that appears or goes away steps.
+    mix: Eased,
+    constant_a: Option<Eased>,
+    constant_b: Option<Eased>,
+}
+
+/// A constant after a reload: eased from the one showing when both are set, else stepped.
+fn retarget(current: &mut Option<Eased>, new: Option<f64>, seconds: f64) {
+    match (current.as_mut(), new) {
+        (Some(eased), Some(v)) => eased.retarget(v, seconds),
+        (_, new) => *current = new.map(Eased::new),
+    }
 }
 
 impl MathNode {
@@ -113,6 +126,9 @@ impl MathNode {
             ]),
             outputs: PortSpecs::new([("out", out)]),
             config: config.clone(),
+            mix: Eased::new(config.mix),
+            constant_a: config.constant_a.map(Eased::new),
+            constant_b: config.constant_b.map(Eased::new),
         }
     }
 
@@ -139,7 +155,7 @@ impl MathNode {
             Operation::Max => zip(np_maximum),
             Operation::Screen => zip(|x, y| 1.0 - (1.0 - x) * (1.0 - y)),
             Operation::Lerp => {
-                let mix = self.config.mix as f32;
+                let mix = self.mix.value() as f32;
                 a + &(difference(b.view(), a.view(), model)? * mix)
             }
         })
@@ -194,9 +210,16 @@ impl Node for MathNode {
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
+        self.apply_update_eased(update, 0.0);
+    }
+
+    fn apply_update_eased(&mut self, update: Box<dyn std::any::Any + Send>, seconds: f64) {
         let c = *update
             .downcast::<MathConfig>()
             .expect("update gives a MathConfig");
+        self.mix.retarget(c.mix, seconds);
+        retarget(&mut self.constant_a, c.constant_a, seconds);
+        retarget(&mut self.constant_b, c.constant_b, seconds);
         self.config = c;
     }
 
@@ -230,7 +253,10 @@ impl Node for MathNode {
         )]))
     }
 
-    fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
+    fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
+        self.mix.at(tick.t);
+        let constant_a = self.constant_a.as_mut().map(|c| c.at(tick.t));
+        let constant_b = self.constant_b.as_mut().map(|c| c.at(tick.t));
         let frame_a = io.read("a")?.cloned();
         let frame_b = io.read("b")?.cloned();
         let model_type = io.carries("out").filter(|ty| model_of_type(ty).is_some());
@@ -245,10 +271,10 @@ impl Node for MathNode {
             None => None,
         };
         // A constant stands in for an input that is not there, at the other's shape
-        if let (None, Some(c), Some(other)) = (&a, self.config.constant_a, &b) {
+        if let (None, Some(c), Some(other)) = (&a, constant_a, &b) {
             a = Some(Array2::from_elem(other.dim(), c as f32));
         }
-        if let (None, Some(c), Some(other)) = (&b, self.config.constant_b, &a) {
+        if let (None, Some(c), Some(other)) = (&b, constant_b, &a) {
             b = Some(Array2::from_elem(other.dim(), c as f32));
         }
         // With one input, it is used as both
@@ -278,7 +304,8 @@ impl Node for MathNode {
 
 /// The reload check ([`NodeType::with_update`]): every change is taken in place.
 fn update(_old: &ConfigValue, new: &ConfigValue) -> Result<UpdatePlan, NodeConfigError> {
-    // Math holds no state, and its output's count and width do not depend on its settings
+    // Math keeps no state but an eased setting's fade, and its output's count and width do
+    // not depend on its settings
     Ok(UpdatePlan::InPlace(Box::new(MathConfig::parse(new)?)))
 }
 
