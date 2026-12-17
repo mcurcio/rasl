@@ -200,6 +200,8 @@ pub(crate) struct Swap {
     pub(crate) new_slots: Vec<NewSlot>,
     /// Sink inputs to fade into the new plan, or to cut ([`crate::fade`]).
     pub(crate) fades: Fades,
+    /// The new plan's show clocks, when the update changes them.
+    pub(crate) clocks: Option<crate::clocks::ClockSwap>,
 }
 
 /// The nodes a swap took out, in the order to stop them (downstream first).
@@ -222,6 +224,8 @@ pub(crate) struct Spent {
     pub(crate) updated: Vec<Arc<str>>,
     pub(crate) failed: Vec<Arc<str>>,
     pub(crate) fades: SpentFades,
+    /// The old plan's show clock tables.
+    pub(crate) clocks: Option<crate::clocks::ClockSwap>,
 }
 
 /// From the control side to the show thread.
@@ -568,8 +572,14 @@ impl Show {
             gone_slots,
             new_slots,
             fades,
+            mut clocks,
         } = swap;
         let old_plan = std::mem::replace(&mut self.plan, plan);
+        if let Some(clocks) = clocks.as_mut() {
+            // The new plan's clocks, from this tick on; the old tables go back in `clocks`
+            self.executor.clocks.swap(clocks);
+            std::mem::swap(&mut self.executor.clock_inputs, &mut clocks.inputs);
+        }
         let mut retired = Vec::new();
         for id in old_plan.topological_order.iter().rev() {
             if stopping.contains(id) {
@@ -639,6 +649,7 @@ impl Show {
                 updated,
                 failed,
                 fades,
+                clocks,
             }),
             fades_live: Some(self.executor.fades.list.len()),
         }

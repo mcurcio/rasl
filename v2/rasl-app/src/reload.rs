@@ -13,9 +13,10 @@
 //! The update is worked out from the two plans, node by node, by plan id:
 //!
 //! - a node only in the new plan is **added**, one only in the old is **removed**;
-//! - a node whose type or show clock changed is **restarted** (a new object is started;
-//!   the design's refinement, keeping a node whose show time is equal on both clocks at
-//!   the swap, is not built);
+//! - a node whose type changed is **restarted** (a new object is started);
+//! - a node moved to another show clock is left to the runtime, which keeps it running if
+//!   both clocks show the same time at the swap and restarts it otherwise (time model
+//!   decision 2);
 //! - a node whose type restarts when its wiring changes (`restart_on_wiring_change`) is
 //!   **restarted** when the ports it has connected changed, inputs or outputs, whoever's
 //!   `connect` line changed them (as Python);
@@ -24,9 +25,11 @@
 //! - a node whose incoming connections alone changed is **rerouted**;
 //! - every other node keeps running untouched.
 //!
-//! A change to the show clocks (a `clock` block's rate, parent, name or live input) is
-//! refused for now ([`ReloadRefused`]): the reload rules for clocks are not built. A change
-//! outside the graphs that only applies at the next start (the `ui` block, `runtime`'s
+//! A change to the show clocks (a `clock` block added, removed, moved, or its rate or live
+//! input changed) goes to the runtime with the update, which applies the time model's
+//! reload rules (`rasl_runtime::clocks`): a new clock starts at its parent's time, a kept
+//! clock keeps its time, and a config rate edit eases over the transition and ends any
+//! clock command's hold on that clock. A change outside the graphs that only applies at the next start (the `ui` block, `runtime`'s
 //! `max_consecutive_errors` and `debug_frames`) is applied to nothing and logged once as
 //! `config_change_needs_restart` ([`needs_restart`]), as in Python.
 //!
@@ -64,18 +67,6 @@ fn stamps(paths: &[PathBuf]) -> Stamps {
         })
         .collect()
 }
-
-/// A reload this module refuses before the runtime sees it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ReloadRefused(pub String);
-
-impl std::fmt::Display for ReloadRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for ReloadRefused {}
 
 /// What a running config was started from, for [`watch`].
 #[derive(Debug, Clone)]
@@ -133,22 +124,11 @@ pub fn needs_restart(
 }
 
 /// The update that turns `running` into `engine`'s plan, with `engine`'s transition, or
-/// `None` when no node changes. Takes the node objects the update starts out of `engine`.
-///
-/// # Errors
-/// [`ReloadRefused`] when the show clocks changed: their reload rules are not built.
-pub fn plan_update(
-    running: &RunPlan,
-    engine: &mut Engine,
-) -> Result<Option<PlanUpdate>, ReloadRefused> {
+/// `None` when neither a node nor a show clock changes. Takes the node objects the update
+/// starts out of `engine`.
+pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate> {
     let new = &engine.plan;
-    if new.clocks != running.clocks || new.clock_inputs != running.clock_inputs {
-        return Err(ReloadRefused(format!(
-            "a reload cannot change the show clocks yet ({}); none of this save's edits were \
-             applied: revert the clock edit to apply the others, or restart rasl to apply all",
-            clock_changes(running, new).join(", ")
-        )));
-    }
+    let clocks_changed = new.clocks != running.clocks || new.clock_inputs != running.clock_inputs;
     let incoming = |plan: &RunPlan, id: &str| -> Vec<Edge> {
         let mut edges: Vec<Edge> = plan.edges().filter(|e| &*e.target == id).cloned().collect();
         edges.sort_by(|a, b| {
@@ -164,6 +144,7 @@ pub fn plan_update(
     let mut restarted = Vec::new();
     let mut updated = Vec::new();
     let mut rerouted = Vec::new();
+    let mut moved = Vec::new();
     for id in new.node_order() {
         if !running.contains(id) {
             added.push(Arc::clone(id));
@@ -174,10 +155,17 @@ pub fn plan_update(
             (Some(a), Some(b)) => std::ptr::eq(a.node_type, b.node_type),
             _ => false,
         };
-        // A node moved to another show clock restarts there (its show time would jump)
-        if !same_type || running.clock_of(id) != new.clock_of(id) {
+        if !same_type {
             restarted.push(Arc::clone(id));
             continue;
+        }
+        // A node moved to another show clock: the runtime keeps or restarts it (decision 2)
+        let to = clock_name(new, id);
+        if clock_name(running, id) != to {
+            moved.push(format!(
+                "moved node \"{id}\" to {}",
+                to.map_or_else(|| "the root clock".to_owned(), |c| format!("clock {c}"))
+            ));
         }
         let (old_s, new_s) = (
             old_settings.expect("same type"),
@@ -208,13 +196,15 @@ pub fn plan_update(
         .filter(|id| !new.contains(id))
         .cloned()
         .collect();
-    if added.is_empty()
+    if !clocks_changed
+        && moved.is_empty()
+        && added.is_empty()
         && removed.is_empty()
         && restarted.is_empty()
         && updated.is_empty()
         && rerouted.is_empty()
     {
-        return Ok(None);
+        return None;
     }
     let fresh: Vec<Arc<str>> = added.iter().chain(&restarted).cloned().collect();
     let nodes = std::mem::take(&mut engine.nodes)
@@ -230,13 +220,17 @@ pub fn plan_update(
     ] {
         changes.extend(ids.iter().map(|id| format!("{kind} node \"{id}\"")));
     }
+    if clocks_changed {
+        changes.extend(clock_changes(running, new));
+    }
+    changes.extend(moved);
     // The runtime decides whether a node takes them in place or is rebuilt
     changes.extend(
         updated
             .iter()
             .map(|u| format!("changed settings of node \"{}\"", u.id)),
     );
-    Ok(Some(PlanUpdate {
+    Some(PlanUpdate {
         plan: engine.plan.clone(),
         nodes,
         added,
@@ -247,17 +241,23 @@ pub fn plan_update(
         changes,
         ignored: Vec::new(),
         transition: engine.runtime.transition.seconds(),
-    }))
+    })
 }
 
-/// What changed between two plans' show clocks, each as `clock <name>: <what>`.
+/// The name of the clock `node` is on in `plan`, `None` for the root.
+fn clock_name<'a>(plan: &'a RunPlan, node: &str) -> Option<&'a str> {
+    let id = plan.clock_of(node);
+    (!id.is_root()).then(|| &*plan.clocks[usize::from(id.0) - 1].name)
+}
+
+/// What changed between two plans' show clocks, each as `clock <name> <what>`.
 fn clock_changes(running: &RunPlan, new: &RunPlan) -> Vec<String> {
     let mut changes = Vec::new();
     for clock in &running.clocks {
         match new.clocks.iter().find(|c| c.name == clock.name) {
             None => changes.push(format!("clock {} removed", clock.name)),
             Some(c) if c.rate != clock.rate => changes.push(format!(
-                "clock {}: rate {} to {}",
+                "clock {} rate {} to {}",
                 clock.name, clock.rate, c.rate
             )),
             Some(c) if c != clock => changes.push(format!("clock {} moved", clock.name)),
@@ -270,7 +270,7 @@ fn clock_changes(running: &RunPlan, new: &RunPlan) -> Vec<String> {
         }
     }
     if changes.is_empty() {
-        changes.push("a clock's live rate input".to_owned());
+        changes.push("changed a clock's live rate input".to_owned());
     }
     changes
 }
@@ -339,16 +339,9 @@ pub async fn watch(started: Started, handle: RuntimeHandle) {
         // Each such change is reported once: the next is against this load
         ui = engine.ui.clone();
         runtime = engine.runtime.clone();
-        let update = match plan_update(&running, &mut engine) {
-            Ok(Some(update)) => update,
-            Ok(None) => {
-                tracing::info!(changes = 0, "config_reloaded");
-                continue;
-            }
-            Err(refused) => {
-                fail(&refused.to_string());
-                continue;
-            }
+        let Some(update) = plan_update(&running, &mut engine) else {
+            tracing::info!(changes = 0, "config_reloaded");
+            continue;
         };
         let changes = update.changes.clone();
         let plan = update.plan.clone();

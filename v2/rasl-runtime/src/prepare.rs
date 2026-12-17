@@ -7,17 +7,28 @@ use std::sync::Arc;
 
 use rasl_graph::{prepare_update, PreparedUpdate};
 
+use crate::clocks::ClockControl;
 use crate::executor::panicked;
 use crate::panic::catch;
 use crate::plan::{NodeObjectsError, NodeSettings, PlanUpdate, RunPlan, MAX_TRANSITION_S};
 use crate::runtime::UpdateRefused;
 use crate::show::{Checked, Commit};
 
+/// How close two clocks' show times (seconds) must be at the swap for a node moved from one
+/// to the other to keep running (decision 2): equal but for rounding.
+const SAME_TIME_S: f64 = 1e-9;
+
 /// Check `update` against `current`, the running plan (every node of which is running or
 /// waiting to start), and prepare its new settings. One refusal refuses the whole update.
 /// A node that cannot take its settings in place is rebuilt and restarted, never left on its
-/// old settings.
-pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked, UpdateRefused> {
+/// old settings. `clocks` and `now` (the wall clock, `tick.t`) judge the nodes the update
+/// moves to another show clock.
+pub(crate) fn check(
+    current: &RunPlan,
+    mut update: PlanUpdate,
+    clocks: &ClockControl,
+    now: f64,
+) -> Result<Checked, UpdateRefused> {
     // The plan and the objects travel apart: refuse an update where they disagree before
     // anything is touched
     check_objects(current, &update).map_err(|e| UpdateRefused(e.to_string()))?;
@@ -27,22 +38,22 @@ pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked
             update.transition
         )));
     }
-    if update.plan.clocks != current.clocks || update.plan.clock_inputs != current.clock_inputs {
-        // The reload rules for clocks (time model T2) land with the Rust config reload
-        return Err(UpdateRefused(
-            "a plan update cannot change the show clocks yet".to_owned(),
-        ));
-    }
-    if let Some(node) = moved_clock(current, &update) {
-        // A kept node's show time would jump to the other clock's (time model, reload
-        // rules): until those land with the Rust config reload, refuse it
-        return Err(UpdateRefused(format!(
-            "a plan update cannot move the kept node {node} to another show clock yet; \
-             restart it instead"
-        )));
-    }
     crate::clocks::check_clocks(&update.plan.clocks, &update.plan.node_clocks)
         .map_err(|e| UpdateRefused(e.to_string()))?;
+    crate::clocks::check_clock_inputs(&update.plan.clocks, &update.plan.clock_inputs)
+        .map_err(|e| UpdateRefused(e.to_string()))?;
+    if let Some(input) = update
+        .plan
+        .clock_inputs
+        .iter()
+        .find(|i| !update.plan.contains(&i.node))
+    {
+        return Err(UpdateRefused(format!(
+            "a clock's live rate input reads node {}, which the plan does not have",
+            input.node
+        )));
+    }
+    restart_moved(current, &mut update, clocks, now)?;
     let (commits, stepped) = prepare_settings(current, &mut update)?;
     carry_settings(current, &mut update);
     // After prepare_settings: a node rebuilt for its settings counts as restarted, and one
@@ -55,15 +66,83 @@ pub(crate) fn check(current: &RunPlan, mut update: PlanUpdate) -> Result<Checked
     })
 }
 
-/// The first node `update` keeps running (neither removed nor restarted) whose show clock
-/// it changes.
-fn moved_clock<'a>(current: &RunPlan, update: &'a PlanUpdate) -> Option<&'a str> {
-    let gone = |id: &str| {
+/// The name of the clock `node` is on in `plan`, `None` for the root.
+fn clock_name<'a>(plan: &'a RunPlan, node: &str) -> Option<&'a str> {
+    let id = plan.clock_of(node);
+    (!id.is_root()).then(|| &*plan.clocks[usize::from(id.0) - 1].name)
+}
+
+/// Restart every node `update` keeps that it moves to another show clock (by clock name),
+/// unless the two clocks show the same time at the swap, at the same rate (time model
+/// decision 2: wrapping running nodes in a new clock, or removing a clock at rate 1 that
+/// never eased, leaves them running). Judged from the schedules a little ahead of `now`; a
+/// node moved to or from a clock with a live rate input always restarts (its time is
+/// integrated on the show thread). A node restarted here is built from its settings in the
+/// new plan, and its new settings, if any, are not applied in place.
+fn restart_moved(
+    current: &RunPlan,
+    update: &mut PlanUpdate,
+    clocks: &ClockControl,
+    now: f64,
+) -> Result<(), UpdateRefused> {
+    let gone = |update: &PlanUpdate, id: &str| {
         update.removed.iter().any(|r| &**r == id) || update.restarted.iter().any(|r| &**r == id)
     };
-    update.plan.node_order().iter().map(|id| &**id).find(|id| {
-        current.contains(id) && !gone(id) && current.clock_of(id) != update.plan.clock_of(id)
-    })
+    let moved: Vec<Arc<str>> = update
+        .plan
+        .node_order()
+        .iter()
+        .filter(|id| {
+            current.contains(id)
+                && !gone(update, id)
+                && clock_name(current, id) != clock_name(&update.plan, id)
+        })
+        .cloned()
+        .collect();
+    if moved.is_empty() {
+        return Ok(());
+    }
+    let at = now + clocks.lead();
+    let next = clocks.reconfigure(&update.plan.clocks, update.transition, at, now);
+    let live = |plan: &RunPlan, clock: rasl_graph::ClockId| {
+        plan.clock_inputs.iter().any(|i| i.clock == clock)
+    };
+    for id in moved {
+        let (old, new) = (current.clock_of(&id), update.plan.clock_of(&id));
+        let (s0, r0) = clocks.current().at(old, at);
+        let (s1, r1) = next.set.at(new, at);
+        let same = !live(current, old)
+            && !live(&update.plan, new)
+            && (s0 - s1).abs() <= SAME_TIME_S * s0.abs().max(1.0)
+            && (r0 - r1).abs() <= f64::EPSILON * r0.abs().max(1.0) * 4.0;
+        if same {
+            continue;
+        }
+        let settings = update
+            .updated
+            .iter()
+            .find(|u| u.id == id)
+            .map(|u| NodeSettings {
+                node_type: u.node_type,
+                config: u.config.clone(),
+            })
+            .or_else(|| update.plan.settings.get(&id).cloned())
+            .or_else(|| current.settings.get(&id).cloned())
+            .ok_or_else(|| {
+                UpdateRefused(format!(
+                    "node {id} moves to another show clock but its settings are not known"
+                ))
+            })?;
+        let node = catch(|| (settings.node_type.build)(&settings.config))
+            .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
+            .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
+        update.updated.retain(|u| u.id != id);
+        update.rerouted.retain(|r| *r != id);
+        update.plan.settings.insert(Arc::clone(&id), settings);
+        update.restarted.push(Arc::clone(&id));
+        update.nodes.push((id, node));
+    }
+    Ok(())
 }
 
 /// An update brings exactly one object for each node it adds or restarts, and none for any

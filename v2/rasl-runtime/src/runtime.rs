@@ -563,9 +563,14 @@ impl Runtime {
             .clocks
             .id(name)
             .ok_or_else(|| ClockError::NoSuchClock(name.to_owned()))?;
-        let now = (self.clock.now() - self.t0).max(0.0);
+        let now = self.wall_now();
         self.clocks.command(id, command, now);
         Ok(())
+    }
+
+    /// The wall clock now, as `tick.t` counts it (seconds since the scheduler started).
+    fn wall_now(&self) -> f64 {
+        (self.clock.now() - self.t0).max(0.0)
     }
 
     /// The show clocks' schedules now published ([`ClockSet::at`] gives a clock's time).
@@ -954,7 +959,8 @@ impl Runtime {
                         started: std::time::Instant::now(),
                         summary: None,
                     };
-                    match crate::prepare::check(&self.plan, update) {
+                    let now = self.wall_now();
+                    match crate::prepare::check(&self.plan, update, &self.clocks, now) {
                         Ok(checked) => {
                             let unstarted = std::mem::take(&mut self.unstarted);
                             queued.push_back(Cmd::Prepare(Box::new(checked), unstarted));
@@ -1110,7 +1116,8 @@ impl Runtime {
             started: std::time::Instant::now(),
             summary: None,
         };
-        let checked = match crate::prepare::check(&self.plan, update) {
+        let now = self.wall_now();
+        let checked = match crate::prepare::check(&self.plan, update, &self.clocks, now) {
             Ok(checked) => checked,
             Err(why) => {
                 self.finish_update(flight, Err(why));
@@ -1164,6 +1171,18 @@ impl Runtime {
             mut unstarted,
         } = prepared;
         let fades = Fades::new(update.transition, fades, self.fades_live, &update.plan);
+        // New show clocks are worked out now, from the clocks as commands have left them,
+        // and published under a new generation that the show takes at the swap
+        let clocks = (update.plan.clocks != self.plan.clocks
+            || update.plan.clock_inputs != self.plan.clock_inputs)
+            .then(|| {
+                let now = self.wall_now();
+                let at = now + self.clocks.lead();
+                let next = self
+                    .clocks
+                    .reconfigure(&update.plan.clocks, update.transition, at, now);
+                self.clocks.install(next, &update.plan.clock_inputs)
+            });
         let plan = Arc::new(std::mem::take(&mut update.plan));
         let stopping: Vec<Arc<str>> = update
             .removed
@@ -1251,6 +1270,7 @@ impl Runtime {
             // Taken after the new nodes started: pushes from their start on are kept
             new_slots: self.hub.take_new(),
             fades,
+            clocks,
         };
         (swap, summary)
     }

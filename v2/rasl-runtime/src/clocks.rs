@@ -18,6 +18,16 @@
 //!   swap, no allocation) and evaluates each clock once into a table sized for the most
 //!   clocks a plan may declare. The executor reads a node's clock from it at each pull.
 //!
+//! - **Plan updates** ([`ClockControl::reconfigure`], [`ShowClocks::swap`]): an update may
+//!   change the clocks (time model decision 2). Clocks are matched by name. A new clock
+//!   starts at its parent's time; a kept clock keeps its time, even under another parent;
+//!   a config rate edit eases over the update's transition and ends any command's hold on
+//!   that clock (decision 9), while a clock whose config rate is unchanged keeps the rate a
+//!   command gave it. The control side builds the new schedules and the show's per-clock
+//!   tables, publishes the schedules under a new generation (which the show ignores until
+//!   the swap), and hands the tables to the show in the swap; the old ones come back to be
+//!   freed. A live rate input's state carries over for a kept clock that stays live.
+//!
 //! A command takes effect from a wall time a little ahead of now ([`ClockControl::lead`]),
 //! so the show normally holds the new schedule before it starts and show time stays
 //! continuous; a show that takes it late (past the lead) jumps by the rate difference over
@@ -155,6 +165,9 @@ pub fn check_clock_inputs(clocks: &[ClockSpec], inputs: &[ClockInput]) -> Result
 #[derive(Debug)]
 pub struct ClockSet {
     schedules: Vec<Schedule>,
+    /// Which plan's clocks these are: a plan update that changes the clocks starts a new
+    /// generation, which the show takes only at the swap.
+    generation: u64,
 }
 
 impl ClockSet {
@@ -175,6 +188,32 @@ impl ClockSet {
     pub fn is_empty(&self) -> bool {
         self.schedules.is_empty()
     }
+}
+
+/// New clocks for a plan update, worked out on the control side
+/// ([`ClockControl::reconfigure`]) and installed when the update is about to swap
+/// ([`ClockControl::install`]).
+#[derive(Debug)]
+pub(crate) struct Reconfigured {
+    specs: Vec<ClockSpec>,
+    curves: Vec<RateCurve>,
+    running: Vec<f64>,
+    /// Per new clock (by id; 0 the root), the id of the clock it keeps, if any.
+    carried: Vec<Option<usize>>,
+    pub(crate) set: Arc<ClockSet>,
+}
+
+/// The show's per-clock tables for a plan update's clocks, made on the control side and
+/// swapped in by the show ([`ShowClocks::swap`]); after the swap it holds the old tables,
+/// carried back to the control side to be freed.
+#[derive(Debug)]
+pub(crate) struct ClockSwap {
+    generation: u64,
+    parents: Vec<ClockId>,
+    live: Vec<Option<Live>>,
+    carried: Vec<Option<usize>>,
+    /// The plan's live rate inputs, for the executor.
+    pub(crate) inputs: Vec<ClockInput>,
 }
 
 /// A rate command for one clock.
@@ -215,6 +254,8 @@ pub(crate) struct ClockControl {
     pub(crate) lead: f64,
     /// The rate `Start` goes to, per clock by id (index 0 unused).
     running: Vec<f64>,
+    /// The generation of the clocks published.
+    generation: u64,
 }
 
 impl std::fmt::Debug for ClockControl {
@@ -232,7 +273,7 @@ impl ClockControl {
         let curves: Vec<RateCurve> = std::iter::once(RateCurve::hold(0.0, 1.0))
             .chain(specs.iter().map(|s| RateCurve::hold(0.0, s.rate)))
             .collect();
-        let set = Arc::new(build_all(specs, &curves, None, 0.0, 0.0));
+        let set = Arc::new(build_all(specs, &curves, &[], 0.0, 0.0, 0));
         let (writer, reader) = mailbox(Arc::clone(&set), &Bell::immediate());
         let control = Self {
             specs: specs.to_vec(),
@@ -248,9 +289,11 @@ impl ClockControl {
                         .map(|s| if s.rate > 0.0 { s.rate } else { 1.0 }),
                 )
                 .collect(),
+            generation: 0,
         };
         let show = ShowClocks {
             reader,
+            generation: 0,
             current: set,
             now: Vec::with_capacity(MAX_CLOCKS + 1),
             parents: std::iter::once(ClockId::ROOT)
@@ -270,6 +313,11 @@ impl ClockControl {
     /// The schedules now published.
     pub(crate) fn current(&self) -> &Arc<ClockSet> {
         &self.current
+    }
+
+    /// The wall seconds ahead of now that a change takes effect.
+    pub(crate) fn lead(&self) -> f64 {
+        self.lead
     }
 
     /// Apply `command` to `clock` from wall time `now + lead` and publish the new
@@ -299,8 +347,103 @@ impl ClockControl {
         for curve in &mut self.curves {
             curve.compact(now);
         }
-        let set = build_all(&self.specs, &self.curves, Some(&self.current), at, now);
+        let before: Vec<Option<&Schedule>> = (1..=self.specs.len())
+            .map(|i| self.current.schedules.get(i))
+            .collect();
+        let set = build_all(&self.specs, &self.curves, &before, at, now, self.generation);
         self.publish(Arc::new(set));
+    }
+
+    /// The clocks `specs` (checked by [`check_clocks`]) would have from wall time `at` if a
+    /// plan update brought them now, with a config rate edit eased over `transition` wall
+    /// seconds: see the module docs. Changes nothing; [`ClockControl::install`] applies it.
+    pub(crate) fn reconfigure(
+        &self,
+        specs: &[ClockSpec],
+        transition: f64,
+        at: f64,
+        now: f64,
+    ) -> Reconfigured {
+        let mut curves = vec![RateCurve::hold(0.0, 1.0)];
+        let mut running = vec![1.0];
+        let mut carried = vec![Some(0)];
+        for spec in specs {
+            let old = self.specs.iter().position(|o| o.name == spec.name);
+            match old {
+                Some(j) => {
+                    let mut curve = self.curves[j + 1].clone();
+                    let mut run = self.running[j + 1];
+                    if spec.rate != self.specs[j].rate {
+                        // A config rate edit ends a command's hold (decision 9)
+                        curve.ease_to(at, spec.rate, transition.max(0.0));
+                        if spec.rate > 0.0 {
+                            run = spec.rate;
+                        }
+                    }
+                    curves.push(curve);
+                    running.push(run);
+                }
+                None => {
+                    curves.push(RateCurve::hold(at, spec.rate));
+                    running.push(if spec.rate > 0.0 { spec.rate } else { 1.0 });
+                }
+            }
+            carried.push(old.map(|j| j + 1));
+        }
+        for curve in &mut curves {
+            curve.compact(now);
+        }
+        let before: Vec<Option<&Schedule>> = carried[1..]
+            .iter()
+            .map(|old| old.and_then(|j| self.current.schedules.get(j)))
+            .collect();
+        let set = build_all(specs, &curves, &before, at, now, self.generation + 1);
+        Reconfigured {
+            specs: specs.to_vec(),
+            curves,
+            running,
+            carried,
+            set: Arc::new(set),
+        }
+    }
+
+    /// Take the clocks `reconfigured` worked out, with the live rate inputs `inputs`
+    /// (checked by [`check_clock_inputs`]): publish their schedules under a new generation,
+    /// and give back the show's tables for them, for the swap.
+    pub(crate) fn install(
+        &mut self,
+        reconfigured: Reconfigured,
+        inputs: &[ClockInput],
+    ) -> ClockSwap {
+        let Reconfigured {
+            specs,
+            curves,
+            running,
+            carried,
+            set,
+        } = reconfigured;
+        self.specs = specs;
+        self.curves = curves;
+        self.running = running;
+        self.generation = set.generation;
+        self.publish(set);
+        let mut live: Vec<Option<Live>> = vec![None; self.specs.len() + 1];
+        for input in inputs {
+            if let Some(slot) = live.get_mut(usize::from(input.clock.0)) {
+                *slot = Some(Live::FRESH);
+            }
+        }
+        let mut swap_inputs = Vec::with_capacity(inputs.len());
+        swap_inputs.extend_from_slice(inputs);
+        ClockSwap {
+            generation: self.generation,
+            parents: std::iter::once(ClockId::ROOT)
+                .chain(self.specs.iter().map(|s| s.parent))
+                .collect(),
+            live,
+            carried,
+            inputs: swap_inputs,
+        }
     }
 
     fn publish(&mut self, set: Arc<ClockSet>) {
@@ -317,18 +460,20 @@ impl ClockControl {
 }
 
 /// Every clock's schedule from `curves`: unchanged before wall time `from` (taken from
-/// `before`), rebuilt from there; pieces that ended by `keep_from` dropped.
+/// `before`, each clock's old schedule by index, `None` for a clock new at `from`), rebuilt
+/// from there; pieces that ended by `keep_from` dropped.
 fn build_all(
     specs: &[ClockSpec],
     curves: &[RateCurve],
-    before: Option<&ClockSet>,
+    before: &[Option<&Schedule>],
     from: f64,
     keep_from: f64,
+    generation: u64,
 ) -> ClockSet {
     let mut schedules = vec![Schedule::Root];
     for (i, spec) in specs.iter().enumerate() {
         let parent = &schedules[usize::from(spec.parent.0)];
-        let old = before.and_then(|b| b.schedules.get(i + 1));
+        let old = before.get(i).copied().flatten();
         let s_from = match old {
             Some(old) => old.at(from).0,
             // A new clock starts at its parent's time
@@ -337,12 +482,17 @@ fn build_all(
         let schedule = Schedule::build(&curves[i + 1], parent, from, s_from, old, keep_from);
         schedules.push(schedule);
     }
-    ClockSet { schedules }
+    ClockSet {
+        schedules,
+        generation,
+    }
 }
 
 /// The show's clocks: the newest published set, and each clock's time at this tick.
 pub(crate) struct ShowClocks {
     reader: MailboxReader<Arc<ClockSet>>,
+    /// The generation of the plan's clocks: a newer set waits for the swap.
+    generation: u64,
     current: Arc<ClockSet>,
     /// (show time, rate) per clock at this tick; capacity for every clock a plan may have.
     now: Vec<(f64, f64)>,
@@ -355,7 +505,7 @@ pub(crate) struct ShowClocks {
 /// A clock that follows a live rate input (T7): its show time is integrated per tick by the
 /// trapezoid rule over its parent's time, as the C++ TWarp did, so it runs only forward.
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct Live {
+pub(crate) struct Live {
     /// The input's value read at the end of the last tick: `Some` a rate relative to the
     /// parent (non-finite values held out, negative clamped to 0), `None` absent.
     fed: Option<f64>,
@@ -387,7 +537,7 @@ impl ShowClocks {
     /// clock once. Allocates and frees nothing.
     pub(crate) fn begin_tick(&mut self, t: f64) {
         let (latest, fresh) = self.reader.latest();
-        if fresh {
+        if fresh && latest.generation == self.generation {
             // The control side keeps the old set until it sees it let go: not freed here
             self.current = Arc::clone(latest);
         }
@@ -416,14 +566,32 @@ impl ShowClocks {
     pub(crate) fn follow(&mut self, clocks: impl IntoIterator<Item = ClockId>) {
         for clock in clocks {
             if let Some(slot) = self.live.get_mut(usize::from(clock.0)) {
-                *slot = Some(Live {
-                    fed: None,
-                    started: false,
-                    s: 0.0,
-                    rel: 1.0,
-                    parent_s: 0.0,
-                });
+                *slot = Some(Live::FRESH);
             }
+        }
+    }
+
+    /// Take a plan update's clocks, at the swap: its tables, and the newest schedules of its
+    /// generation (published before the swap was sent). A kept clock that follows a live
+    /// input on both sides keeps its integrated state. `swap` is left holding the old
+    /// tables. Allocates and frees nothing.
+    pub(crate) fn swap(&mut self, swap: &mut ClockSwap) {
+        std::mem::swap(&mut self.parents, &mut swap.parents);
+        std::mem::swap(&mut self.live, &mut swap.live);
+        // `swap.live` now holds the old states
+        for (new, old) in swap.carried.iter().enumerate() {
+            let Some(old) = *old else { continue };
+            if let (Some(Some(fresh)), Some(Some(was))) =
+                (self.live.get_mut(new), swap.live.get(old))
+            {
+                *fresh = *was;
+            }
+        }
+        self.generation = swap.generation;
+        let (latest, _) = self.reader.latest();
+        if latest.generation == self.generation {
+            // The control side keeps the old set until it sees it let go
+            self.current = Arc::clone(latest);
         }
     }
 
@@ -451,6 +619,14 @@ impl ShowClocks {
 }
 
 impl Live {
+    const FRESH: Self = Self {
+        fed: None,
+        started: false,
+        s: 0.0,
+        rel: 1.0,
+        parent_s: 0.0,
+    };
+
     /// (show time, rate) at this tick, given the schedule's (show time, rate) for the clock
     /// and its parent's. With no input the clock runs at the schedule's relative rate (the
     /// config's, or a command's).

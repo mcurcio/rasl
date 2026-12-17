@@ -140,9 +140,10 @@ async fn test_bad_clocks_are_refused() {
 }
 
 #[tokio::test]
-async fn test_an_update_that_moves_a_kept_node_to_another_clock_is_refused() {
-    // Moving `wall` onto the half-speed clock would send its show time from 0.9 back to
-    // 0.5: refused until the reload rules for clocks land
+async fn test_a_kept_node_moved_to_a_clock_showing_another_time_is_restarted() {
+    // Moving `wall` onto the half-speed clock would send its show time back: the runtime
+    // restarts it there, built from its settings (time model decision 2). These test nodes
+    // have none, so the update is refused, saying why
     let (plan, half) = two_sinks();
     let moved = plan.clone().on_clock("wall", half);
     let clock = SimClock::new();
@@ -156,18 +157,53 @@ async fn test_an_update_that_moves_a_kept_node_to_another_clock_is_refused() {
         None,
     );
     rt.start_nodes().await.unwrap();
+    clock.set(1.0);
+    rt.tick(&TickContext::new(0, 1.0, 0.0, 1.0), &["slow", "wall"])
+        .await;
     let refused = rt
         .apply_update(rasl_runtime::PlanUpdate::new(moved.clone()))
         .await;
     assert!(
-        format!("{refused:?}").contains("cannot move the kept node wall"),
+        format!("{refused:?}").contains("node wall moves to another show clock"),
         "{refused:?}"
     );
-    // Restarting it there is allowed
+    // Restarting it there explicitly is allowed
     let mut update = rasl_runtime::PlanUpdate::new(moved);
     update.restarted = vec!["wall".into()];
     let (id, node) = Probe::sink("wall", 10.0).boxed();
     update.nodes = vec![(id.into(), node)];
     rt.apply_update(update).await.unwrap();
     rt.stop_nodes().await;
+}
+
+#[tokio::test]
+async fn test_a_kept_node_wrapped_in_a_new_clock_at_rate_one_keeps_running_on_its_time() {
+    // A new clock starts at its parent's time, so `wall` shows the same time there and is
+    // neither restarted nor moved in time (decision 2)
+    let (plan, _) = two_sinks();
+    let (wrapped, same) = plan.clone().with_clock("same", None, 1.0);
+    let wrapped = wrapped.on_clock("wall", same);
+    let (slow, wall) = (Probe::sink("slow", 10.0), Probe::sink("wall", 10.0));
+    let wall_log = wall.log.clone();
+    let clock = SimClock::new();
+    let mut rt = sim_runtime(plan, vec![slow.boxed(), wall.boxed()], &clock, None);
+    rt.start_nodes().await.unwrap();
+    for n in 0..10 {
+        let t = n as f64 * 0.1;
+        clock.set(t);
+        if n == 5 {
+            rt.apply_update(rasl_runtime::PlanUpdate::new(wrapped.clone()))
+                .await
+                .unwrap();
+        }
+        rt.tick(&TickContext::new(n, t, 0.0, t), &["slow", "wall"])
+            .await;
+    }
+    rt.stop_nodes().await;
+    // The same object ran every tick, and its show time stayed the wall clock's
+    let log = wall_log.lock().unwrap();
+    assert_eq!(log.ticks.len(), 10);
+    for tick in &log.ticks {
+        assert!(approx(tick.show.t, tick.t), "{} {}", tick.show.t, tick.t);
+    }
 }

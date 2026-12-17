@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use rasl_app::engine::Engine;
-use rasl_app::reload::{needs_restart, plan_update, ReloadRefused};
+use rasl_app::reload::{needs_restart, plan_update};
 use rasl_runtime::{ShowMode, SimClock};
 
 type Seen = Arc<Mutex<Vec<f32>>>;
@@ -65,7 +65,7 @@ fn an_edit_is_sorted_into_added_removed_restarted_updated_and_rerouted() {
             "2s",
         ),
     );
-    let update = plan_update(&old.plan, &mut new).unwrap().expect("a change");
+    let update = plan_update(&old.plan, &mut new).expect("a change");
     assert_eq!(ids(&update.added), ["e"]);
     assert!(update.removed.is_empty());
     assert_eq!(ids(&update.restarted), ["d"]);
@@ -88,7 +88,7 @@ fn an_edit_is_sorted_into_added_removed_restarted_updated_and_rerouted() {
             "0s",
         ),
     );
-    assert!(plan_update(&old.plan, &mut same).unwrap().is_none());
+    assert!(plan_update(&old.plan, &mut same).is_none());
     // A removed node
     let mut fewer = load(
         "fewer",
@@ -97,7 +97,7 @@ fn an_edit_is_sorted_into_added_removed_restarted_updated_and_rerouted() {
             "0s",
         ),
     );
-    let update = plan_update(&old.plan, &mut fewer).unwrap().unwrap();
+    let update = plan_update(&old.plan, &mut fewer).unwrap();
     assert_eq!(ids(&update.removed), ["d"]);
     drop(old);
 }
@@ -129,7 +129,7 @@ async fn a_reload_with_a_transition_crossfades_the_kept_sink() {
         "fade-new",
         &config("    node ConsoleSink out { fps 10; connect b; }", "1s"),
     );
-    let update = plan_update(&running, &mut new).unwrap().unwrap();
+    let update = plan_update(&running, &mut new).unwrap();
     runtime.apply_update(update).await.unwrap();
     for n in 5..25 {
         let t = tick(n);
@@ -158,65 +158,163 @@ fn a_node_that_restarts_on_wiring_change_restarts_when_another_node_connects_to_
             "0s",
         ),
     );
-    let update = plan_update(&old.plan, &mut new).unwrap().unwrap();
+    let update = plan_update(&old.plan, &mut new).unwrap();
     assert_eq!(ids(&update.added), ["out"]);
     assert_eq!(ids(&update.restarted), ["u"]);
     // and back: losing its last reader restarts it too
     let mut back = load("wiring-back", &config(&format!("    {universe}"), "0s"));
-    let update = plan_update(&new.plan, &mut back).unwrap().unwrap();
+    let update = plan_update(&new.plan, &mut back).unwrap();
     assert_eq!(ids(&update.removed), ["out"]);
     assert_eq!(ids(&update.restarted), ["u"]);
 }
 
-fn clocked(rate_a: &str, wave_clock: &str) -> String {
+fn clocked(rate_one: &str, wave_clock: &str) -> String {
+    let wave = "node Waveform w;";
+    let (a, b, root) = match wave_clock {
+        "one" => (wave, "", ""),
+        "two" => ("", wave, ""),
+        _ => ("", "", wave),
+    };
     format!(
-        "graph {{\n    clock one {{ rate {rate_a}; {a} }}\n    clock two {{ rate 0.5; {b} }}\n    \
-         node ConsoleSink out {{ fps 10; connect w; }}\n}}\n",
-        a = if wave_clock == "one" {
-            "node Waveform w;"
-        } else {
-            ""
-        },
-        b = if wave_clock == "two" {
-            "node Waveform w;"
-        } else {
-            ""
-        },
+        "runtime {{ transition 1s; }}\ngraph {{\n    clock one {{ rate {rate_one}; {a} }}\n    \
+         clock two {{ rate 0.5; {b} }}\n    {root}\n    node ConsoleSink out {{ fps 10; connect w; }}\n}}\n"
     )
 }
 
-/// A node moved from one kept clock to another restarts there, and the runtime takes it.
-#[tokio::test]
-async fn a_node_moved_to_another_clock_restarts_and_the_runtime_takes_the_update() {
-    let old = load("move-old", &clocked("1", "one"));
-    let running = old.plan.clone();
+/// A runtime on a simulated clock for `engine`, started, with its ticker: each call runs the
+/// next tick (10 Hz).
+async fn started(engine: Engine) -> (rasl_runtime::Runtime, SimClock) {
     let clock = SimClock::new();
-    let mut runtime = old
+    let mut runtime = engine
         .into_runtime(Some(Arc::new(clock.clone())), ShowMode::Inline)
         .unwrap();
     runtime.start_nodes().await.unwrap();
-    let mut new = load("move-new", &clocked("1", "two"));
-    let update = plan_update(&running, &mut new).unwrap().unwrap();
-    assert_eq!(ids(&update.restarted), ["w"]);
+    (runtime, clock)
+}
+
+async fn tick(runtime: &mut rasl_runtime::Runtime, clock: &SimClock, n: u32) {
+    let t = f64::from(n) * 0.1;
+    clock.set(t);
+    runtime
+        .tick(
+            &rasl_graph::TickContext::new(u64::from(n), t, 0.1, t),
+            &["out"],
+        )
+        .await;
+}
+
+/// How many times node `id` has been pulled by the object now running it.
+fn pulls(runtime: &rasl_runtime::Runtime, id: &str) -> u64 {
+    runtime
+        .monitor()
+        .get_stats(id)
+        .map_or(0, |s| s.success_count)
+}
+
+/// Decision 2: a node moved to a clock whose time differs at the swap restarts there; one
+/// moved where the time is the same (wrapped in a new clock at rate 1) keeps running.
+#[tokio::test]
+async fn a_node_moved_to_another_clock_restarts_unless_its_show_time_is_the_same() {
+    for (from, to, keeps) in [
+        ("one", "two", false),
+        ("root", "one", true),
+        ("one", "root", true),
+    ] {
+        let old = load(&format!("move-{from}-{to}-old"), &clocked("1", from));
+        let running = old.plan.clone();
+        let (mut runtime, clock) = started(old).await;
+        for n in 0..5 {
+            tick(&mut runtime, &clock, n).await;
+        }
+        let mut new = load(&format!("move-{from}-{to}-new"), &clocked("1", to));
+        let update = plan_update(&running, &mut new).unwrap();
+        // The reload leaves it to the runtime, which knows the clocks' times
+        assert!(update.restarted.is_empty(), "{from} to {to}");
+        runtime.apply_update(update).await.unwrap();
+        tick(&mut runtime, &clock, 5).await;
+        let expected = if keeps { 6 } else { 1 };
+        assert_eq!(pulls(&runtime, "w"), expected, "{from} to {to}");
+        runtime.stop_nodes().await;
+    }
+}
+
+/// Decisions 2 and 9: a config rate edit eases the kept clock over the transition from the
+/// time it shows (no jump); a new clock starts at its parent's time.
+#[tokio::test]
+async fn a_clock_rate_edit_eases_from_the_time_shown_and_a_new_clock_starts_at_its_parent() {
+    let old = load("rate-old", &clocked("1", "one"));
+    let running = old.plan.clone();
+    let (mut runtime, clock) = started(old).await;
+    for n in 0..10 {
+        tick(&mut runtime, &clock, n).await;
+    }
+    let before = runtime.clock_set();
+    let one = rasl_graph::ClockId(1);
+    let (s_before, rate_before) = before.at(one, 0.9);
+    assert_eq!(rate_before, 1.0);
+    let mut new = load(
+        "rate-new",
+        &clocked("2", "one").replace("clock two", "clock three { rate 1; }\n    clock two"),
+    );
+    let update = plan_update(&running, &mut new).unwrap();
+    assert!(
+        update.changes.iter().any(|c| c == "clock one rate 1 to 2"),
+        "{:?}",
+        update.changes
+    );
     runtime.apply_update(update).await.unwrap();
+    for n in 10..40 {
+        tick(&mut runtime, &clock, n).await;
+    }
+    let after = runtime.clock_set();
+    // Unchanged up to the edit, then eased (continuous rate) to 2 within the second
+    let (s_at, _) = after.at(one, 0.9);
+    assert!((s_at - s_before).abs() < 1e-9);
+    let (_, rate_mid) = after.at(one, 1.4);
+    assert!(rate_mid > 1.0 && rate_mid < 2.0, "{rate_mid}");
+    assert!((after.at(one, 3.0).1 - 2.0).abs() < 1e-12);
+    // The new clock (declared second) started at the root's time, at rate 1
+    let three = rasl_graph::ClockId(2);
+    let (s3, r3) = after.at(three, 3.0);
+    assert!((s3 - 3.0).abs() < 1e-9 && r3 == 1.0, "{s3} {r3}");
     runtime.stop_nodes().await;
 }
 
-/// A reload that changes only a clock is refused, not taken as "no change" (which would
-/// leave every later reload refused by the runtime).
-#[test]
-fn a_reload_that_changes_a_clock_is_refused() {
-    let old = load("rate-old", &clocked("1", "one"));
-    let mut new = load("rate-new", &clocked("2", "one"));
-    let Err(ReloadRefused(why)) = plan_update(&old.plan, &mut new) else {
-        panic!("a clock change was not refused");
-    };
-    assert!(why.contains("show clocks"), "{why}");
-    assert!(why.contains("clock one: rate 1 to 2"), "{why}");
-    assert!(
-        why.contains("none of this save's edits were applied"),
-        "{why}"
+/// Decision 9: a clock command holds over a reload that leaves that clock's config rate
+/// alone, and a reload that changes it ends the hold.
+#[tokio::test]
+async fn a_clock_command_holds_until_a_reload_changes_that_clocks_rate() {
+    let old = load("hold-old", &clocked("1", "one"));
+    let running = old.plan.clone();
+    let (mut runtime, clock) = started(old).await;
+    tick(&mut runtime, &clock, 0).await;
+    runtime
+        .clock_command("one", rasl_runtime::ClockCommand::Stop { seconds: 0.0 })
+        .unwrap();
+    let one = rasl_graph::ClockId(1);
+    // An unrelated edit: the sink's rate
+    let mut edit = load(
+        "hold-edit",
+        &clocked("1", "one").replace("fps 10", "fps 20"),
     );
+    let update = plan_update(&running, &mut edit).unwrap();
+    let running = edit.plan.clone();
+    runtime.apply_update(update).await.unwrap();
+    for n in 1..5 {
+        tick(&mut runtime, &clock, n).await;
+    }
+    assert_eq!(runtime.clock_set().at(one, 0.4).1, 0.0, "still stopped");
+    let mut rate = load(
+        "hold-rate",
+        &clocked("3", "one").replace("fps 10", "fps 20"),
+    );
+    let update = plan_update(&running, &mut rate).unwrap();
+    runtime.apply_update(update).await.unwrap();
+    for n in 5..30 {
+        tick(&mut runtime, &clock, n).await;
+    }
+    assert!((runtime.clock_set().at(one, 2.9).1 - 3.0).abs() < 1e-12);
+    runtime.stop_nodes().await;
 }
 
 /// Settings that apply only at the next start are reported, `transition` is not.
@@ -268,7 +366,7 @@ async fn a_stepped_setting_taken_in_place_crossfades_the_sink_below() {
         runtime.tick(&tick(n), &["out"]).await;
     }
     let mut new = load("step-new", &config(&body("multiply"), "1s"));
-    let update = plan_update(&running, &mut new).unwrap().unwrap();
+    let update = plan_update(&running, &mut new).unwrap();
     assert_eq!(update.updated.len(), 1, "taken as new settings");
     runtime.apply_update(update).await.unwrap();
     for n in 5..25 {
