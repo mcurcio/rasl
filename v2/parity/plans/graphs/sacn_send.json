@@ -1,0 +1,138 @@
+{
+ "back_edges": [],
+ "config": "sacn_send.conf",
+ "edges": [
+  [
+   "level",
+   "out",
+   "out1",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "level",
+   "out",
+   "out2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "level",
+   "out",
+   "out3",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "out1": {
+   "dmx": 170
+  },
+  "out2": {
+   "dmx": 170
+  },
+  "out3": {
+   "dmx": 170
+  }
+ },
+ "order": [
+  "level",
+  "out1",
+  "out2",
+  "out3"
+ ],
+ "output_counts": {
+  "level": {
+   "out": 170
+  },
+  "out1": {
+   "dmx": 510,
+   "terminated": 1
+  },
+  "out2": {
+   "dmx": 64,
+   "terminated": 1
+  },
+  "out3": {
+   "dmx": 64,
+   "terminated": 1
+  }
+ },
+ "output_types": {
+  "level": {
+   "out": "MatrixPayload"
+  },
+  "out1": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "out2": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "out3": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  }
+ },
+ "routes": {
+  "out1": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": "RgbColorPayload",
+    "ops": [],
+    "passthrough": [
+     "level",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 170,
+    "takes_plain": true
+   }
+  },
+  "out2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": "RgbColorPayload",
+    "ops": [],
+    "passthrough": [
+     "level",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 170,
+    "takes_plain": true
+   }
+  },
+  "out3": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": "RgbColorPayload",
+    "ops": [],
+    "passthrough": [
+     "level",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 170,
+    "takes_plain": true
+   }
+  }
+ }
+}

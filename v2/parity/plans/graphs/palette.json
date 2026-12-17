@@ -1,0 +1,1511 @@
+{
+ "back_edges": [
+  [
+   "tv/palette/smooth/gain",
+   "out",
+   "tv/palette/smooth/table",
+   "rate"
+  ]
+ ],
+ "config": "palette.conf",
+ "edges": [
+  [
+   "capture",
+   "dmx",
+   "cells",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "cells",
+   "output",
+   "tv/cells",
+   "in",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/cells",
+   "out",
+   "tv/palette/cells",
+   "in",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/cells",
+   "out",
+   "tv/palette/hist",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/cells",
+   "out",
+   "tv/palette/accent",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/hist",
+   "out",
+   "tv/palette/smooth/tables",
+   "in",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/smooth/tables",
+   "out",
+   "tv/palette/smooth/table",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/smooth/tables",
+   "out",
+   "tv/palette/smooth/distance",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/smooth/table",
+   "output",
+   "tv/palette/smooth/distance",
+   "b",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/smooth/table",
+   "output",
+   "tv/palette/level",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/smooth/table",
+   "output",
+   "tv/palette/slots/table",
+   "in",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/smooth/table",
+   "output",
+   "tv/palette/slice/table",
+   "in",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/smooth/distance",
+   "out",
+   "tv/palette/smooth/drift",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/smooth/drift",
+   "output",
+   "tv/palette/smooth/gain",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/smooth/gain",
+   "out",
+   "tv/palette/smooth/table",
+   "rate",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/level",
+   "brightness",
+   "tv/level",
+   "level",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/table",
+   "out",
+   "tv/palette/slots/n",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/table",
+   "out",
+   "tv/palette/slots/chroma",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/n",
+   "out",
+   "tv/palette/slots/score",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/n",
+   "out",
+   "tv/palette/slots/lit",
+   "b",
+   [
+    361,
+    362
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/n",
+   "out",
+   "tv/palette/slots/pick",
+   "cover",
+   [
+    0,
+    361
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/chroma",
+   "out",
+   "tv/palette/slots/per_scale",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/per_scale",
+   "out",
+   "tv/palette/slots/boost",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/boost",
+   "out",
+   "tv/palette/slots/score",
+   "b",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/score",
+   "out",
+   "tv/palette/slots/pick",
+   "score",
+   [
+    0,
+    361
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/lit",
+   "out",
+   "tv/palette/slots/pick",
+   "part",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slots/pick",
+   "slots",
+   "tv/palette/slice/slots",
+   "in",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/table",
+   "out",
+   "tv/palette/slice/sums",
+   "table",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/table",
+   "out",
+   "tv/palette/slice/n",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/slots",
+   "out",
+   "tv/palette/slice/sums",
+   "slots",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/slots",
+   "out",
+   "tv/palette/slice/color",
+   "slots",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/sums",
+   "sums",
+   "tv/palette/slice/color",
+   "sums",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/sums",
+   "sums",
+   "tv/palette/slice/parts",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/color",
+   "out",
+   "tv/palette/slice/colors",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/colors",
+   "out",
+   "tv/palette/lift",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/parts",
+   "out",
+   "tv/palette/slice/shares",
+   "parts",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/n",
+   "out",
+   "tv/palette/slice/shares",
+   "off",
+   [
+    361,
+    362
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/slice/shares",
+   "shares",
+   "tv/place",
+   "shares",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/lift",
+   "out",
+   "tv/level",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/palette/accent",
+   "out",
+   "tv/palette/accentlift",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/level",
+   "out",
+   "tv/place",
+   "colors",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/place",
+   "out",
+   "tv/ease",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "tv/ease",
+   "output",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "cells": {
+   "input": 432
+  },
+  "sink": {
+   "dmx": 300
+  },
+  "tv/cells": {
+   "in": 144
+  },
+  "tv/ease": {
+   "input": 300
+  },
+  "tv/level": {
+   "input": 5,
+   "level": 1
+  },
+  "tv/palette/accent": {
+   "input": 144
+  },
+  "tv/palette/accentlift": {
+   "input": 1,
+   "level": 1
+  },
+  "tv/palette/cells": {
+   "in": 144
+  },
+  "tv/palette/hist": {
+   "input": 144
+  },
+  "tv/palette/level": {
+   "input": 362
+  },
+  "tv/palette/lift": {
+   "input": 5,
+   "level": 1
+  },
+  "tv/palette/slice/color": {
+   "slots": 4,
+   "sums": 4
+  },
+  "tv/palette/slice/colors": {
+   "input": 4
+  },
+  "tv/palette/slice/n": {
+   "input": 362
+  },
+  "tv/palette/slice/parts": {
+   "input": 4
+  },
+  "tv/palette/slice/shares": {
+   "off": 1,
+   "parts": 4
+  },
+  "tv/palette/slice/slots": {
+   "in": 4
+  },
+  "tv/palette/slice/sums": {
+   "slots": 4,
+   "table": 362
+  },
+  "tv/palette/slice/table": {
+   "in": 362
+  },
+  "tv/palette/slots/boost": {
+   "a": 362
+  },
+  "tv/palette/slots/chroma": {
+   "input": 362
+  },
+  "tv/palette/slots/lit": {
+   "b": 1
+  },
+  "tv/palette/slots/n": {
+   "input": 362
+  },
+  "tv/palette/slots/per_scale": {
+   "a": 362
+  },
+  "tv/palette/slots/pick": {
+   "cover": 361,
+   "part": 1,
+   "score": 361
+  },
+  "tv/palette/slots/score": {
+   "a": 362,
+   "b": 362
+  },
+  "tv/palette/slots/table": {
+   "in": 362
+  },
+  "tv/palette/smooth/distance": {
+   "a": 362,
+   "b": 362
+  },
+  "tv/palette/smooth/drift": {
+   "input": 1
+  },
+  "tv/palette/smooth/gain": {
+   "a": 1
+  },
+  "tv/palette/smooth/table": {
+   "input": 362,
+   "rate": 1
+  },
+  "tv/palette/smooth/tables": {
+   "in": 362
+  },
+  "tv/place": {
+   "colors": 5,
+   "shares": 5
+  }
+ },
+ "order": [
+  "capture",
+  "tv/response",
+  "tv/palette/response",
+  "tv/palette/smooth/response",
+  "cells",
+  "tv/cells",
+  "tv/palette/cells",
+  "tv/palette/hist",
+  "tv/palette/accent",
+  "tv/palette/smooth/tables",
+  "tv/palette/accentlift",
+  "tv/palette/smooth/table",
+  "tv/palette/smooth/distance",
+  "tv/palette/level",
+  "tv/palette/slots/table",
+  "tv/palette/slice/table",
+  "tv/palette/smooth/drift",
+  "tv/palette/slots/n",
+  "tv/palette/slots/chroma",
+  "tv/palette/slice/n",
+  "tv/palette/smooth/gain",
+  "tv/palette/slots/lit",
+  "tv/palette/slots/per_scale",
+  "tv/palette/slots/boost",
+  "tv/palette/slots/score",
+  "tv/palette/slots/pick",
+  "tv/palette/slice/slots",
+  "tv/palette/slice/sums",
+  "tv/palette/slice/color",
+  "tv/palette/slice/parts",
+  "tv/palette/slice/colors",
+  "tv/palette/slice/shares",
+  "tv/palette/lift",
+  "tv/level",
+  "tv/place",
+  "tv/ease",
+  "sink"
+ ],
+ "output_counts": {
+  "capture": {
+   "dmx": 432,
+   "terminated": 1
+  },
+  "cells": {
+   "output": 144
+  },
+  "tv/cells": {
+   "out": 144
+  },
+  "tv/ease": {
+   "output": 300
+  },
+  "tv/level": {
+   "out": 5
+  },
+  "tv/palette/accent": {
+   "out": 1
+  },
+  "tv/palette/accentlift": {
+   "out": 1
+  },
+  "tv/palette/cells": {
+   "out": 144
+  },
+  "tv/palette/hist": {
+   "out": 362
+  },
+  "tv/palette/level": {
+   "brightness": 1,
+   "coloured": 1,
+   "dark": 1,
+   "dark_depth": 1,
+   "hues": 360,
+   "neutral": 1,
+   "saturation": 1
+  },
+  "tv/palette/lift": {
+   "out": 5
+  },
+  "tv/palette/slice/color": {
+   "out": 4
+  },
+  "tv/palette/slice/colors": {
+   "out": 5
+  },
+  "tv/palette/slice/n": {
+   "out": 362
+  },
+  "tv/palette/slice/parts": {
+   "out": 4
+  },
+  "tv/palette/slice/shares": {
+   "shares": 5,
+   "uncounted": 1
+  },
+  "tv/palette/slice/slots": {
+   "out": 4
+  },
+  "tv/palette/slice/sums": {
+   "sums": 4
+  },
+  "tv/palette/slice/table": {
+   "out": 362
+  },
+  "tv/palette/slots/boost": {
+   "out": 362
+  },
+  "tv/palette/slots/chroma": {
+   "out": 362
+  },
+  "tv/palette/slots/lit": {
+   "out": 1
+  },
+  "tv/palette/slots/n": {
+   "out": 362
+  },
+  "tv/palette/slots/per_scale": {
+   "out": 362
+  },
+  "tv/palette/slots/pick": {
+   "slots": 4
+  },
+  "tv/palette/slots/score": {
+   "out": 362
+  },
+  "tv/palette/slots/table": {
+   "out": 362
+  },
+  "tv/palette/smooth/distance": {
+   "out": 1
+  },
+  "tv/palette/smooth/drift": {
+   "output": 1
+  },
+  "tv/palette/smooth/gain": {
+   "out": 1
+  },
+  "tv/palette/smooth/table": {
+   "output": 362
+  },
+  "tv/palette/smooth/tables": {
+   "out": 362
+  },
+  "tv/place": {
+   "out": 300
+  }
+ },
+ "output_types": {
+  "capture": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "cells": {
+   "output": "MatrixPayload"
+  },
+  "tv/cells": {
+   "out": "MatrixPayload"
+  },
+  "tv/ease": {
+   "output": "OklabColorPayload"
+  },
+  "tv/level": {
+   "out": "OklabColorPayload"
+  },
+  "tv/palette/accent": {
+   "out": "OklabColorPayload"
+  },
+  "tv/palette/accentlift": {
+   "out": "OklabColorPayload"
+  },
+  "tv/palette/cells": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/hist": {
+   "out": "HueTablePayload"
+  },
+  "tv/palette/level": {
+   "brightness": "MatrixPayload",
+   "coloured": "MatrixPayload",
+   "dark": "MatrixPayload",
+   "dark_depth": "MatrixPayload",
+   "hues": "MatrixPayload",
+   "neutral": "MatrixPayload",
+   "saturation": "MatrixPayload"
+  },
+  "tv/palette/lift": {
+   "out": "OklabColorPayload"
+  },
+  "tv/palette/response": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/slice/color": {
+   "out": "OklabColorPayload"
+  },
+  "tv/palette/slice/colors": {
+   "out": "OklabColorPayload"
+  },
+  "tv/palette/slice/n": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/slice/parts": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/slice/shares": {
+   "shares": "MatrixPayload",
+   "uncounted": "MatrixPayload"
+  },
+  "tv/palette/slice/slots": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/slice/sums": {
+   "sums": "MatrixPayload"
+  },
+  "tv/palette/slice/table": {
+   "out": "HueTablePayload"
+  },
+  "tv/palette/slots/boost": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/slots/chroma": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/slots/lit": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/slots/n": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/slots/per_scale": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/slots/pick": {
+   "slots": "MatrixPayload"
+  },
+  "tv/palette/slots/score": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/slots/table": {
+   "out": "HueTablePayload"
+  },
+  "tv/palette/smooth/distance": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/smooth/drift": {
+   "output": "MatrixPayload"
+  },
+  "tv/palette/smooth/gain": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/smooth/response": {
+   "out": "MatrixPayload"
+  },
+  "tv/palette/smooth/table": {
+   "output": "HueTablePayload"
+  },
+  "tv/palette/smooth/tables": {
+   "out": "HueTablePayload"
+  },
+  "tv/place": {
+   "out": "OklabColorPayload"
+  },
+  "tv/response": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "cells": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "capture",
+     "dmx"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 432,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/ease",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 300,
+    "takes_plain": true
+   }
+  },
+  "tv/cells": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "cells",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 144,
+    "takes_plain": true
+   }
+  },
+  "tv/ease": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/place",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 300,
+    "takes_plain": true
+   }
+  },
+  "tv/level": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/lift",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 5,
+    "takes_plain": true
+   },
+   "level": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/level",
+     "brightness"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/accent": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/cells",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 144,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/accentlift": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/accent",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/cells": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/cells",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 144,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/hist": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/cells",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 144,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/level": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 7,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/smooth/table",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/lift": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slice/colors",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 5,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slice/color": {
+   "slots": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slice/slots",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   },
+   "sums": {
+    "buffer_type": "MatrixPayload",
+    "cols": 7,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slice/sums",
+     "sums"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slice/colors": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slice/color",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slice/n": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slice/table",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slice/parts": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slice/sums",
+     "sums"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slice/shares": {
+   "off": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "tv/palette/slice/n",
+      "source_port": "out",
+      "src": [
+       361,
+       362
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   },
+   "parts": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slice/parts",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slice/slots": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slots/pick",
+     "slots"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slice/sums": {
+   "slots": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slice/slots",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   },
+   "table": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slice/table",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slice/table": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/smooth/table",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slots/boost": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slots/per_scale",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slots/chroma": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slots/table",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slots/lit": {
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "tv/palette/slots/n",
+      "source_port": "out",
+      "src": [
+       361,
+       362
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slots/n": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slots/table",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slots/per_scale": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slots/chroma",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slots/pick": {
+   "cover": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "tv/palette/slots/n",
+      "source_port": "out",
+      "src": [
+       0,
+       361
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 361,
+    "takes_plain": true
+   },
+   "part": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slots/lit",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   },
+   "score": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "tv/palette/slots/score",
+      "source_port": "out",
+      "src": [
+       0,
+       361
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 361,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slots/score": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slots/n",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   },
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slots/boost",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/slots/table": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/smooth/table",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/smooth/distance": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": 7,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/smooth/tables",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   },
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": 7,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/smooth/table",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/smooth/drift": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/smooth/distance",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/smooth/gain": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/smooth/drift",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/smooth/table": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/smooth/tables",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   },
+   "rate": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/smooth/gain",
+     "out"
+    ],
+    "passthrough_is_back_edge": true,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "tv/palette/smooth/tables": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/hist",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "tv/place": {
+   "colors": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/level",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 5,
+    "takes_plain": true
+   },
+   "shares": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "tv/palette/slice/shares",
+     "shares"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 5,
+    "takes_plain": true
+   }
+  }
+ }
+}

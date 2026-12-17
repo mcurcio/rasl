@@ -1,0 +1,88 @@
+{
+ "back_edges": [],
+ "config": "lifx.conf",
+ "edges": [
+  [
+   "hue",
+   "out",
+   "hsbk",
+   "hue",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hsbk",
+   "out",
+   "bulb",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "bulb": {
+   "color": 1
+  },
+  "hsbk": {
+   "hue": 1
+  }
+ },
+ "order": [
+  "hue",
+  "hsbk",
+  "bulb"
+ ],
+ "output_counts": {
+  "hsbk": {
+   "out": 1
+  },
+  "hue": {
+   "out": 1
+  }
+ },
+ "output_types": {
+  "hsbk": {
+   "out": "HsbkColorPayload"
+  },
+  "hue": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "bulb": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hsbk",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "hsbk": {
+   "hue": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hue",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  }
+ }
+}

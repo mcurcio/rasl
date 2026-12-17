@@ -1,0 +1,572 @@
+{
+ "back_edges": [],
+ "config": "hue_color.conf",
+ "edges": [
+  [
+   "capture",
+   "dmx",
+   "cells",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "cells",
+   "output",
+   "table",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "table",
+   "out",
+   "n",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "table",
+   "out",
+   "chroma",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "table",
+   "out",
+   "sums",
+   "table",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "n",
+   "out",
+   "score",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "n",
+   "out",
+   "lit",
+   "b",
+   [
+    361,
+    362
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "n",
+   "out",
+   "pick",
+   "cover",
+   [
+    0,
+    361
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "chroma",
+   "out",
+   "score",
+   "b",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "score",
+   "out",
+   "pick",
+   "score",
+   [
+    0,
+    361
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "lit",
+   "out",
+   "pick",
+   "part",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "pick",
+   "slots",
+   "sums",
+   "slots",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "pick",
+   "slots",
+   "colors",
+   "slots",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "sums",
+   "sums",
+   "colors",
+   "sums",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "colors",
+   "out",
+   "lift",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "lift",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "cells": {
+   "input": 432
+  },
+  "chroma": {
+   "input": 362
+  },
+  "colors": {
+   "slots": 4,
+   "sums": 4
+  },
+  "lift": {
+   "input": 4,
+   "level": 1
+  },
+  "lit": {
+   "b": 1
+  },
+  "n": {
+   "input": 362
+  },
+  "pick": {
+   "cover": 361,
+   "part": 1,
+   "score": 361
+  },
+  "score": {
+   "a": 362,
+   "b": 362
+  },
+  "sink": {
+   "dmx": 4
+  },
+  "sums": {
+   "slots": 4,
+   "table": 362
+  },
+  "table": {
+   "input": 144
+  }
+ },
+ "order": [
+  "capture",
+  "cells",
+  "table",
+  "n",
+  "chroma",
+  "lit",
+  "score",
+  "pick",
+  "sums",
+  "colors",
+  "lift",
+  "sink"
+ ],
+ "output_counts": {
+  "capture": {
+   "dmx": 432,
+   "terminated": 1
+  },
+  "cells": {
+   "output": 144
+  },
+  "chroma": {
+   "out": 362
+  },
+  "colors": {
+   "out": 4
+  },
+  "lift": {
+   "out": 4
+  },
+  "lit": {
+   "out": 1
+  },
+  "n": {
+   "out": 362
+  },
+  "pick": {
+   "slots": 4
+  },
+  "score": {
+   "out": 362
+  },
+  "sums": {
+   "sums": 4
+  },
+  "table": {
+   "out": 362
+  }
+ },
+ "output_types": {
+  "capture": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "cells": {
+   "output": "MatrixPayload"
+  },
+  "chroma": {
+   "out": "MatrixPayload"
+  },
+  "colors": {
+   "out": "OklabColorPayload"
+  },
+  "lift": {
+   "out": "OklabColorPayload"
+  },
+  "lit": {
+   "out": "MatrixPayload"
+  },
+  "n": {
+   "out": "MatrixPayload"
+  },
+  "pick": {
+   "slots": "MatrixPayload"
+  },
+  "score": {
+   "out": "MatrixPayload"
+  },
+  "sums": {
+   "sums": "MatrixPayload"
+  },
+  "table": {
+   "out": "HueTablePayload"
+  }
+ },
+ "routes": {
+  "cells": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "capture",
+     "dmx"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 432,
+    "takes_plain": true
+   }
+  },
+  "chroma": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "table",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "colors": {
+   "slots": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "pick",
+     "slots"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   },
+   "sums": {
+    "buffer_type": "MatrixPayload",
+    "cols": 7,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "sums",
+     "sums"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "lift": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "colors",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "lit": {
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "n",
+      "source_port": "out",
+      "src": [
+       361,
+       362
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "n": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "table",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "pick": {
+   "cover": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "n",
+      "source_port": "out",
+      "src": [
+       0,
+       361
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 361,
+    "takes_plain": true
+   },
+   "part": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "lit",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   },
+   "score": {
+    "buffer_type": "MatrixPayload",
+    "cols": 1,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "score",
+      "source_port": "out",
+      "src": [
+       0,
+       361
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 361,
+    "takes_plain": true
+   }
+  },
+  "score": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "n",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   },
+   "b": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "chroma",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "lift",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   }
+  },
+  "sums": {
+   "slots": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "pick",
+     "slots"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 4,
+    "takes_plain": true
+   },
+   "table": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "table",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 362,
+    "takes_plain": true
+   }
+  },
+  "table": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "cells",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 144,
+    "takes_plain": true
+   }
+  }
+ }
+}

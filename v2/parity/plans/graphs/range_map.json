@@ -1,0 +1,187 @@
+{
+ "back_edges": [],
+ "config": "range_map.conf",
+ "edges": [
+  [
+   "level",
+   "out",
+   "px",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "px",
+   "output",
+   "clamped",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "px",
+   "output",
+   "loose",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "clamped",
+   "out",
+   "sink",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "loose",
+   "out",
+   "sink2",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "clamped": {
+   "input": 10
+  },
+  "loose": {
+   "input": 10
+  },
+  "px": {
+   "input": 30
+  },
+  "sink": {
+   "dmx": 10
+  },
+  "sink2": {
+   "dmx": 10
+  }
+ },
+ "order": [
+  "level",
+  "px",
+  "clamped",
+  "loose",
+  "sink",
+  "sink2"
+ ],
+ "output_counts": {
+  "clamped": {
+   "out": 10
+  },
+  "level": {
+   "out": 30
+  },
+  "loose": {
+   "out": 10
+  },
+  "px": {
+   "output": 10
+  }
+ },
+ "output_types": {
+  "clamped": {
+   "out": "MatrixPayload"
+  },
+  "level": {
+   "out": "MatrixPayload"
+  },
+  "loose": {
+   "out": "MatrixPayload"
+  },
+  "px": {
+   "output": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "clamped": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "px",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 10,
+    "takes_plain": true
+   }
+  },
+  "loose": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "px",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 10,
+    "takes_plain": true
+   }
+  },
+  "px": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "level",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 30,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "clamped",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 10,
+    "takes_plain": true
+   }
+  },
+  "sink2": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "loose",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 10,
+    "takes_plain": true
+   }
+  }
+ }
+}
