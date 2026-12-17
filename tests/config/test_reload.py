@@ -7,6 +7,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from structlog.testing import capture_logs
 
 from rasl.config.document import ConfigError
 from rasl.config.reload import ConfigSession
@@ -899,3 +900,22 @@ class TestRestartOnChange:
         assert reload_and_commit(session).restarted == ("b",)
         edit(path, "blend 0;", "blend 0.5;")
         assert "b" in reload_and_commit(session).updated
+
+
+class TestTransition:
+    """``runtime { transition }`` is the Rust runtime's: Python reads it, warns, and cuts."""
+
+    def test_a_nonzero_transition_loads_with_a_warning(self, config: Path) -> None:
+        config.write_text("runtime { transition 2s; }\n" + BASE)
+        with capture_logs() as logs:
+            session = ConfigSession(config)
+        assert session.runtime.transition.seconds == 2.0
+        warnings = [log for log in logs if log["event"] == "transition_not_supported"]
+        assert len(warnings) == 1
+        assert warnings[0]["log_level"] == "warning"
+        assert warnings[0]["transition"] == "2s"
+
+    def test_no_transition_loads_without_a_warning(self, config: Path) -> None:
+        with capture_logs() as logs:
+            ConfigSession(config)
+        assert not [log for log in logs if log["event"] == "transition_not_supported"]

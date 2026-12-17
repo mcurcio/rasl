@@ -126,6 +126,9 @@ pub struct Counters {
     /// Frames the show freed itself because the queue that takes them to the control side
     /// was full ([`crate::trash`]).
     pub frames_freed_on_show: u64,
+    /// Reload crossfades cut at a swap because the show's list of fades had no room for
+    /// them (sized on the control side from the fades it last knew of).
+    pub fades_cut_for_room: u64,
 }
 
 /// Settings a running node takes in place: its id, base settings and own settings.
@@ -416,6 +419,7 @@ impl Show {
                     .map(|slot| slot.buffers.fallbacks())
                     .sum::<u64>(),
             frames_freed_on_show: self.executor.trash.freed_here(),
+            fades_cut_for_room: self.executor.fades.cut_for_room,
         }
     }
 

@@ -7,17 +7,22 @@
 //!
 //! 1. **Which inputs** (control side, [`targets`]): every input port of a node the update
 //!    keeps whose upstream it changes: an edge into the port added, removed or changed, or a
-//!    node upstream of it (in the old plan or the new) added, removed, restarted or
-//!    rerouted. Worked out from the two plans alone.
+//!    node upstream of it (in the old plan or the new) added, removed, restarted or wired
+//!    differently. Worked out from the two plans and the update's added, removed and
+//!    restarted lists; its rerouted list is not needed.
 //! 2. **How big** (show, at prepare, [`fill_shapes`]): only rate drivers (the sinks) fade,
 //!    so one change is faded once, where it is shown, not again at every node below it; the
 //!    show writes the shape of the frame each such input holds into the list it was sent.
 //! 3. **Buffers** (control side, [`Fades::new`]): one copy of the old frame and
-//!    [`OUT_BUFFERS`] output buffers per fading input, at that shape, and the list the
-//!    show's fades will live in, with room for every one.
+//!    [`OUT_BUFFERS`] output buffers per fading input, at that shape, the list the show's
+//!    fades will live in, with room for every one, and for each input the other inputs
+//!    upstream of it in the new plan.
 //! 4. **Swap** (show, [`crate::Executor`]): the input's frame (what the sink was last given,
 //!    a blend if a fade was running: a reload mid-fade starts from what is shown) is copied
-//!    into the fade's `from`. The fade starts at the tick time of the input's next fill.
+//!    into the fade's `from`. An input with another starting fade upstream of it is cut
+//!    instead: what reaches it is smooth already, so one change is faded once, at the
+//!    first rate driver it reaches, whichever of its inputs that is. The fade's clock
+//!    starts at the first tick after the swap, whether or not the sink is pulled then.
 //! 5. **Each fill** (show, in the tick): the new frame and `from` are mixed into a free
 //!    output buffer with [`quintic`] of the time gone, through the payload type's mix, and
 //!    the sink is given that. Once the time is up the sink reads its input directly again.
@@ -27,8 +32,14 @@
 //! A fade cuts (the sink reads the new frame directly) when the transition is 0 s (the
 //! default, which changes nothing), when the input holds no matrix frame at the swap or the
 //! sink is restarted or removed, and when a new frame cannot be mixed with the one it fades
-//! from (another type, shape or colour model: `PayloadType::mix_into` refuses it). Nothing in a tick allocates, locks or frees, unless a reader still
-//! holds every output buffer of a fade (counted with the buffer fallbacks).
+//! from (another type, shape or colour model: `PayloadType::mix_into` refuses it). A sink
+//! pulled less often than the transition lasts may cut too: the clock runs from the swap,
+//! so if the sink's next pull comes after the transition has run out, that pull shows the
+//! new frame. Whether it does depends on where in its period the swap falls.
+//!
+//! Nothing in a tick allocates, locks or frees, unless a reader still holds every output
+//! buffer of a fade (counted with the buffer fallbacks). A fade the show has no room for at
+//! a swap is cut and counted ([`crate::Counters::fades_cut_for_room`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
@@ -168,6 +179,23 @@ fn sources_of(plan: &RunPlan) -> HashMap<&str, Vec<&str>> {
     map
 }
 
+/// `start` and every node upstream of them.
+fn upstream_of<'a>(
+    sources: &HashMap<&'a str, Vec<&'a str>>,
+    start: impl Iterator<Item = &'a str>,
+) -> HashSet<&'a str> {
+    let mut seen: HashSet<&str> = HashSet::new();
+    let mut pending: Vec<&str> = start.collect();
+    while let Some(id) = pending.pop() {
+        if seen.insert(id) {
+            if let Some(up) = sources.get(id) {
+                pending.extend(up.iter().copied());
+            }
+        }
+    }
+    seen
+}
+
 /// Whether any of `start`, or anything upstream of them, is in `changed`.
 fn reaches<'a>(
     sources: &HashMap<&'a str, Vec<&'a str>>,
@@ -188,28 +216,6 @@ fn reaches<'a>(
         }
     }
     false
-}
-
-/// Drop the targets fed (in `plan`, over any edges) by another target's node: that node
-/// already fades, so what it passes on is smooth, and fading again would only slow it.
-/// Runs on the control side, after the show kept the rate drivers.
-pub(crate) fn drop_downstream(targets: &mut Vec<FadeTarget>, plan: &RunPlan) {
-    let sources = sources_of(plan);
-    let fading: HashSet<&str> = targets.iter().map(|t| &*t.node).collect();
-    let keep: Vec<bool> = targets
-        .iter()
-        .map(|t| {
-            let others: HashSet<&str> = fading
-                .iter()
-                .copied()
-                .filter(|id| *id != &*t.node)
-                .collect();
-            let start = sources.get(&*t.node).into_iter().flatten().copied();
-            !reaches(&sources, start, &others)
-        })
-        .collect();
-    let mut keep = keep.into_iter();
-    targets.retain(|_| keep.next().unwrap_or(true));
 }
 
 /// Step 2, on the show at prepare: keep the targets that are rate drivers in the new plan
@@ -248,6 +254,12 @@ pub(crate) struct FadeStart {
     pub(crate) node: Arc<str>,
     pub(crate) port: Arc<str>,
     pub(crate) buffers: Option<FadeBuffers>,
+    /// The other starts (indices into the swap's list) whose node is upstream of this
+    /// input in the new plan. If one of them starts, what reaches this input is smooth
+    /// already, and this one is cut rather than faded twice.
+    fed_by: Vec<usize>,
+    /// Whether the swap started this fade (before any is cut for being fed by another).
+    began: bool,
 }
 
 /// What a swap brings for fades (step 3), built on the control side.
@@ -262,16 +274,37 @@ pub(crate) struct Fades {
 }
 
 impl Fades {
-    /// The swap's fades for `targets`, with `seconds` of transition; `live` is how many
-    /// fades the show held after the last swap (the most that can still be running).
-    pub(crate) fn new(seconds: f64, targets: Vec<FadeTarget>, live: usize) -> Self {
+    /// The swap's fades for `targets`, with `seconds` of transition, in `plan` (the new
+    /// plan); `live` is how many fades the show held after the last swap (the most that can
+    /// still be running).
+    pub(crate) fn new(seconds: f64, targets: Vec<FadeTarget>, live: usize, plan: &RunPlan) -> Self {
         let fading = seconds > 0.0 && seconds.is_finite();
+        let sources = sources_of(plan);
+        let fed_by: Vec<Vec<usize>> = targets
+            .iter()
+            .map(|t| {
+                let start = plan
+                    .edges()
+                    .filter(|e| *e.target == *t.node && *e.target_port == *t.port)
+                    .map(|e| &*e.source);
+                let upstream = upstream_of(&sources, start);
+                targets
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, other)| other.node != t.node && upstream.contains(&*other.node))
+                    .map(|(j, _)| j)
+                    .collect()
+            })
+            .collect();
         let starts: Vec<FadeStart> = targets
             .into_iter()
-            .map(|t| FadeStart {
+            .zip(fed_by)
+            .map(|(t, fed_by)| FadeStart {
                 buffers: t.shape.filter(|_| fading).map(FadeBuffers::new),
                 node: t.node,
                 port: t.port,
+                fed_by,
+                began: false,
             })
             .collect();
         let starting = starts.iter().filter(|s| s.buffers.is_some()).count();
@@ -297,7 +330,8 @@ pub(crate) struct Fade {
     node: Arc<str>,
     port: Arc<str>,
     seconds: f64,
-    /// The tick time of the first fill after the swap.
+    /// The time of the first tick after the swap ([`FadeSet::begin_tick`]), or of the
+    /// first fill if no tick set it.
     start: Option<f64>,
     /// A copy of the frame faded from, in the fade's own buffer.
     from: MatrixPayload,
@@ -444,13 +478,16 @@ pub(crate) struct FadeSet {
     unstamped: bool,
     /// Output buffers allocated because a reader held all of a fade's (never falls).
     pub(crate) fallbacks: u64,
+    /// Fades cut at a swap because the list had no room for them (never falls).
+    pub(crate) cut_for_room: u64,
 }
 
 impl FadeSet {
     /// At a swap (step 4): keep the fades still running on inputs the swap neither changes
-    /// nor stops, start the swap's, and give back the rest. `nodes` are the running nodes
-    /// before the new plan binds their ports; `stopping` the ones it takes out. Allocates
-    /// and frees nothing: every list was sized on the control side.
+    /// nor stops, start the swap's, cut each started one that another started one feeds,
+    /// and give back the rest. `nodes` are the running nodes before the new plan binds their
+    /// ports; `stopping` the ones it takes out. Allocates and frees nothing: every list was
+    /// sized on the control side.
     pub(crate) fn swap(
         &mut self,
         mut incoming: Fades,
@@ -461,13 +498,13 @@ impl FadeSet {
         let mut i = 0;
         while i < ended.len() {
             let fade = &ended[i];
-            let keep = !fade.done
+            let wanted = !fade.done
                 && !stopping.contains(&fade.node)
-                && !incoming.starts.iter().any(|s| fade.is_on(&s.node, &s.port))
-                && self.list.len() < self.list.capacity();
-            if keep {
+                && !incoming.starts.iter().any(|s| fade.is_on(&s.node, &s.port));
+            if wanted && self.list.len() < self.list.capacity() {
                 self.list.push(ended.swap_remove(i));
             } else {
+                self.cut_for_room += u64::from(wanted);
                 i += 1;
             }
         }
@@ -480,9 +517,31 @@ impl FadeSet {
                 .and_then(|runtime| runtime.ports.inputs.iter().find(|s| s.name == start.port))
                 .and_then(|slot| slot.frame.as_ref());
             match Fade::begin(&start.node, &start.port, incoming.seconds, buffers, frame) {
-                Ok(fade) if self.list.len() < self.list.capacity() => self.list.push(fade),
-                Ok(fade) => start.buffers = Some(fade.into_buffers()),
+                Ok(fade) if self.list.len() < self.list.capacity() => {
+                    self.list.push(fade);
+                    start.began = true;
+                }
+                Ok(fade) => {
+                    self.cut_for_room += 1;
+                    start.buffers = Some(fade.into_buffers());
+                }
                 Err(buffers) => start.buffers = Some(buffers),
+            }
+        }
+        // A fade fed by another that started is cut: what reaches it is smooth already.
+        // Decided on who began, so a chain cuts all but its top
+        for k in 0..incoming.starts.len() {
+            let start = &incoming.starts[k];
+            if !start.began || !start.fed_by.iter().any(|&j| incoming.starts[j].began) {
+                continue;
+            }
+            if let Some(at) = self
+                .list
+                .iter()
+                .position(|f| f.is_on(&start.node, &start.port))
+            {
+                let fade = self.list.swap_remove(at);
+                incoming.starts[k].buffers = Some(fade.into_buffers());
             }
         }
         self.running = self.list.iter().filter(|f| !f.done).count();
@@ -624,31 +683,52 @@ mod tests {
 
     #[test]
     fn test_a_rerouted_list_that_is_wrong_changes_nothing() {
-        // The caller says the sink was rerouted; its wiring is the same
-        let current = plan(&["a", "sink"], &[("a", "sink", "in")]);
-        let mut update = PlanUpdate::new(plan(&["a", "sink"], &[("a", "sink", "in")]));
-        update.rerouted = vec!["sink".into()];
-        assert!(found(&current, &update).is_empty());
+        // a -> mid -> sink, wired the same in both plans. The caller says mid (upstream of
+        // the sink) was rerouted; the plans show it was not, so nothing fades
+        let wired = || {
+            plan(
+                &["a", "mid", "sink"],
+                &[("a", "mid", "in"), ("mid", "sink", "in")],
+            )
+        };
+        let mut update = PlanUpdate::new(wired());
+        update.rerouted = vec!["mid".into(), "sink".into()];
+        assert!(found(&wired(), &update).is_empty());
     }
 
-    #[test]
-    fn test_a_target_fed_by_another_targets_node_is_dropped() {
-        // a -> one -> two, both sinks: one fades, so two reads a smooth frame already
-        let new = plan(
-            &["a", "one", "two"],
-            &[("a", "one", "in"), ("one", "two", "in")],
-        );
-        let mut targets: Vec<FadeTarget> = ["one", "two"]
-            .into_iter()
-            .map(|id| FadeTarget {
-                node: id.into(),
-                port: "in".into(),
+    fn fed_by(targets: &[(&str, &str)], plan: &RunPlan) -> Vec<Vec<usize>> {
+        let targets = targets
+            .iter()
+            .map(|(node, port)| FadeTarget {
+                node: (*node).into(),
+                port: (*port).into(),
                 shape: Some((1, 1)),
             })
             .collect();
-        drop_downstream(&mut targets, &new);
-        assert_eq!(targets.len(), 1);
-        assert_eq!(&*targets[0].node, "one");
+        Fades::new(1.0, targets, 0, plan)
+            .starts
+            .into_iter()
+            .map(|s| s.fed_by)
+            .collect()
+    }
+
+    #[test]
+    fn test_each_input_knows_the_targets_upstream_of_it() {
+        // a -> one -> two.x, b -> two.y, two -> three: one feeds two.x and three, not two.y
+        let new = plan(
+            &["a", "b", "one", "two", "three"],
+            &[
+                ("a", "one", "in"),
+                ("one", "two", "x"),
+                ("b", "two", "y"),
+                ("two", "three", "in"),
+            ],
+        );
+        let targets = [("one", "in"), ("two", "x"), ("two", "y"), ("three", "in")];
+        assert_eq!(
+            fed_by(&targets, &new),
+            vec![vec![], vec![0], vec![], vec![0, 1, 2]]
+        );
     }
 
     fn frame(value: f32) -> Frame {
