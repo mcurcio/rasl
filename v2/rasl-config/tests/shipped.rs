@@ -105,3 +105,72 @@ fn test_a_misspelt_one_fails_the_load_at_the_include_line_naming_the_spec() {
         assert!(e.message.contains(spec), "{spec}: {e}");
     }
 }
+
+// ── TestLoading ─────────────────────────────────────────────────────
+
+const ROOT: &str = "@include \"rasl:glow\";\ngraph {\n    node TestWave wave;\n    \
+                    node Glow left;\n    node TestSink sink { connect left; }\n}\n";
+
+fn load(
+    text: &str,
+    shipped: &[(&str, &str)],
+) -> Result<rasl_config::Rendered, rasl_config::ConfigError> {
+    match rasl_config::load::load_texts_with_shipped(&[("config", text)], "config", shipped) {
+        Ok(tree) => Ok(tree),
+        Err(rasl_config::LoadError::Config(e)) => Err(e),
+        Err(other) => panic!("{other}"),
+    }
+}
+
+fn node_ids(tree: &rasl_config::Rendered) -> Vec<String> {
+    let plan = rasl_config::build_plan(tree).unwrap_or_else(|e| panic!("{e}"));
+    let mut ids: Vec<String> = plan.nodes().ids().map(|id| id.to_string()).collect();
+    ids.sort();
+    ids
+}
+
+#[test]
+fn test_a_text_uses_a_shipped_graph_type() {
+    let tree = load(ROOT, &[("glow", GLOW)]).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(node_ids(&tree), ["left/wave", "sink", "wave"]);
+}
+
+#[test]
+fn test_a_shipped_file_includes_another_by_its_shipped_name() {
+    let shipped = [("glow", GLOW), ("both", "@include \"rasl:glow\";\n")];
+    let tree =
+        load(&ROOT.replace("rasl:glow", "rasl:both"), &shipped).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(node_ids(&tree), ["left/wave", "sink", "wave"]);
+}
+
+#[test]
+fn test_a_shipped_file_never_reads_beside_itself_by_a_plain_path() {
+    // Nor beside the process: a plain spec would otherwise resolve against the working folder
+    let shipped = [("glow", GLOW), ("both", "@include \"glow.conf\";\n")];
+    let e = load(&ROOT.replace("rasl:glow", "rasl:both"), &shipped).unwrap_err();
+    assert!(e.to_string().contains("glow.conf"), "{e}");
+    let globbed = [("glow", GLOW), ("both", "@include \"*.conf\";\n")];
+    assert!(load(&ROOT.replace("rasl:glow", "rasl:both"), &globbed).is_err());
+}
+
+#[test]
+fn test_the_shipped_files_are_the_shipped_folder() {
+    // SHIPPED is written by hand: every file in Python's shipped folder must be in it
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../src/rasl/config/shipped");
+    let mut on_disk: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter_map(|n| n.strip_suffix(".conf").map(str::to_string))
+        .collect();
+    on_disk.sort();
+    let mut compiled: Vec<String> = rasl_config::load::SHIPPED
+        .iter()
+        .map(|(n, _)| n.to_string())
+        .collect();
+    compiled.sort();
+    assert_eq!(compiled, on_disk);
+    for (name, text) in rasl_config::load::SHIPPED {
+        let disk = std::fs::read_to_string(format!("{folder}/{name}.conf")).unwrap();
+        assert_eq!(*text, disk, "{name}");
+    }
+}

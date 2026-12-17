@@ -672,3 +672,97 @@ fn test_a_type_named_like_a_built_in_node_type_names_its_class() {
     assert_eq!(e.line, 1);
     assert!(e.message.contains("TestSmooth"), "{e}");
 }
+
+// ── Shape-only ports added after review ─────────────────────────────
+
+#[test]
+fn test_parse_invalid_config_field_raises() {
+    // Python's SineSource refuses frequency_hz above 100; TestChannels refuses more than 4096 outputs
+    let e =
+        error("graph {\n    node TestChannels sine {\n        output_channels 9999;\n    }\n}\n");
+    assert!(e.to_string().contains("output_channels"), "{e}");
+}
+
+#[test]
+fn test_a_block_setting_given_through_a_param_keeps_its_block() {
+    let p = plan(
+        "graph Split {\n    param ports c.ports;\n    input a;\n    \
+         node TestNeeds c { level 1; ports { h; s; l; } connect a; }\n    output out c;\n}\n\
+         graph {\n    node TestChannels w;\n    node Split s { ports { l; s; h; } connect w; }\n}\n",
+    );
+    // Python's Compose reads the block as its port names; a test node keeps the block as given
+    let ports = config_of(&p, "s/c")["ports"].clone();
+    let names: Vec<&String> = ports.as_object().expect("the block").keys().collect();
+    assert_eq!(names, ["l", "s", "h"]);
+}
+
+// ── TestAWidthThroughAGraphTypeInput ────────────────────────────────
+
+const COUNT: &str = "\
+graph Count {
+    input slots;
+    node TestMatrix table { rows 4; columns 1; }
+    node TestSlotSum sums { connect table table; connect slots slots; }
+    output out sums;
+}
+graph Outer {
+    input s;
+    node Count inner { connect s slots; }
+    output out inner;
+}
+graph {
+    node TestMatrix meter { rows 1; columns 3; }
+    node Count c {
+        connect meter slots;
+    }
+    node TestDmx show { fps 1; connect c; }
+}
+";
+
+#[test]
+fn test_the_right_width_loads() {
+    assert_eq!(
+        plan(COUNT).input_counts.get(&key("c/sums", "slots")),
+        Some(&1)
+    );
+}
+
+#[test]
+fn test_a_wrong_width_is_placed_on_the_outside_connect_line() {
+    let e = error(&COUNT.replace(
+        "node TestMatrix meter { rows 1; columns 3; }",
+        "node TestMatrix meter { rows 1; columns 2; }",
+    ));
+    assert_eq!(codes(&e), ["rasl/connect"]);
+    assert_eq!(e.line, 15); // connect meter slots;
+    let c = e.connection.as_ref().unwrap();
+    assert_eq!(c.problem, ConnectProblem::Components);
+    assert_eq!((c.supplied, c.takes), (Some(2), Some(3)));
+    assert!(
+        e.message.ends_with("meter.out emits 2 columns, passed on by graph input c/slots, but c/sums.slots takes rows of 3"),
+        "{e}"
+    );
+}
+
+#[test]
+fn test_through_two_graph_type_inputs_too() {
+    let text = COUNT
+        .replace(
+            "node TestMatrix meter { rows 1; columns 3; }",
+            "node TestMatrix meter { rows 3; columns 1; }",
+        )
+        .replace("node Count c {", "node Outer c {")
+        .replace("connect meter slots;", "connect meter s;");
+    let e = error(&text);
+    assert_eq!(e.line, 15);
+    assert_eq!(
+        e.connection.as_ref().unwrap().problem,
+        ConnectProblem::Components
+    );
+    assert!(
+        e.message.ends_with(
+            "meter.out emits 1 columns, passed on by graph inputs c/s -> c/inner/slots, but c/inner/sums.slots takes rows of 3"
+        ),
+        "{e}"
+    );
+}

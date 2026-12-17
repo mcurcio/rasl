@@ -16,7 +16,9 @@ import json
 import sys
 from pathlib import Path
 
-from rasl.config.document import ConfigError, parse_document
+from knobly import memory_source
+
+from rasl.config.document import ConfigError, _processor, _render
 from rasl.config.expand import expand
 from rasl.config.settings import runtime_settings, ui_settings
 from rasl.config.structure import read_graph_lines
@@ -24,10 +26,30 @@ from rasl.config.structure import read_graph_lines
 HERE = Path(__file__).parent
 
 
+SEPARATOR = "#--- "
+"""A line that starts another file of the case: ``#--- <path>``. The text before the first one
+is the root file, named ``config`` as ``parse_document`` names a text."""
+
+
+def files_of(text: str) -> dict[str, str]:
+    """A case's files, by path: the root ``config``, then each ``#--- <path>`` section."""
+    files: dict[str, str] = {}
+    path, lines = "config", []
+    for line in text.splitlines(keepends=True):
+        if line.startswith(SEPARATOR):
+            files[path] = "".join(lines)
+            path, lines = line[len(SEPARATOR) :].strip(), []
+        else:
+            lines.append(line)
+    files[path] = "".join(lines)
+    return files
+
+
 def outcome(text: str) -> dict[str, object]:
-    """What Python's config stages make of ``text``."""
+    """What Python's config stages make of ``text`` (loaded as ``parse_document`` loads a text,
+    with the other files of the case beside it)."""
     try:
-        tree = parse_document(text)
+        tree = _render(_processor(memory_source(files_of(text))).load("config"))
         expansion = expand(read_graph_lines(tree))
         ui = ui_settings(tree)
         runtime = runtime_settings(tree)
@@ -42,6 +64,7 @@ def outcome(text: str) -> dict[str, object]:
 
 def main() -> int:
     """Write ``expected.json``."""
+    # A case named ``<name>.xfail.conf`` is a known difference: Rust must not match it yet
     cases = {case.stem: outcome(case.read_text(encoding="utf-8")) for case in sorted(HERE.glob("*.conf"))}
     (HERE / "expected.json").write_text(json.dumps(cases, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"{len(cases)} cases", file=sys.stderr)
