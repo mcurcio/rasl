@@ -228,29 +228,50 @@ fn a_setting_that_cannot_change_in_place_restarts_and_nothing_changes_before_com
     let node = (ty.build)(&serde_json::json!({"id": "g", "max_consecutive_errors": 3})).unwrap();
     let restart = serde_json::json!({"id": "g", "width": 4, "max_consecutive_errors": 1});
     assert!(matches!(
-        prepare_update(node.as_ref(), &restart),
-        Ok(PreparedUpdate::Restart)
+        prepare_update(node.as_ref(), ty, &restart),
+        Ok(PreparedUpdate::Restart(_))
     ));
     let in_place = serde_json::json!({"id": "g", "gain": 5.0, "max_consecutive_errors": 1});
     assert!(matches!(
-        prepare_update(node.as_ref(), &in_place),
+        prepare_update(node.as_ref(), ty, &in_place),
         Ok(PreparedUpdate::InPlace { .. })
     ));
     assert_eq!(node.max_consecutive_errors(), Some(3));
 
     let bad = serde_json::json!({"id": "g", "max_consecutive_errors": -1});
-    let error = prepare_update(node.as_ref(), &bad).unwrap_err();
+    let error = prepare_update(node.as_ref(), ty, &bad).unwrap_err();
     assert_eq!(error.field.as_deref(), Some("max_consecutive_errors"));
     let typo = serde_json::json!({"id": "g", "gian": 2.0});
-    let error = prepare_update(node.as_ref(), &typo).unwrap_err();
+    let error = prepare_update(node.as_ref(), ty, &typo).unwrap_err();
     assert_eq!(error.field.as_deref(), Some("gian"), "{error:?}");
     assert!((ty.build)(&typo).is_err());
 }
 
 /// A reload as the runtime does it: prepare, then commit.
 fn reload(node: &mut dyn Node, config: ConfigValue) {
-    match prepare_update(node, &config).unwrap() {
+    let ty = get_node_type("TestGain").unwrap();
+    match prepare_update(node, ty, &config).unwrap() {
         PreparedUpdate::InPlace { base, own } => commit_update(node, &base, own),
-        PreparedUpdate::Restart => panic!("expected an in-place update"),
+        PreparedUpdate::Restart(_) => panic!("expected an in-place update"),
+    }
+}
+
+#[test]
+fn a_restart_is_built_while_preparing_so_its_refusal_comes_before_any_commit() {
+    let ty = get_node_type("TestGain").unwrap();
+    let node = (ty.build)(&serde_json::json!({"id": "g"})).unwrap();
+    // a new id restarts without asking the node; the type still reads the settings
+    let renamed = serde_json::json!({"id": "h", "gian": 2.0});
+    assert_eq!(
+        prepare_update(node.as_ref(), ty, &renamed)
+            .unwrap_err()
+            .field
+            .as_deref(),
+        Some("gian")
+    );
+    let renamed = serde_json::json!({"id": "h", "gain": 2.0});
+    match prepare_update(node.as_ref(), ty, &renamed).unwrap() {
+        PreparedUpdate::Restart(new) => assert_eq!(new.id(), "h"),
+        other => panic!("{other:?}"),
     }
 }
