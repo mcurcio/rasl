@@ -151,5 +151,10 @@ jobs:
               run: uv run python -m tools.parity.sdl --check
             - name: Golden traces
               run: uv run python -m tools.parity.goldens --check
+            - name: Plan dumps
+              # plans.py comes with the graph stream's PR (38). Once both PRs are in one tree,
+              # run `uv run python -m tools.parity.plans` once and commit v2/parity/plans/graphs/.
+              if: hashFiles('tools/parity/plans.py') != ''
+              run: uv run python -m tools.parity.plans --check
             - name: Test coverage (report only)
               run: uv run python -m tools.parity.coverage
