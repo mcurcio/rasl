@@ -123,6 +123,7 @@ async fn test_a_wired_output_opens_the_receiver_and_writes_raw_channels() {
     n.receiver()
         .unwrap()
         .on_packet(packet(0, &[255, 0, 51], false), 0.0);
+    n.receiver().unwrap().deliver();
     let dmx = c.on("dmx");
     let values = dmx[0].as_matrix().unwrap().data().clone();
     assert_eq!(values.dim(), (6, 1));
@@ -165,9 +166,13 @@ async fn test_identical_packets_advance_count_and_terminated_flips_and_resumes()
     n.start(&c.ctx).await.unwrap();
     let receiver = Arc::clone(n.receiver().unwrap());
     receiver.on_packet(packet(0, &[1], false), 0.0);
+    receiver.deliver();
     receiver.on_packet(packet(1, &[1], false), 0.0);
+    receiver.deliver();
     receiver.on_packet(packet(2, &[1], true), 0.0);
+    receiver.deliver();
     receiver.on_packet(packet(10, &[2], false), 0.0);
+    receiver.deliver();
     assert_eq!(
         c.on("count")
             .iter()
@@ -202,6 +207,7 @@ async fn test_a_stopped_node_writes_nothing() {
     let receiver = Arc::clone(stopped.receiver().unwrap());
     stopped.stop(&c.ctx).await.unwrap();
     receiver.on_packet(packet(0, &[1], false), 0.0);
+    receiver.deliver();
     assert_eq!(other.on("dmx").len(), 1);
     assert!(c.on("dmx").is_empty());
     keeper.stop(&other.ctx).await.unwrap();

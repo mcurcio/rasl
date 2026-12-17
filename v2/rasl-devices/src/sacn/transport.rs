@@ -6,8 +6,11 @@
 //!   its own output (owner, 2026-11-20, D9).
 //! - [`SacnReceiver`]: one UDP socket per (bind address, port), shared by every universe
 //!   received on it. A background task decodes each datagram and arbitrates it under the
-//!   receiver's lock; subscribers are called after the lock is released. Data naming a
-//!   synchronization universe is held until that source's synchronization packet.
+//!   receiver's lock, queueing the updates it yields. Subscribers are called with the
+//!   queued updates at the end of the tick ([`EndOfTick`]), on the runtime's task, so
+//!   everything received in a tick, a synchronization release whole, is pushed together
+//!   and published at the start of the next tick. Data naming a synchronization universe
+//!   is held until that source's synchronization packet.
 //! - [`SacnSender`]: one non-blocking UDP socket per (bind address, send port). A node
 //!   sends its universe's packet in its own pull; at the end of the tick
 //!   ([`EndOfTick`]) the sender sends one synchronization packet per synchronization
@@ -15,8 +18,10 @@
 //! - [`SacnOutput`]: one universe and destination on a sender: its sequence numbers, and
 //!   the three stream-terminated packets sent when the last node sending it is gone.
 //!
-//! Python runs the receive loop on the `sacn` library's thread and hands frames to the
-//! event loop, so no state is shared between threads; here a mutex guards it instead.
+//! Python runs the receive loop on the `sacn` library's thread and hands each packet's
+//! updates to the event loop with `call_soon_threadsafe`, so subscribers run on the loop,
+//! between ticks. Here a mutex guards the receive state, and the end-of-tick delivery
+//! keeps subscribers on the runtime's task.
 
 use std::any::Any;
 use std::collections::{BTreeSet, HashMap};
@@ -211,6 +216,8 @@ struct ReceiverState {
     sync_sequences: HashMap<u16, protocol::SequenceTracker>,
     /// Held updates per (source, sync universe), newest per universe, in first-held order.
     held: Vec<((Cid, u16), Vec<UniverseUpdate>)>,
+    /// Updates received since the last delivery, in arrival order.
+    pending: Vec<UniverseUpdate>,
     /// Universes whose last subscriber left; dropped at the end of the tick.
     idle: BTreeSet<u16>,
 }
@@ -237,6 +244,17 @@ impl Packet {
             Packet::Data(f) => &f.cid,
             Packet::Sync(f) => &f.cid,
         }
+    }
+}
+
+/// The address a receive socket binds for `bind_address`. On Linux a socket bound to a
+/// unicast address gets no multicast, so it binds the wildcard and `bind_address` only
+/// names the interface groups are joined on, as the `sacn` library Python uses does.
+fn socket_ip(bind_address: Ipv4Addr) -> Ipv4Addr {
+    if cfg!(target_os = "linux") {
+        Ipv4Addr::UNSPECIFIED
+    } else {
+        bind_address
     }
 }
 
@@ -286,8 +304,8 @@ impl SacnReceiver {
         }
     }
 
-    /// A share of the receiver on (`bind_address`, `port`), opening it if needed, and its
-    /// end-of-tick hook registered. Release with `resources.release(&receiver_key(..))`.
+    /// A share of the receiver on (`bind_address`, `port`), opening it if needed (the opener
+    /// registers its end-of-tick hook). Release with `resources.release(&receiver_key(..))`.
     ///
     /// # Errors
     /// If the socket cannot be bound.
@@ -299,13 +317,17 @@ impl SacnReceiver {
         let key = receiver_key(bind_address, port);
         let (r_open, r_close) = (Arc::clone(resources), Arc::clone(resources));
         let bind = bind_address.to_string();
+        let hook_key = key.clone();
         let receiver = acquire_typed(
             resources,
             key.clone(),
             move || async move {
                 let cid = acquire_cid(&r_open).await?;
                 match Self::open(&bind, port, cid).await {
-                    Ok(receiver) => Ok(receiver),
+                    Ok(receiver) => {
+                        r_open.on_end_tick(&hook_key, Arc::clone(&receiver) as Arc<dyn EndOfTick>);
+                        Ok(receiver)
+                    }
                     Err(e) => {
                         r_open.release(&cid_key()).await;
                         Err(resource_error(e))
@@ -318,7 +340,6 @@ impl SacnReceiver {
             },
         )
         .await?;
-        resources.on_end_tick(&key, Arc::clone(&receiver) as Arc<dyn EndOfTick>);
         Ok(receiver)
     }
 
@@ -336,7 +357,7 @@ impl SacnReceiver {
         )?;
         sock.set_reuse_address(true)?;
         sock.set_nonblocking(true)?;
-        sock.bind(&SocketAddr::from((ip, port)).into())?;
+        sock.bind(&SocketAddr::from((socket_ip(ip), port)).into())?;
         let socket = Arc::new(tokio::net::UdpSocket::from_std(sock.into())?);
         let local_addr = socket.local_addr().ok();
         let receiver = Arc::new(SacnReceiver {
@@ -403,6 +424,7 @@ impl SacnReceiver {
         state.joined.clear();
         state.sync_joined.clear();
         state.subscribers.clear();
+        state.pending.clear();
     }
 
     /// Receive `universe`: `callback` is called with each update. The first subscriber of
@@ -486,20 +508,31 @@ impl SacnReceiver {
             .contains_key(&universe)
     }
 
-    /// Handle one decoded packet received at `now` (monotonic seconds), calling
-    /// subscribers after the receiver's lock is released.
+    /// Handle one decoded packet received at `now` (monotonic seconds): arbitrate it and
+    /// queue the updates it yields for the next [`SacnReceiver::deliver`].
     pub fn on_packet(&self, packet: Packet, now: f64) {
-        let deliveries = {
+        let mut state = self.state.lock().expect("lock");
+        if !state.open || packet.cid() == &self.cid {
+            return;
+        }
+        let mut out = Vec::new();
+        match packet {
+            Packet::Sync(frame) => Self::on_sync(&mut state, &frame, now, &mut out),
+            Packet::Data(frame) => self.on_data(&mut state, &frame, now, &mut out),
+        }
+        state.pending.extend(out);
+    }
+
+    /// Call the subscribers with every queued update, in arrival order, after the
+    /// receiver's lock is released. An update goes to the universe's subscribers at the
+    /// time of delivery, so a node that unsubscribed gets nothing more. The end-of-tick
+    /// hook calls it; tests call it directly.
+    pub fn deliver(&self) {
+        let deliveries: Vec<(UpdateCallback, UniverseUpdate)> = {
             let mut state = self.state.lock().expect("lock");
-            if !state.open || packet.cid() == &self.cid {
-                return;
-            }
-            let mut out = Vec::new();
-            match packet {
-                Packet::Sync(frame) => Self::on_sync(&mut state, &frame, now, &mut out),
-                Packet::Data(frame) => self.on_data(&mut state, &frame, now, &mut out),
-            }
-            out.into_iter()
+            let pending = std::mem::take(&mut state.pending);
+            pending
+                .into_iter()
                 .flat_map(|update| {
                     let subs: Vec<UpdateCallback> = state
                         .subscribers
@@ -508,11 +541,16 @@ impl SacnReceiver {
                         .unwrap_or_default();
                     subs.into_iter().map(move |cb| (cb, update.clone()))
                 })
-                .collect::<Vec<_>>()
+                .collect()
         };
         for (callback, update) in deliveries {
             callback(&update);
         }
+    }
+
+    /// The number of updates queued for the next delivery.
+    pub fn pending(&self) -> usize {
+        self.state.lock().expect("lock").pending.len()
     }
 
     fn on_data(
@@ -623,9 +661,10 @@ impl SacnReceiver {
 }
 
 impl EndOfTick for SacnReceiver {
-    /// Leave the groups of universes nobody subscribed to again since the last tick, and
-    /// forget their arbitration.
+    /// Deliver the updates received in the tick, then leave the groups of universes
+    /// nobody subscribed to again since the last tick, and forget their arbitration.
     fn end_tick(&self, _tick: &TickContext) {
+        self.deliver();
         let mut state = self.state.lock().expect("lock");
         let idle: Vec<u16> = std::mem::take(&mut state.idle).into_iter().collect();
         for universe in idle {
@@ -729,8 +768,8 @@ impl SacnSender {
         }
     }
 
-    /// A share of the sender on (`bind_address`, `send_port`), opening it if needed, with
-    /// its end-of-tick hook registered. Release with `resources.release(&sender_key(..))`.
+    /// A share of the sender on (`bind_address`, `send_port`), opening it if needed (the
+    /// opener registers its end-of-tick hook). Release with `resources.release(&sender_key(..))`.
     ///
     /// # Errors
     /// If the socket cannot be bound; the CID is released again.
@@ -742,13 +781,18 @@ impl SacnSender {
         let key = sender_key(bind_address, send_port);
         let (r_open, r_close) = (Arc::clone(resources), Arc::clone(resources));
         let bind = bind_address.to_string();
+        let hook_key = key.clone();
         let sender = acquire_typed(
             resources,
             key.clone(),
             move || async move {
                 let cid = acquire_cid(&r_open).await?;
                 match open_send_socket(&bind, send_port) {
-                    Ok(socket) => Ok(Arc::new(SacnSender::with_socket(cid, Box::new(socket)))),
+                    Ok(socket) => {
+                        let sender = Arc::new(SacnSender::with_socket(cid, Box::new(socket)));
+                        r_open.on_end_tick(&hook_key, Arc::clone(&sender) as Arc<dyn EndOfTick>);
+                        Ok(sender)
+                    }
                     Err(e) => {
                         r_open.release(&cid_key()).await;
                         Err(resource_error(e))
@@ -761,7 +805,6 @@ impl SacnSender {
             },
         )
         .await?;
-        resources.on_end_tick(&key, Arc::clone(&sender) as Arc<dyn EndOfTick>);
         Ok(sender)
     }
 

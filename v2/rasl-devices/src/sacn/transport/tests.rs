@@ -49,6 +49,8 @@ fn sync(cid: Cid, sequence: u8) -> Packet {
 fn feed(receiver: &SacnReceiver, raw: &[u8], now: f64) {
     if let Some(p) = Packet::decode(raw) {
         receiver.on_packet(p, now);
+        receiver.deliver();
+        receiver.deliver();
     }
 }
 
@@ -125,25 +127,80 @@ async fn test_receivers_on_one_address_and_port_are_one_socket() {
     registry.close_all().await;
 }
 
-#[tokio::test]
+/// Python: updates reach subscribers on the event loop's thread. Here: on the runtime's task,
+/// at the end of the tick, never on the receive task. A multi-thread runtime, so the receive
+/// task runs on another worker.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_packets_sent_over_udp_reach_subscribers_on_the_loop_thread() {
     let registry = Registry::new();
     let receiver = receiver(&registry).await;
+    let threads: Arc<Mutex<Vec<std::thread::ThreadId>>> = Arc::default();
     let (got, callback) = collector();
-    receiver.subscribe(7, callback);
+    let seen = Arc::clone(&threads);
+    receiver.subscribe(
+        7,
+        Arc::new(move |u: &UniverseUpdate| {
+            seen.lock().unwrap().push(std::thread::current().id());
+            callback(u);
+        }),
+    );
     let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let addr = receiver.local_addr().unwrap();
+    let addr = loopback(&receiver);
     tx.send_to(&data(7, 1), addr).unwrap();
     tx.send_to(&data(8, 1), addr).unwrap();
-    until(|| !got.lock().unwrap().is_empty()).await;
+    until(|| receiver.pending() > 0).await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(
+        got.lock().unwrap().is_empty(),
+        "nothing is delivered before the end of the tick"
+    );
+    registry.end_tick(&TICK);
+    assert_eq!(*threads.lock().unwrap(), vec![std::thread::current().id()]);
     let update = got.lock().unwrap()[0].clone();
     assert_eq!(update.universe, 7);
     assert_eq!(update.slots, Some(vec![0x10, 0x20, 0x30]));
     assert_eq!(update.counter.value(), 1);
     assert_eq!(update.source.cid, OTHER_CID);
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    registry.end_tick(&TICK);
     assert_eq!(got.lock().unwrap().len(), 1);
     registry.close_all().await;
+}
+
+#[tokio::test]
+async fn a_sync_release_is_delivered_whole_in_one_end_of_tick() {
+    let (receiver, _) = detached();
+    let (got, callback) = collector();
+    receiver.subscribe(1, Arc::clone(&callback));
+    receiver.subscribe(2, callback);
+    receiver.on_packet(sync(OTHER_CID, 0), 0.0);
+    receiver.on_packet(synced(1, 0, &[1], 500), 0.01);
+    receiver.on_packet(synced(2, 0, &[2], 500), 0.01);
+    receiver.on_packet(sync(OTHER_CID, 1), 0.02);
+    assert!(got.lock().unwrap().is_empty());
+    receiver.end_tick(&TICK);
+    let universes: Vec<u16> = got.lock().unwrap().iter().map(|u| u.universe).collect();
+    assert_eq!(universes, vec![1, 2]);
+}
+
+#[tokio::test]
+async fn on_linux_the_receive_socket_binds_the_wildcard_and_bind_names_the_interface() {
+    let registry = Registry::new();
+    let receiver = receiver(&registry).await;
+    let ip = receiver.local_addr().unwrap().ip();
+    if cfg!(target_os = "linux") {
+        assert!(
+            ip.is_unspecified(),
+            "a socket bound to 127.0.0.1 hears no multicast on Linux"
+        );
+    } else {
+        assert_eq!(ip.to_string(), "127.0.0.1");
+    }
+    registry.close_all().await;
+}
+
+/// The receiver's port on loopback.
+fn loopback(receiver: &SacnReceiver) -> std::net::SocketAddr {
+    std::net::SocketAddr::from(([127, 0, 0, 1], receiver.local_addr().unwrap().port()))
 }
 
 #[tokio::test]
@@ -248,9 +305,12 @@ async fn test_a_failed_join_warns_and_unicast_still_arrives() {
     receiver.subscribe(3, callback);
     assert!(!receiver.joined(3));
     let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
-    tx.send_to(&data(3, 1), receiver.local_addr().unwrap())
-        .unwrap();
-    until(|| !got.lock().unwrap().is_empty()).await;
+    tx.send_to(&data(3, 1), loopback(&receiver)).unwrap();
+    until(|| {
+        receiver.deliver();
+        !got.lock().unwrap().is_empty()
+    })
+    .await;
     registry.close_all().await;
 }
 
@@ -261,7 +321,7 @@ async fn test_hostile_packets_do_not_end_the_receive_thread() {
     let (got, callback) = collector();
     receiver.subscribe(1, callback);
     let tx = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let addr = receiver.local_addr().unwrap();
+    let addr = loopback(&receiver);
     for junk in [
         vec![],
         vec![0u8; 10],
@@ -271,7 +331,11 @@ async fn test_hostile_packets_do_not_end_the_receive_thread() {
         tx.send_to(&junk, addr).unwrap();
     }
     tx.send_to(&data(1, 1), addr).unwrap();
-    until(|| !got.lock().unwrap().is_empty()).await;
+    until(|| {
+        receiver.deliver();
+        !got.lock().unwrap().is_empty()
+    })
+    .await;
     assert!(receiver.is_receiving());
     registry.close_all().await;
 }
@@ -280,7 +344,7 @@ async fn test_hostile_packets_do_not_end_the_receive_thread() {
 async fn test_closing_stops_the_thread_and_closes_the_socket() {
     let registry = Registry::new();
     let receiver = receiver(&registry).await;
-    let addr = receiver.local_addr().unwrap();
+    let addr = loopback(&receiver);
     registry.release(&receiver_key("127.0.0.1", 0)).await;
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(!receiver.is_receiving());
@@ -547,6 +611,7 @@ fn test_data_is_delivered_at_once_until_the_source_sends_sync() {
     let (got, callback) = collector();
     receiver.subscribe(1, callback);
     receiver.on_packet(synced(1, 0, &[1], 500), 0.0);
+    receiver.deliver();
     assert_eq!(
         got.lock()
             .unwrap()
@@ -564,11 +629,16 @@ fn test_after_a_sync_data_is_held_until_the_next_sync_releases_all_universes() {
     receiver.subscribe(1, Arc::clone(&callback));
     receiver.subscribe(2, callback);
     receiver.on_packet(sync(OTHER_CID, 0), 0.0);
+    receiver.deliver();
     receiver.on_packet(synced(1, 0, &[1], 500), 0.01);
+    receiver.deliver();
     receiver.on_packet(synced(2, 0, &[2], 500), 0.01);
+    receiver.deliver();
     receiver.on_packet(synced(1, 1, &[3], 500), 0.02);
+    receiver.deliver();
     assert!(got.lock().unwrap().is_empty());
     receiver.on_packet(sync(OTHER_CID, 1), 0.03);
+    receiver.deliver();
     let mut seen: Vec<(u16, Vec<u8>, u64)> = got
         .lock()
         .unwrap()
@@ -585,9 +655,12 @@ fn test_when_sync_packets_stop_data_flows_again_after_the_timeout() {
     let (got, callback) = collector();
     receiver.subscribe(1, callback);
     receiver.on_packet(sync(OTHER_CID, 0), 0.0);
+    receiver.deliver();
     receiver.on_packet(synced(1, 0, &[1], 500), 1.0);
+    receiver.deliver();
     assert!(got.lock().unwrap().is_empty());
     receiver.on_packet(synced(1, 1, &[2], 500), 2.6);
+    receiver.deliver();
     assert_eq!(
         got.lock()
             .unwrap()
@@ -604,8 +677,11 @@ fn test_another_sources_sync_does_not_release_data() {
     let (got, callback) = collector();
     receiver.subscribe(1, callback);
     receiver.on_packet(sync(OTHER_CID, 0), 0.0);
+    receiver.deliver();
     receiver.on_packet(synced(1, 0, &[1], 500), 0.01);
+    receiver.deliver();
     receiver.on_packet(sync([0; 16], 0), 0.02);
+    receiver.deliver();
     assert!(got.lock().unwrap().is_empty());
 }
 
@@ -614,7 +690,9 @@ fn test_the_receiver_joins_a_sync_universes_group_when_data_names_it() {
     let (receiver, calls) = detached();
     receiver.subscribe(1, Arc::new(|_| {}));
     receiver.on_packet(synced(1, 0, &[1], 500), 0.0);
+    receiver.deliver();
     receiver.on_packet(synced(1, 1, &[1], 500), 0.0);
+    receiver.deliver();
     assert_eq!(calls.log(), vec!["join 239.255.0.1", "join 239.255.1.244"]);
     receiver.close();
     let mut left = calls.log()[2..].to_vec();
@@ -628,12 +706,14 @@ fn test_a_universe_resubscribed_within_a_tick_keeps_its_group_and_arbitration() 
     let (got, callback) = collector();
     let first = receiver.subscribe(1, Arc::clone(&callback));
     receiver.on_packet(Packet::decode(&data(1, 10)).unwrap(), 0.0);
+    receiver.deliver();
     receiver.unsubscribe(first);
     receiver.subscribe(1, callback);
     receiver.end_tick(&TICK);
     assert_eq!(calls.log(), vec!["join 239.255.0.1"]);
     // The arbiter kept its sequence record: 10 again is out of order
     receiver.on_packet(Packet::decode(&data(1, 10)).unwrap(), 0.1);
+    receiver.deliver();
     assert_eq!(got.lock().unwrap().len(), 1);
 }
 
@@ -682,10 +762,14 @@ fn test_when_sync_stops_the_other_universes_held_data_is_delivered_not_dropped()
     receiver.subscribe(1, Arc::clone(&callback));
     receiver.subscribe(2, callback);
     receiver.on_packet(sync(OTHER_CID, 0), 0.0);
+    receiver.deliver();
     receiver.on_packet(synced(1, 0, &[1], 500), 0.1);
+    receiver.deliver();
     receiver.on_packet(synced(2, 0, &[2], 500), 0.1);
+    receiver.deliver();
     assert!(got.lock().unwrap().is_empty());
     receiver.on_packet(synced(1, 1, &[3], 500), 3.0);
+    receiver.deliver();
     let mut seen: Vec<(u16, Vec<u8>)> = got
         .lock()
         .unwrap()
@@ -702,7 +786,9 @@ fn test_a_failed_sync_join_does_not_stop_a_data_subscription_joining() {
     calls.fail.lock().unwrap().push("239.255.0.5".into());
     receiver.subscribe(1, Arc::new(|_| {}));
     receiver.on_packet(synced(1, 0, &[1], 5), 0.0);
+    receiver.deliver();
     receiver.on_packet(synced(1, 1, &[1], 5), 0.0);
+    receiver.deliver();
     calls.fail.lock().unwrap().clear();
     receiver.subscribe(5, Arc::new(|_| {}));
     assert_eq!(

@@ -80,6 +80,8 @@ pub(crate) struct Registry {
     /// Keys opened, in order, for end-of-tick hooks.
     order: Mutex<Vec<ResourceKey>>,
     deferring: Mutex<bool>,
+    /// Hooks registered by an opener before its key is open.
+    opening_hooks: Mutex<HashMap<ResourceKey, Arc<dyn EndOfTick>>>,
 }
 
 impl Registry {
@@ -176,7 +178,13 @@ impl Resources for Registry {
                 value: Arc::clone(&value),
                 holds: 1,
                 close: Some(close),
-                hooks: Vec::new(),
+                hooks: self
+                    .opening_hooks
+                    .lock()
+                    .unwrap()
+                    .remove(&key)
+                    .into_iter()
+                    .collect(),
             },
         );
         self.order.lock().unwrap().push(key);
@@ -198,9 +206,16 @@ impl Resources for Registry {
     }
 
     fn on_end_tick(&self, key: &ResourceKey, hook: Arc<dyn EndOfTick>) {
-        if let Some(entry) = self.entries.lock().unwrap().get_mut(key) {
-            if !entry.hooks.iter().any(|h| Arc::ptr_eq(h, &hook)) {
-                entry.hooks.push(hook);
+        // As the runtime: one hook per key, the first registered
+        match self.entries.lock().unwrap().get_mut(key) {
+            Some(entry) if entry.hooks.is_empty() => entry.hooks.push(hook),
+            Some(_) => {}
+            None => {
+                self.opening_hooks
+                    .lock()
+                    .unwrap()
+                    .entry(key.clone())
+                    .or_insert(hook);
             }
         }
     }
