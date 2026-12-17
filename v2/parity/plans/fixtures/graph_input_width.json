@@ -1,0 +1,138 @@
+{
+ "back_edges": [],
+ "config": "graph_input_width",
+ "edges": [
+  [
+   "src",
+   "out",
+   "half/level",
+   "in",
+   [
+    1,
+    3
+   ],
+   null,
+   1,
+   null
+  ],
+  [
+   "half/level",
+   "out",
+   "half/scale",
+   "a",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "half/scale",
+   "out",
+   "sink",
+   "in",
+   null,
+   null,
+   1,
+   null
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "half/level": {
+   "in": 2
+  },
+  "half/scale": {
+   "a": 2
+  },
+  "sink": {
+   "in": 2
+  }
+ },
+ "order": [
+  "src",
+  "half/level",
+  "half/scale",
+  "sink"
+ ],
+ "output_counts": {
+  "half/level": {
+   "out": 2
+  },
+  "half/scale": {
+   "out": 2
+  },
+  "src": {
+   "out": 4
+  }
+ },
+ "output_types": {
+  "half/level": {
+   "out": "MatrixPayload"
+  },
+  "half/scale": {
+   "out": "MatrixPayload"
+  },
+  "src": {
+   "out": "MatrixPayload"
+  }
+ },
+ "routes": {
+  "half/level": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "copy",
+      "source": "src",
+      "source_port": "out",
+      "src": [
+       1,
+       3
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  },
+  "half/scale": {
+   "a": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "half/level",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  },
+  "sink": {
+   "in": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "half/scale",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 2,
+    "takes_plain": true
+   }
+  }
+ }
+}

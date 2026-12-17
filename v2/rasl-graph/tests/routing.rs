@@ -346,11 +346,13 @@ fn test_a_back_edge_is_read_as_one() {
     assert_eq!(flags, [vec![false], vec![true]]);
 }
 
-// Python's port double-buffers: a frame stays unchanged through the next pull and its
+// Not Python's test_a_built_frame_is_unchanged_by_the_next_pull_and_reused_at_the_one_after,
+// which asserts the opposite (exempt in v2/parity/test-exemptions.txt). Python's port
+// double-buffers: a frame stays unchanged through the next pull and its
 // buffer is reused at the one after. Here frames share their data copy-on-write: a frame a
 // reader holds never changes, and its buffer is reused once nobody holds it.
 #[test]
-fn test_a_built_frame_is_unchanged_by_the_next_pull_and_reused_at_the_one_after() {
+fn test_a_held_frame_is_never_rewritten_and_a_dropped_buffer_is_reused() {
     let mut run = Run::new(program(
         vec![node("a", Some(2)), node("b", None)],
         vec![("a", slice(0, Some(2)), None, 1)],
@@ -377,8 +379,10 @@ fn test_a_built_frame_is_unchanged_by_the_next_pull_and_reused_at_the_one_after(
     );
 }
 
+// Python's test_a_source_that_fails_its_type_check_publishes_nothing also checks that the
+// port keeps its last good frame; ports are the runtime's, so that half is rasl-runtime's.
 #[test]
-fn test_a_source_that_fails_its_type_check_publishes_nothing() {
+fn test_a_source_that_fails_its_type_check_builds_no_frame() {
     let mut run = Run::new(program(
         vec![
             Mock::ported("a", Some(OutputPortSpec::new(&RGB).count(fixed(2))), None),

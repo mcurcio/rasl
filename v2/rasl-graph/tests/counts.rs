@@ -550,3 +550,41 @@ fn output_shapes_report_types_and_widths_without_checking() {
     let _: BTreeMap<_, _> = shapes;
     let _ = PortSpecs::<InputPortSpec>::empty();
 }
+
+/// Review of PR 38: a source slice starting past a count resolved at build supplies a
+/// negative count, worded as Python words it.
+#[test]
+fn test_a_source_slice_past_a_resolved_count_supplies_a_negative_count() {
+    let mut b = builder(vec![
+        Mock::ported(
+            "src",
+            Some(OutputPortSpec::new(&MATRIX).count(fixed(4))),
+            None,
+        ),
+        Mock::ported(
+            "mid",
+            Some(OutputPortSpec::new(&MATRIX).same_as(&["in"])),
+            None,
+        ),
+        Mock::ported("b", None, None),
+    ]);
+    connect(&mut b, "src", "out", "mid", "in").unwrap();
+    b.connect(
+        "mid",
+        "out",
+        "b",
+        "in",
+        slice(6, None),
+        slice(0, Some(2)),
+        1,
+        None,
+    )
+    .unwrap();
+    let err = b.build(false).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Count mismatch: mid.out[6~] supplies -2 elements, but b.in[0~2] takes 2"
+    );
+    let connect = err.as_connect().unwrap();
+    assert_eq!((connect.supplied, connect.takes), (Some(-2), Some(2)));
+}
