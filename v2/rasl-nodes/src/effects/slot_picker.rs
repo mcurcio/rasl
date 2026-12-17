@@ -242,11 +242,11 @@ impl SlotPickerNode {
     /// Whether this running node can take `width`: it must be one bin or more of every
     /// table it was built for or has decided on (Python's `update_config` refuses the whole
     /// reload otherwise). The registered reload check sees only the old and new settings,
-    /// not these tables, so the runtime has no place to call this yet (raised with S0).
+    /// not these tables, so this runs from [`Node::check_update`].
     ///
     /// # Errors
     /// [`NodeConfigError`] naming the table's bins, with Python's message.
-    pub fn width_fits(&self, width: f64) -> Result<(), NodeConfigError> {
+    fn width_fits(&self, width: f64) -> Result<(), NodeConfigError> {
         let binnings = self.binnings.lock().expect("binnings lock");
         for binning in binnings.values() {
             if let Err(e) = binning.span(width) {
@@ -264,6 +264,13 @@ impl SlotPickerNode {
 #[async_trait::async_trait]
 impl Node for SlotPickerNode {
     node_accessors!();
+
+    fn check_update(&self, update: &(dyn std::any::Any + Send)) -> Result<(), NodeConfigError> {
+        let c = update
+            .downcast_ref::<SlotPickerConfig>()
+            .expect("update gives a SlotPickerConfig");
+        self.width_fits(c.width)
+    }
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {
         let c = *update
@@ -765,15 +772,28 @@ mod tests {
     fn test_a_reload_whose_width_is_under_one_bin_of_a_table_seen_is_refused_whole() {
         let mut node = picker(json!({"count": 2, "width": 0.25, "min_coverage": 0.0}));
         assert!(counts(&node, Some(16), Some(16)).unwrap().is_empty()); // built for 16 rows
-        let refused = |node: &SlotPickerNode, width: f64, bins: &str| {
-            let e = node.width_fits(width).unwrap_err();
+        let first = with_id(
+            "pick",
+            json!({"count": 2, "width": 0.25, "min_coverage": 0.0}),
+        );
+        let at = |width: f64| {
+            with_id(
+                "pick",
+                json!({"count": 2, "width": width, "stickiness": 2.0}),
+            )
+        };
+        let refused = |node: &mut SlotPickerNode, width: f64, bins: &str| {
+            let Reloaded::Refused(e) = reload("SlotPickerNode", node, &first, &at(width)) else {
+                panic!("width {width} was taken");
+            };
             assert!(
                 e.message.contains(&format!("under one of {bins} bins")),
                 "{}",
                 e.message
             );
+            assert_eq!(node.width, 0.25); // nothing applied
         };
-        refused(&node, 0.03, "16");
+        refused(&mut node, 0.03, "16");
         let mut io = Io::new(&node);
         picked(
             &mut node,
@@ -783,20 +803,8 @@ mod tests {
             0.0,
             0,
         ); // and decided on 8
-        refused(&node, 0.05, "8");
-        node.width_fits(0.125).unwrap(); // 2 of 16, 1 of 8
-        let outcome = reload(
-            "SlotPickerNode",
-            &mut node,
-            &with_id(
-                "pick",
-                json!({"count": 2, "width": 0.25, "min_coverage": 0.0}),
-            ),
-            &with_id(
-                "pick",
-                json!({"count": 2, "width": 0.125, "stickiness": 2.0}),
-            ),
-        );
+        refused(&mut node, 0.05, "8");
+        let outcome = reload("SlotPickerNode", &mut node, &first, &at(0.125)); // 2 of 16, 1 of 8
         assert!(matches!(outcome, Reloaded::Applied));
         assert_eq!((node.width, node.stickiness), (0.125, 2.0));
     }
