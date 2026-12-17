@@ -36,7 +36,7 @@ use crate::lifecycle::{bind_ports, NodeMap, NodeRuntime};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
 use crate::plan::{NodeObjectsError, PlanUpdate, RunPlan};
-use crate::push::PushHub;
+use crate::push::{NewSlot, SlotOutput};
 use crate::resources::ResourceRegistry;
 use crate::runtime::UpdateRefused;
 use crate::scheduler::Scheduler;
@@ -139,11 +139,18 @@ pub(crate) struct Swap {
     /// Every node with new settings, running or not: each gets another chance.
     pub(crate) updated: Vec<Arc<str>>,
     pub(crate) derived: Derived,
+    /// Push slots of nodes that left without ever running (unstarted ones the update
+    /// drops): the show stops reading them before it takes `new_slots`.
+    pub(crate) gone_slots: Vec<usize>,
+    /// Push slots made since the last swap, with any frames already pushed to them.
+    pub(crate) new_slots: Vec<NewSlot>,
 }
 
 /// The nodes a swap took out, in the order to stop them (downstream first).
 pub(crate) struct Retired {
     pub(crate) nodes: Vec<(Arc<str>, NodeRuntime)>,
+    /// The show's ends of the push slots it stopped reading, to free on the control side.
+    pub(crate) slots: Vec<SlotOutput>,
 }
 
 /// From the control side to the show thread.
@@ -183,15 +190,11 @@ impl NodeSet for Lookup<'_> {
 }
 
 /// Work out the rates and routing of `plan` with the node objects of `nodes`.
-pub(crate) fn derive(
-    plan: &RunPlan,
-    nodes: &dyn NodeSet,
-    hub: &PushHub,
-) -> Result<Derived, RateError> {
+pub(crate) fn derive(plan: &RunPlan, nodes: &dyn NodeSet) -> Result<Derived, RateError> {
     let drivers = find_rate_drivers(plan, nodes)?;
     let undriven = find_undriven(plan, nodes, &drivers);
     Ok(Derived {
-        routing: Routing::new(plan, nodes, hub),
+        routing: Routing::new(plan, nodes),
         drivers,
         undriven,
     })
@@ -207,7 +210,6 @@ pub(crate) struct Show {
     pub(crate) undriven: Vec<String>,
     pub(crate) resources: Arc<ResourceRegistry>,
     pub(crate) clock: Arc<dyn Clock>,
-    pub(crate) hub: Arc<PushHub>,
     stats: Mailbox<Stats>,
     stats_at: f64,
 }
@@ -224,7 +226,6 @@ impl Show {
         derived: Derived,
         resources: Arc<ResourceRegistry>,
         clock: Arc<dyn Clock>,
-        hub: Arc<PushHub>,
         stats: Mailbox<Stats>,
     ) -> Self {
         let mut show = Self {
@@ -236,7 +237,6 @@ impl Show {
             undriven: Vec::new(),
             resources,
             clock,
-            hub,
             stats,
             stats_at: f64::NEG_INFINITY,
         };
@@ -371,7 +371,7 @@ impl Show {
             nodes: &self.nodes,
             unstarted: &unstarted,
         };
-        let derived = match derive(&update.plan, &lookup, &self.hub) {
+        let derived = match derive(&update.plan, &lookup) {
             Ok(derived) => derived,
             Err(e) => {
                 return PrepareOutcome::Refused {
@@ -478,6 +478,8 @@ impl Show {
             commits,
             updated,
             derived,
+            gone_slots,
+            new_slots,
         } = swap;
         let old_plan = std::mem::replace(&mut self.plan, plan);
         let mut retired = Vec::new();
@@ -516,9 +518,19 @@ impl Show {
             }
         }
 
+        // Pushes from the retired nodes are no longer read; the new nodes' pushes, from
+        // their start on, are
+        let mut gone = gone_slots;
+        gone.extend(retired.iter().flat_map(|(_, runtime)| runtime.push_slots()));
+        let slots = self.executor.pushes.remove(&gone);
+        self.executor.pushes.add(new_slots);
+
         self.install(derived);
         bind_ports(&self.plan, &mut self.nodes);
-        Retired { nodes: retired }
+        Retired {
+            nodes: retired,
+            slots,
+        }
     }
 
     /// A node whose start was retried and succeeded joins the running nodes.

@@ -14,7 +14,7 @@ use crate::lifecycle::{NodeMap, NodePorts, OutSlot};
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
 use crate::plan::{InputProgram, PortKey, RunPlan};
-use crate::push::{PushHub, PushReceiver};
+use crate::push::PushIntake;
 use crate::timing::{is_pushed, NodeSet};
 
 /// The error a node's panic counts as.
@@ -133,13 +133,11 @@ pub(crate) struct Routing {
     back_edges: usize,
     programs: HashMap<Arc<str>, Programs>,
     pushed_nodes: Vec<Arc<str>>,
-    /// Which output each push slot publishes to.
-    push_table: Vec<Option<PortKey>>,
 }
 
 impl Routing {
     /// The tables for `plan`, whose node objects are all in `nodes`.
-    pub(crate) fn new(plan: &RunPlan, nodes: &dyn NodeSet, hub: &PushHub) -> Self {
+    pub(crate) fn new(plan: &RunPlan, nodes: &dyn NodeSet) -> Self {
         let mut incoming: HashMap<Arc<str>, Vec<(Edge, bool, bool)>> = HashMap::new();
         let mut back_sources: HashMap<Arc<str>, Vec<Arc<str>>> = HashMap::new();
         for edge in plan.edges() {
@@ -187,7 +185,6 @@ impl Routing {
             back_edges: plan.back_edges.len(),
             programs,
             pushed_nodes,
-            push_table: hub.table(),
         }
     }
 }
@@ -223,7 +220,8 @@ pub struct Executor {
     /// Nodes whose pull ran this tick, in the order they ran.
     pub(crate) ran_this_tick: Vec<Arc<str>>,
     routing: Routing,
-    pushes: PushReceiver,
+    /// The show's ends of the push slots.
+    pub(crate) pushes: PushIntake,
     current_trace: Option<TickTrace>,
 }
 
@@ -241,7 +239,7 @@ impl Executor {
     /// An executor. A node whose pull fails
     /// `max_consecutive_errors` times in a row is disabled, unless it sets its own limit;
     /// `None` or 0 never disables.
-    pub(crate) fn new(max_consecutive_errors: Option<u32>, pushes: PushReceiver) -> Self {
+    pub(crate) fn new(max_consecutive_errors: Option<u32>, pushes: PushIntake) -> Self {
         Self {
             monitor: NodeMonitor::new(),
             timing: TimingStats::default(),
@@ -282,14 +280,10 @@ impl Executor {
                 }
             }
         }
-        while let Some(entry) = self.pushes.next_entry() {
-            for (slot, frame) in entry {
-                // A slot freed since the push, or allocated after the last plan: dropped
-                if let Some(Some(key)) = self.routing.push_table.get(slot) {
-                    self.latest.insert(key.clone(), frame);
-                }
-            }
-        }
+        let latest = &mut self.latest;
+        self.pushes.take(|key, frame| {
+            latest.insert(key.clone(), frame);
+        });
         self.previous = self
             .routing
             .back_ports

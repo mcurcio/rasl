@@ -1,29 +1,44 @@
 //! Pushed outputs: frames written from outside a pull (an I/O task, as data arrives) and
 //! published at the start of the next tick.
 //!
-//! Every push, alone or in a batch ([`rasl_graph::Pusher::push_all`]), is one message on a
-//! channel ([`PushHub`]). The tick thread drains the channel at the start of a tick and
-//! applies the messages in order, so a later push wins and every frame of a batch becomes
-//! visible in the same tick. A push never waits for the tick thread, and the tick thread
-//! never waits for a pusher (`std::sync::mpsc` is lock-free on both ends).
+//! Each pushed output has a slot: a triple buffer whose input the pushers share (behind a
+//! lock only they take) and whose output the show owns. A push overwrites the slot, so the
+//! latest frame wins and a superseded one is dropped on the pushing thread. At the start of
+//! a tick the show takes each slot's newest frame: its work is bounded by the number of
+//! slots, whatever the push rate, it waits for no pusher and frees nothing.
+//!
+//! A batch ([`rasl_graph::Pusher::push_all`]) writes its slots inside a sequence lock:
+//! the sequence is odd while a batch is being written. The show reads the sequence before
+//! and after taking the slots, and if a batch was being written meanwhile it holds back
+//! what it took until a tick where none was, so every frame of a batch becomes visible at
+//! the same tick start.
 
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{fence, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use rasl_graph::{PushSink, Pusher};
 use rasl_signal::Frame;
+use triple_buffer::{triple_buffer, Input, Output};
 
 use crate::plan::PortKey;
 
-/// One push or one batch of pushes: the frames by slot, in push order.
-pub(crate) type PushEntry = Vec<(usize, Frame)>;
+/// A slot's show end.
+pub(crate) type SlotOutput = Output<Option<Frame>>;
 
-/// The runtime's [`PushSink`]: the sending end of the push channel, and the slot table.
+/// A slot handed to the show: its index, the output it publishes to, and its show end.
+pub(crate) type NewSlot = (usize, PortKey, SlotOutput);
+
+type SlotInput = Arc<Mutex<Input<Option<Frame>>>>;
+
+/// The runtime's [`PushSink`]: the pushers' ends of the slots, on the control side.
 pub(crate) struct PushHub {
-    tx: Sender<PushEntry>,
-    /// Which output each slot is; `None` for a freed slot. The control side writes it, the
-    /// tick thread copies it into its own table when it takes a plan.
-    slots: RwLock<Vec<Option<PortKey>>>,
+    inputs: Mutex<Vec<Option<SlotInput>>>,
+    /// Show ends made since the last [`PushHub::take_new`], for the next swap.
+    new: Mutex<Vec<NewSlot>>,
+    /// Odd while a batch is being written.
+    seq: AtomicU64,
+    /// One batch is written at a time.
+    batch: Mutex<()>,
 }
 
 impl std::fmt::Debug for PushHub {
@@ -32,66 +47,182 @@ impl std::fmt::Debug for PushHub {
     }
 }
 
-/// The receiving end of the push channel, held by the tick thread.
-#[derive(Debug)]
-pub(crate) struct PushReceiver(Receiver<PushEntry>);
-
-impl PushReceiver {
-    /// The next push made since the last call, oldest first, or `None` once none is left.
-    pub(crate) fn next_entry(&self) -> Option<PushEntry> {
-        self.0.try_recv().ok()
-    }
-}
-
 impl PushHub {
-    /// A hub, and the receiver the tick thread drains.
-    pub(crate) fn new() -> (Arc<Self>, PushReceiver) {
-        let (tx, rx) = channel();
-        let hub = Self {
-            tx,
-            slots: RwLock::default(),
-        };
-        (Arc::new(hub), PushReceiver(rx))
+    /// An empty hub.
+    pub(crate) fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inputs: Mutex::default(),
+            new: Mutex::default(),
+            seq: AtomicU64::new(0),
+            batch: Mutex::default(),
+        })
     }
 
-    /// A slot for `key`, reusing a freed one.
+    /// A slot for `key`, reusing a freed one. Its show end waits in [`PushHub::take_new`].
     pub(crate) fn allocate(&self, key: PortKey) -> usize {
-        let mut slots = self.slots.write().expect("push slots lock");
-        if let Some(free) = slots.iter().position(Option::is_none) {
-            slots[free] = Some(key);
-            return free;
-        }
-        slots.push(Some(key));
-        slots.len() - 1
+        let (input, output) = triple_buffer(&None);
+        let input = Some(Arc::new(Mutex::new(input)));
+        let mut inputs = self.inputs.lock().expect("push slots lock");
+        let slot = match inputs.iter().position(Option::is_none) {
+            Some(free) => {
+                inputs[free] = input;
+                free
+            }
+            None => {
+                inputs.push(input);
+                inputs.len() - 1
+            }
+        };
+        self.new
+            .lock()
+            .expect("new slots lock")
+            .push((slot, key, output));
+        slot
     }
 
-    /// Free `slot`. A push still in the channel for it is dropped when taken.
+    /// Free `slot`: a push to it from now on goes nowhere.
     pub(crate) fn free(&self, slot: usize) {
-        if let Some(entry) = self.slots.write().expect("push slots lock").get_mut(slot) {
+        if let Some(entry) = self.inputs.lock().expect("push slots lock").get_mut(slot) {
             *entry = None;
         }
+        // A slot freed before the show took it never reaches the show
+        self.new
+            .lock()
+            .expect("new slots lock")
+            .retain(|(s, _, _)| *s != slot);
     }
 
-    /// The slot table now: which output each slot publishes to.
-    pub(crate) fn table(&self) -> Vec<Option<PortKey>> {
-        self.slots.read().expect("push slots lock").clone()
+    /// The show ends made since the last call, for the show to take at a swap.
+    pub(crate) fn take_new(&self) -> Vec<NewSlot> {
+        std::mem::take(&mut *self.new.lock().expect("new slots lock"))
     }
 
     /// A pusher for `slot`.
     pub(crate) fn pusher(self: &Arc<Self>, slot: usize) -> Pusher {
         Pusher::new(Arc::clone(self) as Arc<dyn PushSink>, slot)
     }
+
+    /// The batch sequence now: odd while a batch is being written.
+    pub(crate) fn seq(&self) -> u64 {
+        self.seq.load(Ordering::Acquire)
+    }
+
+    fn write(&self, slot: usize, frame: Frame) {
+        let input = self
+            .inputs
+            .lock()
+            .expect("push slots lock")
+            .get(slot)
+            .cloned()
+            .flatten();
+        if let Some(input) = input {
+            // The frame this one supersedes is dropped here, on the pushing thread
+            input.lock().expect("push slot lock").write(Some(frame));
+        }
+    }
 }
 
 impl PushSink for PushHub {
     fn push(&self, slot: usize, frame: Frame) {
-        // Fails only once the runtime is gone: nothing reads the frame then
-        let _ = self.tx.send(vec![(slot, frame)]);
+        self.write(slot, frame);
     }
 
     fn push_all(&self, frames: Vec<(usize, Frame)>) {
-        if !frames.is_empty() {
-            let _ = self.tx.send(frames);
+        let _batch = self.batch.lock().expect("push batch lock");
+        self.seq.fetch_add(1, Ordering::AcqRel);
+        for (slot, frame) in frames {
+            self.write(slot, frame);
+        }
+        self.seq.fetch_add(1, Ordering::Release);
+    }
+}
+
+/// The show's ends of the slots, and what it took but has not yet published.
+pub(crate) struct PushIntake {
+    hub: Arc<PushHub>,
+    /// By slot: the output each publishes to, and its show end.
+    slots: Vec<Option<(PortKey, SlotOutput)>>,
+    /// Slots whose newest frame was taken and is not yet published (held back while a
+    /// batch was being written).
+    held: Vec<usize>,
+    /// Ticks whose pushes were held back because a batch was being written.
+    pub(crate) deferred: u64,
+}
+
+impl std::fmt::Debug for PushIntake {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PushIntake")
+            .field("deferred", &self.deferred)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PushIntake {
+    /// Room for this many slots before a swap must grow the table.
+    const CAPACITY: usize = 256;
+
+    pub(crate) fn new(hub: Arc<PushHub>) -> Self {
+        Self {
+            hub,
+            slots: Vec::with_capacity(Self::CAPACITY),
+            held: Vec::with_capacity(Self::CAPACITY),
+            deferred: 0,
+        }
+    }
+
+    /// Take the slots of new nodes (at a swap, or at the start).
+    pub(crate) fn add(&mut self, new: Vec<NewSlot>) {
+        for (slot, key, output) in new {
+            if self.slots.len() <= slot {
+                self.slots.resize_with(slot + 1, || None);
+            }
+            self.slots[slot] = Some((key, output));
+        }
+        let room = self.slots.len();
+        if self.held.capacity() < room {
+            self.held.reserve(room - self.held.len());
+        }
+    }
+
+    /// Give up the slots of nodes that left, returning their show ends (to free on the
+    /// control side).
+    pub(crate) fn remove(&mut self, slots: &[usize]) -> Vec<SlotOutput> {
+        self.held.retain(|s| !slots.contains(s));
+        slots
+            .iter()
+            .filter_map(|&s| self.slots.get_mut(s).and_then(Option::take))
+            .map(|(_, output)| output)
+            .collect()
+    }
+
+    /// At a tick start: call `publish` with each slot's newest frame since the last tick,
+    /// unless a batch was being written meanwhile (then next tick, with anything newer).
+    /// The show frees nothing here: a frame is moved out to `publish`.
+    pub(crate) fn take(&mut self, mut publish: impl FnMut(&PortKey, Frame)) {
+        let before = self.hub.seq();
+        if before % 2 == 1 {
+            self.deferred += 1;
+            return;
+        }
+        for (slot, entry) in self.slots.iter_mut().enumerate() {
+            if let Some((_, output)) = entry {
+                if output.update() && !self.held.contains(&slot) {
+                    self.held.push(slot);
+                }
+            }
+        }
+        fence(Ordering::Acquire);
+        if self.hub.seq() != before {
+            self.deferred += 1;
+            return;
+        }
+        for slot in self.held.drain(..) {
+            if let Some((key, output)) = &mut self.slots[slot] {
+                // Moved out, so the buffer the pushers get back holds nothing to drop
+                if let Some(frame) = output.output_buffer_mut().take() {
+                    publish(key, frame);
+                }
+            }
         }
     }
 }
@@ -109,40 +240,52 @@ mod tests {
         )
     }
 
-    fn values(rx: &PushReceiver) -> Vec<Vec<(usize, u64)>> {
+    fn key(node: &str) -> PortKey {
+        (node.into(), "out".into())
+    }
+
+    fn taken(intake: &mut PushIntake) -> Vec<(String, u64)> {
         let mut out = Vec::new();
-        while let Some(entry) = rx.next_entry() {
-            out.push(
-                entry
-                    .iter()
-                    .map(|(s, f)| (*s, f.payload().as_counter().unwrap().value()))
-                    .collect(),
-            );
-        }
+        intake.take(|key, f| {
+            out.push((key.0.to_string(), f.payload().as_counter().unwrap().value()));
+        });
+        out.sort();
         out
     }
 
     #[test]
-    fn test_pushes_are_taken_oldest_first_with_batches_whole() {
-        let (hub, rx) = PushHub::new();
-        let (a, b) = (
-            hub.allocate(("a".into(), "out".into())),
-            hub.allocate(("b".into(), "out".into())),
-        );
+    fn test_the_latest_push_of_each_slot_is_taken_once() {
+        let hub = PushHub::new();
+        let (a, b) = (hub.allocate(key("a")), hub.allocate(key("b")));
+        let mut intake = PushIntake::new(Arc::clone(&hub));
+        intake.add(hub.take_new());
         hub.pusher(a).push(frame(1));
         Pusher::push_all(vec![(hub.pusher(a), frame(2)), (hub.pusher(b), frame(3))]).unwrap();
         hub.pusher(b).push(frame(4));
-        assert_eq!(
-            values(&rx),
-            vec![vec![(a, 1)], vec![(a, 2), (b, 3)], vec![(b, 4)]]
-        );
-        assert!(values(&rx).is_empty(), "a take empties the stack");
+        assert_eq!(taken(&mut intake), vec![("a".into(), 2), ("b".into(), 4)]);
+        assert!(taken(&mut intake).is_empty(), "nothing new");
     }
 
     #[test]
-    fn test_pushes_from_many_threads_all_arrive() {
-        let (hub, rx) = PushHub::new();
-        let slot = hub.allocate(("a".into(), "out".into()));
+    fn test_a_batch_being_written_holds_back_the_whole_tick() {
+        let hub = PushHub::new();
+        let a = hub.allocate(key("a"));
+        let mut intake = PushIntake::new(Arc::clone(&hub));
+        intake.add(hub.take_new());
+        hub.pusher(a).push(frame(1));
+        hub.seq.fetch_add(1, Ordering::AcqRel); // a batch is being written
+        assert!(taken(&mut intake).is_empty());
+        assert_eq!(intake.deferred, 1);
+        hub.seq.fetch_add(1, Ordering::Release);
+        assert_eq!(taken(&mut intake), vec![("a".into(), 1)]);
+    }
+
+    #[test]
+    fn test_pushes_from_many_threads_leave_the_latest_of_one() {
+        let hub = PushHub::new();
+        let slot = hub.allocate(key("a"));
+        let mut intake = PushIntake::new(Arc::clone(&hub));
+        intake.add(hub.take_new());
         let threads: Vec<_> = (0..4)
             .map(|t| {
                 let pusher = hub.pusher(slot);
@@ -153,24 +296,27 @@ mod tests {
                 })
             })
             .collect();
-        let mut seen = 0;
-        while threads.iter().any(|t| !t.is_finished()) {
-            seen += values(&rx).len();
-        }
         for t in threads {
             t.join().unwrap();
         }
-        seen += values(&rx).len();
-        assert_eq!(seen, 4000);
+        let got = taken(&mut intake);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].1 % 1000, 999, "some thread's last push: {got:?}");
     }
 
     #[test]
-    fn test_a_freed_slot_is_reused() {
-        let (hub, _rx) = PushHub::new();
-        let a = hub.allocate(("a".into(), "out".into()));
-        let b = hub.allocate(("b".into(), "out".into()));
+    fn test_a_freed_slot_is_reused_and_its_old_pushes_go_nowhere() {
+        let hub = PushHub::new();
+        let a = hub.allocate(key("a"));
+        let mut intake = PushIntake::new(Arc::clone(&hub));
+        intake.add(hub.take_new());
+        let old = hub.pusher(a);
+        assert_eq!(intake.remove(&[a]).len(), 1);
         hub.free(a);
-        assert_eq!(hub.allocate(("c".into(), "out".into())), a);
-        assert_eq!(hub.table()[b], Some(("b".into(), "out".into())));
+        old.push(frame(1));
+        let c = hub.allocate(key("c"));
+        assert_eq!(c, a);
+        intake.add(hub.take_new());
+        assert!(taken(&mut intake).is_empty());
     }
 }

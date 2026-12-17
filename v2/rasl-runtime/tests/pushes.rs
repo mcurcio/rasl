@@ -94,3 +94,51 @@ async fn test_a_batch_mixing_runtimes_is_refused_whole() {
         rt.stop_nodes().await;
     }
 }
+
+#[tokio::test]
+async fn test_a_push_source_an_update_adds_reaches_the_graph() {
+    let reader = Probe::sink("reader", 50.0);
+    let mut rt = runtime(plan(&["reader"], &[]), vec![reader.boxed()]);
+    rt.start_nodes().await.unwrap();
+    rt.tick(&tick(0), &["reader"]).await;
+
+    let src = Probe::push_source("src");
+    let held = Arc::clone(&src.pusher);
+    let mut update = rasl_runtime::PlanUpdate::new(plan(&["src", "reader"], &[("src", "reader")]));
+    update.added = vec!["src".into()];
+    update.nodes = vec![("src".into(), src.boxed().1)];
+    rt.apply_update(update).await.unwrap();
+    let pusher = held.lock().unwrap().clone().unwrap();
+    pusher.push(matrix_frame(9.0, 1));
+    rt.tick(&tick(1), &["reader"]).await;
+    assert_eq!(latest(&rt, "src"), Some(vec![9.0]));
+    rt.stop_nodes().await;
+}
+
+#[tokio::test]
+async fn test_a_restarted_push_source_publishes_through_its_new_pusher_only() {
+    let src = Probe::push_source("src");
+    let old_held = Arc::clone(&src.pusher);
+    let reader = Probe::sink("reader", 50.0);
+    let p = plan(&["src", "reader"], &[("src", "reader")]);
+    let mut rt = runtime(p.clone(), vec![src.boxed(), reader.boxed()]);
+    rt.start_nodes().await.unwrap();
+    let old = old_held.lock().unwrap().clone().unwrap();
+
+    let new = Probe::push_source("src");
+    let new_held = Arc::clone(&new.pusher);
+    let mut update = rasl_runtime::PlanUpdate::new(p);
+    update.restarted = vec!["src".into()];
+    update.nodes = vec![("src".into(), new.boxed().1)];
+    rt.apply_update(update).await.unwrap();
+    let new = new_held.lock().unwrap().clone().unwrap();
+    new.push(matrix_frame(2.0, 1));
+    old.push(matrix_frame(1.0, 1));
+    rt.tick(&tick(0), &["reader"]).await;
+    assert_eq!(
+        latest(&rt, "src"),
+        Some(vec![2.0]),
+        "the stopped node's push goes nowhere"
+    );
+    rt.stop_nodes().await;
+}

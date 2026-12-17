@@ -25,7 +25,7 @@ use crate::lifecycle::{bind_ports, start_node, stop_all, stop_node, NodeMap, Nod
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
 use crate::plan::{NodeObjectsError, PlanUpdate, RunPlan};
-use crate::push::PushHub;
+use crate::push::{PushHub, PushIntake};
 use crate::resources::ResourceRegistry;
 use crate::scheduler::{sleep_until, Scheduler};
 use crate::show::{
@@ -304,7 +304,7 @@ impl Runtime {
             plan.node_order().iter().map(|id| &**id),
             nodes.iter().map(|(id, _)| &**id),
         )?;
-        let (hub, pushes) = PushHub::new();
+        let hub = PushHub::new();
         let mut map = NodeMap::new();
         for (id, node) in nodes {
             let runtime = NodeRuntime::new(&id, node, &hub);
@@ -318,19 +318,20 @@ impl Runtime {
                 nodes: &map,
                 unstarted: &empty,
             },
-            &hub,
         )?;
         let plan = Arc::new(plan);
+        let mut pushes = PushIntake::new(Arc::clone(&hub));
+        pushes.add(hub.take_new());
+        let executor = Executor::new(options.max_consecutive_errors, pushes);
         let resources = Arc::new(ResourceRegistry::with_clock(Arc::clone(&clock)));
         let (stats_tx, stats_rx) = mailbox(Stats::default());
         let show = Show::new(
             Arc::clone(&plan),
             map,
-            Executor::new(options.max_consecutive_errors, pushes),
+            executor,
             derived,
             Arc::clone(&resources),
             Arc::clone(&clock),
-            Arc::clone(&hub),
             stats_tx,
         );
         Ok(Self {
@@ -788,7 +789,15 @@ impl Runtime {
             .cloned()
             .collect();
         // A node that goes away, or is replaced, stops being retried
-        unstarted.retain(|id, _| !stopping.contains(id) && plan.contains(id));
+        let mut gone_slots = Vec::new();
+        unstarted.retain(|id, runtime| {
+            let keep = !stopping.contains(id) && plan.contains(id);
+            if !keep {
+                gone_slots.extend(runtime.push_slots());
+                runtime.free_push_slots(&self.hub);
+            }
+            keep
+        });
         self.start_retries
             .retain(|id, _| !stopping.iter().any(|s| &**s == id) && plan.contains(id));
 
@@ -850,12 +859,16 @@ impl Runtime {
             commits: running,
             updated,
             derived,
+            gone_slots,
+            // Taken after the new nodes started: pushes from their start on are kept
+            new_slots: self.hub.take_new(),
         };
         (swap, summary)
     }
 
     /// After a swap: stop the nodes it took out, downstream first, and free them here.
     async fn retire(&mut self, retired: Retired) {
+        drop(retired.slots);
         for (id, runtime) in retired.nodes {
             let mut one = NodeMap::new();
             runtime.free_push_slots(&self.hub);

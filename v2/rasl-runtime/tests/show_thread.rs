@@ -157,6 +157,35 @@ async fn test_pushes_and_statistics_cross_between_the_sides() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_a_push_source_an_update_adds_reaches_the_show() {
+    let reader = Probe::sink("reader", 200.0).writes(Writes::Nothing);
+    let log = reader.log.clone();
+    let mut rt = threaded(plan(&["reader"], &[]), vec![reader.boxed()]);
+    let handle = rt.handle();
+    let src = Probe::push_source("src");
+    let pusher = Arc::clone(&src.pusher);
+    let mut update = PlanUpdate::new(plan(&["src", "reader"], &[("src", "reader")]));
+    update.added = vec!["src".into()];
+    update.nodes = vec![("src".into(), src.boxed().1)];
+    let driver = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        handle
+            .request_update(update)
+            .unwrap()
+            .await
+            .unwrap()
+            .unwrap();
+        let p = pusher.lock().unwrap().clone().unwrap();
+        p.push(common::matrix_frame(9.0, 1));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        handle.stop();
+    });
+    rt.run().await.unwrap();
+    driver.await.unwrap();
+    assert!(log.lock().unwrap().seen.contains(&Some(9.0)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_a_node_whose_start_failed_joins_the_show_when_a_retry_starts_it() {
     let sink = Probe::sink("sink", 100.0);
     let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);

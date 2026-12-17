@@ -145,9 +145,14 @@ impl NodeRuntime {
         }
     }
 
-    /// Give back the node's push slots: it no longer runs.
+    /// The node's push slots.
+    pub(crate) fn push_slots(&self) -> impl Iterator<Item = usize> + '_ {
+        self.ports.outputs.iter().filter_map(|o| o.push_slot)
+    }
+
+    /// Free this node's push slots: pushes to them from now on go nowhere.
     pub(crate) fn free_push_slots(&self, hub: &PushHub) {
-        for slot in self.ports.outputs.iter().filter_map(|o| o.push_slot) {
+        for slot in self.push_slots() {
             hub.free(slot);
         }
     }
