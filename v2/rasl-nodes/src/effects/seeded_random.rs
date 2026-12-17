@@ -12,7 +12,7 @@ use rasl_signal::rng::Generator;
 use rasl_signal::{MatrixPayload, MATRIX};
 use serde::Deserialize;
 
-use crate::support::{check, check_fps, node_accessors, parse, schema, NodeBase, SourceConfig};
+use crate::support::{check, node_accessors, parse, schema, NodeBase};
 
 /// The distribution of the values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema, Default)]
@@ -34,7 +34,7 @@ pub enum OutputType {
 pub struct SeededRandomConfig {
     /// The source settings.
     #[serde(flatten)]
-    pub source: SourceConfig,
+    pub source: rasl_graph::SourceNodeConfig,
     /// Random seed.
     #[serde(default = "SeededRandomConfig::default_seed")]
     pub seed: u64,
@@ -87,7 +87,6 @@ impl SeededRandomConfig {
     /// [`NodeConfigError`] for a setting out of its range.
     pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
         let c: Self = parse(value)?;
-        check_fps(&c.source)?;
         check::range("output_channels", c.output_channels as f64, 1.0, 65536.0)?;
         check::range("min_value", c.min_value, 0.0, 1.0)?;
         check::range("max_value", c.max_value, 0.0, 1.0)?;
@@ -255,7 +254,8 @@ mod tests {
         assert!(v.iter().all(|&x| (0.2..=0.8).contains(&x)));
     }
 
-    /// The values numpy draws for these settings (recorded from Python, as float32 bits).
+    /// The values numpy draws for these settings (recorded from Python by
+    /// fixtures/recorded.py, as float32 bits).
     #[test]
     fn matches_numpy_bit_for_bit() {
         let cases = [

@@ -195,7 +195,7 @@ mod tests {
             *data(&out),
             input.data().select(Axis(0), n.mapping().unwrap())
         );
-        assert_eq!(n.mapping().unwrap(), [3, 1]); // numpy's draw
+        assert_eq!(n.mapping().unwrap(), [3, 1]); // numpy's draw (fixtures/recorded.py)
     }
 
     #[test]
@@ -218,7 +218,7 @@ mod tests {
         assert_eq!(
             mapping(10, json!({"seed": 7})),
             [8, 0, 7, 1, 3, 6, 2, 4, 5, 9]
-        ); // numpy's draw
+        ); // numpy's draw (fixtures/recorded.py)
     }
 
     #[test]
@@ -236,7 +236,7 @@ mod tests {
         let picked = mapping(4, json!({"channel_count": 50, "seed": 3}));
         assert_eq!(picked.len(), 50);
         assert!(picked.iter().all(|&p| p < 4));
-        assert_eq!(picked[..12], [3, 0, 0, 0, 0, 3, 3, 2, 0, 0, 1, 1]); // numpy's draw
+        assert_eq!(picked[..12], [3, 0, 0, 0, 0, 3, 3, 2, 0, 0, 1, 1]); // numpy's draw (fixtures/recorded.py)
     }
 
     #[test]

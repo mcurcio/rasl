@@ -391,7 +391,8 @@ mod tests {
     #[test]
     #[allow(clippy::excessive_precision)] // numpy's float32 values, written as Python prints them
     fn test_per_pixel_values_and_output_match_numpy() {
-        // Recorded from the Python node (numpy 2.5.3): seed 7, three pixels, t = 0.37 s
+        // Recorded from the Python node (numpy 2.3.5) by fixtures/recorded.py: seed 7, three
+        // pixels, t = 0.37 s
         let mut node = twinkle(serde_json::from_str(SEVEN).unwrap());
         let out = run(
             &mut node,

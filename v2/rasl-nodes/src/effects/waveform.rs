@@ -13,8 +13,7 @@ use rasl_signal::{MatrixPayload, MATRIX};
 use serde::Deserialize;
 
 use crate::support::{
-    check, check_fps, matrix_of, mod_f32, mod_f64, node_accessors, np_resize, parse, schema,
-    NodeBase, SourceConfig,
+    check, matrix_of, mod_f32, mod_f64, node_accessors, np_resize, parse, schema, NodeBase,
 };
 
 /// Asymmetric triangle wave with fast attack, slow decay (TwinkleFOX), on phases in [0, 1].
@@ -89,7 +88,7 @@ pub enum WaveShape {
 pub struct WaveformConfig {
     /// The source settings.
     #[serde(flatten)]
-    pub source: SourceConfig,
+    pub source: rasl_graph::SourceNodeConfig,
     /// Number of output channels, 1 to 65536.
     #[serde(default = "WaveformConfig::default_channels")]
     pub output_channels: i64,
@@ -130,7 +129,6 @@ impl WaveformConfig {
     /// [`NodeConfigError`] for a setting out of its range.
     pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
         let c: Self = parse(value)?;
-        check_fps(&c.source)?;
         check::range("output_channels", c.output_channels as f64, 1.0, 65536.0)?;
         check::range("frequency_hz", c.frequency_hz, 0.001, 100.0)?;
         check::range("attack_ratio", c.attack_ratio, 0.01, 0.99)?;

@@ -19,7 +19,7 @@ use rasl_graph::{
 use rasl_signal::{MatrixPayload, BOOL};
 use serde::Deserialize;
 
-use crate::support::{check_fps, node_accessors, parse, schema, NodeBase, SourceConfig};
+use crate::support::{node_accessors, parse, schema, NodeBase};
 
 const SUNDAY_AS_SEVEN: u32 = 7;
 
@@ -168,7 +168,7 @@ fn coerce_schedule(value: &Schedule) -> Result<Vec<String>, String> {
 pub struct CronConfig {
     /// The source settings.
     #[serde(flatten)]
-    pub source: SourceConfig,
+    pub source: rasl_graph::SourceNodeConfig,
     /// Cron expression fields (1-5); missing trailing fields are `*`.
     #[serde(default)]
     pub schedule: Schedule,
@@ -270,7 +270,6 @@ impl CronNode {
 
     fn build(value: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
         let config: CronConfig = parse(value)?;
-        check_fps(&config.source)?;
         Ok(Box::new(Self::new(&config)?))
     }
 
@@ -407,6 +406,20 @@ mod tests {
             .err()
             .unwrap();
         assert!(e.message.contains("1-5 fields"), "{}", e.message);
+    }
+
+    #[test]
+    fn an_fps_out_of_range_is_refused_when_the_settings_are_read() {
+        let e = parse::<CronConfig>(&with_id(
+            "c",
+            json!({"schedule": "* * * * *", "fps": "2000hz"}),
+        ))
+        .unwrap_err();
+        // S0's SourceNodeConfig is flattened, so serde reports no path; see bead rasl-f9p.
+        assert!(
+            e.message.contains("fps must be between 0.1hz and 1000hz"),
+            "{e}"
+        );
     }
 
     #[test]

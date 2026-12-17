@@ -2,6 +2,8 @@
 
 pub mod allocate;
 pub mod bands;
+#[cfg(test)]
+mod colour_payloads;
 pub mod cron;
 pub mod crossfade;
 pub mod energy;

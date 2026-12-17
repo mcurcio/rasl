@@ -271,11 +271,26 @@ impl SmoothNode {
             // The most a value may move in this step: the share of a full-scale change that
             // dt is of the slew period, so the limit is the same however often it is pulled
             let limit = (dt / self.slew) as f32;
-            delta.mapv_inplace(|d| d.clamp(-limit, limit));
+            delta.mapv_inplace(|d| clip(d, limit));
         }
         *state += &delta;
         *state = wrap_hues(state.view(), model).map_err(fail)?;
         Ok(state.clone())
+    }
+}
+
+/// `np.clip(d, -limit, limit)` for one value: the lower bound first, then the upper, so a
+/// negative `limit` (a negative `dt`) gives `limit` as numpy does instead of panicking as
+/// `f32::clamp` would; NaN stays NaN.
+fn clip(d: f32, limit: f32) -> f32 {
+    if d.is_nan() {
+        return d;
+    }
+    let low = if d < -limit { -limit } else { d };
+    if low > limit {
+        limit
+    } else {
+        low
     }
 }
 
@@ -545,8 +560,7 @@ mod tests {
             settings.insert(field.to_string(), value);
             let error = SmoothConfig::parse(&with_id("smooth", settings.into())).unwrap_err();
             assert!(error.message.contains(message), "{error:?}");
-            // Python also names the field; rasl_graph::parse_config does not yet (bead filed)
-            let _ = field;
+            assert_eq!(error.field.as_deref(), Some(field), "{error:?}");
         }
     }
 
@@ -911,5 +925,77 @@ mod tests {
                 .collect();
             assert_eq!(stamps, [7.0; 3]);
         }
+    }
+
+    /// A plan of two Waveforms and a Smooth `soft` (`smooth_period` `period`), `x` into its
+    /// rate when `rate`: what Python's RATE_PLAN builds.
+    struct RatePlan {
+        config: serde_json::Value,
+        edges: Vec<rasl_graph::Edge>,
+    }
+
+    impl PlanView for RatePlan {
+        fn node_ids(&self) -> Vec<&str> {
+            vec!["x", "source", "soft"]
+        }
+        fn node_type(&self, node_id: &str) -> Option<&str> {
+            Some(if node_id == "soft" {
+                "Smooth"
+            } else {
+                "Waveform"
+            })
+        }
+        fn node_config(&self, node_id: &str) -> Option<&ConfigValue> {
+            (node_id == "soft").then_some(&self.config)
+        }
+        fn edges(&self) -> &[rasl_graph::Edge] {
+            &self.edges
+        }
+    }
+
+    fn rate_warnings(period: &str, rate: bool) -> Vec<PlanWarning> {
+        let mut edges = vec![rasl_graph::Edge::new("source", "out", "soft", "input")];
+        if rate {
+            edges.push(rasl_graph::Edge::new("x", "out", "soft", "rate"));
+        }
+        let plan = RatePlan {
+            config: json!({"id": "soft", "smooth_period": period}),
+            edges,
+        };
+        SmoothNode::plan_warnings(&plan, &["soft"])
+    }
+
+    #[test]
+    fn test_rate_connected_with_smooth_period_0_is_warned() {
+        let warnings = rate_warnings("0ms", true);
+        assert_eq!(warnings.len(), 1);
+        let warning = &warnings[0];
+        assert_eq!(
+            (warning.node_id.as_str(), warning.code.as_str()),
+            ("soft", "rasl/smooth-rate-unused")
+        );
+        assert_eq!(
+            warning.message,
+            "'soft' has rate connected but smooth_period 0: smoothing is off, so rate does nothing; \
+             give smooth_period a time above 0 for rate to add to 1 / smooth_period"
+        );
+    }
+
+    #[test]
+    fn test_rate_with_a_smooth_period_or_no_rate_is_not_warned() {
+        assert!(rate_warnings("50ms", true).is_empty());
+        assert!(rate_warnings("0ms", false).is_empty());
+    }
+
+    #[test]
+    fn clip_matches_numpy_for_a_negative_limit() {
+        // np.clip(np.float32([0.5, -0.5, 0.0]), 0.25, -0.25) == [-0.25, -0.25, -0.25]
+        for d in [0.5_f32, -0.5, 0.0] {
+            assert_eq!(clip(d, -0.25), -0.25);
+        }
+        assert_eq!(clip(0.5, 0.25), 0.25);
+        assert_eq!(clip(-0.5, 0.25), -0.25);
+        assert_eq!(clip(0.1, 0.25), 0.1);
+        assert!(clip(f32::NAN, 0.25).is_nan());
     }
 }
