@@ -63,6 +63,18 @@ impl NodeMonitor {
         Self::default()
     }
 
+    /// Give every node of `node_ids` an entry now (zero counts), so its first record on the
+    /// show thread allocates nothing, and a statistics snapshot copied from this one has its
+    /// shape from the start.
+    pub fn seed<S: AsRef<str>>(&mut self, node_ids: impl IntoIterator<Item = S>) {
+        for id in node_ids {
+            let id = id.as_ref();
+            if !self.stats.contains_key(id) {
+                self.stats.insert(id.to_string(), NodeStats::new(id));
+            }
+        }
+    }
+
     fn entry(&mut self, node_id: &str) -> &mut NodeStats {
         // Looked up first: only a node's first record allocates its key
         if !self.stats.contains_key(node_id) {
@@ -141,12 +153,17 @@ impl NodeMonitor {
 
     /// One node's statistics, if it has been pulled.
     pub fn get_stats(&self, node_id: &str) -> Option<&NodeStats> {
-        self.stats.get(node_id)
+        self.stats.get(node_id).filter(|s| s.handle_count > 0)
     }
 
-    /// Every node's statistics, by id.
-    pub fn get_all_stats(&self) -> &BTreeMap<String, NodeStats> {
-        &self.stats
+    /// Every pulled node's statistics, by id. (A node seeded but not pulled yet is not
+    /// listed.)
+    pub fn get_all_stats(&self) -> BTreeMap<&str, &NodeStats> {
+        self.stats
+            .iter()
+            .filter(|(_, s)| s.handle_count > 0)
+            .map(|(k, s)| (k.as_str(), s))
+            .collect()
     }
 
     /// Drop these nodes' statistics: a removed node is no longer listed, a restarted one
@@ -179,8 +196,8 @@ impl NodeMonitor {
         }
     }
 
-    /// The ids of every node with statistics.
+    /// The ids of every pulled node.
     pub fn node_ids(&self) -> BTreeSet<&str> {
-        self.stats.keys().map(String::as_str).collect()
+        self.get_all_stats().into_keys().collect()
     }
 }

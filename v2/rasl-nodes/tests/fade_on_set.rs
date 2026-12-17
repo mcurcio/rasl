@@ -315,3 +315,38 @@ fn propagate_spread_glides() {
     }
     assert_eq!(glided[20..].iter().copied().fold(0.0, f32::max), 0.0);
 }
+
+/// Which in-place changes step a node's output (`NodeType::steps`), so a reload with a
+/// transition crossfades the sinks below instead: a setting a node eases does not, nor does
+/// a time constant; a setting it cannot ease does, and so does an eased one added or removed.
+#[test]
+fn test_which_in_place_changes_step_the_output() {
+    let math = get_node_type("Math").expect("Math");
+    let with = |extra: Value| {
+        let mut v = json!({ "id": "m", "operation": "add", "constant_b": 1.0 });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        v
+    };
+    let old = with(json!({}));
+    assert!(!math.steps(&old, &with(json!({ "constant_b": 2.0, "mix": 0.3 }))));
+    assert!(math.steps(&old, &with(json!({ "operation": "multiply" }))));
+    let mut unset = old.clone();
+    unset.as_object_mut().unwrap().remove("constant_b");
+    assert!(math.steps(&old, &unset), "a constant removed");
+    assert!(math.steps(&unset, &old), "a constant added");
+    let smooth = get_node_type("Smooth").expect("Smooth");
+    let s = json!({ "id": "s", "smooth_period": "1s" });
+    assert!(!smooth.steps(&s, &json!({ "id": "s", "smooth_period": "2s" })));
+    let threshold = get_node_type("Threshold").expect("Threshold");
+    let t = json!({ "id": "t", "below_for": "1s", "above_for": "1s" });
+    assert!(!threshold.steps(
+        &t,
+        &json!({ "id": "t", "below_for": "2s", "above_for": "0s" })
+    ));
+    assert!(threshold.steps(
+        &t,
+        &json!({ "id": "t", "level": 0.5, "below_for": "1s", "above_for": "1s" })
+    ));
+}

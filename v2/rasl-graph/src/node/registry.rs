@@ -132,18 +132,27 @@ impl NodeType {
     }
 
     /// Whether changing `old` to `new` in place steps the node's output: a setting outside
-    /// [`NodeType::continuous`] differs between them (a setting missing from one counts as
-    /// differing).
+    /// [`NodeType::continuous`] differs between them, or a continuous one is set on one side
+    /// only (there is no value to ease from or to, such as a Math constant added or removed).
     pub fn steps(&self, old: &ConfigValue, new: &ConfigValue) -> bool {
         let empty = serde_json::Map::new();
         let (old, new) = (
             old.as_object().unwrap_or(&empty),
             new.as_object().unwrap_or(&empty),
         );
-        old.keys()
-            .chain(new.keys())
-            .filter(|k| !self.continuous.contains(&k.as_str()))
-            .any(|k| old.get(k) != new.get(k))
+        // A continuous setting left out takes its schema default; with none it is unset
+        let schema = (self.schema)();
+        let default = |k: &str| schema.pointer(&format!("/properties/{k}/default")).cloned();
+        let set = |side: &serde_json::Map<String, ConfigValue>, k: &str| {
+            side.get(k)
+                .cloned()
+                .or_else(|| default(k))
+                .is_some_and(|v| !v.is_null())
+        };
+        old.keys().chain(new.keys()).any(|k| {
+            old.get(k) != new.get(k)
+                && (!self.continuous.contains(&k.as_str()) || set(old, k) != set(new, k))
+        })
     }
 
     /// With other names configs may use.

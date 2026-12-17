@@ -237,6 +237,7 @@ register_node!(NodeType::new(
     schema::<ThresholdConfig>
 )
 .with_update(update)
+.with_continuous(&["below_for", "above_for"])
 .with_aliases(&["Threshold"]));
 
 #[cfg(test)]

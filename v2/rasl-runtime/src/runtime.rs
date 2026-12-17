@@ -420,11 +420,19 @@ impl Runtime {
         pushes.add(hub.take_new());
         let (bell, relay) = Bell::relayed();
         let (trash, trash_bin) = trash(&bell);
-        let executor = Executor::new(options.max_consecutive_errors, pushes, trash);
+        let mut executor = Executor::new(options.max_consecutive_errors, pushes, trash);
+        // Every node has its statistics entry from the start, and so does every slot of the
+        // statistics buffer (cloned from these below): a slot the control side frees late
+        // never makes the show thread allocate to fill it
+        executor.monitor.seed(plan.node_order().iter().map(|id| &**id));
         let resources = Arc::new(ResourceRegistry::with_clock(Arc::clone(&clock)));
         // Nobody waits on the statistics (they are read when asked for): an immediate bell
         // with no waiter costs the show one atomic operation
-        let (stats_tx, stats_rx) = mailbox(Stats::default(), &Bell::immediate());
+        let initial = Stats {
+            monitor: executor.monitor.clone(),
+            ..Stats::default()
+        };
+        let (stats_tx, stats_rx) = mailbox(initial, &Bell::immediate());
         let show = Show::new(
             Arc::clone(&plan),
             map,

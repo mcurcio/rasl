@@ -670,12 +670,12 @@ async fn test_it_passes_on_the_rows_its_outside_connect_fills() {
     runtime.stop_after(0.2);
     runtime.run().await.unwrap_or_else(|e| panic!("{e}"));
     runtime.executor_mut().observer = None;
-    let failed: Vec<(&String, &Option<String>)> = runtime
+    let failed: Vec<(String, Option<String>)> = runtime
         .monitor()
         .get_all_stats()
         .iter()
         .filter(|(_, s)| s.failure_count > 0)
-        .map(|(id, s)| (id, &s.last_error))
+        .map(|(id, s)| (id.to_string(), s.last_error.clone()))
         .collect();
     assert!(failed.is_empty(), "{failed:?}");
     let seen = seen.lock().expect("seen");

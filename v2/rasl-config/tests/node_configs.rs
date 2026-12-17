@@ -482,12 +482,12 @@ async fn ran() -> Ran {
     let failed = stats
         .iter()
         .filter(|(_, s)| s.failure_count > 0)
-        .map(|(id, s)| (id.clone(), s.last_error.clone().unwrap_or_default()))
+        .map(|(id, s)| (id.to_string(), s.last_error.clone().unwrap_or_default()))
         .collect();
     let pulled = stats
         .iter()
         .filter(|(_, s)| s.success_count > 0)
-        .map(|(id, _)| id.clone())
+        .map(|(id, _)| id.to_string())
         .collect();
     let seen = seen.lock().expect("seen");
     let last = consumers

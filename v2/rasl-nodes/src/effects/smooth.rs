@@ -632,6 +632,7 @@ register_node!(NodeType::new(
     schema::<SmoothConfig>
 )
 .with_update(update)
+.with_continuous(&["smooth_period", "slew_period"])
 .with_aliases(&["Smooth"])
 .with_plan_warnings(SmoothNode::plan_warnings));
 
