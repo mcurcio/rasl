@@ -371,4 +371,88 @@ mod moved_by_time_model {
             assert!(approx(log.ticks[5].show.t, 0.25));
         }
     }
+
+    /// Run `n` on `old` for 5 ticks at 10 Hz, apply `new` (with `time` for `n`), run 2 more.
+    async fn moved(old: RunPlan, mut new: RunPlan, time: NodeTime) -> SharedLog {
+        new.node_time.insert("n".into(), time);
+        let probe = Probe::sink("n", 10.0);
+        let log = probe.log.clone();
+        let clock = SimClock::new();
+        let mut rt = sim_runtime(old, vec![probe.boxed()], &clock, None);
+        rt.start_nodes().await.unwrap();
+        for k in 0..7 {
+            let t = k as f64 * 0.1;
+            clock.set(t);
+            if k == 5 {
+                rt.apply_update(PlanUpdate::new(new.clone())).await.unwrap();
+            }
+            rt.tick(&TickContext::new(k, t, 0.0, t), &["n"]).await;
+        }
+        rt.stop_nodes().await;
+        log
+    }
+
+    const REBASES: NodeTime = NodeTime {
+        model: TimeModel::Stateful,
+        rebases: true,
+    };
+    const PURE: NodeTime = NodeTime {
+        model: TimeModel::Pure,
+        rebases: false,
+    };
+
+    #[tokio::test]
+    async fn test_a_move_to_another_clock_that_takes_the_same_id_starts_with_its_own_dt() {
+        // `n` is on `a` (id 1); the update drops `a`, so `b` becomes id 1, and moves `n`
+        // there. Same id, another clock: its first show.dt is `b`'s own, not `b` minus `a`
+        let (old, a) = RunPlan::new(["n"]).with_clock("a", None, 1.0);
+        let (old, _) = old.with_clock("b", None, 2.0);
+        let (new, b) = RunPlan::new(["n"]).with_clock("b", None, 2.0);
+        assert_eq!(a, b);
+        for time in [REBASES, PURE] {
+            let log = moved(
+                old.clone().on_clock("n", a),
+                new.clone().on_clock("n", b),
+                time,
+            )
+            .await;
+            let log = log.lock().unwrap();
+            let first = &log.ticks[5].show;
+            assert!(approx(first.dt, 0.2), "{time:?}: {}", first.dt);
+            assert!(approx(log.ticks[6].show.dt, 0.2));
+        }
+    }
+
+    #[tokio::test]
+    async fn test_a_node_on_a_clock_whose_id_changes_keeps_its_show_dt() {
+        // `a` goes, so `b` (with `n` on it) moves from id 2 to id 1: not a move at all
+        let (old, _) = RunPlan::new(["n"]).with_clock("a", None, 1.0);
+        let (old, b_old) = old.with_clock("b", None, 0.5);
+        let (new, b_new) = RunPlan::new(["n"]).with_clock("b", None, 0.5);
+        let log = moved(old.on_clock("n", b_old), new.on_clock("n", b_new), PURE).await;
+        let log = log.lock().unwrap();
+        assert!(log.rebases.is_empty());
+        for tick in &log.ticks[1..] {
+            assert!(approx(tick.show.dt, 0.05), "{}", tick.show.dt);
+        }
+        assert!(approx(log.ticks[6].show.t, 0.3));
+    }
+
+    #[tokio::test]
+    async fn test_a_move_between_two_kept_clocks_rebases_from_both_their_times() {
+        // The clocks do not change (no new clock tables): the times come from the same ones
+        let (p, one) = RunPlan::new(["n"]).with_clock("one", None, 1.0);
+        let (p, two) = p.with_clock("two", None, 0.5);
+        let log = moved(p.clone().on_clock("n", one), p.on_clock("n", two), REBASES).await;
+        let log = log.lock().unwrap();
+        assert_eq!(log.rebases.len(), 1);
+        let (from, to) = log.rebases[0];
+        assert!(approx(from, 0.4) && approx(to, 0.2), "{from} {to}");
+        // Its last show time is read on the new clock: dt is the new clock's own
+        assert!(
+            approx(log.ticks[5].show.dt, 0.05),
+            "{}",
+            log.ticks[5].show.dt
+        );
+    }
 }

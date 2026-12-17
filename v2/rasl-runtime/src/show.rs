@@ -179,6 +179,8 @@ pub(crate) struct Rebase {
     pub(crate) to: ClockId,
     /// The `from` clock's time at the swap's last tick, filled in on the show thread.
     pub(crate) from_s: Option<f64>,
+    /// Whether the show rebased it (it had a last tick and the node is running).
+    pub(crate) done: bool,
 }
 
 /// What [`Show::prepare`] found.
@@ -609,7 +611,7 @@ impl Show {
             self.executor.clocks.swap(clocks);
             std::mem::swap(&mut self.executor.clock_inputs, &mut clocks.inputs);
         }
-        for r in &rebased {
+        for r in &mut rebased {
             let (Some(from), Some(runtime)) = (r.from_s, self.nodes.get_mut(&r.id)) else {
                 continue;
             };
@@ -618,6 +620,10 @@ impl Show {
             if let Err(message) = catch(|| node.rebase_show_time(from, to)) {
                 tracing::error!(node_id = %r.id, error = %panicked(&message), "rebase_show_time_panicked");
             }
+            // Its last show time, read on the new clock: its first `show.dt` there is exact
+            runtime.last_show += to - from;
+            runtime.show_clock = r.to;
+            r.done = true;
         }
         let mut retired = Vec::new();
         for id in old_plan.topological_order.iter().rev() {
@@ -644,6 +650,17 @@ impl Show {
         self.executor.timing.forget(ids.clone());
         self.executor.monitor.forget(ids);
         self.nodes.extend(started);
+        // Clock ids are positions in the plan's list, so an update can renumber them: a
+        // node on the same clock (by name) follows its new id and keeps its last show time;
+        // one moved to another clock and not rebased gets its first `show.dt` there from the
+        // wall dt, as a node new to a clock does
+        for (id, runtime) in &mut self.nodes {
+            if old_plan.clock_name(id) == self.plan.clock_name(id) {
+                runtime.show_clock = self.plan.clock_of(id);
+            } else if !rebased.iter().any(|r| r.done && r.id == *id) {
+                runtime.last_show = f64::NAN;
+            }
+        }
         self.executor
             .unstarted
             .extend(failed.iter().map(|id| id.to_string()));

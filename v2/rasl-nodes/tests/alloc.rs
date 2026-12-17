@@ -230,3 +230,58 @@ fn cycle_and_cycle_blend_pulls_allocate_nothing() {
     io.clear("mix");
     assert_eq!(steady_pull_calls(blend.as_mut(), &mut io), 0);
 }
+
+/// Option C (time model decision 2): Waveform, Twinkle and Cycle follow a move to another
+/// show clock by shifting their phase anchors, on the show thread at the swap, with no
+/// allocation; Waveform's output then carries on from where it was.
+#[test]
+fn a_rebase_on_a_clock_move_allocates_nothing_and_keeps_the_waveform_continuous() {
+    let first = |io: &TestIo| -> f32 {
+        io.last("out")
+            .unwrap()
+            .payload()
+            .as_matrix()
+            .unwrap()
+            .data()[[0, 0]]
+    };
+    let at = |t: f64| TickContext::new(0, t, 0.1, t);
+    let mut wave = build(
+        "WaveformNode",
+        json!({"id": "w", "shape": "sawtooth", "frequency_hz": 0.1}),
+    );
+    let mut io = TestIo::for_node(wave.as_ref());
+    io.clear("phase").clear("speed").clear("cycle");
+    wave.pull(&at(9.9), &mut io).unwrap();
+    wave.pull(&at(10.0), &mut io).unwrap();
+    assert!(wave.rebases_show_time());
+    // Moved to a clock that shows 3.0 where the old one showed 10.0
+    let calls = allocations(|| wave.rebase_show_time(10.0, 3.0));
+    assert_eq!(calls, 0);
+    wave.pull(&at(3.1), &mut io).unwrap();
+    io.publish();
+    // The phase of 10.1 s (0.01 of a cycle), not a fresh node's 0.31
+    assert!((first(&io) - 0.01).abs() < 1e-5, "{}", first(&io));
+    for (name, settings) in [
+        ("TwinkleEffectNode", json!({"id": "t"})),
+        ("CycleNode", json!({"id": "c", "output_channels": 64})),
+    ] {
+        let mut node = build(name, settings);
+        let mut io = TestIo::for_node(node.as_ref());
+        for port in ["speed", "phase", "cycle"] {
+            if node.inputs().iter().any(|(p, _)| p == port) {
+                io.clear(port);
+            }
+        }
+        if node.inputs().iter().any(|(p, _)| p == "input") {
+            let pixels = MatrixPayload::new(Array2::from_elem((64, 3), 0.5));
+            io.set("input", Frame::new("i", 0.0, pixels));
+        }
+        node.pull(&at(10.0), &mut io).unwrap();
+        assert!(node.rebases_show_time(), "{name}");
+        assert_eq!(
+            allocations(|| node.rebase_show_time(10.0, 3.0)),
+            0,
+            "{name}"
+        );
+    }
+}

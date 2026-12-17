@@ -204,8 +204,10 @@ pub struct RunPlan {
     pub node_clocks: BTreeMap<Arc<str>, rasl_graph::ClockId>,
     /// The clocks whose rate follows a node's output live (time model T7).
     pub clock_inputs: Vec<rasl_graph::ClockInput>,
-    /// How each node depends on time, as it said at build: what a plan update that moves
-    /// it to another show clock does with it. A node not listed is Stateful and is rebuilt.
+    /// How each node depends on time, as a node built fresh from its settings says (not
+    /// the running object, whose phase a rebase may have moved): what a plan update that
+    /// moves it to another show clock does with it. A node not listed is Stateful and is
+    /// rebuilt.
     pub node_time: BTreeMap<Arc<str>, NodeTime>,
 }
 

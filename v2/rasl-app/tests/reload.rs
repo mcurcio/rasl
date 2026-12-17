@@ -386,3 +386,54 @@ async fn a_stepped_setting_taken_in_place_crossfades_the_sink_below() {
     let between = seen.iter().filter(|v| **v > 1.0 && **v < 2.0).count();
     assert!(between >= 5, "{seen:?}");
 }
+
+/// Records the first value Waveform `w` publishes, per pull.
+struct WaveValues(Arc<Mutex<Vec<f32>>>);
+
+impl rasl_runtime::TickObserver for WaveValues {
+    fn published(&mut self, node: &str, port: &str, frame: &rasl_signal::Frame) {
+        if node == "w" && port == "out" {
+            let m = frame.payload().as_matrix().unwrap();
+            self.0.lock().unwrap().push(m.data()[[0, 0]]);
+        }
+    }
+    fn input(&mut self, _: &str, _: &str, _: &rasl_signal::Frame) {}
+    fn failed(&mut self, _: &str, _: &rasl_graph::NodeError) {}
+}
+
+/// Option C through a reload: a Waveform moved from a clock at rate 1 to one at 0.5 carries
+/// its phase on (no jump back to the new clock's `f · s`), then runs at the new clock's rate.
+#[tokio::test]
+async fn a_waveform_moved_to_a_slower_clock_carries_its_phase_on() {
+    let conf = |on: &str| {
+        let wave = "node Waveform w { shape sawtooth; frequency_hz 0.1; }";
+        let (one, two) = if on == "one" { (wave, "") } else { ("", wave) };
+        format!(
+            "graph {{\n    clock one {{ rate 1; {one} }}\n    clock two {{ rate 0.5; {two} }}\n    \
+             node ConsoleSink out {{ fps 10; connect w; }}\n}}\n"
+        )
+    };
+    let old = load("wave-carry-old", &conf("one"));
+    let running = old.plan.clone();
+    let (mut runtime, clock) = started(old).await;
+    let values = Arc::new(Mutex::new(Vec::new()));
+    runtime.executor_mut().observer = Some(Box::new(WaveValues(Arc::clone(&values))));
+    for n in 0..5 {
+        tick(&mut runtime, &clock, n).await;
+    }
+    let mut new = load("wave-carry-new", &conf("two"));
+    let update = plan_update(&running, &mut new).unwrap();
+    runtime.apply_update(update).await.unwrap();
+    for n in 5..8 {
+        tick(&mut runtime, &clock, n).await;
+    }
+    runtime.stop_nodes().await;
+    let values = values.lock().unwrap();
+    // 0.1 Hz on clock one: 0.1 · t. Swapped after the tick at 0.4 s, where one showed 0.4
+    // and two 0.2: from there it adds 0.1 · (two's time − 0.2), half as fast
+    let expected = [0.0, 0.01, 0.02, 0.03, 0.04, 0.045, 0.05, 0.055];
+    assert_eq!(values.len(), expected.len(), "{values:?}");
+    for (got, want) in values.iter().zip(expected) {
+        assert!((f64::from(*got) - want).abs() < 1e-6, "{values:?}");
+    }
+}

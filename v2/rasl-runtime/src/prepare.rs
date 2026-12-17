@@ -158,6 +158,7 @@ fn restart_moved(
                     from: old,
                     to: new,
                     from_s: None,
+                    done: false,
                 });
                 continue;
             }

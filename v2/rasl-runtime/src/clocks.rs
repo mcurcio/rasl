@@ -1207,6 +1207,27 @@ mod tests {
     }
 
     #[test]
+    fn test_a_rebase_reads_a_kept_live_clocks_integrated_time_not_its_schedule() {
+        let (mut control, mut show) = ClockControl::new(&[spec("live", 0, 1.0)], &[input(1)]);
+        tick(&mut show, 1.0, 1);
+        show.feed(ClockId(1), Some(3.0));
+        tick(&mut show, 2.0, 1);
+        assert_eq!(tick(&mut show, 3.0, 1), (6.0, 3.0));
+        assert_eq!(show.time_at_last_tick(ClockId::ROOT), Some(3.0));
+        let specs = [spec("live", 0, 1.0), spec("other", 0, 0.5)];
+        let next = control.reconfigure(&specs, &[input(1)], 0.0, 3.0, 3.0);
+        let mut swap = control.install(next, &[input(1)]);
+        let calls = rasl_graph::testing::alloc::allocations(|| {
+            assert_eq!(show.time_at_last_tick(ClockId(1)), Some(6.0));
+            show.swap(&mut swap);
+            // The integrated 6, not the schedule's 3; a scheduled clock from its schedule
+            assert_eq!(show.time_after_swap(ClockId(1)), 6.0);
+            assert_eq!(show.time_after_swap(ClockId(2)), 3.0);
+        });
+        assert_eq!(calls, 0);
+    }
+
+    #[test]
     fn test_at_the_end_of_a_run_the_clocks_are_the_ones_the_show_stopped_on() {
         let specs = [spec("b", 0, 1.0), spec("a", 0, 0.5)];
         // The show never took the swap (it failed with the swap in its queue): back
