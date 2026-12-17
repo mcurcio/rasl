@@ -19,6 +19,8 @@ pub struct OutputBuffers {
     spare: Option<Arc<Array2<f32>>>,
     previous_valid: bool,
     acquired: bool,
+    published: Option<Arc<Array2<f32>>>,
+    published_valid: bool,
 }
 
 impl OutputBuffers {
@@ -71,5 +73,26 @@ impl OutputBuffers {
     /// A frame was written instead: there is no previous frame until the next commit.
     pub fn forget_previous(&mut self) {
         self.previous_valid = false;
+    }
+
+    /// The runtime published this pull's frames: what the output holds now is what
+    /// [`OutputBuffers::discard_unpublished`] returns to.
+    pub fn mark_published(&mut self) {
+        self.published = self.front.clone();
+        self.published_valid = self.previous_valid;
+    }
+
+    /// The pull failed and its frames are not published: forget any acquire, commit or write
+    /// since [`OutputBuffers::mark_published`], so the next pull's previous is the last
+    /// published frame, as in Python.
+    pub fn discard_unpublished(&mut self) {
+        self.acquired = false;
+        let unpublished = std::mem::replace(&mut self.front, self.published.clone());
+        if let Some(data) = unpublished {
+            if !self.front.as_ref().is_some_and(|f| Arc::ptr_eq(f, &data)) {
+                self.spare = Some(data);
+            }
+        }
+        self.previous_valid = self.published_valid;
     }
 }

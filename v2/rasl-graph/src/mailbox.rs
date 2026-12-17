@@ -10,7 +10,9 @@
 //! [`Mailbox`] is a triple buffer, a [`Queue`] a preallocated ring, and the wake is a
 //! [`tokio::sync::Notify`], whose `notify_one` is an atomic update when the task is not
 //! waiting, and otherwise takes Notify's short waiter lock once; that lock makes a system
-//! call only if the reader is registering its wait at that same instant.
+//! call only if the reader is registering its wait at that same instant. Under a real-time
+//! scheduler (`SCHED_FIFO`) that brief lock can still invert priority if a normal-priority
+//! reader is preempted while holding it: microseconds, and rare, but not zero.
 
 use std::sync::Arc;
 
