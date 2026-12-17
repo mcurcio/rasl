@@ -180,6 +180,21 @@ pub trait Node: Send + 'static {
         Ok(())
     }
 
+    /// Check settings the node type's update check accepted in place against what only the
+    /// running node knows (Python checks some reloads against node state: a SlotPicker's
+    /// width against the hue table it has seen). The runtime calls it, through
+    /// [`base::check_update`], for every node of a reload before it commits any, so a
+    /// refusal still changes nothing. It runs on the show thread between ticks: compare and
+    /// return, nothing more (no parsing, building, I/O or allocation unless refusing). The
+    /// default accepts.
+    ///
+    /// # Errors
+    /// [`NodeConfigError`] if the node refuses the settings.
+    fn check_update(&self, update: &(dyn Any + Send)) -> Result<(), config::NodeConfigError> {
+        let _ = update;
+        Ok(())
+    }
+
     /// Take the settings the node type's update check ([`crate::NodeType::with_update`]) accepted,
     /// keeping state. Cannot fail. Runs on the show thread between two ticks: only move the
     /// prepared values in (no parsing, building or I/O; those belong in the check, which
@@ -193,6 +208,14 @@ pub trait Node: Send + 'static {
     /// Whether a change in which ports the plan connects needs a restart.
     fn restart_on_wiring_change(&self) -> bool {
         false
+    }
+
+    /// The node type's name as `describe()` shows it (Python's class name): by default the
+    /// Rust type's name without its path.
+    fn type_name(&self) -> &'static str {
+        let full = std::any::type_name::<Self>();
+        let base = full.split('<').next().unwrap_or(full);
+        base.rsplit("::").next().unwrap_or(base)
     }
 
     /// The node as `Any`, for tests and diagnostics that need its concrete type.

@@ -1,0 +1,1185 @@
+//! The runtime: runs a plan. A port of `runtime/runtime.py`.
+//!
+//! [`Runtime`] is what an application holds. It is the control side: the node lifecycle
+//! (start, stop, retries), the [`ResourceRegistry`], plan updates and the
+//! [`RuntimeHandle`] other tasks steer it with. What a tick touches (the node objects, the
+//! [`Executor`], the scheduler's state and the running plan) is the show's
+//! ([`crate::show`]), which runs on its own thread or inline ([`ShowMode`]). A new plan
+//! goes in at a tick boundary, made before it is broken
+//! ([`RuntimeHandle::request_update`]).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use rasl_graph::mailbox::{mailbox, Bell, BellRelay, MailboxReader};
+use rasl_graph::{commit_update, Node, NodeError, TickContext};
+use tokio::sync::{oneshot, Notify};
+
+use crate::clock::{Clock, SystemClock};
+use crate::diagnostics::TimingStats;
+use crate::events::event_rings;
+use crate::executor::{panicked, Executor};
+use crate::lifecycle::{bind_ports, start_node, stop_all, stop_node, NodeMap, NodeRuntime};
+use crate::monitor::NodeMonitor;
+use crate::panic::catch;
+use crate::plan::{NodeObjectsError, PlanUpdate, RunPlan};
+use crate::push::{PushHub, PushIntake};
+use crate::resources::ResourceRegistry;
+use crate::scheduler::{sleep_until, Scheduler};
+use crate::show::{
+    derive, Cmd, Lookup, PrepareOutcome, Prepared, Ret, Retired, Show, ShowExit, ShowMode,
+    ShowThreadOptions, Stats, Swap,
+};
+use crate::timing::{RateError, Rates};
+/// A node a plan update could not start is retried after this many seconds, doubling after
+/// each failure up to [`START_RETRY_MAX_SECONDS`] (owner, 2026-11-21, rasl-blc).
+pub const START_RETRY_FIRST_SECONDS: f64 = 1.0;
+/// The longest wait between start attempts.
+pub const START_RETRY_MAX_SECONDS: f64 = 60.0;
+
+/// Seconds before the next start attempt after `failures` failed ones (1 or more): 1, 2, 4,
+/// ... capped at [`START_RETRY_MAX_SECONDS`].
+pub fn start_retry_delay(failures: u32) -> f64 {
+    let exp = failures.saturating_sub(1).min(30) as i32;
+    START_RETRY_MAX_SECONDS.min(START_RETRY_FIRST_SECONDS * 2f64.powi(exp))
+}
+
+/// When to try again to start a node a plan update could not start.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StartRetry {
+    /// Failed starts so far.
+    pub failures: u32,
+    /// When the next attempt is due, on the runtime's clock.
+    pub due_at: f64,
+}
+
+impl StartRetry {
+    fn failed(&mut self, now: f64) {
+        self.failures += 1;
+        self.due_at = now + start_retry_delay(self.failures);
+    }
+}
+
+/// Why a runtime could not be set up, or a run could not start.
+#[derive(Debug, thiserror::Error)]
+pub enum RuntimeError {
+    /// A node declares a rate that is not a positive, finite number.
+    #[error(transparent)]
+    Rate(#[from] RateError),
+    /// The node objects do not match the plan.
+    #[error(transparent)]
+    Nodes(#[from] NodeObjectsError),
+    /// The show thread was asked for with a clock that is not the system's
+    /// ([`ShowMode::Thread`] needs [`Clock::realtime`]).
+    #[error(
+        "a show thread needs a real-time clock (SystemClock); use ShowMode::Inline with this one"
+    )]
+    Clock,
+    /// The show thread could not be started, or panicked.
+    #[error("show thread: {0}")]
+    ShowThread(String),
+    /// A node failed to start when the run began.
+    #[error("node '{node}' failed to start: {source}")]
+    Start {
+        /// The node.
+        node: String,
+        /// Its error.
+        #[source]
+        source: NodeError,
+    },
+}
+
+/// A plan update is already waiting to be applied.
+#[derive(Debug, thiserror::Error)]
+#[error("a plan update is already waiting to be applied")]
+pub struct UpdatePending(
+    /// The update that was refused.
+    pub Box<PlanUpdate>,
+);
+
+/// The runtime refused a plan update; the old plan goes on running untouched.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("plan update refused: {0}")]
+pub struct UpdateRefused(
+    /// Why: node objects that do not match the plan, or a rate that is not valid.
+    pub String,
+);
+
+/// Why [`Runtime::apply_update`] did not apply an update.
+#[derive(Debug, thiserror::Error)]
+pub enum UpdateError {
+    /// An earlier update is still waiting or being applied.
+    #[error(transparent)]
+    Pending(#[from] UpdatePending),
+    /// The update was refused.
+    #[error(transparent)]
+    Refused(#[from] UpdateRefused),
+}
+
+/// Settings for a [`Runtime`].
+#[derive(Clone, Default)]
+pub struct RuntimeOptions {
+    /// Disable a node whose pull fails this many times in a row, unless the node sets its
+    /// own limit. `None` (the default) never disables a node.
+    pub max_consecutive_errors: Option<u32>,
+    /// The clock ticks are timed on. Defaults to [`SystemClock`].
+    pub clock: Option<Arc<dyn Clock>>,
+    /// Where the show runs: its own thread (the default) or inline.
+    pub show: ShowMode,
+}
+
+impl std::fmt::Debug for RuntimeOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuntimeOptions")
+            .field("max_consecutive_errors", &self.max_consecutive_errors)
+            .field("clock", &self.clock.is_some())
+            .field("show", &self.show)
+            .finish()
+    }
+}
+
+type Pending = Option<(PlanUpdate, oneshot::Sender<Result<(), UpdateRefused>>)>;
+
+#[derive(Default)]
+struct Shared {
+    pending: Mutex<Pending>,
+    /// Set while an update is being applied: another is refused until it is done.
+    applying: AtomicBool,
+    stop: AtomicBool,
+    wake: Notify,
+}
+
+impl Shared {
+    fn update_pending(&self) -> bool {
+        self.pending.lock().expect("pending lock").is_some()
+    }
+
+    fn stopping(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
+}
+
+/// What another task holds to steer a running [`Runtime`] and read its statistics.
+#[derive(Clone)]
+pub struct RuntimeHandle {
+    shared: Arc<Shared>,
+    stats: Arc<Mutex<MailboxReader<Stats>>>,
+}
+
+impl std::fmt::Debug for RuntimeHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RuntimeHandle").finish_non_exhaustive()
+    }
+}
+
+impl RuntimeHandle {
+    /// Ask for a new plan to replace the running one at the next tick boundary. Nodes it
+    /// removes or replaces are stopped, nodes it adds are started, nodes that take new
+    /// settings in place get them, and every other node keeps running untouched while the
+    /// routing and the rates are rebuilt around it.
+    ///
+    /// Returns a receiver that completes once the update has been applied (`Ok`) or
+    /// refused (`Err`, and the old plan runs on). It fails (its sender dropped) when the run
+    /// stops before the update is applied.
+    ///
+    /// # Errors
+    /// If an earlier update is still waiting or being applied.
+    pub fn request_update(
+        &self,
+        update: PlanUpdate,
+    ) -> Result<oneshot::Receiver<Result<(), UpdateRefused>>, UpdatePending> {
+        let mut pending = self.shared.pending.lock().expect("pending lock");
+        if pending.is_some() || self.shared.applying.load(Ordering::SeqCst) {
+            return Err(UpdatePending(Box::new(update)));
+        }
+        let (tx, rx) = oneshot::channel();
+        *pending = Some((update, tx));
+        drop(pending);
+        self.shared.wake.notify_one();
+        Ok(rx)
+    }
+
+    /// Stop the run at the next tick boundary: every node is stopped and every resource closed.
+    pub fn stop(&self) {
+        self.shared.stop.store(true, Ordering::SeqCst);
+        self.shared.wake.notify_one();
+    }
+
+    /// A copy of the per-node pull counts and errors, as the show last published them
+    /// (at most [`Show::STATS_INTERVAL`] seconds old while ticks run). The show never waits
+    /// for a reader: it publishes through a triple buffer.
+    pub fn monitor(&self) -> NodeMonitor {
+        self.stats().monitor
+    }
+
+    /// A copy of the tick latency, pull durations and dropped ticks, as for
+    /// [`RuntimeHandle::monitor`].
+    pub fn timing(&self) -> TimingStats {
+        self.stats().timing
+    }
+
+    /// Both statistics, from the same moment.
+    pub fn stats(&self) -> Stats {
+        self.stats.lock().expect("stats lock").latest().0.clone()
+    }
+}
+
+/// Runs a plan until stopped.
+///
+/// Sinks declare their rates ([`Node::pull_rate`]). The scheduler works out when each is
+/// due; at each tick the due sinks and what feeds them are pulled. Push sources write frames
+/// from their own tasks; what a pushed output produced is published at the start of the
+/// next tick.
+pub struct Runtime {
+    /// The show, here whenever it is not running on its own thread (always, outside
+    /// [`Runtime::run`]).
+    show: Option<Box<Show>>,
+    /// The running plan, as the control side knows it (the show holds the same).
+    plan: Arc<RunPlan>,
+    /// Nodes a plan update added or restarted whose start failed: kept here, not pulled,
+    /// and retried ([`Runtime::unstarted`]).
+    unstarted: NodeMap,
+    /// Nodes a plan update could not start, and when to try each again.
+    pub start_retries: BTreeMap<String, StartRetry>,
+    resources: Arc<ResourceRegistry>,
+    clock: Arc<dyn Clock>,
+    shared: Arc<Shared>,
+    hub: Arc<PushHub>,
+    /// The show's bell, which nodes' mailboxes and queues mark ([`rasl_graph::mailbox`]).
+    bell: Bell,
+    /// Its relay, while no relay thread runs it: inline, it is called after each tick.
+    relay: Option<Arc<BellRelay>>,
+    /// The thread running the relay while the show runs on its own thread.
+    relay_thread: Option<std::thread::JoinHandle<()>>,
+    stats: Arc<Mutex<MailboxReader<Stats>>>,
+    mode: ShowMode,
+    stop_after: Option<f64>,
+    stop_at: Option<f64>,
+}
+
+impl std::fmt::Debug for Runtime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Runtime")
+            .field("plan", &self.plan)
+            .field("mode", &self.mode)
+            .finish_non_exhaustive()
+    }
+}
+
+/// An update between its steps, on the control side.
+/// What the control side has asked of the show thread and not yet seen done.
+#[derive(Default)]
+struct Flight {
+    update: Option<InFlight>,
+    stop_sent: bool,
+}
+
+struct InFlight {
+    done: oneshot::Sender<Result<(), UpdateRefused>>,
+    started: std::time::Instant,
+    summary: Option<Summary>,
+}
+
+/// What an update did, for its log line.
+#[derive(Default)]
+struct Summary {
+    added: Vec<Arc<str>>,
+    removed: Vec<Arc<str>>,
+    restarted: Vec<Arc<str>>,
+    updated: Vec<Arc<str>>,
+    rerouted: Vec<Arc<str>>,
+}
+
+impl Runtime {
+    /// Set up to run `plan` with its node objects, exactly one for each node of the plan.
+    ///
+    /// # Errors
+    /// [`RuntimeError::Nodes`] if a node of the plan has no object, an object names no node
+    /// of the plan, or a node has two; [`RuntimeError::Rate`] if a node declares a rate that
+    /// is not a positive, finite number; [`RuntimeError::Clock`] if a show thread is asked
+    /// for with a clock that is not real time.
+    pub fn new(
+        plan: RunPlan,
+        nodes: impl IntoIterator<Item = (impl Into<Arc<str>>, Box<dyn Node>)>,
+        options: RuntimeOptions,
+    ) -> Result<Self, RuntimeError> {
+        let clock = options
+            .clock
+            .unwrap_or_else(|| Arc::new(SystemClock::new()));
+        if matches!(options.show, ShowMode::Thread(_)) && !clock.realtime() {
+            return Err(RuntimeError::Clock);
+        }
+        let nodes: Vec<(Arc<str>, Box<dyn Node>)> =
+            nodes.into_iter().map(|(id, n)| (id.into(), n)).collect();
+        NodeObjectsError::check(
+            plan.node_order().iter().map(|id| &**id),
+            nodes.iter().map(|(id, _)| &**id),
+        )?;
+        let hub = PushHub::new();
+        let mut map = NodeMap::new();
+        for (id, node) in nodes {
+            let runtime = NodeRuntime::new(&id, node, &hub);
+            map.insert(id, runtime);
+        }
+        let empty = NodeMap::new();
+        let derived = derive(
+            &plan,
+            &Lookup {
+                incoming: &[],
+                nodes: &map,
+                unstarted: &empty,
+            },
+        )?;
+        let plan = Arc::new(plan);
+        let mut pushes = PushIntake::new(Arc::clone(&hub));
+        pushes.add(hub.take_new());
+        let executor = Executor::new(options.max_consecutive_errors, pushes);
+        let resources = Arc::new(ResourceRegistry::with_clock(Arc::clone(&clock)));
+        // Nobody waits on the statistics (they are read when asked for): an immediate bell
+        // with no waiter costs the show one atomic operation
+        let (stats_tx, stats_rx) = mailbox(Stats::default(), &Bell::immediate());
+        let (bell, relay) = Bell::relayed();
+        let show = Show::new(
+            Arc::clone(&plan),
+            map,
+            executor,
+            derived,
+            Arc::clone(&resources),
+            Arc::clone(&clock),
+            stats_tx,
+            bell.clone(),
+        );
+        Ok(Self {
+            show: Some(Box::new(show)),
+            plan,
+            unstarted: NodeMap::new(),
+            start_retries: BTreeMap::new(),
+            resources,
+            clock,
+            shared: Arc::default(),
+            hub,
+            bell,
+            relay: Some(Arc::new(relay)),
+            relay_thread: None,
+            stats: Arc::new(Mutex::new(stats_rx)),
+            mode: options.show,
+            stop_after: None,
+            stop_at: None,
+        })
+    }
+
+    fn show(&self) -> &Show {
+        self.show.as_deref().expect("the show is here outside run")
+    }
+
+    fn show_mut(&mut self) -> &mut Show {
+        self.show
+            .as_deref_mut()
+            .expect("the show is here outside run")
+    }
+
+    /// A handle for other tasks: plan updates, stopping, statistics.
+    pub fn handle(&self) -> RuntimeHandle {
+        RuntimeHandle {
+            shared: Arc::clone(&self.shared),
+            stats: Arc::clone(&self.stats),
+        }
+    }
+
+    /// The plan now running. A plan update replaces it at a tick boundary.
+    pub fn plan(&self) -> &RunPlan {
+        &self.plan
+    }
+
+    /// The nodes that drive ticks, and each one's rate in Hz, in plan order.
+    pub fn rate_drivers(&self) -> &Rates {
+        &self.show().rate_drivers
+    }
+
+    /// The nodes nothing pulls (see [`crate::find_undriven`]).
+    pub fn undriven(&self) -> &[String] {
+        &self.show().undriven
+    }
+
+    /// Nodes a plan update added or restarted whose start failed, sorted. They are not
+    /// pulled, and are retried at tick boundaries after 1, 2, 4 ... seconds (at most a
+    /// minute apart) until one succeeds or a later update removes or replaces them.
+    pub fn unstarted(&self) -> Vec<String> {
+        self.show().unstarted().iter().cloned().collect()
+    }
+
+    /// A node object, by id, started or not.
+    pub fn node(&self, id: &str) -> Option<&dyn Node> {
+        self.node_runtime(id).map(|r| r.node.as_ref())
+    }
+
+    /// A node's runtime state, by id, started or not.
+    pub fn node_runtime(&self, id: &str) -> Option<&NodeRuntime> {
+        self.show().nodes.get(id).or_else(|| self.unstarted.get(id))
+    }
+
+    /// The pull machinery and the frames between nodes.
+    pub fn executor(&self) -> &Executor {
+        &self.show().executor
+    }
+
+    /// The pull machinery, to change.
+    pub fn executor_mut(&mut self) -> &mut Executor {
+        &mut self.show_mut().executor
+    }
+
+    /// When the scheduler started and last ticked.
+    pub fn scheduler(&self) -> &Scheduler {
+        &self.show().scheduler
+    }
+
+    /// Per-node pull counts and errors.
+    pub fn monitor(&self) -> &NodeMonitor {
+        &self.show().executor.monitor
+    }
+
+    /// Tick latency, pull durations and dropped ticks.
+    pub fn timing(&self) -> &TimingStats {
+        &self.show().executor.timing
+    }
+
+    /// The resources nodes share; closed when the runtime stops.
+    pub fn resources(&self) -> &Arc<ResourceRegistry> {
+        &self.resources
+    }
+
+    /// The clock ticks are timed on.
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
+    }
+
+    /// Stop by itself at the first tick due `seconds` or more after the run starts.
+    pub fn stop_after(&mut self, seconds: f64) -> &mut Self {
+        self.stop_after = Some(seconds);
+        self
+    }
+
+    fn should_stop(&self) -> bool {
+        self.shared.update_pending() || self.shared.stopping()
+    }
+
+    fn reached(&self, at: f64) -> bool {
+        self.stop_at.is_some_and(|stop| at >= stop)
+    }
+
+    /// Start every node, in plan order. A node whose start fails ends the run before it
+    /// begins (and every node is stopped again).
+    ///
+    /// # Errors
+    /// The first node that failed to start.
+    pub async fn start_nodes(&mut self) -> Result<(), RuntimeError> {
+        let now = self.clock.now();
+        let (plan, resources, clock, hub, bell) = (
+            Arc::clone(&self.plan),
+            Arc::clone(&self.resources),
+            Arc::clone(&self.clock),
+            Arc::clone(&self.hub),
+            self.bell.clone(),
+        );
+        let show = self.show_mut();
+        show.scheduler.start(now);
+        bind_ports(&plan, &mut show.nodes);
+        for id in &plan.topological_order {
+            if let Err(source) =
+                start_node(&plan, &mut show.nodes, id, &resources, &clock, &hub, &bell).await
+            {
+                self.stop_nodes().await;
+                return Err(RuntimeError::Start {
+                    node: id.to_string(),
+                    source,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Stop every node, downstream first, then close every resource.
+    ///
+    /// No tick rings the bell meanwhile, so a thread does, every millisecond: a node whose
+    /// stop writes to its I/O task and waits for it is woken.
+    pub async fn stop_nodes(&mut self) {
+        let plan = Arc::clone(&self.plan);
+        let ringer = BellRinger::start(self.bell.clone(), self.relay.clone());
+        stop_all(&plan, &mut self.show_mut().nodes).await;
+        self.resources.close_all().await;
+        ringer.stop();
+    }
+
+    /// After a run on the show thread: stop the relay thread, and make a fresh bell for the
+    /// next run (a closed bell stays closed).
+    async fn end_relay_thread(&mut self) {
+        let Some(thread) = self.relay_thread.take() else {
+            return;
+        };
+        self.bell.close();
+        if tokio::task::spawn_blocking(move || thread.join())
+            .await
+            .is_err()
+        {
+            tracing::error!("bell_relay_join_failed");
+        }
+        let (bell, relay) = Bell::relayed();
+        if let Some(show) = self.show.as_mut() {
+            show.bell = bell.clone();
+        }
+        self.bell = bell;
+        self.relay = Some(Arc::new(relay));
+    }
+
+    /// Wake the readers of the mailboxes and queues the last tick's pulls wrote. Inline,
+    /// [`Runtime::tick`] does it after each tick; on the show thread a relay thread does.
+    pub fn wake_marked(&self) {
+        if let Some(relay) = &self.relay {
+            relay.wake_marked();
+        }
+    }
+
+    /// Start every node and run ticks until stopped ([`RuntimeHandle::stop`] or
+    /// [`Runtime::stop_after`]), applying plan updates between ticks; then stop every node
+    /// and close every resource.
+    ///
+    /// # Errors
+    /// If a node fails to start when the run begins, or the show thread cannot start or
+    /// panics (its nodes are then lost unstopped; the resources are still closed).
+    pub async fn run(&mut self) -> Result<(), RuntimeError> {
+        self.start_nodes().await?;
+        self.stop_at = self.stop_after.map(|s| self.show().scheduler.t0 + s);
+        let ran = match self.mode.clone() {
+            ShowMode::Inline => {
+                self.run_inline().await;
+                Ok(())
+            }
+            ShowMode::Thread(options) => self.run_thread(options).await,
+        };
+        // An update that was still waiting is dropped: its receiver fails
+        drop(self.shared.pending.lock().expect("pending lock").take());
+        if self.show.is_some() {
+            self.stop_nodes().await;
+        } else {
+            self.resources.close_all().await;
+        }
+        self.end_relay_thread().await;
+        // A run stops once; a later run starts afresh
+        self.shared.stop.store(false, Ordering::SeqCst);
+        ran
+    }
+
+    /// The show inline: ticks on this task, sleeping on the runtime's clock.
+    async fn run_inline(&mut self) {
+        let mut resume = false;
+        loop {
+            self.show().warn_undriven();
+            if self.shared.stopping() {
+                break;
+            }
+            if self.rate_drivers().is_empty() {
+                self.idle().await;
+            } else {
+                self.run_ticks(resume).await;
+            }
+            if self.shared.stopping() {
+                break;
+            }
+            if self.shared.update_pending() {
+                self.apply_pending_update().await;
+            }
+            resume = true;
+        }
+    }
+
+    /// Run ticks inline until a stop or a plan update is asked for, at a tick boundary.
+    async fn run_ticks(&mut self, resume: bool) {
+        let mut due = self.show_mut().due_times(resume);
+        loop {
+            // A tick boundary: the one place what runs may change
+            if self.should_stop() {
+                return;
+            }
+            let Some((target, sinks)) = due.next() else {
+                return;
+            };
+            if self.reached(target) {
+                self.shared.stop.store(true, Ordering::SeqCst);
+                return;
+            }
+            let shared = Arc::clone(&self.shared);
+            let slept = sleep_until(&self.clock, &shared.wake, target, || {
+                shared.update_pending() || shared.stopping()
+            })
+            .await;
+            if !slept {
+                // Running late: still let everything else run (node tasks, the web server)
+                tokio::task::yield_now().await;
+            }
+            if self.should_stop() {
+                continue;
+            }
+            if !self.start_retries.is_empty() {
+                self.retry_starts().await;
+            }
+            self.show_mut().tick_due(target, &sinks, &mut due);
+            self.wake_marked();
+        }
+    }
+
+    /// With no rate driver nothing ticks: wait for a plan update or a stop, retrying the
+    /// starts that fall due meanwhile.
+    async fn idle(&mut self) {
+        loop {
+            if self.should_stop() {
+                return;
+            }
+            let wake_at = self
+                .next_retry_at()
+                .min(self.stop_at.unwrap_or(f64::INFINITY));
+            if wake_at.is_finite() {
+                let sleep = self.clock.sleep_until(wake_at);
+                tokio::select! {
+                    () = sleep => {}
+                    () = self.shared.wake.notified() => {}
+                }
+            } else {
+                self.shared.wake.notified().await;
+            }
+            if self.should_stop() {
+                return;
+            }
+            if self.reached(self.clock.now()) {
+                self.shared.stop.store(true, Ordering::SeqCst);
+                return;
+            }
+            if !self.start_retries.is_empty() {
+                self.retry_starts().await;
+            }
+        }
+    }
+
+    fn next_retry_at(&self) -> f64 {
+        self.start_retries
+            .values()
+            .map(|r| r.due_at)
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// The show on its own thread; this task is the control side until the show stops.
+    async fn run_thread(&mut self, options: ShowThreadOptions) -> Result<(), RuntimeError> {
+        let show = self.show.take().expect("the show is here before run");
+        show.warn_undriven();
+        // The relay wakes, at normal priority, the readers the show's pulls marked; the show
+        // only rings it once a tick
+        let relay = self.relay.take().and_then(|r| Arc::try_unwrap(r).ok());
+        if let Some(relay) = relay {
+            let started = std::thread::Builder::new()
+                .name("rasl-bell".into())
+                .spawn(move || relay.run());
+            match started {
+                Ok(thread) => self.relay_thread = Some(thread),
+                Err(e) => tracing::error!(error = %e, "bell_relay_not_started"),
+            }
+        }
+        let (mut cmds, cmd_rx) = rtrb::RingBuffer::<Cmd>::new(8);
+        let (ret_tx, mut rets) = rtrb::RingBuffer::<Ret>::new(8);
+        let stop_at = self.stop_at;
+        let shared = Arc::clone(&self.shared);
+        // A reply wakes the control side: Notify's notify_one is an atomic update when this
+        // task is not waiting, else one short lock
+        let wake_control = move || shared.wake.notify_one();
+        // The show thread logs into rings the control side drains (crate::events)
+        let (subscriber, mut events) = event_rings(tracing::level_filters::LevelFilter::current());
+        let thread = std::thread::Builder::new()
+            .name(crate::show::SHOW_THREAD_NAME.into())
+            .spawn(move || {
+                let _logging = tracing::subscriber::set_default(subscriber);
+                show.run_thread(cmd_rx, ret_tx, &options, stop_at, &wake_control)
+            })
+            .map_err(|e| RuntimeError::ShowThread(e.to_string()))?;
+        let show_thread = thread.thread().clone();
+        // A command the queue has no room for waits here, in order, and goes when the show
+        // has taken some: none is ever dropped
+        let mut queued: VecDeque<Cmd> = VecDeque::new();
+        let mut flight = Flight::default();
+        while !thread.is_finished() {
+            events.drain();
+            while let Ok(ret) = rets.pop() {
+                self.on_return(ret, &mut flight, &mut queued).await;
+            }
+            if self.shared.stopping() && !flight.stop_sent {
+                queued.push_back(Cmd::Stop);
+                flight.stop_sent = true;
+            }
+            if !flight.stop_sent && flight.update.is_none() {
+                if let Some((update, done)) = self.take_pending() {
+                    let in_flight = InFlight {
+                        done,
+                        started: std::time::Instant::now(),
+                        summary: None,
+                    };
+                    match crate::prepare::check(&self.plan, update) {
+                        Ok(checked) => {
+                            let unstarted = std::mem::take(&mut self.unstarted);
+                            queued.push_back(Cmd::Prepare(Box::new(checked), unstarted));
+                            flight.update = Some(in_flight);
+                        }
+                        Err(why) => self.finish_update(in_flight, Err(why)),
+                    }
+                } else if self.clock.now() >= self.next_retry_at() {
+                    let started = self.retry_due().await;
+                    if !started.is_empty() {
+                        queued.push_back(Cmd::Attach(started));
+                    }
+                }
+            }
+            while let Some(cmd) = queued.pop_front() {
+                if let Err(rtrb::PushError::Full(cmd)) = cmds.push(cmd) {
+                    queued.push_front(cmd);
+                    break;
+                }
+            }
+            // Also lets the show send a reply it held while this side's queue was full
+            show_thread.unpark();
+            // Woken by a request, a reply, or the next retry; the poll is only a backstop
+            let retry_in =
+                (self.next_retry_at() - self.clock.now()).clamp(0.0, CONTROL_POLL.as_secs_f64());
+            let wait = if queued.is_empty() {
+                Duration::from_secs_f64(retry_in)
+            } else {
+                QUEUED_RETRY
+            };
+            tokio::select! {
+                () = self.shared.wake.notified() => {}
+                () = tokio::time::sleep(wait) => {}
+            }
+        }
+        let joined = tokio::task::spawn_blocking(move || thread.join())
+            .await
+            .map_err(|e| RuntimeError::ShowThread(e.to_string()))?;
+        events.drain();
+        match joined {
+            Ok(ShowExit { show, held, panic }) => {
+                // The show's last replies: a swap it made before the stop still retires
+                // the old nodes, and an update it prepared is dropped unapplied
+                flight.stop_sent = true;
+                while let Ok(ret) = rets.pop() {
+                    self.on_return(ret, &mut flight, &mut queued).await;
+                }
+                for ret in held {
+                    self.on_return(ret, &mut flight, &mut queued).await;
+                }
+                // Commands the show never took: the nodes started for them are stopped
+                // here, and the plan is the one the show ran
+                for cmd in queued {
+                    let nodes = match cmd {
+                        Cmd::Attach(nodes) => nodes,
+                        Cmd::Swap(swap) => swap.started.into_iter().collect(),
+                        Cmd::Prepare(_, unstarted) => {
+                            self.unstarted = unstarted;
+                            continue;
+                        }
+                        Cmd::Stop => continue,
+                    };
+                    self.retire(Retired {
+                        nodes,
+                        slots: Vec::new(),
+                        spent: None,
+                    })
+                    .await;
+                }
+                self.plan = Arc::clone(&show.plan);
+                self.show = Some(Box::new(show));
+                match panic {
+                    None => Ok(()),
+                    Some(message) => Err(RuntimeError::ShowThread(format!("panicked: {message}"))),
+                }
+            }
+            Err(panic) => Err(RuntimeError::ShowThread(format!(
+                "panicked: {}",
+                crate::panic::panic_message(&*panic)
+            ))),
+        }
+    }
+
+    /// Act on one reply from the show thread.
+    async fn on_return(&mut self, ret: Ret, flight: &mut Flight, queued: &mut VecDeque<Cmd>) {
+        match ret {
+            Ret::Prepared(outcome) => match *outcome {
+                PrepareOutcome::Refused {
+                    unstarted,
+                    checked,
+                    why,
+                } => {
+                    self.unstarted = unstarted;
+                    drop(checked);
+                    if let Some(update) = flight.update.take() {
+                        self.finish_update(update, Err(why));
+                    }
+                }
+                PrepareOutcome::Ready(prepared) if flight.stop_sent => {
+                    // The run stops first: the update is dropped unapplied
+                    self.unstarted = prepared.unstarted;
+                    flight.update = None;
+                }
+                PrepareOutcome::Ready(prepared) => {
+                    let (swap, summary) = self.start_incoming(*prepared).await;
+                    if let Some(update) = flight.update.as_mut() {
+                        update.summary = Some(summary);
+                    }
+                    queued.push_back(Cmd::Swap(Box::new(swap)));
+                }
+            },
+            Ret::Retired(retired) => {
+                self.retire(*retired).await;
+                if let Some(update) = flight.update.take() {
+                    self.finish_update(update, Ok(()));
+                }
+            }
+            Ret::Detached(nodes) => {
+                self.retire(Retired {
+                    nodes,
+                    slots: Vec::new(),
+                    spent: None,
+                })
+                .await;
+            }
+            Ret::Reached => self.shared.stop.store(true, Ordering::SeqCst),
+        }
+    }
+
+    fn take_pending(&self) -> Option<(PlanUpdate, oneshot::Sender<Result<(), UpdateRefused>>)> {
+        let mut pending = self.shared.pending.lock().expect("pending lock");
+        let taken = pending.take();
+        if taken.is_some() {
+            self.shared.applying.store(true, Ordering::SeqCst);
+        }
+        taken
+    }
+
+    /// Swap in the waiting plan, inline. Runs between ticks, never during one.
+    pub(crate) async fn apply_pending_update(&mut self) {
+        let Some((update, done)) = self.take_pending() else {
+            return;
+        };
+        let mut flight = InFlight {
+            done,
+            started: std::time::Instant::now(),
+            summary: None,
+        };
+        let checked = match crate::prepare::check(&self.plan, update) {
+            Ok(checked) => checked,
+            Err(why) => {
+                self.finish_update(flight, Err(why));
+                return;
+            }
+        };
+        let unstarted = std::mem::take(&mut self.unstarted);
+        let outcome = self.show().prepare(checked, unstarted);
+        let result = match outcome {
+            PrepareOutcome::Refused { unstarted, why, .. } => {
+                self.unstarted = unstarted;
+                Err(why)
+            }
+            PrepareOutcome::Ready(prepared) => {
+                let (swap, summary) = self.start_incoming(*prepared).await;
+                flight.summary = Some(summary);
+                let retired = self.show_mut().swap(swap);
+                self.retire(retired).await;
+                Ok(())
+            }
+        };
+        self.finish_update(flight, result);
+    }
+
+    fn finish_update(&self, flight: InFlight, result: Result<(), UpdateRefused>) {
+        match (&result, flight.summary) {
+            (Err(e), _) => tracing::error!(error = %e, "plan_update_failed"),
+            (Ok(()), Some(s)) => tracing::info!(
+                added = ?s.added,
+                removed = ?s.removed,
+                restarted = ?s.restarted,
+                updated = ?s.updated,
+                rerouted = ?s.rerouted,
+                duration_ms = flight.started.elapsed().as_secs_f64() * 1000.0,
+                "plan_updated"
+            ),
+            (Ok(()), None) => {}
+        }
+        self.shared.applying.store(false, Ordering::SeqCst);
+        let _ = flight.done.send(result);
+    }
+
+    /// Step 2 of a plan update, while the old plan runs on: build and start the new nodes,
+    /// and give the unstarted nodes their new settings.
+    async fn start_incoming(&mut self, prepared: Prepared) -> (Swap, Summary) {
+        let Prepared {
+            mut update,
+            commits,
+            derived,
+            mut unstarted,
+        } = prepared;
+        let plan = Arc::new(std::mem::take(&mut update.plan));
+        let stopping: Vec<Arc<str>> = update
+            .removed
+            .iter()
+            .chain(&update.restarted)
+            .cloned()
+            .collect();
+        // A node that goes away, or is replaced, stops being retried
+        let mut gone_slots = Vec::new();
+        unstarted.retain(|id, runtime| {
+            let keep = !stopping.contains(id) && plan.contains(id);
+            if !keep {
+                gone_slots.extend(runtime.push_slots());
+                runtime.free_push_slots(&self.hub);
+            }
+            keep
+        });
+        self.start_retries
+            .retain(|id, _| !stopping.iter().any(|s| &**s == id) && plan.contains(id));
+
+        // Unstarted nodes take their new settings now; running ones at the swap
+        let updated: Vec<Arc<str>> = commits.iter().map(|(id, _, _)| Arc::clone(id)).collect();
+        let mut running = Vec::new();
+        for (id, base, own) in commits {
+            match unstarted.get_mut(&id) {
+                Some(runtime) => {
+                    if let Err(message) = catch(|| commit_update(runtime.node.as_mut(), &base, own))
+                    {
+                        tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
+                    }
+                    if let Some(retry) = self.start_retries.get_mut(&*id) {
+                        retry.due_at = 0.0; // new settings: try again at the next tick
+                    }
+                }
+                None => running.push((id, base, own)),
+            }
+        }
+
+        // Make before break: the new nodes start while the old ones still run
+        let mut incoming = NodeMap::new();
+        for (id, node) in std::mem::take(&mut update.nodes) {
+            let runtime = NodeRuntime::new(&id, node, &self.hub);
+            incoming.insert(id, runtime);
+        }
+        bind_ports(&plan, &mut incoming);
+        let now = self.clock.now();
+        let mut failed = Vec::new();
+        for id in &plan.topological_order {
+            if incoming.contains_key(id) && !self.try_start(&plan, &mut incoming, id, true).await {
+                let runtime = incoming.remove(id).expect("checked");
+                unstarted.insert(Arc::clone(id), runtime);
+                failed.push(Arc::clone(id));
+                self.start_retries.insert(
+                    id.to_string(),
+                    StartRetry {
+                        failures: 1,
+                        due_at: now + start_retry_delay(1),
+                    },
+                );
+            }
+        }
+        self.unstarted = unstarted;
+        self.plan = Arc::clone(&plan);
+        let summary = Summary {
+            added: update.added,
+            removed: update.removed,
+            restarted: update.restarted,
+            updated: update.updated.into_iter().map(|u| u.id).collect(),
+            rerouted: update.rerouted,
+        };
+        let swap = Swap {
+            plan,
+            started: incoming,
+            failed,
+            stopping,
+            commits: running,
+            updated,
+            derived,
+            gone_slots,
+            // Taken after the new nodes started: pushes from their start on are kept
+            new_slots: self.hub.take_new(),
+        };
+        (swap, summary)
+    }
+
+    /// After a swap: stop the nodes it took out, downstream first, and free them here.
+    async fn retire(&mut self, retired: Retired) {
+        drop(retired.slots);
+        drop(retired.spent);
+        for (id, runtime) in retired.nodes {
+            let mut one = NodeMap::new();
+            runtime.free_push_slots(&self.hub);
+            if runtime.started() {
+                one.insert(Arc::clone(&id), runtime);
+                stop_node(&mut one, &id).await;
+            }
+            drop(one);
+        }
+    }
+
+    /// Start a node of `nodes`; on failure stop what it started and log it.
+    async fn try_start(
+        &self,
+        plan: &RunPlan,
+        nodes: &mut NodeMap,
+        id: &Arc<str>,
+        first: bool,
+    ) -> bool {
+        let started = start_node(
+            plan,
+            nodes,
+            id,
+            &self.resources,
+            &self.clock,
+            &self.hub,
+            &self.bell,
+        )
+        .await;
+        match started {
+            Ok(()) => true,
+            Err(e) => {
+                // Release what the half-started node acquired before the next attempt
+                stop_node(nodes, id).await;
+                if first {
+                    tracing::error!(node_id = %id, error = %e, retry_in_seconds = start_retry_delay(1), "node_start_failed");
+                } else {
+                    let failures = self.start_retries.get(&**id).map_or(0, |r| r.failures) + 1;
+                    tracing::warn!(node_id = %id, error = %e, failures, retry_in_seconds = start_retry_delay(failures), "node_start_retry_failed");
+                }
+                false
+            }
+        }
+    }
+
+    /// Try again to start each node whose retry is due; return the ones that started, to
+    /// join the show.
+    async fn retry_due(&mut self) -> Vec<(Arc<str>, NodeRuntime)> {
+        let now = self.clock.now();
+        let due: Vec<(String, StartRetry)> = self
+            .start_retries
+            .iter()
+            .filter(|(_, r)| now >= r.due_at)
+            .map(|(id, r)| (id.clone(), *r))
+            .collect();
+        if due.is_empty() {
+            return Vec::new();
+        }
+        let plan = Arc::clone(&self.plan);
+        let mut unstarted = std::mem::take(&mut self.unstarted);
+        // The plan may have changed since the node was bound
+        bind_ports(&plan, &mut unstarted);
+        let mut started = Vec::new();
+        for (id, retry) in due {
+            let arc: Arc<str> = id.as_str().into();
+            if self.try_start(&plan, &mut unstarted, &arc, false).await {
+                self.start_retries.remove(&id);
+                tracing::info!(node_id = %id, failures = retry.failures, "node_started_after_retry");
+                if let Some(runtime) = unstarted.remove(&*arc) {
+                    started.push((arc, runtime));
+                }
+            } else if let Some(r) = self.start_retries.get_mut(&id) {
+                r.failed(now);
+            }
+        }
+        self.unstarted = unstarted;
+        started
+    }
+
+    /// Inline: retry the starts that are due, and swap in the ones that start.
+    async fn retry_starts(&mut self) {
+        for (id, runtime) in self.retry_due().await {
+            if let Some(detached) = self.show_mut().attach(id, runtime) {
+                self.retire(Retired {
+                    nodes: vec![detached],
+                    slots: Vec::new(),
+                    spent: None,
+                })
+                .await;
+            }
+        }
+    }
+
+    /// One tick, inline: retry starts that are due, pull each due sink and what feeds it,
+    /// then let the shared resources finish the tick.
+    pub async fn tick<S: AsRef<str>>(&mut self, tick: &TickContext, sinks: &[S]) {
+        if !self.start_retries.is_empty() {
+            self.retry_starts().await;
+        }
+        self.show_mut().tick(tick, sinks);
+        self.wake_marked();
+    }
+
+    /// Apply a plan update now, as the run loop does between ticks. For tests and tools
+    /// that drive ticks themselves ([`crate::Ticker`]).
+    ///
+    /// # Errors
+    /// If an earlier update is still waiting, or this one is refused.
+    pub async fn apply_update(&mut self, update: PlanUpdate) -> Result<(), UpdateError> {
+        let done = self.handle().request_update(update)?;
+        self.apply_pending_update().await;
+        done.await.expect("applied above")?;
+        Ok(())
+    }
+
+    /// Start a tick by hand: publish what pushed outputs produced since the last tick. For
+    /// tests and tools that drive ticks themselves; [`Runtime::tick`] does it too.
+    pub fn begin_tick(&mut self) {
+        let show = self.show_mut();
+        show.executor.begin_tick(&mut show.nodes);
+    }
+
+    pub(crate) fn nodes_mut(&mut self) -> &mut NodeMap {
+        &mut self.show_mut().nodes
+    }
+}
+
+/// The longest the control side waits without looking at the show thread: a backstop, since
+/// every reply wakes it.
+const CONTROL_POLL: Duration = Duration::from_millis(100);
+
+/// While nodes stop, the bell is rung this often.
+const RING_WHILE_STOPPING: Duration = Duration::from_millis(1);
+
+/// A thread that rings the bell (or wakes the relay's marked readers itself, inline) until
+/// stopped.
+struct BellRinger {
+    done: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl BellRinger {
+    fn start(bell: Bell, relay: Option<Arc<BellRelay>>) -> Self {
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = Arc::clone(&done);
+        let thread = std::thread::Builder::new()
+            .name("rasl-bell-stop".into())
+            .spawn(move || {
+                while !flag.load(Ordering::Acquire) {
+                    match &relay {
+                        Some(relay) => relay.wake_marked(),
+                        None => bell.ring(),
+                    }
+                    std::thread::sleep(RING_WHILE_STOPPING);
+                }
+            })
+            .map_err(|e| tracing::warn!(error = %e, "bell_ringer_not_started"))
+            .ok();
+        Self { done, thread }
+    }
+
+    fn stop(self) {
+        self.done.store(true, Ordering::Release);
+        if let Some(thread) = self.thread {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// While commands wait for room in the show's queue, the control side looks again this
+/// often.
+const QUEUED_RETRY: Duration = Duration::from_millis(1);

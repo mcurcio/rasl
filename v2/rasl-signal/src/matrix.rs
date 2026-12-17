@@ -110,6 +110,43 @@ impl MatrixPayload {
         Ok(Self { ty, data, tags })
     }
 
+    /// A payload of type `ty` over shared `data` that the caller has already normalised in
+    /// place with `ty`'s validator ([`MatrixPayload::normalize_in_place`]), so nothing is
+    /// copied whatever the type. A double buffer uses it to publish a normalising type
+    /// (`BoolPayload`) without allocating.
+    ///
+    /// # Errors
+    /// If `ty` is not a matrix type or would reshape `data`.
+    pub fn shared_normalized(
+        ty: &'static PayloadType,
+        data: Arc<Array2<f32>>,
+        tags: Tags,
+    ) -> Result<Self, PayloadError> {
+        if ty.kind != PayloadKind::Matrix || needs_shape(ty, &data) {
+            return Self::shared(ty, data, tags);
+        }
+        Ok(Self { ty, data, tags })
+    }
+
+    /// Normalise `data` for type `ty` in place (its validator; `BoolPayload` maps non-zero
+    /// to 1), when `ty` keeps the data's shape. Returns whether it did: `false` for a type
+    /// that would reshape it, which only [`MatrixPayload::of_type`] can do.
+    ///
+    /// # Errors
+    /// The validator's.
+    pub fn normalize_in_place(
+        ty: &'static PayloadType,
+        data: &mut Array2<f32>,
+    ) -> Result<bool, PayloadError> {
+        if needs_shape(ty, data) {
+            return Ok(false);
+        }
+        if let Some(validate) = ty.validate {
+            validate(ty, data)?;
+        }
+        Ok(true)
+    }
+
     /// This payload's data and tags as type `ty` (no copy unless `ty` normalises values).
     ///
     /// # Errors

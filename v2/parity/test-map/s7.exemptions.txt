@@ -1,0 +1,5 @@
+# S7 Runtime (PR 37). Format as in ../test-exemptions.txt.
+tests/graph/test_ports.py::TestOutputPortBuffers::test_a_published_frame_is_unchanged_until_the_fill_after_the_next_publish  A Rust frame shares its array, so a buffer a reader holds is never lent again (owner, 2026-12-17); the stronger rule is rasl-runtime::test_a_published_frame_is_never_written_over
+tests/graph/test_ports.py::TestOutputPortBuffers::test_resizing_reuses_the_buffer_while_it_is_big_enough  rasl_graph::OutputBuffers lends a new array on a shape change, and Rust's acquire takes no components argument
+tests/graph/test_ports.py::TestOutputPortBuffers::test_a_commit_not_over_the_acquired_buffer_publishes_without_a_swap  A Rust commit carries no data of its own, so a commit with nothing acquired fails (rasl-runtime::test_a_commit_without_an_acquire_fails)
+tests/graph/test_graph_input.py::test_it_passes_on_the_rows_its_outside_connect_fills  deferred rasl-app: runs a graph type loaded from a config, which needs rasl-config and rasl-runtime together

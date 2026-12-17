@@ -21,6 +21,17 @@ static RGB: PayloadType = PayloadType::plain(
     PayloadKind::Matrix,
 );
 
+static RGB_COLOR: PayloadType = PayloadType {
+    model: Some("srgb"),
+    ..PayloadType::plain(
+        "RgbColorTest",
+        "color",
+        Some(&MATRIX),
+        Some(3),
+        PayloadKind::Matrix,
+    )
+};
+
 fn header_of(ty: &'static PayloadType) -> FrameHeader {
     FrameHeader {
         topic: "t".into(),
@@ -184,19 +195,43 @@ fn a_written_frame_is_published_without_a_swap() {
 #[test]
 fn a_commit_not_over_the_acquired_buffer_publishes_without_a_swap() {
     // In Rust a commit always uses the lent buffer; what publishes without a swap is a type
-    // that normalises values, whose commit copies them (Python's BoolPayload).
+    // that reshapes the data, whose commit copies it (one column as 3-component colours).
     let mut buffers = OutputBuffers::default();
     let lent = {
         let mut acquired = buffers.acquire((3, 1));
-        acquired.buf.fill(2.0);
+        acquired.buf.fill(0.5);
         acquired.buf.as_ptr()
     };
-    buffers.commit(&header_of(&BOOL)).unwrap();
+    buffers.commit(&header_of(&RGB_COLOR)).unwrap();
     let frame = buffers.publish().unwrap();
-    assert_eq!(values(&frame), [1.0; 3]);
+    assert_eq!(frame.payload().as_matrix().unwrap().data().dim(), (1, 3));
     assert_ne!(data_ptr(&frame), lent);
     assert!(buffers.previous().is_none());
     assert!(buffers.commit(&header()).is_err()); // and a commit needs an acquire
+}
+
+#[test]
+fn a_normalising_type_is_normalised_in_the_buffer_without_a_copy() {
+    // Python's BoolPayload copies (and loses previous); here the buffer is normalised.
+    let mut buffers = OutputBuffers::default();
+    let header = header_of(&BOOL);
+    let mut published = None;
+    let mut tick = |buffers: &mut OutputBuffers| {
+        let lent = {
+            let mut acquired = buffers.acquire((64, 1));
+            acquired.buf.fill(2.0);
+            acquired.buf.as_ptr()
+        };
+        buffers.commit(&header).unwrap();
+        published = buffers.publish();
+        assert_eq!(data_ptr(published.as_ref().unwrap()), lent);
+    };
+    tick(&mut buffers);
+    tick(&mut buffers);
+    assert_eq!(allocations(|| (0..50).for_each(|_| tick(&mut buffers))), 0);
+    assert_eq!(values(published.as_ref().unwrap()), [1.0; 64]);
+    buffers.acquire((64, 1));
+    assert!(buffers.previous().is_some());
 }
 
 #[test]
