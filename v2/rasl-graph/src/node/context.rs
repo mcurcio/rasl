@@ -15,26 +15,67 @@ use super::wiring::Wiring;
 /// A future a node runs in the background, until the node stops.
 pub type BackgroundTask = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
-/// Writes frames to a pushed output from outside `pull` (a background task, as data
-/// arrives). What it writes is published at the start of the next tick.
+/// Where pushed frames go: the runtime's slots, drained by the show thread at the start of
+/// each tick. Pushing never blocks or allocates on the show thread; within a tick the latest
+/// frame per slot wins.
+pub trait PushSink: Send + Sync {
+    /// Put `frame` in `slot`, replacing any frame not yet published.
+    fn push(&self, slot: usize, frame: Frame);
+    /// Put every frame in its slot so that all become visible at the same tick start.
+    fn push_all(&self, frames: Vec<(usize, Frame)>);
+}
+
+/// Writes frames to a pushed output from outside `pull` (an I/O task, as data arrives).
+/// What it writes is published at the start of the next tick; latest wins.
 #[derive(Clone)]
-pub struct Pusher(Arc<dyn Fn(Frame) + Send + Sync>);
+pub struct Pusher {
+    sink: Arc<dyn PushSink>,
+    slot: usize,
+}
+
+/// [`Pusher::push_all`] refused its pushers.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PushBatchError {
+    /// The pushers belong to different runtimes, which cannot publish at one tick.
+    #[error("the pushers of one batch must come from the same runtime")]
+    MixedRuntimes,
+}
 
 impl Pusher {
-    /// A pusher calling `f` with each frame.
-    pub fn new(f: impl Fn(Frame) + Send + Sync + 'static) -> Self {
-        Self(Arc::new(f))
+    /// A pusher writing to `slot` of `sink`. The runtime builds these.
+    pub fn new(sink: Arc<dyn PushSink>, slot: usize) -> Self {
+        Self { sink, slot }
     }
 
     /// Push a frame.
     pub fn push(&self, frame: Frame) {
-        (self.0)(frame);
+        self.sink.push(self.slot, frame);
+    }
+
+    /// Push several frames, one per pusher, so all become visible at the same tick start
+    /// (frames that only mean something together, such as sACN universes released by one
+    /// sync). Latest wins per pusher and per batch; if a pusher is also pushed on its own
+    /// between the same two ticks, which frame wins is unspecified.
+    ///
+    /// # Errors
+    /// [`PushBatchError::MixedRuntimes`] if the pushers come from different runtimes;
+    /// nothing is pushed then.
+    pub fn push_all(frames: Vec<(Pusher, Frame)>) -> Result<(), PushBatchError> {
+        let Some((first, _)) = frames.first() else {
+            return Ok(());
+        };
+        let sink = Arc::clone(&first.sink);
+        if frames.iter().any(|(p, _)| !Arc::ptr_eq(&p.sink, &sink)) {
+            return Err(PushBatchError::MixedRuntimes);
+        }
+        sink.push_all(frames.into_iter().map(|(p, f)| (p.slot, f)).collect());
+        Ok(())
     }
 }
 
 impl fmt::Debug for Pusher {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Pusher")
+        f.debug_struct("Pusher").field("slot", &self.slot).finish()
     }
 }
 
@@ -78,7 +119,9 @@ pub type CloseFn =
 /// sender sends its sync packet, a receiver drops idle universes.
 pub trait EndOfTick: Send + Sync {
     /// Called once per tick after every pull, also when a pull failed, never during a plan
-    /// update. An error is logged by the runtime, rate-limited, as Python logs it; the hook
+    /// update. Runs on the show thread under the same rules as [`crate::Node::pull`]: no
+    /// blocking, system calls or allocation in the steady state (hand I/O to a task through
+    /// [`crate::mailbox`]). An error is logged by the runtime, rate-limited, as Python logs it; the hook
     /// stays registered.
     ///
     /// # Errors

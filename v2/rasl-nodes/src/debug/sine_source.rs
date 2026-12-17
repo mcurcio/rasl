@@ -168,7 +168,9 @@ impl Node for SineSourceNode {
         false
     }
 
-    /// Start the background task that pushes a frame to `dmx` every `1 / fps` seconds.
+    /// Start the I/O task that pushes a frame to `dmx` every `1 / fps` seconds. It builds each
+    /// frame off the show thread and hands it over through the [`rasl_graph::Pusher`]
+    /// (latest wins), so nothing here runs in the show thread's steady state.
     ///
     /// # Errors
     /// If the runtime gives no pusher for `dmx`, or `fps` truncates to 0 (Python divides by zero).

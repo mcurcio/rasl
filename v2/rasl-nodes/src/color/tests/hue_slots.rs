@@ -14,7 +14,7 @@ use std::time::Instant;
 use ndarray::{s, Array1, Array2, ArrayView2};
 use rasl_color::hue_table::{DARK_ROW, NEUTRAL_ROW};
 use rasl_graph::testing::TestIo;
-use rasl_graph::{Node, NodeError, PortIo, TickContext};
+use rasl_graph::{Acquired, FrameHeader, Node, NodeError, PortIo, TickContext};
 use rasl_signal::bins::SlotKind;
 use rasl_signal::rng::Generator;
 use rasl_signal::{Frame, MatrixPayload};
@@ -169,8 +169,14 @@ impl PortIo for Ports {
     fn write(&mut self, port: &str, frame: Frame) -> Result<(), NodeError> {
         self.inner.write(port, frame)
     }
-    fn take_previous(&mut self, port: &str) -> Option<Frame> {
-        self.inner.take_previous(port)
+    fn acquire(&mut self, port: &str, rows: usize) -> Result<Acquired<'_>, NodeError> {
+        self.inner.acquire(port, rows)
+    }
+    fn commit(&mut self, port: &str, header: FrameHeader) -> Result<(), NodeError> {
+        self.inner.commit(port, header)
+    }
+    fn previous(&self, port: &str) -> Option<ndarray::ArrayView2<'_, f32>> {
+        self.inner.previous(port)
     }
     fn connected(&self, port: &str) -> bool {
         self.wired.iter().any(|w| w == port)
