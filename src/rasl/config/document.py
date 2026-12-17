@@ -162,7 +162,11 @@ def is_shipped(resolved_path: str) -> bool:
 
 def changed_shipped(graph: WrittenGraph) -> list[str]:
     """The paths of ``graph``'s shipped files (``is_shipped``) whose text was edited since loading."""
-    return [path for path, document in graph.documents.items() if document.text != document.saved_text and is_shipped(path)]
+    return [
+        path
+        for path, document in graph.documents.items()
+        if document.text != document.saved_text and is_shipped(path)
+    ]
 
 
 def shipped_spec(resolved_path: str) -> str:
@@ -350,9 +354,7 @@ def edit_error(error: BadTextError, what: str) -> ConfigError:
     """
     first = error.diagnostics[0]
     start = first.span.start
-    return ConfigError(
-        f"{first.message} in {what!r}", line=start.line + 1, column=start.column
-    )
+    return ConfigError(f"{first.message} in {what!r}", line=start.line + 1, column=start.column)
 
 
 LostUpdate = LostUpdateError

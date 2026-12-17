@@ -114,12 +114,8 @@ class TestSeededRandomNode:
 
     def test_same_seed_same_values(self):
         """Same seed should produce identical values."""
-        config1 = SeededRandomNode.Config(
-            id="rand1", seed=12345, output_channels=100, output_type="phase"
-        )
-        config2 = SeededRandomNode.Config(
-            id="rand2", seed=12345, output_channels=100, output_type="phase"
-        )
+        config1 = SeededRandomNode.Config(id="rand1", seed=12345, output_channels=100, output_type="phase")
+        config2 = SeededRandomNode.Config(id="rand2", seed=12345, output_channels=100, output_type="phase")
         node1 = SeededRandomNode(config1)
         node2 = SeededRandomNode(config2)
 
@@ -127,12 +123,8 @@ class TestSeededRandomNode:
 
     def test_different_seed_different_values(self):
         """Different seeds should produce different values."""
-        config1 = SeededRandomNode.Config(
-            id="rand1", seed=12345, output_channels=100, output_type="phase"
-        )
-        config2 = SeededRandomNode.Config(
-            id="rand2", seed=54321, output_channels=100, output_type="phase"
-        )
+        config1 = SeededRandomNode.Config(id="rand1", seed=12345, output_channels=100, output_type="phase")
+        config2 = SeededRandomNode.Config(id="rand2", seed=54321, output_channels=100, output_type="phase")
         node1 = SeededRandomNode(config1)
         node2 = SeededRandomNode(config2)
 
@@ -140,9 +132,7 @@ class TestSeededRandomNode:
 
     def test_phase_output_range(self):
         """Phase output should be in [0, 1]."""
-        config = SeededRandomNode.Config(
-            id="rand", seed=11337, output_channels=1000, output_type="phase"
-        )
+        config = SeededRandomNode.Config(id="rand", seed=11337, output_channels=1000, output_type="phase")
         node = SeededRandomNode(config)
 
         assert np.all(node._values >= 0.0)
@@ -533,7 +523,9 @@ async def test_twinkle_writes_the_model_its_mode_computes_in(mode: str, source: 
 
 
 @pytest.mark.parametrize("source", ["oklab", "linear", "srgb", "hsl"])
-async def test_twinkle_brightness_keeps_each_hue_and_its_largest_channel_follows_the_envelope(source: str) -> None:
+async def test_twinkle_brightness_keeps_each_hue_and_its_largest_channel_follows_the_envelope(
+    source: str,
+) -> None:
     """The light is scaled by srgb_decode(envelope): chromaticity kept, largest sRGB channel at the envelope's share."""
     from rasl.color import convert
 

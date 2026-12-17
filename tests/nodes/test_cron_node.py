@@ -109,7 +109,9 @@ MONDAY_2205 = datetime(2026, 11, 23, 22, 5)
         ("* * 22 * 0", SUNDAY_2200, True),
     ],
 )
-async def test_the_output_is_true_while_the_local_time_matches(schedule: str, when: datetime, expected: bool) -> None:
+async def test_the_output_is_true_while_the_local_time_matches(
+    schedule: str, when: datetime, expected: bool
+) -> None:
     assert await _matches(schedule, when) is expected
 
 

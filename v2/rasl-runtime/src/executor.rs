@@ -556,8 +556,7 @@ impl Executor {
                     match populated {
                         Ok(mut frame) => {
                             // A sink input fading after a plan update takes the mix instead
-                            if let Some(f) = frame.as_ref().filter(|_| !self.fades.list.is_empty())
-                            {
+                            if let Some(f) = frame.as_ref().filter(|_| self.fades.running > 0) {
                                 if let Some(blended) = self.fades.apply(id, port, f, tick.t) {
                                     if let Some(raw) = frame.replace(blended) {
                                         self.trash.discard(raw);

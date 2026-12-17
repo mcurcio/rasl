@@ -1,5 +1,4 @@
-"""Assembling and validating a graph, and compiling it into an ExecutionPlan.
-"""
+"""Assembling and validating a graph, and compiling it into an ExecutionPlan."""
 
 from __future__ import annotations
 
@@ -70,9 +69,7 @@ class PortValuesError(PortTypeError):
 
     def __init__(self, edge: Edge, message: str, *, supplied: int, takes: int) -> None:
         """Record the first edge into the port, the message and both numbers."""
-        super().__init__(
-            edge, message, problem=ConnectProblem.MULTIPLE, supplied=supplied, takes=takes
-        )
+        super().__init__(edge, message, problem=ConnectProblem.MULTIPLE, supplied=supplied, takes=takes)
 
 
 class CycleWarning(UserWarning):
@@ -242,9 +239,7 @@ class GraphBuilder:
         ):
             problem = self._slice_out_of_range(label, slice_, port_spec)
             if problem is not None:
-                raise ConnectValueError(
-                    ConnectProblem.SLICE_RANGE, problem, source=src_end, target=tgt_end
-                )
+                raise ConnectValueError(ConnectProblem.SLICE_RANGE, problem, source=src_end, target=tgt_end)
 
         # Type compatibility check. A pass-through output's type depends on what feeds
         # it, which may not be connected yet: build() checks those edges.
@@ -277,9 +272,7 @@ class GraphBuilder:
             self._declared_type,
         )
         if problem is not None:
-            raise ConnectTypeError(
-                ConnectProblem.NOT_SLICEABLE, problem, source=src_end, target=tgt_end
-            )
+            raise ConnectTypeError(ConnectProblem.NOT_SLICEABLE, problem, source=src_end, target=tgt_end)
         self._check_count(edge, src_port_spec, tgt_port_spec)
         self._check_no_overlap(edge, src_port_spec, tgt_port_spec)
 
@@ -514,7 +507,12 @@ class GraphBuilder:
                     other=_source_end(other),
                 )
             o_start, o_end = self._written_rows(other)
-            if (end is None or o_start < end) and (o_end is None or start < o_end) and start != end and o_start != o_end:
+            if (
+                (end is None or o_start < end)
+                and (o_end is None or start < o_end)
+                and start != end
+                and o_start != o_end
+            ):
                 raise ConnectValueError(
                     ConnectProblem.OVERLAP,
                     f"Overlapping connections into {edge.target}.{edge.target_port}: "
@@ -550,7 +548,9 @@ class GraphBuilder:
             return None
         if slice_.start >= limit or (slice_.end is not None and slice_.end > limit):
             end = "" if slice_.end is None else slice_.end
-            size = f"has {limit} elements" if spec.fixed_count is not None else f"has at most {limit} elements"
+            size = (
+                f"has {limit} elements" if spec.fixed_count is not None else f"has at most {limit} elements"
+            )
             return f"Slice [{slice_.start}:{end}] is out of range for port {label}, which {size}"
         return None
 
@@ -603,9 +603,12 @@ class GraphBuilder:
         for name in spec.spec.follows_types:
             port = inputs.get(name)
             feeding = {
-                self._received(port, self._output_type(e.source, e.source_port, incoming_by_node, resolved, resolving))
+                self._received(
+                    port, self._output_type(e.source, e.source_port, incoming_by_node, resolved, resolving)
+                )
                 for e in incoming_by_node[node_id]
-                if e.target_port == name and not self._type_follows_back(e.source, e.source_port, key, incoming_by_node)
+                if e.target_port == name
+                and not self._type_follows_back(e.source, e.source_port, key, incoming_by_node)
             }
             if feeding:
                 feeds[name] = feeding.pop() if len(feeding) == 1 else None
@@ -649,7 +652,9 @@ class GraphBuilder:
                 continue
             followed = spec.spec.follows_types
             stack.extend(
-                (e.source, e.source_port) for e in incoming_by_node.get(key[0], ()) if e.target_port in followed
+                (e.source, e.source_port)
+                for e in incoming_by_node.get(key[0], ())
+                if e.target_port in followed
             )
         return False
 
@@ -665,9 +670,7 @@ class GraphBuilder:
             src_spec = get_outputs(self._nodes[edge.source]).get(edge.source_port)
             if src_spec is None or src_spec.spec.same_as is None:
                 continue
-            src_type = self._output_type(
-                edge.source, edge.source_port, incoming_by_node, resolved, set()
-            )
+            src_type = self._output_type(edge.source, edge.source_port, incoming_by_node, resolved, set())
             tgt_spec = get_inputs(self._nodes[edge.target]).get(edge.target_port)
             if src_type is None or tgt_spec is None:
                 continue
@@ -679,9 +682,7 @@ class GraphBuilder:
             try:
                 # A pass-through's width follows its input, known only once the counts are:
                 # _check_pass_through_widths checks it after them
-                self._check_type(
-                    src_type, None, tgt_spec.spec, _source_end(edge), _target_end(edge), message
-                )
+                self._check_type(src_type, None, tgt_spec.spec, _source_end(edge), _target_end(edge), message)
             except ConnectTypeError as error:
                 raise PortTypeError(edge, error.message) from error
 
@@ -718,10 +719,16 @@ class GraphBuilder:
                 if len(edges) < 2:
                     continue
                 typed = [
-                    (e, self._output_type(e.source, e.source_port, incoming_by_node, resolved, set())) for e in edges
+                    (e, self._output_type(e.source, e.source_port, incoming_by_node, resolved, set()))
+                    for e in edges
                 ]
                 colour = next(
-                    ((e, t) for e, t in typed if t is not None and getattr(t, "model_name", None) is not None), None
+                    (
+                        (e, t)
+                        for e, t in typed
+                        if t is not None and getattr(t, "model_name", None) is not None
+                    ),
+                    None,
                 )
                 if colour is None:
                     continue
@@ -740,7 +747,9 @@ class GraphBuilder:
                 edge, other = clash
                 what = other.__name__
                 whose = (
-                    f"one port whose type {node_id} passes on" if port_name in followed else f"{node_id}.{port_name}"
+                    f"one port whose type {node_id} passes on"
+                    if port_name in followed
+                    else f"{node_id}.{port_name}"
                 )
                 raise PortTypeError(
                     edge,
@@ -829,9 +838,13 @@ class GraphBuilder:
                     continue
                 for name in spec.follows_types:
                     edge = next((e for e in incoming_by_node[node_id] if e.target_port == name), None)
-                    if edge is not None and self._output_type(
-                        edge.source, edge.source_port, incoming_by_node, resolved, set()
-                    ) is carried:
+                    if (
+                        edge is not None
+                        and self._output_type(
+                            edge.source, edge.source_port, incoming_by_node, resolved, set()
+                        )
+                        is carried
+                    ):
                         break
                 else:
                     continue
@@ -937,8 +950,10 @@ class GraphBuilder:
         for edge in edges:
             spec = get_outputs(self._nodes[edge.source]).get(edge.source_port).spec
             rows = self._supplied_rows(edge, spec)
-            sources.append(f"{self._label(edge.source, edge.source_port, edge.source_slice)} "
-                           f"({rows} rows × {spec.known_components})")
+            sources.append(
+                f"{self._label(edge.source, edge.source_port, edge.source_slice)} "
+                f"({rows} rows × {spec.known_components})"
+            )
         message = (
             f"Value count mismatch: {node_id}.{port_name} is supplied {total} values by "
             f"{', '.join(sources)}, which is not a multiple of {multiple}"
@@ -1014,7 +1029,9 @@ class GraphBuilder:
         order, cycles = toposort_with_cycles(list(self._nodes), forward)
         return adjacency, order, cycles, find_back_edges(adjacency, feedback)
 
-    def _output_types(self, incoming_by_node: Dict[str, List[Edge]]) -> Dict[Tuple[str, str], Type[FramePayload]]:
+    def _output_types(
+        self, incoming_by_node: Dict[str, List[Edge]]
+    ) -> Dict[Tuple[str, str], Type[FramePayload]]:
         """The type every output carries, where it resolves (``ExecutionPlan.output_types``)."""
         resolved: Dict[tuple[str, str], Optional[Type[FramePayload]]] = {}
         types = {}
@@ -1088,9 +1105,7 @@ class GraphBuilder:
         adjacency, order, cycles, back_edges = self._ordering()
 
         if cycles:
-            cycle_strs = [
-                " → ".join(cycle + [cycle[0]]) for cycle in cycles
-            ]
+            cycle_strs = [" → ".join(cycle + [cycle[0]]) for cycle in cycles]
             message = (
                 "Cycle(s) detected in graph:\n"
                 + "\n".join(f"  {s}" for s in cycle_strs)

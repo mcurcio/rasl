@@ -59,7 +59,9 @@ def make_node(node: ExpandedNode, tree: Rendered) -> BaseNode:
     """
     if node.kind == "input":
         return GraphInputNode(GraphInputNode.Config(id=node.path_id))
-    node_class, config = node_config(node.type, node.path_id, node.directive, tree, node.params, node.supplied)
+    node_class, config = node_config(
+        node.type, node.path_id, node.directive, tree, node.params, node.supplied
+    )
     return node_class(config)
 
 

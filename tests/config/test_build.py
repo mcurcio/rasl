@@ -24,6 +24,7 @@ def setup_nodes():
     # Import nodes to trigger registration (don't reset registry)
     import rasl.nodes  # noqa: F401
     from rasl.graph.node import ensure_nodes_loaded
+
     ensure_nodes_loaded()
     yield
 
@@ -157,7 +158,9 @@ class TestParseConfig:
         )
 
     def test_invalid_field_is_placed_on_its_directive(self):
-        config = "graph {\n    node SineSource sine {\n        fps 30;\n        output_channels many;\n    }\n}\n"
+        config = (
+            "graph {\n    node SineSource sine {\n        fps 30;\n        output_channels many;\n    }\n}\n"
+        )
         with pytest.raises(ConfigError, match="Invalid config for node 'sine'") as exc_info:
             parse_config(config)
 
@@ -179,13 +182,13 @@ class TestParseConfig:
 
     def test_parse_with_metadata(self):
         """Test parsing node with metadata."""
-        config = '''
+        config = """
         graph {
             node SineSource sine {
                 metadata "colorSpace=rgb";
             }
         }
-        '''
+        """
         plan = parse_config(config)
         node = plan.nodes["sine"]
         assert node._metadata == {"colorSpace": "rgb"}
@@ -273,7 +276,7 @@ class TestValuesAfterTheNodeName:
         with pytest.raises(ConfigError, match="cron node supports 1-5 fields, got 6"):
             parse_config("graph {\n    node cron every * * * * * *;\n}\n")
         # With no fields on the line, the schedule comes from the block
-        plan = parse_config("graph {\n    node cron every { schedule \"*/5 * * * *\"; }\n}\n")
+        plan = parse_config('graph {\n    node cron every { schedule "*/5 * * * *"; }\n}\n')
         assert "every" in plan.nodes
 
 
@@ -534,7 +537,14 @@ def _edges(plan, target: str) -> list[tuple[str, str, str, str | None, str | Non
         return None if found is None else f"{found.start}~{'' if found.end is None else found.end}"
 
     return sorted(
-        (edge.source, edge.source_port, edge.target_port, rows(edge.source_slice), rows(edge.target_slice), edge.repeat)
+        (
+            edge.source,
+            edge.source_port,
+            edge.target_port,
+            rows(edge.source_slice),
+            rows(edge.target_slice),
+            edge.repeat,
+        )
         for edges in plan.adjacency.values()
         for edge in edges
         if edge.target == target
@@ -556,13 +566,18 @@ class TestTheFullLanguage:
 
         assert _edges(plan, "tint/a") == [("wave", "out", "in", "0~6", None, 1)]
         assert _edges(plan, "tint/b") == [("colour", "out", "in", None, None, 2)]
-        assert _edges(plan, "tint/mix") == [("tint/a", "out", "a", None, None, 1), ("tint/b", "out", "b", None, None, 1)]
+        assert _edges(plan, "tint/mix") == [
+            ("tint/a", "out", "a", None, None, 1),
+            ("tint/b", "out", "b", None, None, 1),
+        ]
         assert plan.input_counts[("tint/a", "in")] == 6
         assert plan.input_counts[("tint/b", "in")] == 6
         assert plan.output_counts[("tint/a", "out")] == 6
 
     def test_a_connect_that_names_no_input_fills_the_first(self) -> None:
-        plan = parse_config(BLEND.replace("{ connect wave[0~6] a; connect colour b { repeat 2; } }", "{ connect wave; }"))
+        plan = parse_config(
+            BLEND.replace("{ connect wave[0~6] a; connect colour b { repeat 2; } }", "{ connect wave; }")
+        )
         assert _edges(plan, "tint/a") == [("wave", "out", "in", None, None, 1)]
         assert _edges(plan, "tint/b") == []
 
@@ -594,7 +609,9 @@ class TestTheFullLanguage:
         assert error.message.endswith("(at config:5)")
 
     def test_reading_a_node_of_a_type_with_no_outputs_says_so(self) -> None:
-        error = _error("graph Dark {\n    node Waveform w;\n}\ngraph {\n    node Dark d;\n    node ConsoleSink s { connect d; }\n}\n")
+        error = _error(
+            "graph Dark {\n    node Waveform w;\n}\ngraph {\n    node Dark d;\n    node ConsoleSink s { connect d; }\n}\n"
+        )
         assert [d.code for d in error.diagnostics] == ["rasl/connect"]
         assert error.line == 6
         assert error.message == "Node 's': Node 'd' has no output ports: Dark has no 'output' line"
@@ -611,7 +628,9 @@ class TestTheFullLanguage:
         assert error.line == 2
 
     def test_a_type_named_like_a_built_in_node_type_names_its_class(self) -> None:
-        error = _error("graph Smooth {\n    node Waveform w;\n    output out w;\n}\ngraph {\n    node Smooth s;\n}\n")
+        error = _error(
+            "graph Smooth {\n    node Waveform w;\n    output out w;\n}\ngraph {\n    node Smooth s;\n}\n"
+        )
         assert [d.code for d in error.diagnostics] == ["rasl/type-name-clash"]
         assert error.line == 1
         assert "rasl.nodes.effects.smooth.SmoothNode" in error.message
@@ -657,7 +676,9 @@ class TestAWidthThroughAGraphTypeInput:
         )
 
     def test_through_two_graph_type_inputs_too(self) -> None:
-        text = COUNT.replace("[[1, 0.125, 0.25]]", "[[1], [0.125], [0.25]]").replace("node Count c {", "node Outer c {")
+        text = COUNT.replace("[[1, 0.125, 0.25]]", "[[1], [0.125], [0.25]]").replace(
+            "node Count c {", "node Outer c {"
+        )
         text = text.replace("connect meter slots;", "connect meter s;")
         error = _error(text)
         assert error.line == 15

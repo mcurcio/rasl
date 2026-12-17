@@ -350,7 +350,9 @@ class TestHookCountPrecedence:
             builder.add_node(Grows("g", OutputPortSpec(MatrixPayload, same_as="in")))
             builder.add_node(reader)  # type: ignore[arg-type]
             builder.connect("a", "out", "g", "in")
-            builder.connect("g", "out", getattr(reader, "id"), "input" if isinstance(reader, HueStatsNode) else "in")
+            builder.connect(
+                "g", "out", getattr(reader, "id"), "input" if isinstance(reader, HueStatsNode) else "in"
+            )
             return builder.build()
 
         plan = build(_Node("z", OutputPortSpec(MatrixPayload, count=1)))

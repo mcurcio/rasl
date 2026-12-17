@@ -122,4 +122,6 @@ class RandomMapNode(BaseNode):
         if output_count <= input_count:  # a shuffle: each input row at most once
             self._mapping = self._rng.permutation(input_count)[:output_count].astype(np.int64)
         else:
-            self._mapping = self._rng.integers(0, input_count, size=output_count, endpoint=False, dtype=np.int64)
+            self._mapping = self._rng.integers(
+                0, input_count, size=output_count, endpoint=False, dtype=np.int64
+            )

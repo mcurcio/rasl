@@ -283,7 +283,9 @@ def encode_slots(held: Sequence[int | None], binning: Binning, span: int) -> NDA
     return slots
 
 
-def slot_sums(table: NDArray[np.float64], slots: NDArray[np.float64], binning: Binning) -> NDArray[np.float64]:
+def slot_sums(
+    table: NDArray[np.float64], slots: NDArray[np.float64], binning: Binning
+) -> NDArray[np.float64]:
     """Each slot's rows of ``table`` summed column by column: k x C (segment sum, ``np.add.reduceat``'s idiom).
 
     Row j is the sum of ``table[slot_rows(slots[j], binning, extras)]``, with ``extras = R - binning.bins``;
@@ -298,7 +300,9 @@ def slot_sums(table: NDArray[np.float64], slots: NDArray[np.float64], binning: B
     """
     values = np.asarray(table, dtype=np.float64)
     if values.ndim != 2 or values.shape[0] < binning.bins:
-        raise ValueError(f"a table of {binning.bins} bins is R x C with R >= {binning.bins}, got {values.shape!r}")
+        raise ValueError(
+            f"a table of {binning.bins} bins is R x C with R >= {binning.bins}, got {values.shape!r}"
+        )
     rows = np.asarray(slots, dtype=np.float64)
     if rows.ndim != 2 or rows.shape[1] != SLOT_COLUMNS:
         raise ValueError(f"slots are k x {SLOT_COLUMNS}, got {rows.shape!r}")

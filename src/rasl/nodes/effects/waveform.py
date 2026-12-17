@@ -57,11 +57,7 @@ def triangle_wave(phase: NDArray[np.float32]) -> NDArray[np.float32]:
     """Symmetric triangle wave."""
     # 0->0.5: rise from 0 to 1
     # 0.5->1: fall from 1 to 0
-    result = np.where(
-        phase < 0.5,
-        phase * 2.0,
-        2.0 - phase * 2.0
-    )
+    result = np.where(phase < 0.5, phase * 2.0, 2.0 - phase * 2.0)
     return result.astype(np.float32)
 
 

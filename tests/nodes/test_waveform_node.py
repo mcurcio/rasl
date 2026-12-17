@@ -21,7 +21,9 @@ async def _pull(node: WaveformNode, t: float) -> np.ndarray:
 
 
 def _sawtooth(channels: int = 2) -> WaveformNode:
-    return WaveformNode(WaveformNode.Config(id="w", shape="sawtooth", frequency_hz=1.0, output_channels=channels))
+    return WaveformNode(
+        WaveformNode.Config(id="w", shape="sawtooth", frequency_hz=1.0, output_channels=channels)
+    )
 
 
 async def test_a_sawtooth_is_the_phase() -> None:
@@ -41,7 +43,9 @@ async def test_a_speed_input_scales_each_channel() -> None:
 
 
 @pytest.mark.parametrize(("t", "expected"), [(0.99, 0.485), (1.0, 0.5), (1.5, 0.25), (2.0, 0.0)])
-async def test_a_fractional_speed_does_not_jump_when_the_base_cycle_restarts(t: float, expected: float) -> None:
+async def test_a_fractional_speed_does_not_jump_when_the_base_cycle_restarts(
+    t: float, expected: float
+) -> None:
     node = _sawtooth(1)
     node.inputs.speed._write(_column([1.5]))
     assert (await _pull(node, t)).item() == pytest.approx(expected, abs=1e-5)

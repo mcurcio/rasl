@@ -7,6 +7,7 @@ import pytest
 from rasl.config import ConfigError, RuntimeSettings, UiSettings, runtime_settings, ui_settings
 from rasl.config.build import parse_config
 from rasl.config.document import parse_document
+from rasl.units import Duration
 
 
 class TestUi:
@@ -54,15 +55,25 @@ def test_a_node_can_set_its_own_limit() -> None:
 
 class TestTransition:
     def test_defaults_to_zero(self) -> None:
-        assert runtime_settings(parse_document("graph { }")).transition == 0.0
+        assert runtime_settings(parse_document("graph { }")).transition == Duration(seconds=0)
 
-    @pytest.mark.parametrize(("text", "seconds"), [("0.75", 0.75), ("3600", 3600.0), ("0", 0.0)])
-    def test_seconds(self, text: str, seconds: float) -> None:
+    @pytest.mark.parametrize(("text", "seconds"), [("500ms", 0.5), ("1h", 3600.0), ("0s", 0.0)])
+    def test_a_duration(self, text: str, seconds: float) -> None:
         tree = parse_document(f"runtime {{ transition {text}; }}\ngraph {{ }}")
-        assert runtime_settings(tree).transition == seconds
+        assert runtime_settings(tree).transition.seconds == seconds
 
-    @pytest.mark.parametrize("text", ["-1", "nan", "inf", "3601", "soon"])
-    def test_a_value_outside_zero_to_an_hour_is_an_error(self, text: str) -> None:
+    @pytest.mark.parametrize(
+        ("text", "message"),
+        [
+            ("0.5", "'transition': a duration needs a unit, such as 0.5ms or 0.5s (got '0.5')"),
+            ("-1s", "'transition': a duration cannot be negative (got '-1s')"),
+            ("2hz", "'transition': a duration takes a time"),
+            ("soon", "'transition': cannot read 'soon' as a number with a unit"),
+            ("61min", "'transition' must be at most 3600s, got '61min'"),
+        ],
+    )
+    def test_a_bare_number_or_more_than_an_hour_is_an_error(self, text: str, message: str) -> None:
         tree = parse_document(f"runtime {{ transition {text}; }}\ngraph {{ }}")
-        with pytest.raises(ConfigError, match="'transition' must be 0 to 3600 seconds"):
+        with pytest.raises(ConfigError) as caught:
             runtime_settings(tree)
+        assert message in str(caught.value)

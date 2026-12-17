@@ -1,5 +1,4 @@
-"""A node's ports, by name.
-"""
+"""A node's ports, by name."""
 
 from __future__ import annotations
 
@@ -58,7 +57,7 @@ class PortGroup:
         >>> outputs.dmx  # Direct attribute access to OutputPort
         OutputPort(name='dmx', ...)
         >>> outputs.dmx.write(frame)  # Write to port
-        
+
         >>> inputs = PortGroup.inputs(color=InputPortSpec(ColorPayload))
         >>> inputs.color.read()  # Read from port
     """
@@ -69,10 +68,10 @@ class PortGroup:
     @classmethod
     def inputs(cls, **ports: InputPortSpec) -> "PortGroup":
         """Create an input port group.
-        
+
         Args:
             **ports: Named InputPortSpec instances defining input ports.
-            
+
         Returns:
             PortGroup with InputPort objects as attributes.
         """
@@ -81,10 +80,10 @@ class PortGroup:
     @classmethod
     def outputs(cls, **ports: OutputPortSpec) -> "PortGroup":
         """Create an output port group.
-        
+
         Args:
             **ports: Named OutputPortSpec instances defining output ports.
-            
+
         Returns:
             PortGroup with OutputPort objects as attributes.
         """
@@ -100,7 +99,7 @@ class PortGroup:
         object.__setattr__(self, "_port_names", tuple(ports.keys()))
         object.__setattr__(self, "_is_input", _is_input)
         object.__setattr__(self, "_default", None)
-        
+
         # Create port objects directly as attributes
         for name, spec in ports.items():
             if _is_input:
@@ -172,15 +171,13 @@ class PortGroup:
         if len(self._port_names) == 1:
             name = self._port_names[0]
             return (name, getattr(self, name))
-        raise ValueError(
-            f"No default port: group has {len(self._port_names)} ports"
-        )
+        raise ValueError(f"No default port: group has {len(self._port_names)} ports")
 
     @property
     def names(self) -> tuple[str, ...]:
         """Return tuple of all port names in this group."""
         return self._port_names
-    
+
     @property
     def is_input(self) -> bool:
         """True if this is an input port group."""

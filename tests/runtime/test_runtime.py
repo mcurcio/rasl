@@ -211,7 +211,9 @@ class TestTicks:
         assert [round(tick.t, 6) for tick in src.ticks] == expected
         # 0, 1/30, 1/20, 2/30, 1/10: the step is uneven, and dt says so
         assert np.allclose([tick.dt for tick in src.ticks[1:5]], [1 / 30, 1 / 60, 1 / 60, 1 / 30], atol=1e-9)
-        assert np.allclose(np.cumsum([tick.dt for tick in src.ticks]), [tick.t for tick in src.ticks], atol=1e-9)
+        assert np.allclose(
+            np.cumsum([tick.dt for tick in src.ticks]), [tick.t for tick in src.ticks], atol=1e-9
+        )
 
 
 class TestPush:
@@ -265,7 +267,9 @@ class TestOverload:
         assert 10 <= len(sink.ticks) <= 20
         assert sink.ticks[-1].t == pytest.approx(time.monotonic() - started, abs=0.2)
         # dt carries the real gap, so time-based nodes stay right
-        assert np.allclose(np.cumsum([tick.dt for tick in sink.ticks]), [tick.t for tick in sink.ticks], atol=1e-9)
+        assert np.allclose(
+            np.cumsum([tick.dt for tick in sink.ticks]), [tick.t for tick in sink.ticks], atol=1e-9
+        )
 
 
 class Faulty(Probe):
@@ -375,7 +379,10 @@ class TestNodesOwnTheirPorts:
         assert a.inputs.phase is not b.inputs.phase
         assert a.outputs.out is not WaveformNode.outputs.out
         # Its element count comes from its config (rasl-00l)
-        assert a.outputs.out.spec.count == 2 and a.outputs.out.spec.produces is WaveformNode.outputs.out.spec.produces
+        assert (
+            a.outputs.out.spec.count == 2
+            and a.outputs.out.spec.produces is WaveformNode.outputs.out.spec.produces
+        )
 
     async def test_three_sources_of_one_class_keep_their_own_values(self) -> None:
         from rasl.config.build import parse_config
@@ -394,7 +401,9 @@ class TestNodesOwnTheirPorts:
         )
         runtime = Runtime(plan)
         await _run(runtime, 0.2)
-        latest = {node: np.asarray(frame.payload).copy() for (node, _), frame in runtime.executor.latest.items()}
+        latest = {
+            node: np.asarray(frame.payload).copy() for (node, _), frame in runtime.executor.latest.items()
+        }
         np.testing.assert_allclose(latest["low"], 0.0)
         np.testing.assert_allclose(latest["high"], 1.0)
         assert 0.0 < float(latest["ramp"][0, 0]) < 1.0
@@ -501,7 +510,8 @@ class TestPushedOutputs:
             def __init__(self, node_id: str) -> None:
                 super().__init__(node_id)
                 self.outputs = PortGroup.outputs(
-                    out=OutputPortSpec(MatrixPayload, count=1), live=OutputPortSpec(MatrixPayload, count=1, pushed=True)
+                    out=OutputPortSpec(MatrixPayload, count=1),
+                    live=OutputPortSpec(MatrixPayload, count=1, pushed=True),
                 )
 
             @pull_rate(5)
@@ -716,7 +726,9 @@ class TestPortPublishing:
             async def pull(self, tick: TickContext) -> None:
                 self.n += 1
                 if self.n <= 2:
-                    self.outputs.out.write(Frame(topic="f", timestamp=0.0, payload=MatrixPayload(_matrix(self.n))))
+                    self.outputs.out.write(
+                        Frame(topic="f", timestamp=0.0, payload=MatrixPayload(_matrix(self.n)))
+                    )
                 if self.n == 2:
                     raise RuntimeError("fails after writing")
 
@@ -770,7 +782,9 @@ class TestDebugFrames:
 
         for detach, failures in ((False, 2), (True, 0)):
             src, reader = PushSource(), Reader()
-            runtime = Runtime(_plan([src, Forward(detach), reader], [("src", "fwd"), ("fwd", "reader")]), debug_frames=True)
+            runtime = Runtime(
+                _plan([src, Forward(detach), reader], [("src", "fwd"), ("fwd", "reader")]), debug_frames=True
+            )
             async with ticking(runtime) as ticker:
                 src.push(1.0)
                 await ticker.tick(0.00)
@@ -793,7 +807,9 @@ class TestDebugFrames:
             runtime.executor.latest[("src", "out")] = old  # as a stale holder would hand it on
             with pytest.raises(FrameLifetimeError, match="src.out"):
                 runtime.executor._resolve("src", "out", False, 0)
-            computed = Frame(topic="t", timestamp=0.0, payload=MatrixPayload(np.full((2, 1), np.nan, dtype=np.float32)))
+            computed = Frame(
+                topic="t", timestamp=0.0, payload=MatrixPayload(np.full((2, 1), np.nan, dtype=np.float32))
+            )
             runtime.executor.latest[("src", "out")] = computed
             assert runtime.executor._resolve("src", "out", False, 0) is computed
 
@@ -842,7 +858,9 @@ class TestStartRetries:
             new_plan = _plan([flaky, reader], [("flaky", "reader")])
             runtime._plan = new_plan
             runtime._derive_from_plan()
-            await runtime._swap_nodes(PlanUpdate(plan=new_plan, tree=None, added=("flaky",)), _plan([Reader()]))
+            await runtime._swap_nodes(
+                PlanUpdate(plan=new_plan, tree=None, added=("flaky",)), _plan([Reader()])
+            )
             assert runtime.unstarted == ["flaky"] and flaky.stops == 1  # half-started node stopped
 
             await ticker.tick(0.02)  # retry not due yet (1 s)
@@ -920,7 +938,6 @@ class TestStartRetries:
                     with anyio.move_on_after(0.05):
                         await runtime._idle()
         assert late.starts == 2
-
 
 
 class Step(BaseNode):
@@ -1025,7 +1042,11 @@ class _ColourSource(BaseNode):
 
     async def pull(self, tick: TickContext) -> None:
         self.outputs.out.write(
-            Frame(topic="c", timestamp=0.0, payload=self.payload_type(np.array([[0.5, 0.2, 0.1]], dtype=np.float32)))
+            Frame(
+                topic="c",
+                timestamp=0.0,
+                payload=self.payload_type(np.array([[0.5, 0.2, 0.1]], dtype=np.float32)),
+            )
         )
 
 

@@ -31,9 +31,19 @@ VIVID = np.array(
 """In-gamut sRGB colours, each with a clear hue."""
 
 # OKLab to linear sRGB, as Ottosson publishes it (https://bottosson.github.io/posts/oklab/): an independent reading
-_LMS_OF_LAB = np.array([[1.0, 0.3963377774, 0.2158037573], [1.0, -0.1055613458, -0.0638541728], [1.0, -0.0894841775, -1.2914855480]])
+_LMS_OF_LAB = np.array(
+    [
+        [1.0, 0.3963377774, 0.2158037573],
+        [1.0, -0.1055613458, -0.0638541728],
+        [1.0, -0.0894841775, -1.2914855480],
+    ]
+)
 _RGB_OF_LMS = np.array(
-    [[4.0767416621, -3.3077115913, 0.2309699292], [-1.2684380046, 2.6097574011, -0.3413193965], [-0.0041960863, -0.7034186147, 1.7076147010]]
+    [
+        [4.0767416621, -3.3077115913, 0.2309699292],
+        [-1.2684380046, 2.6097574011, -0.3413193965],
+        [-0.0041960863, -0.7034186147, 1.7076147010],
+    ]
 )
 
 
@@ -60,7 +70,9 @@ async def _lift(payload: object | None, level: float | None = None, stamp: float
     if payload is not None:
         lift.inputs.input._write(Frame(topic="t", timestamp=stamp, payload=payload))  # type: ignore[arg-type]
     if level is not None:
-        lift.inputs.level._write(Frame(topic="l", timestamp=stamp, payload=MatrixPayload(np.array([[level]], np.float32))))
+        lift.inputs.level._write(
+            Frame(topic="l", timestamp=stamp, payload=MatrixPayload(np.array([[level]], np.float32)))
+        )
     await lift.pull(TickContext(tick=0, t=0.0, dt=0.025, wall_time=7.0))
     return lift.outputs.out._publish()
 
@@ -75,7 +87,9 @@ def test_lift_takes_exactly_the_models_whose_light_scales_in_their_own_space() -
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cls", LIGHT_TYPES, ids=lambda cls: cls.model_name)
 @pytest.mark.parametrize("level", LEVELS)
-async def test_each_model_comes_out_in_its_own_model_at_the_level_with_its_hue(cls: type[ColorPayload], level: float) -> None:
+async def test_each_model_comes_out_in_its_own_model_at_the_level_with_its_hue(
+    cls: type[ColorPayload], level: float
+) -> None:
     payload = _payload(cls, VIVID)
     frame = await _lift(payload, level, stamp=4.5)
     assert frame is not None and type(frame.payload) is cls and frame.timestamp == 4.5
@@ -107,7 +121,9 @@ async def test_a_screen_colour_lifted_to_full_and_back_to_its_brightness_is_itse
     assert cls.model_name is not None
     full = await _lift(_payload(cls, colour.astype(np.float32)), 1.0)
     assert full is not None
-    np.testing.assert_allclose(convert(np.asarray(full.payload), cls.model_name, "srgb"), full_srgb, atol=1e-4)
+    np.testing.assert_allclose(
+        convert(np.asarray(full.payload), cls.model_name, "srgb"), full_srgb, atol=1e-4
+    )
     # Palette's slot colour is that full-brightness colour; lifted to the picture's brightness, max(c), it is c
     back = await _lift(_payload(cls, full_srgb.astype(np.float32)), max(screen))
     assert back is not None and type(back.payload) is cls
@@ -137,7 +153,9 @@ async def test_level_0_and_black_and_nan_rows_come_out_as_the_models_black(cls: 
         np.testing.assert_allclose(out[:, :2], 0.0, atol=1e-6)  # L and C 0; the hue is kept
     else:
         np.testing.assert_allclose(out, np.tile(black, (len(VIVID), 1)), atol=1e-6)
-    zero = convert(np.zeros((1, 3), np.float32), "srgb", model)  # the model's own black (L = 0 in OKLab and OKLCH)
+    zero = convert(
+        np.zeros((1, 3), np.float32), "srgb", model
+    )  # the model's own black (L = 0 in OKLab and OKLCH)
     rows = np.concatenate([zero, [[np.nan, 0.5, 0.5]], convert(VIVID[:1], "srgb", model)]).astype(np.float32)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -163,7 +181,9 @@ _NO_LIGHT_ROWS = {
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cls", LIGHT_TYPES, ids=lambda cls: cls.model_name)
-async def test_a_row_with_every_linear_channel_at_or_under_0_comes_out_as_the_models_black(cls: type[ColorPayload]) -> None:
+async def test_a_row_with_every_linear_channel_at_or_under_0_comes_out_as_the_models_black(
+    cls: type[ColorPayload],
+) -> None:
     model = cls.model_name
     assert model is not None
     frame = await _lift(cls(np.array([_NO_LIGHT_ROWS[model]], np.float32)), 0.8)  # type: ignore[call-arg]
@@ -180,7 +200,9 @@ async def test_a_row_with_every_linear_channel_at_or_under_0_comes_out_as_the_mo
 async def test_a_newer_level_alone_stamps_the_output_with_the_levels_timestamp() -> None:
     lift = LiftNode(LiftNode.Config(id="lift"))
     lift.inputs.input._write(Frame(topic="t", timestamp=2.0, payload=RgbColorPayload(VIVID)))
-    lift.inputs.level._write(Frame(topic="l", timestamp=3.5, payload=MatrixPayload(np.array([[0.5]], np.float32))))
+    lift.inputs.level._write(
+        Frame(topic="l", timestamp=3.5, payload=MatrixPayload(np.array([[0.5]], np.float32)))
+    )
     await lift.pull(TickContext(tick=0, t=0.0, dt=0.025, wall_time=7.0))
     frame = lift.outputs.out._publish()
     assert frame is not None and frame.timestamp == 3.5
@@ -200,7 +222,9 @@ async def test_nothing_is_written_without_an_input_frame_and_a_level_of_two_valu
     assert await _lift(None, 0.5) is None
     lift = LiftNode(LiftNode.Config(id="lift"))
     lift.inputs.input._write(Frame(topic="t", timestamp=0.0, payload=RgbColorPayload(VIVID)))
-    lift.inputs.level._write(Frame(topic="l", timestamp=0.0, payload=MatrixPayload(np.array([[0.5], [0.4]], np.float32))))
+    lift.inputs.level._write(
+        Frame(topic="l", timestamp=0.0, payload=MatrixPayload(np.array([[0.5], [0.4]], np.float32)))
+    )
     with pytest.raises(ValueError, match="one value"):
         await lift.pull(TickContext(tick=0, t=0.0, dt=0.025, wall_time=7.0))
 
@@ -258,7 +282,9 @@ async def test_an_out_of_gamut_oklab_colour_keeps_its_hue_and_its_negative_chann
     frame = await _lift(OklabColorPayload(lab), level)
     assert frame is not None
     out = np.asarray(frame.payload, np.float64)
-    assert math.atan2(out[0, 2], out[0, 1]) == pytest.approx(math.atan2(float(lab[0, 2]), float(lab[0, 1])), abs=1e-6)
+    assert math.atan2(out[0, 2], out[0, 1]) == pytest.approx(
+        math.atan2(float(lab[0, 2]), float(lab[0, 1])), abs=1e-6
+    )
     linear = _linear_of_lab(out)[0]
     assert linear.min() < 0.0
     encoded = 1.055 * linear.max() ** (1 / 2.4) - 0.055  # the largest channel, sRGB-encoded

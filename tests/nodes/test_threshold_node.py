@@ -34,7 +34,9 @@ class _Driver:
             self.t += DT
         if data is not None:
             self.node.inputs.input._write(Frame(topic="t", timestamp=self.t, payload=MatrixPayload(data)))
-        await self.node.pull(TickContext(tick=self.pulls, t=self.t, dt=DT if self.pulls else 0.0, wall_time=self.t))
+        await self.node.pull(
+            TickContext(tick=self.pulls, t=self.t, dt=DT if self.pulls else 0.0, wall_time=self.t)
+        )
         self.pulls += 1
         out = self.node.outputs.below._publish()
         assert out is not None and isinstance(out.payload, BoolPayload)

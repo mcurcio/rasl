@@ -56,7 +56,9 @@ class TestMathNodePull:
         lights = np.random.default_rng(0).random((530, 3), dtype=np.float32)
         out = await _math(lights, [[0.25]], operation="multiply")
         np.testing.assert_allclose(out, lights * 0.25, atol=1e-6)
-        sizes = MathNode(MathNode.Config(id="m")).output_counts({"a": InputSize(530, 3), "b": InputSize(1, 1)})
+        sizes = MathNode(MathNode.Config(id="m")).output_counts(
+            {"a": InputSize(530, 3), "b": InputSize(1, 1)}
+        )
         assert sizes == {"out": InputSize(530, 3)}
 
     async def test_a_shorter_input_repeats_to_fill_the_longer(self) -> None:
@@ -74,12 +76,16 @@ class TestMathNodePull:
         node = MathNode(MathNode.Config(id="m", operation="multiply", constant_b=1.0, clamp=False))
         node.inputs.a._write(_matrix([[0.4], [0.8]]))
         node.update_config(
-            MathNode.Config(id="m", operation="lerp", constant_b=2.0, mix=0.25, clamp=True, metadata={"k": "v"})
+            MathNode.Config(
+                id="m", operation="lerp", constant_b=2.0, mix=0.25, clamp=True, metadata={"k": "v"}
+            )
         )
         await node.pull(TICK)
         out = node.outputs.out._publish()
         assert out is not None and node._metadata == {"k": "v"}
-        np.testing.assert_allclose(np.asarray(out.payload), [[0.8], [1.0]], atol=1e-6)  # 0.4 + 1.6 x 0.25; clamped
+        np.testing.assert_allclose(
+            np.asarray(out.payload), [[0.8], [1.0]], atol=1e-6
+        )  # 0.4 + 1.6 x 0.25; clamped
         node.update_config(MathNode.Config(id="m", operation="subtract", constant_a=0.9, clamp=False))
         node.inputs.a._clear()
         node.inputs.b._write(_matrix([[0.4]]))
@@ -90,6 +96,7 @@ class TestMathNodePull:
 
 
 # --- Math in a graph: its colour operands' model is kept (the plan fixes it once) ---
+
 
 @node("TestMathRgbOrOklabSink")
 class _RgbOrOklabSink(BaseNode):
@@ -198,7 +205,9 @@ class TestMathKeepsColours:
 
     async def test_plain_inputs_stay_a_plain_matrix_clipped_to_0_1(self) -> None:
         runtime, out = await _run_graph(
-            "node literal x matrix [[0.8, 0.9]];", "node literal y matrix [[0.5]];", _math_node("add", a="x", b="y")
+            "node literal x matrix [[0.8, 0.9]];",
+            "node literal y matrix [[0.5]];",
+            _math_node("add", a="x", b="y"),
         )
         assert type(out) is MatrixPayload
         np.testing.assert_allclose(np.asarray(out), [[1.0, 1.0]], atol=1e-6)
@@ -221,7 +230,9 @@ class TestMathKeepsColours:
         smooth = "node Smooth s { connect m input; }"
         math = f"node Math m {{ operation add; connect s {cycle_port}; connect seed {seed_port}; }}"
         with pytest.warns(CycleWarning):
-            runtime, out = await _run_graph(f"node literal seed {seed};", *((math, smooth) if math_first else (smooth, math)))
+            runtime, out = await _run_graph(
+                f"node literal seed {seed};", *((math, smooth) if math_first else (smooth, math))
+            )
         assert type(out) is carried
         _built_type_is_the_run_type(runtime, out)
 

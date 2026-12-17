@@ -21,7 +21,15 @@ def test_each_model_s_own_payload_type_has_its_number_of_components(model: str) 
 
 @pytest.mark.parametrize(
     ("model", "hues"),
-    [("hsl", (0,)), ("okhsl", (0,)), ("okhsv", (0,)), ("hsbk", (0,)), ("oklch", (2,)), ("oklab", ()), ("srgb", ())],
+    [
+        ("hsl", (0,)),
+        ("okhsl", (0,)),
+        ("okhsv", (0,)),
+        ("hsbk", (0,)),
+        ("oklch", (2,)),
+        ("oklab", ()),
+        ("srgb", ()),
+    ],
 )
 def test_hue_columns_are_the_angle_columns(model: str, hues: tuple[int, ...]) -> None:
     assert hue_columns(model) == hues
@@ -66,11 +74,19 @@ def test_difference_takes_each_hue_column_the_short_way_and_the_rest_plainly() -
     from rasl.color import difference
 
     # OKLCH: L and C subtract plainly; the hue 0.95 -> 0.05 is +0.1 turn through 0, not -0.9
-    np.testing.assert_allclose(difference([[0.6, 0.1, 0.05]], [[0.5, 0.2, 0.95]], "oklch"), [[0.1, -0.1, 0.1]], atol=1e-6)
+    np.testing.assert_allclose(
+        difference([[0.6, 0.1, 0.05]], [[0.5, 0.2, 0.95]], "oklch"), [[0.1, -0.1, 0.1]], atol=1e-6
+    )
     # HSL: the hue is column 0; 0.1 -> 0.8 is -0.3 turn
-    np.testing.assert_allclose(difference([[0.8, 0.5, 0.5]], [[0.1, 0.5, 0.25]], "hsl"), [[-0.3, 0.0, 0.25]], atol=1e-6)
+    np.testing.assert_allclose(
+        difference([[0.8, 0.5, 0.5]], [[0.1, 0.5, 0.25]], "hsl"), [[-0.3, 0.0, 0.25]], atol=1e-6
+    )
     # No hue column, or no model: plain subtraction, broadcast one row against many
-    np.testing.assert_allclose(difference([[0.95, -0.4, 0.3]], [[0.05, 0.5, 0.3], [0.0, 0.0, 0.0]], "oklab"), [[0.9, -0.9, 0.0], [0.95, -0.4, 0.3]], atol=1e-6)
+    np.testing.assert_allclose(
+        difference([[0.95, -0.4, 0.3]], [[0.05, 0.5, 0.3], [0.0, 0.0, 0.0]], "oklab"),
+        [[0.9, -0.9, 0.0], [0.95, -0.4, 0.3]],
+        atol=1e-6,
+    )
     np.testing.assert_allclose(difference([[0.95]], [[0.05]], None), [[0.9]], atol=1e-6)
 
 

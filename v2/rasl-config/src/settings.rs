@@ -8,6 +8,7 @@ use crate::document::{arg_texts, children};
 use crate::error::{config_error, ConfigError};
 use crate::py::repr;
 use crate::tree::{Directive, Rendered};
+use rasl_units::Duration;
 
 /// Where the web UI and API listen by default.
 pub const DEFAULT_UI_HOST: &str = "127.0.0.1";
@@ -47,12 +48,12 @@ pub struct RuntimeSettings {
     pub max_consecutive_errors: u64,
     /// Check frame lifetimes (slower; for debugging nodes).
     pub debug_frames: bool,
-    /// Seconds over which a reload is shown (`rasl_runtime::PlanUpdate::transition`): a sink
-    /// the reload keeps, whose input it changes, fades from its last frame to the new
-    /// graph's output. 0 (the default) switches at once. 0 to 3600
-    /// ([`MAX_TRANSITION_S`]). Python reads and
-    /// checks it the same way but applies every reload at once.
-    pub transition: f64,
+    /// How long a reload is shown over, written with a unit (`transition 500ms;`), for
+    /// `rasl_runtime::PlanUpdate::transition`: a sink the reload keeps, whose input it
+    /// changes, fades from its last frame to the new graph's output. 0s (the default)
+    /// switches at once; at most [`MAX_TRANSITION_S`]. Python reads and checks it the same
+    /// way, warns when it is not 0s, and applies every reload at once.
+    pub transition: Duration,
 }
 
 impl Default for RuntimeSettings {
@@ -60,7 +61,7 @@ impl Default for RuntimeSettings {
         Self {
             max_consecutive_errors: DEFAULT_MAX_CONSECUTIVE_ERRORS,
             debug_frames: false,
-            transition: 0.0,
+            transition: Duration::from_seconds(0.0).expect("0 s"),
         }
     }
 }
@@ -111,29 +112,24 @@ fn integer(
     })
 }
 
-fn seconds(child: &Directive<'_>, tree: &Rendered) -> Result<f64, ConfigError> {
+fn duration(
+    child: &Directive<'_>,
+    tree: &Rendered,
+    at_most_seconds: f64,
+) -> Result<Duration, ConfigError> {
     let text = single_value(child, tree)?;
-    // As Python's float(): surrounding whitespace, a sign, `inf` and `nan` parse; the last
-    // two are refused with negatives below
-    let value = text
-        .replace('_', "")
-        .trim()
-        .parse::<f64>()
-        .ok()
-        .filter(|v| (0.0..=MAX_TRANSITION_S).contains(v));
-    value.ok_or_else(|| {
-        config_error(
-            child,
-            &format!(
-                "'{}' must be 0 to {} seconds, got {}",
-                child.name(),
-                MAX_TRANSITION_S,
-                repr(&text)
-            ),
-            "rasl/settings",
-            tree,
-        )
-    })
+    let fail = |message: String| config_error(child, &message, "rasl/settings", tree);
+    let value =
+        Duration::parse(text.as_str()).map_err(|e| fail(format!("'{}': {e}", child.name())))?;
+    if value.seconds() > at_most_seconds {
+        let at_most = Duration::from_seconds(at_most_seconds).expect("a bound is a duration");
+        return Err(fail(format!(
+            "'{}' must be at most {at_most}, got {}",
+            child.name(),
+            repr(&text)
+        )));
+    }
+    Ok(value)
 }
 
 fn boolean(child: &Directive<'_>, tree: &Rendered) -> Result<bool, ConfigError> {
@@ -189,7 +185,7 @@ pub fn runtime_settings(tree: &Rendered) -> Result<RuntimeSettings, ConfigError>
         match child.name() {
             "max_consecutive_errors" => settings.max_consecutive_errors = integer(&child, tree, 0, None)?,
             "debug_frames" => settings.debug_frames = boolean(&child, tree)?,
-            "transition" => settings.transition = seconds(&child, tree)?,
+            "transition" => settings.transition = duration(&child, tree, MAX_TRANSITION_S)?,
             other => {
                 return Err(config_error(
                     &child,

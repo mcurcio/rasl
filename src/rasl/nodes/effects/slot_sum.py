@@ -41,7 +41,9 @@ class SlotSumNode(BaseNode):
     class Config(TransformNodeConfig):
         """Settings of a SlotSum node."""
 
-        extras: int = Field(0, ge=0, description="Rows after the bins that are extra rows (picked one by one)")
+        extras: int = Field(
+            0, ge=0, description="Rows after the bins that are extra rows (picked one by one)"
+        )
         circular: bool = Field(True, description="Whether position 1 wraps to 0 (an angle, such as hue)")
 
     inputs = PortGroup.inputs(
@@ -49,11 +51,14 @@ class SlotSumNode(BaseNode):
             MatrixPayload,
             description="R x C binned table: rows 0..R - extras - 1 are bins over 0..1, the rest extra rows",
         ),
-        slots=InputPortSpec(MatrixPayload, components=SLOT_COLUMNS, description=f"The slots ({SLOTS_LAYOUT})"),
+        slots=InputPortSpec(
+            MatrixPayload, components=SLOT_COLUMNS, description=f"The slots ({SLOTS_LAYOUT})"
+        ),
     )
     outputs = PortGroup.outputs(
         sums=OutputPortSpec(
-            MatrixPayload, description="k x C: each slot's table rows summed column by column (zeros for none)"
+            MatrixPayload,
+            description="k x C: each slot's table rows summed column by column (zeros for none)",
         )
     )
 

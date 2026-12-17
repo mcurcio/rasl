@@ -92,7 +92,10 @@ def _ports(config: str, plan: ExecutionPlan, name: str = "slice") -> dict[str, t
     record = expand(read_graph_lines(parse_document(config))).of_type[name]
     out = {}
     for name, target in record.outputs.items():
-        out[name] = (target.path_id, target.port if target.port is not None else plan.nodes[target.path_id].outputs.names[0])
+        out[name] = (
+            target.path_id,
+            target.port if target.port is not None else plan.nodes[target.path_id].outputs.names[0],
+        )
     return out
 
 
@@ -104,7 +107,9 @@ async def _run(picture: np.ndarray, slots: Slots, settings: str = "", hist: str 
     if not isinstance(slots, (str, Decided)):
         meter = runtime.plan.nodes["meter"]
         assert isinstance(meter, _PictureSource)
-        meter.frame = Frame(topic="slots", timestamp=0.0, payload=MatrixPayload(np.asarray(slots, np.float32)))
+        meter.frame = Frame(
+            topic="slots", timestamp=0.0, payload=MatrixPayload(np.asarray(slots, np.float32))
+        )
     async with ticking(runtime) as ticker:
         for n in range(3):
             await ticker.tick(n / 40)
@@ -153,7 +158,9 @@ def test_a_connect_slice_inside_a_graph_type_builds_and_counts_reach_lift_and_al
     assert plan.input_counts[("place", "colors")] == 4
     assert plan.input_counts[("place", "shares")] == 4
     assert plan.input_counts[("rest", "dmx")] == 1
-    assert plan.input_counts[("slice/shares", "off")] == 1  # n[361~362]: the dark row's n, inside the graph type
+    assert (
+        plan.input_counts[("slice/shares", "off")] == 1
+    )  # n[361~362]: the dark row's n, inside the graph type
 
 
 # --- Through the public ports ----------------------------------------------------------------------
@@ -177,7 +184,9 @@ async def test_output_types_colors_oklab_shares_and_uncounted_plain() -> None:
 
 
 async def test_an_old_degree_literal_names_nothing_a_black_colour_and_share_0() -> None:
-    values = _values(await _run(_cells((RED, 6), (GREEN, 6)), '[[1, 29, 40], [1, 0.3958, 0.111]]', 'uncounted "off"; '))
+    values = _values(
+        await _run(_cells((RED, 6), (GREEN, 6)), "[[1, 29, 40], [1, 0.3958, 0.111]]", 'uncounted "off"; ')
+    )
     assert np.array_equal(values["colors"][0], np.zeros(3))
     assert values["shares"][:, 0] == pytest.approx([0.0, 0.5, 0.5], abs=1e-6)
     assert float(values["uncounted"][0, 0]) == pytest.approx(0.5, abs=1e-6)
@@ -191,7 +200,9 @@ async def test_the_extra_slot_2_0_nan_is_the_neutral_cells_mean_colour() -> None
     assert values["shares"][:, 0] == pytest.approx([12 / 16, 4 / 16, 0.0], abs=1e-6)
 
 
-@pytest.mark.parametrize(("rest", "shares"), [("spread", [120 / 144, 24 / 144]), ("off", [80 / 144, 64 / 144])])
+@pytest.mark.parametrize(
+    ("rest", "shares"), [("spread", [120 / 144, 24 / 144]), ("off", [80 / 144, 64 / 144])]
+)
 async def test_uncounted_is_spread_over_the_slots_or_counted_off(rest: str, shares: list[float]) -> None:
     picture = _cells((RED, 80), (GREY, 40), (BLACK, 24))
     values = _values(await _run(picture, "[[1, 0.0819, 0.111]]", f'uncounted "{rest}"; '))
@@ -204,7 +215,9 @@ async def test_overlapping_slots_count_a_cell_in_each() -> None:
     one_per_bin = _cells((_lch(0.75, 0.12, np.arange(0.5, 360.0, 1.0)), 1))
     slots = _literal([[1, 100.5 / 360, 40 / 360], [1, 110.5 / 360, 40 / 360]])
     values = _values(await _run(one_per_bin, slots, 'uncounted "off"; '))
-    assert values["shares"][:2, 0] == pytest.approx([40 / 360, 40 / 360], abs=1e-6)  # 30 shared bins count in both
+    assert values["shares"][:2, 0] == pytest.approx(
+        [40 / 360, 40 / 360], abs=1e-6
+    )  # 30 shared bins count in both
     assert float(values["uncounted"][0, 0]) == pytest.approx(1 - 80 / 360, abs=1e-6)
     values = _values(await _run(one_per_bin, slots))
     assert values["shares"][:2, 0] == pytest.approx([0.5, 0.5], abs=1e-6)  # spread: shared in proportion
@@ -218,13 +231,15 @@ async def test_outputs_have_k_plus_one_rows_for_any_k() -> None:
         assert values["shares"][:, 0] == pytest.approx([0.0] * k + [1.0])  # no slot counts: all off
 
 
-
 # --- With HueSlots on slots, as Palette wires them: what a picture lights, and what stays off --------
 
 
 async def test_a_mostly_black_picture_lights_only_its_coloured_part() -> None:
     values = _values(await _run(_cells((BLACK, 90), (RED, 10)), Decided("count 4;")))
-    assert values["colors"].shape == (5, 3) and values["shares"].shape == (5, 1)  # count slots, then the off row
+    assert values["colors"].shape == (5, 3) and values["shares"].shape == (
+        5,
+        1,
+    )  # count slots, then the off row
     assert values["shares"][:, 0] == pytest.approx([0.1, 0.0, 0.0, 0.0, 0.9])
     assert _near(values["lifted"][0], RED) and np.array_equal(values["lifted"][1:], np.zeros((4, 3)))
 
@@ -232,12 +247,18 @@ async def test_a_mostly_black_picture_lights_only_its_coloured_part() -> None:
 async def test_video_black_and_its_noise_are_off() -> None:
     limited_black = (16 / 255,) * 3  # black in limited-range video: OKLab L 0.173
     for rest in ("spread", "off"):
-        values = _values(await _run(_cells((limited_black, 130), (RED, 14)), Decided("count 4;"), f'uncounted "{rest}"; '))
+        values = _values(
+            await _run(_cells((limited_black, 130), (RED, 14)), Decided("count 4;"), f'uncounted "{rest}"; ')
+        )
         assert values["shares"][:, 0] == pytest.approx(np.array([14, 0, 0, 0, 130]) / 144, abs=1e-6)
     rng = np.random.default_rng(0)
-    noisy_black = np.clip(10 / 255 + rng.normal(0.0, 3 / 255, (130, 3)), 0.0, 1.0)  # noise of 3/255 round 10/255
+    noisy_black = np.clip(
+        10 / 255 + rng.normal(0.0, 3 / 255, (130, 3)), 0.0, 1.0
+    )  # noise of 3/255 round 10/255
     values = _values(await _run(np.vstack([noisy_black, _cells((RED, 14))]), Decided("count 4;")))
-    assert values["shares"][:, 0] == pytest.approx(np.array([14, 0, 0, 0, 130]) / 144, abs=1e-6)  # no grey or green
+    assert values["shares"][:, 0] == pytest.approx(
+        np.array([14, 0, 0, 0, 130]) / 144, abs=1e-6
+    )  # no grey or green
     assert np.array_equal(values["colors"][1:], np.zeros((4, 3)))
 
 
@@ -299,9 +320,13 @@ async def test_neutral_cells_with_no_neutral_slot_are_uncounted_like_any_other()
     picture = _cells((RED, 80), (GREY, 40), (BLACK, 24))  # count 1: red outscores the greys
     values = _values(await _run(picture, Decided("count 1;")))
     assert _near(values["lifted"][0], RED)
-    assert values["shares"][:, 0] == pytest.approx([120 / 144, 24 / 144])  # spread: red lights the greys' part too
+    assert values["shares"][:, 0] == pytest.approx(
+        [120 / 144, 24 / 144]
+    )  # spread: red lights the greys' part too
     values = _values(await _run(picture, Decided("count 1;"), 'uncounted "off"; '))
-    assert values["shares"][:, 0] == pytest.approx([80 / 144, 64 / 144])  # off: the greys' part is off, like black
+    assert values["shares"][:, 0] == pytest.approx(
+        [80 / 144, 64 / 144]
+    )  # off: the greys' part is off, like black
     values = _values(await _run(_cells((RED, 60), (BLUE, 30), (GREY, 30), (BLACK, 24)), Decided("count 2;")))
     assert values["shares"][:, 0] == pytest.approx([80 / 144, 40 / 144, 24 / 144])
 
@@ -310,14 +335,23 @@ async def test_uncounted_is_the_lit_part_in_no_slot() -> None:
     other = _lch(0.7, 0.1, 29.0 + 30.0)  # 30 degrees from red: outside red's slice
     for rest in ("spread", "off"):
         values = _values(
-            await _run(_cells((RED, 100), (other, 4), (GREY, 16), (BLACK, 24)), Decided("count 3;"), f'uncounted "{rest}"; ')
+            await _run(
+                _cells((RED, 100), (other, 4), (GREY, 16), (BLACK, 24)),
+                Decided("count 3;"),
+                f'uncounted "{rest}"; ',
+            )
         )
         assert values["slots"][:, 0].tolist() == [1, 2, 0]  # red, the neutral slot, empty
         assert values["slots"][0, 1] * 360 == pytest.approx(_srgb_hue(RED), abs=1.0)
-        assert float(values["uncounted"][0, 0]) == pytest.approx(4 / 144, abs=1e-6)  # the other hue: in no slice
+        assert float(values["uncounted"][0, 0]) == pytest.approx(
+            4 / 144, abs=1e-6
+        )  # the other hue: in no slice
         off = 24 / 144 + (4 / 144 if rest == "off" else 0.0)
         assert float(values["shares"][-1, 0]) == pytest.approx(off, abs=1e-6), rest
-        assert float(values["shares"].sum()) == pytest.approx(1.0, abs=1e-6) and float(values["shares"].min()) >= 0.0
+        assert (
+            float(values["shares"].sum()) == pytest.approx(1.0, abs=1e-6)
+            and float(values["shares"].min()) >= 0.0
+        )
     values = _values(await _run(_cells((BLACK, 144)), Decided("count 2;")))  # all dark: only the off row
     assert values["slots"][:, 0].tolist() == [0, 0] and values["shares"][:, 0] == pytest.approx([0, 0, 1])
     assert float(values["uncounted"][0, 0]) == 0.0
@@ -342,23 +376,39 @@ async def test_a_row_that_is_not_a_valid_range_or_extra_slot_is_empty() -> None:
     green = [1, 142.5 / 360, 22 / 360]
     width = 22 / 360
     bad_rows = (
-        [1, NAN, width], [1, NAN, 60 / 360],  # a NaN centre is no centre, not 0
-        [7, 10.5 / 360, width], [7, 29.5 / 360, width], [1, 29.5 / 360, NAN], [1, 29.5 / 360, 0.4 / 360],
-        [0, 29.5 / 360, width], [NAN, 29.5 / 360, width], [1, math.inf, width], [1, 29, 40], [2, NAN, NAN],
+        [1, NAN, width],
+        [1, NAN, 60 / 360],  # a NaN centre is no centre, not 0
+        [7, 10.5 / 360, width],
+        [7, 29.5 / 360, width],
+        [1, 29.5 / 360, NAN],
+        [1, 29.5 / 360, 0.4 / 360],
+        [0, 29.5 / 360, width],
+        [NAN, 29.5 / 360, width],
+        [1, math.inf, width],
+        [1, 29, 40],
+        [2, NAN, NAN],
     )
     for bad in bad_rows:
         values = _values(await _run(picture, np.array([bad, green]), 'uncounted "off"; '))
         assert values["shares"][:, 0] == pytest.approx([0.0, 1 / 3, 2 / 3], abs=1e-6), bad
         assert np.array_equal(values["colors"][0], np.zeros(3)), bad
-        assert float(values["uncounted"][0, 0]) == pytest.approx(2 / 3, abs=1e-6), bad  # red and grey: in no slot
-    values = _values(await _run(picture, np.array([[2, 0.2, NAN], [1.2, 29.5 / 360, 22.4 / 360]]), 'uncounted "off"; '))
-    assert values["shares"][:, 0] == pytest.approx([1 / 3, 1 / 3, 1 / 3], abs=1e-6)  # kinds, indices, widths round
+        assert float(values["uncounted"][0, 0]) == pytest.approx(2 / 3, abs=1e-6), (
+            bad
+        )  # red and grey: in no slot
+    values = _values(
+        await _run(picture, np.array([[2, 0.2, NAN], [1.2, 29.5 / 360, 22.4 / 360]]), 'uncounted "off"; ')
+    )
+    assert values["shares"][:, 0] == pytest.approx(
+        [1 / 3, 1 / 3, 1 / 3], abs=1e-6
+    )  # kinds, indices, widths round
 
 
 async def test_a_range_slot_counts_exactly_its_bins_and_one_that_counts_no_cell_is_black() -> None:
     one_per_bin = _cells((_lch(0.75, 0.12, np.arange(0.5, 360.0, 1.0)), 1))
     for centre, width, bins in ((10.5, 22.0, 22), (359.5, 5.0, 5), (100.5, 1.0, 1), (100.5, 21.6, 22)):
-        values = _values(await _run(one_per_bin, _literal([[1, centre / 360, width / 360]]), 'uncounted "off"; '))
+        values = _values(
+            await _run(one_per_bin, _literal([[1, centre / 360, width / 360]]), 'uncounted "off"; ')
+        )
         assert float(values["shares"][0, 0]) == pytest.approx(bins / 360, abs=1e-6), centre
     values = _values(await _run(one_per_bin, _literal([[1, 200.5 / 360, 22 / 360]]), 'uncounted "off"; '))
     assert values["colors"][0, 0] > 0.5  # a slot that counts cells: its colour lit
@@ -375,7 +425,9 @@ def test_a_reload_of_uncounted_rebuilds_the_inner_shares_node(tmp_path: Path) ->
     path = tmp_path / "rasl.conf"
     path.write_text(_config(_cells((RED, 4), (GREY, 4)), METER))
     session = ConfigSession(path)
-    path.write_text(path.read_text().replace("node HueSlice slice { ", 'node HueSlice slice { uncounted "off"; '))
+    path.write_text(
+        path.read_text().replace("node HueSlice slice { ", 'node HueSlice slice { uncounted "off"; ')
+    )
     update = session.reload()
     assert update is not None and update.restarted == ("slice/shares",) and dict(update.updated) == {}
     assert update.plan.nodes["slice/shares"]._spread is False  # type: ignore[attr-defined]

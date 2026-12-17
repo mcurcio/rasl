@@ -116,7 +116,9 @@ def test_a_reload_of_vividness_or_stickiness_is_taken_in_place(tmp_path: Path) -
     path = tmp_path / "rasl.conf"
     path.write_text(_config(_cells((RED, 4), (GREY, 4)), "count 2;"))
     session = ConfigSession(path)
-    path.write_text(path.read_text().replace("count 2;", "count 2; vividness 2; stickiness 1.5; slice_width 0.1;"))
+    path.write_text(
+        path.read_text().replace("count 2;", "count 2; vividness 2; stickiness 1.5; slice_width 0.1;")
+    )
     update = session.reload()
     assert update is not None and update.restarted == ()
     assert sorted(update.updated) == ["slots/boost", "slots/pick"]

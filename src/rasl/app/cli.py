@@ -62,7 +62,8 @@ def _create_parser() -> argparse.ArgumentParser:
         help="Path to configuration file",
     )
     parser.add_argument(
-        "-v", "--version",
+        "-v",
+        "--version",
         action="version",
         version=f"%(prog)s {__version__}",
     )
@@ -122,12 +123,14 @@ async def _run_with_shutdown(
         api_port: Port for the API server (if enabled).
         session: The loaded config, to reload when its files change (if given).
     """
+
     def _signal_handler(signum: int) -> None:
         logger.info("shutdown_signal_received", signal=signal.Signals(signum).name)
 
     # Register signal handlers
     with anyio.open_signal_receiver(signal.SIGINT, signal.SIGTERM) as signals:
         async with anyio.create_task_group() as tg:
+
             async def _wait_for_signal() -> None:
                 async for signum in signals:
                     _signal_handler(signum)
@@ -138,10 +141,11 @@ async def _run_with_shutdown(
             tg.start_soon(runtime.run)
             if session is not None:
                 tg.start_soon(watch_config, session, runtime)
-            
+
             # Start API server if requested
             if api_port is not None:
                 from rasl.app.server.app import create_app, run_server
+
                 app = create_app(runtime, plan, session)
                 logger.info("starting_api_server", host=api_host, port=api_port)
                 print(f"Dashboard: http://{api_host}:{api_port}/")
@@ -196,8 +200,7 @@ def main(args: Optional[list[str]] = None) -> int:
             # The graph still loads (it can be inspected); these just never run
             print(
                 "Warning: nothing pulls these nodes, so they will never run "
-                "(no node that drives the graph at a rate is downstream of them): "
-                + ", ".join(undriven),
+                "(no node that drives the graph at a rate is downstream of them): " + ", ".join(undriven),
                 file=sys.stderr,
             )
         return 0
@@ -212,11 +215,11 @@ def main(args: Optional[list[str]] = None) -> int:
         max_consecutive_errors=session.runtime.max_consecutive_errors or None,
         debug_frames=session.runtime.debug_frames,
     )
-    
+
     if parsed.profile:
         runtime.enable_profiling(True)
         logger.info("profiling_enabled")
-    
+
     logger.info("starting_scheduler")
 
     ui = session.ui

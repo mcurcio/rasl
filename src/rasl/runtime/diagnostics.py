@@ -17,28 +17,30 @@ logger = structlog.get_logger()
 @dataclass
 class TickTrace:
     """Detailed timing trace for a single tick."""
-    
+
     tick: int
     sink_id: str
     start_time: float
-    node_timings: List[Tuple[str, float, float]] = field(default_factory=list)  # (node_id, duration_ms, cumulative_ms)
+    node_timings: List[Tuple[str, float, float]] = field(
+        default_factory=list
+    )  # (node_id, duration_ms, cumulative_ms)
     slice_timings: List[Tuple[str, str, float]] = field(default_factory=list)  # (source, target, duration_ms)
     total_ms: float = 0.0
     nodes_ms: float = 0.0  # the running total of node_timings' durations, kept so add_node costs O(1)
-    
+
     def add_node(self, node_id: str, duration_ms: float) -> None:
         """Record the duration of one node's pull, with the running total for the tick."""
         self.nodes_ms += round(duration_ms, 3)
         self.node_timings.append((node_id, round(duration_ms, 3), round(self.nodes_ms, 3)))
-    
+
     def add_slice(self, source: str, target: str, duration_ms: float) -> None:
         """Record how long routing frames from ``source`` to ``target`` took, in milliseconds."""
         self.slice_timings.append((source, target, round(duration_ms, 3)))
-    
+
     def finalize(self, end_time: float) -> None:
         """Set ``total_ms`` from ``end_time``, in seconds on the same clock as ``start_time``."""
         self.total_ms = (end_time - self.start_time) * 1000
-    
+
     def to_dict(self) -> Dict[str, Any]:
         """Serialize the trace for logging.
 
@@ -62,20 +64,20 @@ class TimingStats:
     sink_last_pull: Dict[str, float] = field(default_factory=dict)
     sink_target_interval: Dict[str, float] = field(default_factory=dict)
     sink_last_target_time: Dict[str, float] = field(default_factory=dict)
-    
+
     # Latency tracking (rolling window)
     latency_samples: deque = field(default_factory=lambda: deque(maxlen=100))
     pull_duration_samples: Dict[str, deque] = field(default_factory=dict)
-    
+
     # Per-node timing (rolling window per node)
     node_duration_samples: Dict[str, deque] = field(default_factory=dict)
-    
+
     # Jitter detection
     jitter_threshold_ms: float = 10.0  # Log warning if >10ms late
     slow_tick_threshold_ms: float = 20.0  # Log detailed trace if tick takes >20ms
     last_report_time: float = 0.0
     report_interval: float = 5.0  # Report stats every 5 seconds
-    
+
     # Counters
     total_ticks: int = 0
     late_ticks: int = 0
@@ -84,23 +86,23 @@ class TimingStats:
     """Due times each rate driver skipped because it had fallen behind."""
     dropped_since_report: Dict[str, int] = field(default_factory=dict)
     last_drop_log_time: float = 0.0
-    
+
     # GC tracking
     gc_collections: int = 0
-    
+
     # Current tick trace (for detailed logging)
     current_trace: Optional[TickTrace] = None
-    
+
     # Populate profiling
     profile_populate: bool = False
 
     def report(self, now: float) -> None:
         """Log periodic timing diagnostics."""
         stats = self
-        
+
         # Calculate averages
         avg_latency = sum(stats.latency_samples) / len(stats.latency_samples) if stats.latency_samples else 0
-        
+
         # Per-sink frame rate analysis
         sink_stats = {}
         for sink_id, samples in stats.pull_duration_samples.items():
@@ -108,7 +110,7 @@ class TimingStats:
                 avg_duration = sum(samples) / len(samples)
                 max_duration = max(samples)
                 target_interval_ms = stats.sink_target_interval.get(sink_id, 0) * 1000
-                
+
                 # Check if pull duration exceeds frame budget
                 if max_duration > target_interval_ms * 0.8:  # >80% of budget
                     sink_stats[sink_id] = {
@@ -117,13 +119,13 @@ class TimingStats:
                         "budget_ms": round(target_interval_ms, 2),
                         "warning": "exceeds_budget" if max_duration > target_interval_ms else "near_budget",
                     }
-        
+
         # Get GC stats
         gc_stats = gc.get_stats()
         gc_collections = sum(s.get("collections", 0) for s in gc_stats)
         gc_delta = gc_collections - stats.gc_collections
         stats.gc_collections = gc_collections
-        
+
         # Per-node timing stats (always report all nodes when profiling)
         node_stats = {}
         for node_id, samples in stats.node_duration_samples.items():
@@ -136,7 +138,7 @@ class TimingStats:
                         "avg_ms": round(avg_ms, 3),
                         "max_ms": round(max_ms, 3),
                     }
-        
+
         # Populate profiling stats
         populate_stats = None
         if stats.profile_populate:
@@ -155,7 +157,7 @@ class TimingStats:
                         }
                 # Clear stats for next period
                 InputPortProgram.enable_profiling(True)
-        
+
         logger.info(
             "timing_report",
             total_ticks=stats.total_ticks,

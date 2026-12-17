@@ -116,7 +116,9 @@ def test_as_model_converts_any_other_model_and_keeps_a_nan_row_nan_without_a_war
 
 def test_as_model_reads_a_plain_k_x_3_matrix_as_srgb() -> None:
     out = as_model(MatrixPayload(np.array([[0.0, 0.0, 1.0]], np.float32)), OklabColorPayload)
-    np.testing.assert_allclose(out.data, convert(np.array([[0, 0, 1]], np.float32), "srgb", "oklab"), atol=1e-6)
+    np.testing.assert_allclose(
+        out.data, convert(np.array([[0, 0, 1]], np.float32), "srgb", "oklab"), atol=1e-6
+    )
 
 
 def test_as_model_refuses_the_generic_type_and_a_plain_matrix_not_3_wide() -> None:
@@ -124,4 +126,3 @@ def test_as_model_refuses_the_generic_type_and_a_plain_matrix_not_3_wide() -> No
         as_model(RgbColorPayload(np.zeros((1, 3), np.float32)), ColorPayload)
     with pytest.raises(PayloadCoercionError):
         as_model(MatrixPayload(np.zeros((2, 1), np.float32)), OklabColorPayload)
-

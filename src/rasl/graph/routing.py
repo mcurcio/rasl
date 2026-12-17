@@ -58,7 +58,7 @@ class CopySliceOp:
 
     def populate(self, dst: np.ndarray, src: np.ndarray) -> None:
         """Copy slice from src to dst.
-        
+
         Slice indices are interpreted as element indices (rows in the matrix),
         not scalar channel indices. For ColorPayload with 3 components, [0] means
         the first RGB triplet, not the first scalar channel.
@@ -67,7 +67,7 @@ class CopySliceOp:
         src_end = self.src_end if self.src_end >= 0 else src_rows
         if src_end < self.src_start:
             return
-        src_view = src[self.src_start:src_end, :]
+        src_view = src[self.src_start : src_end, :]
         if src_view.size == 0:
             return
         dst_rows = int(dst.shape[0])
@@ -131,7 +131,7 @@ class RepeatSliceOp:
 
     def populate(self, dst: np.ndarray, src: np.ndarray) -> None:
         """Repeat slice from src to dst.
-        
+
         Slice indices are interpreted as element indices (rows in the matrix),
         not scalar channel indices. For ColorPayload with 3 components, [0:1]
         repeated 3 times means repeat the first RGB triplet 3 times.
@@ -140,7 +140,7 @@ class RepeatSliceOp:
         src_end = self.src_end if self.src_end >= 0 else src_rows
         if src_end < self.src_start:
             return
-        src_view = src[self.src_start:src_end, :]
+        src_view = src[self.src_start : src_end, :]
         if src_view.size == 0:
             return
 
@@ -414,7 +414,14 @@ class InputPortProgram:
             key = self.endpoint
             stats = _ipp_profile_stats.get(key)
             if stats is None:
-                stats = {"resolve_ms": 0.0, "asarray_ms": 0.0, "buffer_ms": 0.0, "copy_ms": 0.0, "total_ms": 0.0, "count": 0}
+                stats = {
+                    "resolve_ms": 0.0,
+                    "asarray_ms": 0.0,
+                    "buffer_ms": 0.0,
+                    "copy_ms": 0.0,
+                    "total_ms": 0.0,
+                    "count": 0,
+                }
                 _ipp_profile_stats[key] = stats
             stats["resolve_ms"] += resolve_time * 1000
             stats["asarray_ms"] += asarray_time * 1000
@@ -495,6 +502,7 @@ class InputPortProgram:
             return matrix
         return self.buffer_type.coerce(matrix)
 
+
 def compile_input_programs(
     nodes: Mapping[str, Node],
     incoming_by_node: Dict[str, List[Edge]],
@@ -549,9 +557,7 @@ def compile_input_programs(
                     and e.repeat_until is None
                 ):
                     passthrough = (e.source, e.source_port)
-                    passthrough_is_back = (
-                        (e.source, e.source_port, e.target, e.target_port) in back_edges
-                    )
+                    passthrough_is_back = (e.source, e.source_port, e.target, e.target_port) in back_edges
                     programs[(target_node_id, port_name)] = InputPortProgram(
                         target=port,
                         endpoint=(target_node_id, port_name),

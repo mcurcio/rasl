@@ -297,7 +297,9 @@ class TestExecutionPlan:
 class _Ported:
     """A node with one output and one input port, of the given specs."""
 
-    def __init__(self, node_id: str, *, out: OutputPortSpec | None = None, inp: InputPortSpec | None = None) -> None:
+    def __init__(
+        self, node_id: str, *, out: OutputPortSpec | None = None, inp: InputPortSpec | None = None
+    ) -> None:
         self.id = node_id
         self.outputs = PortGroup.outputs(out=out or OutputPortSpec(MatrixPayload))
         self.inputs = PortGroup.inputs(**{"in": inp or InputPortSpec(MatrixPayload)})
@@ -343,7 +345,10 @@ class TestConnectValidation:
         )
         with pytest.raises(ValueError, match=rf"out of range for port {port}, which has \d+ elements"):
             builder.connect(
-                "a", "out", "b", "in",
+                "a",
+                "out",
+                "b",
+                "in",
                 Slice(*source_slice) if source_slice else None,
                 Slice(*target_slice) if target_slice else None,
             )
@@ -382,16 +387,22 @@ class TestConnectValidation:
 
     def test_an_input_naming_an_unregistered_type_is_refused(self) -> None:
         builder = self._builder(_Ported("a"), _Ported("b", inp=InputPortSpec(("matrix", "colour"))))
-        with pytest.raises(TypeError, match=r"Port b\.in names a payload type that is not registered: 'colour'"):
+        with pytest.raises(
+            TypeError, match=r"Port b\.in names a payload type that is not registered: 'colour'"
+        ):
             builder.connect("a", "out", "b", "in")
 
     def test_an_output_naming_an_unregistered_type_is_refused(self) -> None:
         builder = self._builder(_Ported("a", out=OutputPortSpec("colour")), _Ported("b"))
-        with pytest.raises(TypeError, match=r"Port a\.out names a payload type that is not registered: 'colour'"):
+        with pytest.raises(
+            TypeError, match=r"Port a\.out names a payload type that is not registered: 'colour'"
+        ):
             builder.connect("a", "out", "b", "in")
 
     def test_registered_type_names_connect(self) -> None:
-        builder = self._builder(_Ported("a", out=OutputPortSpec("matrix")), _Ported("b", inp=InputPortSpec("matrix")))
+        builder = self._builder(
+            _Ported("a", out=OutputPortSpec("matrix")), _Ported("b", inp=InputPortSpec("matrix"))
+        )
         builder.connect("a", "out", "b", "in")
         assert len(builder.edges) == 1
 
@@ -412,7 +423,9 @@ class TestConnectCountsAndOverlaps:
             _Ported("a", out=OutputPortSpec(MatrixPayload, count=512)),
             _Ported("b", inp=InputPortSpec(MatrixPayload, count=3)),
         )
-        with pytest.raises(ValueError, match=r"Count mismatch: a\.out supplies 512 elements, but b\.in takes 3"):
+        with pytest.raises(
+            ValueError, match=r"Count mismatch: a\.out supplies 512 elements, but b\.in takes 3"
+        ):
             builder.connect("a", "out", "b", "in")
         assert builder.edges == []
 
@@ -435,7 +448,9 @@ class TestConnectCountsAndOverlaps:
         builder = nodes()
         builder.connect("a", "out", "b", "in", repeat=3)
         assert len(builder.edges) == 1
-        with pytest.raises(ValueError, match=r"a\.out supplies 3 elements \(repeated 3 times\), but b\.in\[1~\] takes 2"):
+        with pytest.raises(
+            ValueError, match=r"a\.out supplies 3 elements \(repeated 3 times\), but b\.in\[1~\] takes 2"
+        ):
             nodes().connect("a", "out", "b", "in", None, Slice(1, None), repeat=3)
 
     def test_a_variable_side_is_not_compared(self) -> None:
@@ -464,7 +479,9 @@ class TestConnectCountsAndOverlaps:
 
         builder = self._builder(_Ported("a"), _Ported("c"), _Ported("b"))
         builder.connect("a", "out", "b", "in", None, Slice(0, 50))
-        with pytest.raises(ValueError, match=r"c\.out writes rows \[40~\], which a\.out already writes \(rows \[0~50\]\)"):
+        with pytest.raises(
+            ValueError, match=r"c\.out writes rows \[40~\], which a\.out already writes \(rows \[0~50\]\)"
+        ):
             builder.connect("c", "out", "b", "in", None, Slice(40, None))
 
     def test_adjacent_target_slices_connect(self) -> None:
@@ -550,7 +567,10 @@ class TestMatrixIntoColor:
         from rasl.graph import ConnectProblem, ConnectTypeError
 
         builder = self._builder(OutputPortSpec(MatrixPayload, components=1), InputPortSpec(HsbkColorPayload))
-        with pytest.raises(ConnectTypeError, match=r"a\.out emits 1 columns, but b\.in takes HsbkColorPayload \(4 components\)") as caught:
+        with pytest.raises(
+            ConnectTypeError,
+            match=r"a\.out emits 1 columns, but b\.in takes HsbkColorPayload \(4 components\)",
+        ) as caught:
             builder.connect("a", "out", "b", "in")
         assert caught.value.problem is ConnectProblem.COMPONENTS
         assert (caught.value.supplied, caught.value.takes) == (1, 4)
@@ -576,12 +596,17 @@ class TestMatrixIntoColor:
         program = builder.build().input_programs[("b", "in")]
 
         def frames(columns: int):
-            frame = Frame(topic="t", timestamp=0.0, payload=MatrixPayload(np.zeros((2, columns), dtype=np.float32)))
+            frame = Frame(
+                topic="t", timestamp=0.0, payload=MatrixPayload(np.zeros((2, columns), dtype=np.float32))
+            )
             return lambda *_: frame
 
         delivered = program.populate(0, frames(4))
         assert isinstance(delivered.payload, HsbkColorPayload)
-        with pytest.raises(CoercionError, match=r"a\.out into b\.in: MatrixPayload of 1 columns cannot be made a HsbkColorPayload \(4 components\)") as caught:
+        with pytest.raises(
+            CoercionError,
+            match=r"a\.out into b\.in: MatrixPayload of 1 columns cannot be made a HsbkColorPayload \(4 components\)",
+        ) as caught:
             program.populate(0, frames(1))
         assert (caught.value.supplied, caught.value.takes) == (1, 4)
 
@@ -598,7 +623,9 @@ class TestMatrixIntoColor:
         program = builder.build().input_programs[("b", "in")]
 
         def frames(model: str):
-            frame = Frame(topic="t", timestamp=0.0, payload=ColorPayload(np.zeros((2, 3), dtype=np.float32), model))
+            frame = Frame(
+                topic="t", timestamp=0.0, payload=ColorPayload(np.zeros((2, 3), dtype=np.float32), model)
+            )
             return lambda *_: frame
 
         assert isinstance(program.populate(0, frames("srgb")).payload, RgbColorPayload)
@@ -613,7 +640,9 @@ class TestMatrixIntoColor:
         builder = self._builder(OutputPortSpec(MatrixPayload, count=2), InputPortSpec(BoolPayload))
         builder.connect("a", "out", "b", "in")
         program = builder.build().input_programs[("b", "in")]
-        frame = Frame(topic="t", timestamp=0.0, payload=MatrixPayload(np.array([[0.0], [0.4]], dtype=np.float32)))
+        frame = Frame(
+            topic="t", timestamp=0.0, payload=MatrixPayload(np.array([[0.0], [0.4]], dtype=np.float32))
+        )
         delivered = program.populate(0, lambda *_: frame)
         assert isinstance(delivered.payload, BoolPayload)
         assert delivered.payload.data.tolist() == [[0.0], [1.0]]
@@ -753,7 +782,9 @@ class TestOutputTypes:
     def test_colours_of_two_models_into_one_math_input_are_refused_naming_the_node(self, port: str) -> None:
         from rasl.config.document import ConfigError
 
-        with pytest.raises(ConfigError, match="one port whose type m passes on takes colours of one model only"):
+        with pytest.raises(
+            ConfigError, match="one port whose type m passes on takes colours of one model only"
+        ):
             self._plan(
                 self.LAB,
                 "node literal hsl color:hsl [[0.1, 0.2, 0.3]];",
@@ -774,7 +805,9 @@ class TestOutputTypes:
     def test_a_pass_through_wider_than_the_type_it_carries_is_refused_naming_both_widths(self) -> None:
         from rasl.config.document import ConfigError
 
-        with pytest.raises(ConfigError, match=r"m\.out carries OklabColorPayload \(3 wide\) from its 'a' input.*4 wide"):
+        with pytest.raises(
+            ConfigError, match=r"m\.out carries OklabColorPayload \(3 wide\) from its 'a' input.*4 wide"
+        ):
             self._plan(
                 self.LAB,
                 "node literal four matrix [[1, 2, 3, 4], [1, 2, 3, 4]];",

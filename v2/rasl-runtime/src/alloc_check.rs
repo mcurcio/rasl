@@ -533,10 +533,10 @@ fn crossfade_run(transition: f64) -> (u64, u64, bool, bool) {
 
     let show = rt.show_mut();
     let first = allocations(|| run(show, 100));
-    let fading = show.executor.fades.running();
+    let fading = show.executor.fades.running > 0;
     let rest = allocations(|| run(show, 300));
     let counters = show.counters();
-    let still = show.executor.fades.running();
+    let still = show.executor.fades.running > 0;
     assert_eq!(counters.buffer_fallbacks, 0);
     assert_eq!(counters.frames_freed_on_show, 0);
     tokio.block_on(rt.stop_nodes());
@@ -560,4 +560,80 @@ fn test_a_crossfade_after_a_plan_update_allocates_nothing() {
     let (first_cut, _, fading_cut, _) = crossfade_run(0.0);
     assert!(!fading_cut, "0 s cuts");
     assert_eq!(first, first_cut, "the fade's start allocates nothing");
+}
+
+/// The swap's part of a fade, `FadeSet::swap`, allocates and frees nothing in each of its
+/// cases: a fade starting (copying the frame shown), a fade kept across a swap that does
+/// not touch its input, a fade retargeted from the blend it shows, and a fade cut (0 s).
+#[test]
+fn test_a_fades_swap_allocates_nothing() {
+    use crate::fade::{FadeTarget, Fades};
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let clock = SimClock::new();
+    let plan = RunPlan::new(["a", "sink"]).connect(Edge::new("a", "out", "sink", "in"));
+    let nodes: Vec<(String, Box<dyn Node>)> = vec![
+        ("a".into(), Box::new(Step::shaped("a", None, &[]))),
+        (
+            "sink".into(),
+            Box::new(Step::shaped("sink", Some(100.0), &[("in", ROWS, false)])),
+        ),
+    ];
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(clock.clone()) as Arc<dyn Clock>),
+        show: ShowMode::Inline,
+        ..RuntimeOptions::default()
+    };
+    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    tokio.block_on(rt.start_nodes()).unwrap();
+    let show = rt.show_mut();
+    let tick = |show: &mut crate::show::Show, n: u64| {
+        let t = n as f64 * 0.01;
+        let tick = TickContext {
+            tick: n,
+            t,
+            dt: 0.01,
+            wall_time: 1000.0 + t,
+        };
+        show.tick(&tick, &["sink"]);
+    };
+    for n in 0..5 {
+        tick(show, n);
+    }
+    let target = || {
+        vec![FadeTarget {
+            node: "sink".into(),
+            port: "in".into(),
+            shape: Some((ROWS, 1)),
+        }]
+    };
+    // Built on the control side, as each swap's are
+    let starting = Fades::new(1.0, target(), 0);
+    let kept = Fades::new(1.0, Vec::new(), 1);
+    let retarget = Fades::new(1.0, target(), 1);
+    let cut = Fades::new(0.0, target(), 1);
+
+    let mut spent = Vec::new();
+    let mut calls = Vec::new();
+    for (fades, label) in [
+        (starting, "start"),
+        (kept, "keep"),
+        (retarget, "retarget"),
+        (cut, "cut"),
+    ] {
+        let mut out = None;
+        calls.push((
+            label,
+            allocations(|| out = Some(show.executor.fades.swap(fades, &show.nodes, &[]))),
+        ));
+        spent.push(out);
+        let running = show.executor.fades.running;
+        assert_eq!(running, usize::from(label != "cut"), "{label}");
+        tick(show, 5 + calls.len() as u64);
+    }
+    assert!(calls.iter().all(|(_, n)| *n == 0), "{calls:?}");
+    drop(spent);
+    tokio.block_on(rt.stop_nodes());
 }

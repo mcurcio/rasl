@@ -16,7 +16,9 @@ RED, BLUE, GREY, BLACK = (1.0, 0.0, 0.0), (0.0, 0.0, 1.0), (0.5, 0.5, 0.5), (0.0
 _SINGLES = ("brightness", "dark", "neutral", "coloured", "dark_depth", "saturation")
 
 
-async def _pull(node: HueStatsNode, table: HueTablePayload | None, stamp: float = 0.0) -> dict[str, Frame | None]:
+async def _pull(
+    node: HueStatsNode, table: HueTablePayload | None, stamp: float = 0.0
+) -> dict[str, Frame | None]:
     if table is not None:
         node.inputs.input._write(Frame(topic="t", timestamp=stamp, payload=table))
     await node.pull(TickContext(tick=0, t=0.0, dt=0.025, wall_time=50.0))
@@ -33,7 +35,9 @@ async def test_each_output_is_the_tables_reading_stamped_with_its_timestamp() ->
             frame = out[port]
             assert frame is not None and frame.timestamp == 3.25 and isinstance(frame.payload, MatrixPayload)
             assert np.asarray(frame.payload).shape == (1, 1)
-            assert float(np.asarray(frame.payload)[0, 0]) == pytest.approx(getattr(ht, port)(table), abs=1e-6), port
+            assert float(np.asarray(frame.payload)[0, 0]) == pytest.approx(
+                getattr(ht, port)(table), abs=1e-6
+            ), port
         hues = out["hues"]
         assert hues is not None and hues.timestamp == 3.25
         np.testing.assert_allclose(np.asarray(hues.payload)[:, 0], ht.hues(table), atol=1e-7)
@@ -62,14 +66,19 @@ async def test_each_output_is_clipped_only_to_its_own_range() -> None:
     hues = out["hues"]
     assert hues is not None
     assert float(np.asarray(hues.payload).sum()) == pytest.approx(value("coloured"), abs=1e-6)
-    assert float(np.asarray(hues.payload).max()) == pytest.approx(0.75) and float(np.asarray(hues.payload).min()) == 0.0
+    assert (
+        float(np.asarray(hues.payload).max()) == pytest.approx(0.75)
+        and float(np.asarray(hues.payload).min()) == 0.0
+    )
 
 
 async def test_on_random_pictures_the_parts_add_up_and_each_reading_is_in_its_range() -> None:
     node = HueStatsNode(HueStatsNode.Config(id="stats"))
     rng = np.random.default_rng(8)
     for n in range(40):
-        out = await _pull(node, _measure((rng.random((144, 3)) * rng.random()).astype(np.float32), 0.07), float(n))
+        out = await _pull(
+            node, _measure((rng.random((144, 3)) * rng.random()).astype(np.float32), 0.07), float(n)
+        )
         got = {port: float(np.asarray(out[port].payload)[0, 0]) for port in _SINGLES}  # type: ignore[union-attr]
         assert got["coloured"] + got["dark"] + got["neutral"] == pytest.approx(1.0, abs=1e-4)
         assert 0.0 <= got["dark_depth"] <= ht.DARK_PEAK and got["saturation"] >= 0.0

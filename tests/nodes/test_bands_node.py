@@ -34,7 +34,11 @@ class _Driver:
             )
         if shares is not None:
             self.node.inputs.shares._write(
-                Frame(topic="s", timestamp=self.t, payload=MatrixPayload(np.array(shares, dtype=np.float32).reshape(-1, 1)))
+                Frame(
+                    topic="s",
+                    timestamp=self.t,
+                    payload=MatrixPayload(np.array(shares, dtype=np.float32).reshape(-1, 1)),
+                )
             )
 
     async def pull_lab(self, dt: float = 0.025) -> np.ndarray | None:
@@ -103,7 +107,13 @@ async def test_drift_moves_pattern_by_dt_times_drift() -> None:
     back = _Driver(count=100, blend=0.0, drift=-20.0)
     back.feed([RED, GREEN], [1, 1])
     out = await back.pull(dt=0.5)
-    assert out is not None and _is(out[39], RED) and _is(out[40], GREEN) and _is(out[89], GREEN) and _is(out[90], RED)
+    assert (
+        out is not None
+        and _is(out[39], RED)
+        and _is(out[40], GREEN)
+        and _is(out[89], GREEN)
+        and _is(out[90], RED)
+    )
 
 
 @pytest.mark.asyncio

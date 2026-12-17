@@ -46,13 +46,13 @@ def create_app(
     session: "ConfigSession | None" = None,
 ) -> FastAPI:
     """Create the RASL FastAPI application.
-    
+
     Args:
         runtime: The running runtime, for metrics access.
         plan: The ExecutionPlan for graph structure.
         session: The config session when the config is watched, so health can report
             the last reload; None when it is not.
-    
+
     Returns:
         Configured FastAPI application, serving ``GET /health``, ``/graphql`` and the UI.
     """
@@ -66,7 +66,7 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    
+
     # Store state in app.state (no globals!)
     app.state.rasl = AppState(runtime=runtime, plan=plan, session=session)
 
@@ -99,17 +99,17 @@ async def run_server(
     port: int = 8080,
 ) -> None:
     """Run the API server.
-    
+
     This is a convenience function for running the server programmatically.
     In production, use uvicorn directly.
-    
+
     Args:
         app: The FastAPI application.
         host: Host to bind to.
         port: Port to bind to.
     """
     import uvicorn
-    
+
     config = uvicorn.Config(
         app,
         host=host,

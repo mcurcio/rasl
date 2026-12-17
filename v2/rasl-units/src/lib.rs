@@ -237,7 +237,8 @@ impl Duration {
                 Parsed::Time(s) => {
                     if !s.is_finite() || s < 0.0 {
                         return Err(UnitError(format!(
-                            "a duration cannot be negative (got {text})"
+                            "a duration cannot be negative (got {})",
+                            py_repr_str(text)
                         )));
                     }
                     s

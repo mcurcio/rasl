@@ -246,7 +246,11 @@ async def _screen(config: str, hz: float, node: str | None = None) -> AsyncItera
     """``config`` built and ticked; ``node`` (default: ``tv``, ``pal`` or ``held``, whichever it has) is read."""
     plan = parse_config(config)
     if node is None:
-        node = next(n for n, kind in (("tv", "PaletteString"), ("pal", "Palette"), ("held", "HueSmooth")) if f"node {kind} {n} " in config)
+        node = next(
+            n
+            for n, kind in (("tv", "PaletteString"), ("pal", "Palette"), ("held", "HueSmooth"))
+            if f"node {kind} {n} " in config
+        )
     runtime = Runtime(plan)
     async with ticking(runtime) as ticker:
         yield Screen(config, runtime, ticker, hz, node)
@@ -265,9 +269,7 @@ def _types() -> dict[str, Any]:
 
 def test_the_graph_types_have_exactly_their_published_ports() -> None:
     types = _types()
-    ports = {
-        name: ([p.name for p in t.inputs], [o.name for o in t.outputs]) for name, t in types.items()
-    }
+    ports = {name: ([p.name for p in t.inputs], [o.name for o in t.outputs]) for name, t in types.items()}
     assert ports == {
         "HueSlice": (["table", "slots"], ["colors", "shares", "uncounted"]),
         "HueSlots": (["table"], ["slots"]),
@@ -282,8 +284,16 @@ def test_palette_string_takes_every_setting_of_palette() -> None:
     palette = {p.name for p in types["Palette"].params}
     string = {p.name for p in types["PaletteString"].params}
     assert palette == {
-        "count", "slice_width", "min_coverage", "vividness", "stickiness", "uncounted",
-        "min_saturation", "smoothing", "response", "drift_period",
+        "count",
+        "slice_width",
+        "min_coverage",
+        "vividness",
+        "stickiness",
+        "uncounted",
+        "min_saturation",
+        "smoothing",
+        "response",
+        "drift_period",
     }
     assert string == palette | {"lights", "seed", "easing"}
 
@@ -296,7 +306,10 @@ FORWARDED = {
     "vividness": ("2", [("tv/palette/slots/boost", "constant_b", 2.0)]),
     "stickiness": ("1.5", [("tv/palette/slots/pick", "stickiness", 1.5)]),
     "uncounted": ('"off"', [("tv/palette/slice/shares", "rest", "off")]),
-    "min_saturation": ("0.1", [("tv/palette/hist", "min_saturation", 0.1), ("tv/palette/accent", "min_saturation", 0.1)]),
+    "min_saturation": (
+        "0.1",
+        [("tv/palette/hist", "min_saturation", 0.1), ("tv/palette/accent", "min_saturation", 0.1)],
+    ),
     "smoothing": ("2s", [("tv/palette/smooth/table", "smooth_period", 2.0)]),
     "response": ("80", [("tv/palette/smooth/gain", "constant_b", 80.0)]),
     "drift_period": ("300ms", [("tv/palette/smooth/drift", "smooth_period", 0.3)]),
@@ -310,7 +323,11 @@ FORWARDED = {
 def test_a_palette_string_setting_reaches_its_inner_node(setting: str) -> None:
     # The subject is the expansion: which inner node's validated config a setting lands in
     value, targets = FORWARDED[setting]
-    written = {"count": "count 4;", "lights": f"lights {LIGHTS};", "seed": "seed 7;"}  # what _string_config writes
+    written = {
+        "count": "count 4;",
+        "lights": f"lights {LIGHTS};",
+        "seed": "seed 7;",
+    }  # what _string_config writes
     if setting in written:
         config = _string_config(4).replace(written[setting], f"{setting} {value};")
     else:
@@ -322,7 +339,11 @@ def test_a_palette_string_setting_reaches_its_inner_node(setting: str) -> None:
         settings = node_config(node.type, path, node.directive, tree, node.params, node.supplied)[1]
         got = getattr(settings, key)
         got = got.seconds if hasattr(got, "seconds") else got
-        assert got == pytest.approx(expected) if isinstance(expected, float) else got == expected, (path, key, got)
+        assert got == pytest.approx(expected) if isinstance(expected, float) else got == expected, (
+            path,
+            key,
+            got,
+        )
 
 
 # --- 1. One-picture flash ------------------------------------------------------------------------
@@ -367,7 +388,9 @@ async def _flash_share(hz: int, pictures: int, extra: str = "") -> float:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hz", RATES)
-async def test_a_two_picture_flash_takes_about_an_eighth_of_the_lights_at_the_default_drift_period(hz: int) -> None:
+async def test_a_two_picture_flash_takes_about_an_eighth_of_the_lights_at_the_default_drift_period(
+    hz: int,
+) -> None:
     """``drift_period`` (160 ms) sets how many lights a short flash captures: 12 to 14% for two pictures (a
     one-picture flash takes none at any period). Measured at 40 / 60 / 100 Hz: 80 ms takes 16 to 21%, 320 ms 9%;
     the band catches either, so a material change of the period fails here."""
@@ -406,13 +429,18 @@ async def _cut(config: str, hz: int, *, settle: float = 2.0) -> tuple[float, flo
             if t90 != math.inf:
                 readings.append(reading)
     final = history[-1][1]
-    arrived = next((t for t, lights in history if (np.linalg.norm(lights - final, axis=1) < 0.05).mean() >= 0.9), math.inf)
+    arrived = next(
+        (t for t, lights in history if (np.linalg.norm(lights - final, axis=1) < 0.05).mean() >= 0.9),
+        math.inf,
+    )
     return t50, t90, arrived, readings
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hz", RATES)
-async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second_and_arrives_within_half_a_second(hz: int) -> None:
+async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second_and_arrives_within_half_a_second(
+    hz: int,
+) -> None:
     """Shows: 90% of the lights visibly on their way to the new hues (over 40 degrees from the old), about half way
     through the 100 ms fade (measured 0.20 / 0.23 / 0.20 s at 40 / 60 / 100 Hz). Arrives: 90% within 0.05 OKLab
     of their colour (measured 0.38 / 0.42 / 0.39 s; 0.15 / 0.18 / 0.15 s with ``easing 0ms``)."""
@@ -430,7 +458,7 @@ async def test_a_scene_cut_shows_on_the_lights_within_a_quarter_second_and_arriv
     # light easing towards red may cross into red a few pulls later: each light changes at most once, not-red to red,
     # and once the fade has settled (3 easing periods) the red lights stay the same.
     assert len(reds) > 0 and (np.diff(reds.astype(np.int8), axis=0) >= 0).all(), "a light left red after t90"
-    settled = reds[math.ceil(3 * EASED * hz):]
+    settled = reds[math.ceil(3 * EASED * hz) :]
     assert len(settled) > 0 and (settled == settled[0]).all(), "the red lights changed after the fade settled"
     assert int(reds[-1].sum()) == pytest.approx(LIGHTS / 2, abs=0.01 * LIGHTS)
     assert readings[-1].lights is not None and (readings[-1].lights[:, 0] > 0).all()
@@ -443,7 +471,9 @@ async def test_a_signal_into_response_sets_how_fast_a_cut_shows() -> None:
     slow = _string_config(2, "response 0; ")
     _, t90_slow, _, _ = await _cut(slow, 40)
     assert t90_slow > 0.5, f"response 0 still showed the cut at {t90_slow:.3f} s"
-    driven = _string_config(2, "response 0; connect fast response; ", nodes="    node literal fast matrix [[40]];\n")
+    driven = _string_config(
+        2, "response 0; connect fast response; ", nodes="    node literal fast matrix [[40]];\n"
+    )
     _, t90, _, _ = await _cut(driven, 40)
     assert t90 <= 0.25 + 1e-9, f"the connected response showed the cut at {t90:.3f} s"
 
@@ -487,7 +517,9 @@ async def test_a_light_given_a_new_colour_eases_there_in_oklab_by_the_pull_time(
     frames, targets = await _eased_cut(hz)
     lights = [np.asarray(frame.payload) for frame in frames]
     first = next(i for i in range(1, hz) if not np.allclose(targets[i], targets[i - 1], atol=1e-6))
-    changed = np.abs(targets[first] - targets[first - 1]).max(axis=1) > 0.1  # lights the cut first gave a new colour
+    changed = (
+        np.abs(targets[first] - targets[first - 1]).max(axis=1) > 0.1
+    )  # lights the cut first gave a new colour
     assert changed.sum() >= 10
     # Before the cut reaches the lights, the string shows what the uneased chain shows
     assert lights[first - 1] == pytest.approx(targets[first - 1], abs=1e-4)
@@ -556,7 +588,11 @@ async def test_the_lights_are_oklab_at_the_pictures_brightness_with_their_slot_c
 def test_palette_string_has_no_color_or_math_node_of_its_own() -> None:
     planned = expand(read_graph_lines(parse_document(_string_config(4)))).nodes
     # The string's own nodes (the Palette's are under tv/palette/); its inputs are stubs with no type
-    own = {node.path_id: node.type for node in planned if node.type and node.path_id.count("/") == 1 and node.path_id.startswith("tv/")}
+    own = {
+        node.path_id: node.type
+        for node in planned
+        if node.type and node.path_id.count("/") == 1 and node.path_id.startswith("tv/")
+    }
     assert own == {"tv/level": "Lift", "tv/place": "Allocate", "tv/ease": "Smooth"}
     assert not [node.path_id for node in planned if node.path_id.startswith("tv/") and node.type == "Color"]
 
@@ -576,7 +612,9 @@ def _gradient_picture(noise: float, pan: float) -> Picture:
     def picture(k: int) -> np.ndarray:
         if k not in pictures:
             x = sunset(pan * k / FPS)
-            pictures[k] = np.clip(x + rng.normal(0.0, noise, x.shape), 0.0, 1.0).astype(np.float32) if noise else x
+            pictures[k] = (
+                np.clip(x + rng.normal(0.0, noise, x.shape), 0.0, 1.0).astype(np.float32) if noise else x
+            )
         return pictures[k]
 
     return picture
@@ -595,7 +633,9 @@ async def _gradient(hz: int, *, noise: float = 0.0, pan: float = 0.0) -> tuple[i
                 assert reading.rows is not None and last.rows is not None
                 moved += int((reading.rows != last.rows).sum())
                 lit, was_lit = reading.shares[:-1] > 0, last.shares[:-1] > 0
-                still = np.array_equal(lit, was_lit) and float(np.abs(reading.shares - last.shares).max()) < 0.005
+                still = (
+                    np.array_equal(lit, was_lit) and float(np.abs(reading.shares - last.shares).max()) < 0.005
+                )
                 if still and lit.any():
                     step = _hue_gap(_lab_hue(reading.colors[:-1][lit]), _lab_hue(last.colors[:-1][lit]))
                     still = float(step.max()) < 1.0
@@ -653,7 +693,9 @@ async def test_a_slow_pan_drifts_well_above_the_noise_of_a_still_picture() -> No
 @pytest.mark.asyncio
 async def test_a_literal_picture_into_the_cells_input_lights_the_string_by_its_shares() -> None:
     # 3 red, 1 blue and 1 black cell, from a literal color node wired into PaletteString's cells input
-    config = _string_config(2).replace(SOURCE, "    node literal pic color:srgb [[1, 0, 0], [1, 0, 0], [1, 0, 0], [0, 0, 1], [0, 0, 0]];\n")
+    config = _string_config(2).replace(
+        SOURCE, "    node literal pic color:srgb [[1, 0, 0], [1, 0, 0], [1, 0, 0], [0, 0, 1], [0, 0, 0]];\n"
+    )
     runtime = Runtime(parse_config(config))
     async with ticking(runtime) as ticker:
         for n in range(60):
@@ -681,7 +723,9 @@ shows: HueStats on the smoothed table."""
 async def test_a_90_percent_black_picture_lights_only_its_coloured_tenth(uncounted: str) -> None:
     dim_red = (0.5, 0.0, 0.0)
     picture = _cells((BLACK, 90), (dim_red, 10))
-    config = _palette_config(f"count 4; uncounted \"{uncounted}\";", nodes=READERS).replace(f"cells {CELLS};", "cells 100;")
+    config = _palette_config(f'count 4; uncounted "{uncounted}";', nodes=READERS).replace(
+        f"cells {CELLS};", "cells 100;"
+    )
     async with _screen(config, 40) as screen:
         readings = await screen.hold(_still(picture), 1.0)
         dark = float(np.asarray(screen.runtime.executor.latest[("stats", "dark")].payload)[0, 0])
@@ -689,9 +733,13 @@ async def test_a_90_percent_black_picture_lights_only_its_coloured_tenth(uncount
     assert last.shares == pytest.approx([0.1, 0.0, 0.0, 0.0, 0.9], abs=1e-3)
     assert _hue_gap(_lab_hue(last.colors[:1]), _hue_deg(np.asarray([RED])))[0] < 2.0
     assert _peak(last.colors[:1])[0] == pytest.approx(1.0, abs=1e-3), "the slot colour at full brightness"
-    assert last.out["brightness"] is not None and float(last.out["brightness"][0, 0]) == pytest.approx(0.5, abs=1e-3)
+    assert last.out["brightness"] is not None and float(last.out["brightness"][0, 0]) == pytest.approx(
+        0.5, abs=1e-3
+    )
     accent = last.out["accent"]
-    assert accent is not None and _peak(accent)[0] == pytest.approx(1.0, abs=1e-4), "the accent in OKLab, at full brightness"
+    assert accent is not None and _peak(accent)[0] == pytest.approx(1.0, abs=1e-4), (
+        "the accent in OKLab, at full brightness"
+    )
     assert accent == pytest.approx(convert(np.asarray([RED], np.float32), "srgb", "oklab"), abs=1e-3)
     assert dark == pytest.approx(0.9, abs=1e-3), "a HueStats on Palette's table reads the dark part"
 
@@ -725,7 +773,9 @@ async def test_a_fade_to_black_keeps_its_slots_while_the_lit_part_is_over_part_e
     assert not any(empty[:first]) and all(empty[first:])
     # Every window of 22 bins at or under 1e-9 bounds the lit rows' sum by about 17 windows and the neutral row
     assert lit[first] <= 1e-6 or rows[first] <= 2e-8, (first, lit[first], rows[first])
-    assert next(n for n, part in enumerate(rows) if part <= 1e-6) < first - 4 * FPS, "the lit rows' sum is not the gate"
+    assert next(n for n, part in enumerate(rows) if part <= 1e-6) < first - 4 * FPS, (
+        "the lit rows' sum is not the gate"
+    )
 
 
 # --- 7. Build ------------------------------------------------------------------------------------
@@ -784,12 +834,16 @@ def test_rasl_palette_loads_through_every_loader_and_its_lines_are_locked(tmp_pa
     path.write_text(text)
     for document in (load_document(path), parse_document(text)):
         plan = build_plan(document)[0]
-        assert isinstance(plan, ExecutionPlan) and [e.target for e in plan.adjacency[_public_outputs(text, plan, "tv")["out"][0]]] == ["out"]
+        assert isinstance(plan, ExecutionPlan) and [
+            e.target for e in plan.adjacency[_public_outputs(text, plan, "tv")["out"][0]]
+        ] == ["out"]
     graph = load_written(path)
     shipped = [p for p in graph.documents if is_shipped(p)]
     assert shipped == [str(SHIPPED_DIR / "palette.conf")]
     statements = [s for s in graph.documents[shipped[0]].block.walk() if s.name == "node"]
-    assert statements and all(statement_lock(s) == "is in rasl:palette, a graph file shipped with rasl" for s in statements)
+    assert statements and all(
+        statement_lock(s) == "is in rasl:palette, a graph file shipped with rasl" for s in statements
+    )
 
 
 def test_the_palette_node_is_gone() -> None:
@@ -824,14 +878,30 @@ def test_the_docs_example_builds_with_allocated_lights_lifted_to_the_brightness(
     config = _docs_example().rstrip().removesuffix("}") + consumer
     plan = parse_config(config)
     assert ("out", "tw") in [(e.source_port, e.target) for e in plan.adjacency["sparkle"]]
-    edges = {(src, e.source_port, e.target, e.target_port) for src, out in plan.adjacency.items() for e in out}
+    edges = {
+        (src, e.source_port, e.target, e.target_port) for src, out in plan.adjacency.items() for e in out
+    }
     screen = _public_outputs(config, plan, "screen")
-    assert (*screen["colors"], "lights", "colors") in edges and (*screen["shares"], "lights", "shares") in edges
+    assert (*screen["colors"], "lights", "colors") in edges and (
+        *screen["shares"],
+        "lights",
+        "shares",
+    ) in edges
     assert ("lights", "out", "lit", "input") in edges and (*screen["brightness"], "lit", "level") in edges
-    assert (*screen["accent"], "sparkle", "input") in edges and ("motion", "energy", "sparkle", "level") in edges
-    assert isinstance(plan.nodes["lights"], AllocateNode) and plan.output_types[("lit", "out")] is OklabColorPayload
+    assert (*screen["accent"], "sparkle", "input") in edges and (
+        "motion",
+        "energy",
+        "sparkle",
+        "level",
+    ) in edges
+    assert (
+        isinstance(plan.nodes["lights"], AllocateNode)
+        and plan.output_types[("lit", "out")] is OklabColorPayload
+    )
     # The long form of PaletteString eases each light as the short form does
-    assert ("lit", "out", "ease", "input") in edges and plan.output_types[("ease", "output")] is OklabColorPayload
+    assert ("lit", "out", "ease", "input") in edges and plan.output_types[
+        ("ease", "output")
+    ] is OklabColorPayload
 
 
 def test_a_config_reload_keeps_the_running_allocate_node(tmp_path: Path) -> None:
@@ -842,10 +912,16 @@ def test_a_config_reload_keeps_the_running_allocate_node(tmp_path: Path) -> None
     lights = session.plan.nodes["lights"]
     assert isinstance(lights, AllocateNode)
     text = path.read_text()
-    path.write_text(text.replace("node Palette screen { count 4; vividness 1.5;", "node Palette screen { count 4; vividness 2;"))
+    path.write_text(
+        text.replace(
+            "node Palette screen { count 4; vividness 1.5;", "node Palette screen { count 4; vividness 2;"
+        )
+    )
     update = session.reload()
     assert update is not None and update.restarted == ()
-    assert list(update.updated) == ["screen/slots/boost"]  # the Palette's setting goes to HueSlots' inner Math
+    assert list(update.updated) == [
+        "screen/slots/boost"
+    ]  # the Palette's setting goes to HueSlots' inner Math
     assert update.plan.nodes["lights"] is lights  # another node's change: same object, same draw
     session.commit(update)
     path.write_text(path.read_text().replace("count 300; seed 7;", "count 300; seed 8;"))

@@ -122,7 +122,7 @@ class DdpSinkNode(BaseNode):
 
         self._client: Optional[DDPClient] = None
         self._ctx: Optional[NodeContext] = None
-        
+
         # Stats
         self._frames_sent = 0
         self._frames_dropped = 0
@@ -137,7 +137,7 @@ class DdpSinkNode(BaseNode):
         self._ctx = ctx
         self._client = DDPClient(self._target)
         self._client.connect(blocking=False)
-        
+
         ctx.logger.info(
             event="ddp_sink_started",
             target=self._target,
@@ -231,8 +231,7 @@ class DdpSinkNode(BaseNode):
 
     @pull_rate(lambda self: self._fps)
     async def pull(self, tick: TickContext) -> None:
-        """Pull upstream and send data via non-blocking UDP.
-        """
+        """Pull upstream and send data via non-blocking UDP."""
         if self._client is None:
             return
 
@@ -310,7 +309,7 @@ class DdpSinkNode(BaseNode):
         if self._client is not None:
             self._client.close()
             self._client = None
-        
+
         ctx.logger.info(
             event="ddp_sink_stopped",
             target=self._target,

@@ -21,10 +21,10 @@ if TYPE_CHECKING:
 @dataclass
 class AppState:
     """Application state for the RASL web server.
-    
+
     This class holds all state needed by the web server, including
     references to the runtime and plan.
-    
+
     Attributes:
         runtime: The running runtime, for metrics access.
         plan: The ExecutionPlan for graph structure.
@@ -32,12 +32,12 @@ class AppState:
             last reload. None when it is not watched.
         start_time: Server start timestamp.
     """
-    
+
     runtime: "Runtime"
     plan: "ExecutionPlan"
     session: Optional["ConfigSession"] = None
     start_time: float = field(default_factory=time.time)
-    
+
     @property
     def current_plan(self) -> "ExecutionPlan":
         """The plan now running: the runtime's own when it has one (a config

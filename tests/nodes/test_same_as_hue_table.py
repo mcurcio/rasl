@@ -118,6 +118,8 @@ graph {
     out = await _feed(smooth, "output", [_table(1), _table(2)], {"rate": _rates()})
     program = plan.input_programs[("distance", "a")]
     with pytest.raises(CoercionError, match=r"calm\.output into distance\.a") as caught:
-        program.populate(tick=0, resolve=lambda node, port, back, tick: out if (node, port) == ("calm", "output") else None)
+        program.populate(
+            tick=0, resolve=lambda node, port, back, tick: out if (node, port) == ("calm", "output") else None
+        )
     assert (caught.value.target.node, caught.value.target.port) == ("distance", "a")
     assert (caught.value.source.node, caught.value.source.port) == ("calm", "output")

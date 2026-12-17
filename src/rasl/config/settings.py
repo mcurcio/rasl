@@ -8,7 +8,7 @@ ui {
 runtime {
     max_consecutive_errors 10;   # disable a node after this many failed pulls in a row; 0 = never
     debug_frames false;          # true: fail a node that keeps or passes on a frame past its lifetime (slower)
-    transition 0;                # seconds a reload fades over (Rust runtime only; 0 = at once)
+    transition 500ms;            # a reload fades over this long, up to 1h (Rust runtime only; default 0s = at once)
 }
 ```
 
@@ -23,12 +23,13 @@ from dataclasses import dataclass
 from typing import Final
 
 from rasl.config.document import Directive, Rendered, arg_texts, children, config_error
+from rasl.units import Duration
 
 DEFAULT_UI_HOST: Final = "127.0.0.1"
 DEFAULT_UI_PORT: Final = 8080
 DEFAULT_MAX_CONSECUTIVE_ERRORS: Final = 10
-MAX_TRANSITION_S: Final = 3600.0
-"""The longest ``transition`` (an hour), as the Rust runtime's ``MAX_TRANSITION_S``."""
+MAX_TRANSITION: Final = Duration("1h")
+"""The longest ``transition``, as the Rust runtime's ``MAX_TRANSITION_S``."""
 
 
 @dataclass(frozen=True)
@@ -59,15 +60,16 @@ class RuntimeSettings:
         debug_frames: Check frame lifetimes (``Runtime(debug_frames=True)``): a node
             that keeps or passes on a frame after its port recycled the buffer behind it
             fails, naming the port. Slower; for debugging nodes.
-        transition: Seconds over which a reload is shown: a sink the reload keeps, whose
-            input it changes, fades from its last frame to the new graph's output. 0 (the
-            default) switches at once; at most an hour. Only the Rust runtime fades; this runtime reads
-            the setting, checks it, and applies every reload at once.
+        transition: How long a reload is shown over, written with a unit (``500ms``): a
+            sink the reload keeps, whose input it changes, fades from its last frame to the
+            new graph's output. 0s (the default) switches at once; at most 1h. Only the
+            Rust runtime fades: this runtime reads and checks the setting, applies every
+            reload at once, and says so in a warning when the setting is not 0s.
     """
 
     max_consecutive_errors: int = DEFAULT_MAX_CONSECUTIVE_ERRORS
     debug_frames: bool = False
-    transition: float = 0.0
+    transition: Duration = Duration(seconds=0)
 
 
 def _single_value(child: Directive, tree: Rendered) -> str:
@@ -96,19 +98,16 @@ def _integer(child: Directive, tree: Rendered, low: int, high: int | None) -> in
     return value
 
 
-def _seconds(child: Directive, tree: Rendered) -> float:
-    """The one value of a setting directive as seconds, 0 to ``MAX_TRANSITION_S``."""
+def _duration(child: Directive, tree: Rendered, at_most: Duration) -> Duration:
+    """The one value of a setting directive as a duration with a unit, up to ``at_most``."""
     text = _single_value(child, tree)
     try:
-        value = float(text.replace("_", ""))
-    except ValueError:
-        value = None
-    if value is None or not 0 <= value <= MAX_TRANSITION_S:
+        value = Duration(text)
+    except ValueError as error:
+        raise config_error(child, f"'{child.name}': {error}", code="rasl/settings", tree=tree) from None
+    if value.seconds > at_most.seconds:
         raise config_error(
-            child,
-            f"'{child.name}' must be 0 to {MAX_TRANSITION_S:g} seconds, got {text!r}",
-            code="rasl/settings",
-            tree=tree,
+            child, f"'{child.name}' must be at most {at_most}, got {text!r}", code="rasl/settings", tree=tree
         )
     return value
 
@@ -154,14 +153,14 @@ def runtime_settings(tree: Rendered) -> RuntimeSettings:
         return RuntimeSettings()
     limit = DEFAULT_MAX_CONSECUTIVE_ERRORS
     debug_frames = False
-    transition = 0.0
+    transition = Duration(seconds=0)
     for child in children(blocks[0]):
         if child.name == "max_consecutive_errors":
             limit = _integer(child, tree, 0, None)
         elif child.name == "debug_frames":
             debug_frames = _boolean(child, tree)
         elif child.name == "transition":
-            transition = _seconds(child, tree)
+            transition = _duration(child, tree, MAX_TRANSITION)
         else:
             raise config_error(
                 child,

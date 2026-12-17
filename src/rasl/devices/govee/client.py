@@ -181,9 +181,7 @@ class GoveeLightClient:
             return None
 
         try:
-            sock = socket.create_connection(
-                (self.host, self.port), timeout=self._connect_timeout
-            )
+            sock = socket.create_connection((self.host, self.port), timeout=self._connect_timeout)
             sock.settimeout(self._read_timeout)
         except OSError as exc:
             self._record_failure(exc)

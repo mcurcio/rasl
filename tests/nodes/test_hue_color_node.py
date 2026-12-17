@@ -20,10 +20,16 @@ NAN = math.nan
 GREY, BLACK = (0.5, 0.5, 0.5), (0.0, 0.0, 0.0)
 
 
-async def _colors(sums: np.ndarray, slots: list[list[float]], stamps: tuple[float, float] = (2.0, 3.0)) -> Frame:
+async def _colors(
+    sums: np.ndarray, slots: list[list[float]], stamps: tuple[float, float] = (2.0, 3.0)
+) -> Frame:
     node = HueColorNode(HueColorNode.Config(id="color"))
-    node.inputs.sums._write(Frame(topic="s", timestamp=stamps[0], payload=MatrixPayload(np.asarray(sums, np.float32))))
-    node.inputs.slots._write(Frame(topic="k", timestamp=stamps[1], payload=MatrixPayload(np.asarray(slots, np.float32))))
+    node.inputs.sums._write(
+        Frame(topic="s", timestamp=stamps[0], payload=MatrixPayload(np.asarray(sums, np.float32)))
+    )
+    node.inputs.slots._write(
+        Frame(topic="k", timestamp=stamps[1], payload=MatrixPayload(np.asarray(slots, np.float32)))
+    )
     await node.pull(TickContext(tick=0, t=0.0, dt=0.0, wall_time=0.0))
     frame = node.outputs.out._publish()
     assert frame is not None
@@ -35,14 +41,20 @@ async def test_each_slots_colour_by_its_kind_in_oklab() -> None:
     picture = _cells((pastel, 60), (_lch(0.6, 0.15, 250.0), 30), (GREY, 30), (BLACK, 24))
     table = _measure(picture, 0.07).data.astype(np.float64)
     hue = int(np.argmax(table[:360, 0]))  # the pastel's bin
-    sums = np.stack([table[(hue + np.arange(-11, 11)) % 360].sum(axis=0), table[360], np.zeros(7), table[360]])
+    sums = np.stack(
+        [table[(hue + np.arange(-11, 11)) % 360].sum(axis=0), table[360], np.zeros(7), table[360]]
+    )
     frame = await _colors(sums, [[1, (hue + 0.5) / 360, 22 / 360], [2, 0, NAN], [0, NAN, NAN], [0, NAN, NAN]])
     assert isinstance(frame.payload, OklabColorPayload) and frame.timestamp == 3.0  # the newer stamp
     lab = np.asarray(frame.payload, dtype=np.float64)
     inside = sums[0]
     lm, s, h = inside[2] / inside[0], inside[6] / inside[5], math.atan2(inside[4], inside[3])
-    np.testing.assert_allclose(lab[0], [lm, lm * s * math.cos(h), lm * s * math.sin(h)], atol=1e-6)  # range: keeps saturation
-    np.testing.assert_allclose(lab[1], table[360, 2:5] / table[360, 0], atol=1e-6)  # extra: the greys' mean colour
+    np.testing.assert_allclose(
+        lab[0], [lm, lm * s * math.cos(h), lm * s * math.sin(h)], atol=1e-6
+    )  # range: keeps saturation
+    np.testing.assert_allclose(
+        lab[1], table[360, 2:5] / table[360, 0], atol=1e-6
+    )  # extra: the greys' mean colour
     assert np.array_equal(lab[2:], np.zeros((2, 3)))  # empty rows are black, whatever they sum
 
 

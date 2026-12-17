@@ -173,7 +173,9 @@ class SacnReceiver:
     reload that restarts its node (between ticks) keeps them.
     """
 
-    def __init__(self, bind_address: str, port: int, cid: Lease[bytes], loop: asyncio.AbstractEventLoop) -> None:
+    def __init__(
+        self, bind_address: str, port: int, cid: Lease[bytes], loop: asyncio.AbstractEventLoop
+    ) -> None:
         self._bind_address = bind_address
         self._port = port
         self._cid = cid
@@ -440,7 +442,9 @@ class SacnSender:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             sock.bind((self._bind_address, self._send_port))
             if self._bind_address != "0.0.0.0":
-                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(self._bind_address))
+                sock.setsockopt(
+                    socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(self._bind_address)
+                )
             sock.setblocking(False)
         except BaseException:
             sock.close()
@@ -514,7 +518,9 @@ async def _resolve(host: str) -> str:
     """
     loop = asyncio.get_running_loop()
     try:
-        infos = await loop.getaddrinfo(host, protocol.E131_PORT, family=socket.AF_INET, type=socket.SOCK_DGRAM)
+        infos = await loop.getaddrinfo(
+            host, protocol.E131_PORT, family=socket.AF_INET, type=socket.SOCK_DGRAM
+        )
     except OSError as e:
         raise OSError(f"sACN target {host!r} cannot be resolved: {e}") from e
     return str(infos[0][4][0])
@@ -581,7 +587,12 @@ class SacnOutput:
         """
         sender = self._sender.value
         packet = protocol.encode_data(
-            sender.cid, self.universe, self._next_sequence(), priority, source_name, slots,
+            sender.cid,
+            self.universe,
+            self._next_sequence(),
+            priority,
+            source_name,
+            slots,
             sync_address=sync_universe,
         )
         self._last = (slots, priority, source_name, ttl, sync_universe)
@@ -599,8 +610,14 @@ class SacnOutput:
         try:
             for _ in range(self.TERMINATION_PACKETS):
                 packet = protocol.encode_data(
-                    sender.cid, self.universe, self._next_sequence(), priority, source_name, slots,
-                    terminated=True, sync_address=sync_universe,
+                    sender.cid,
+                    self.universe,
+                    self._next_sequence(),
+                    priority,
+                    source_name,
+                    slots,
+                    terminated=True,
+                    sync_address=sync_universe,
                 )
                 sender.sendto(packet, self.universe, self._address, ttl)
         except OSError as e:

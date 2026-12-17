@@ -370,8 +370,8 @@ async fn test_a_change_further_upstream_fades_only_at_the_sink() {
 }
 
 #[tokio::test]
-async fn test_a_negative_or_infinite_transition_is_refused() {
-    for transition in [-1.0, f64::INFINITY, f64::NAN] {
+async fn test_a_transition_outside_zero_to_an_hour_is_refused() {
+    for transition in [-1.0, 3600.5, f64::INFINITY, f64::NAN] {
         let (p, nodes, _) = one_source("a", 0.0, 1);
         let mut rt = runtime(p, nodes);
         let ticker = Ticker::start(&mut rt).await.unwrap();
@@ -467,4 +467,187 @@ async fn test_a_colour_fades_in_its_model_with_hue_the_short_way() {
     assert!(!(1e-5..=1.0 - 1e-5).contains(&mid), "{mid}");
     assert_eq!(read[2].as_ref().unwrap()[1..], [1.0, 0.5]);
     assert!((hue(3) - 0.1).abs() < 1e-6);
+}
+
+/// A source writing `payload` on an output of `ty`.
+fn source(
+    id: &str,
+    payload: rasl_signal::MatrixPayload,
+    ty: &'static rasl_signal::PayloadType,
+) -> (String, Box<dyn Node>) {
+    (
+        id.to_string(),
+        Box::new(Level {
+            value: 0.0,
+            rows: payload.data().nrows(),
+            payload: Some(payload),
+            inputs: PortSpecs::empty(),
+            outputs: PortSpecs::new([("out", OutputPortSpec::new(ty))]),
+            base: test_base(id),
+        }),
+    )
+}
+
+fn tick_at(n: u64, t: f64) -> TickContext {
+    TickContext {
+        tick: n,
+        t,
+        dt: 0.0,
+        wall_time: 1000.0 + t,
+    }
+}
+
+/// The fade starts at the first tick after the swap, not at the sink's next pull: a 10 Hz
+/// sink in a show that also ticks a 100 Hz one is already a share of the way in.
+#[tokio::test]
+async fn test_a_slow_sink_fades_from_the_tick_after_the_swap() {
+    let (fast, slow) = (
+        Probe::sink("fast", 100.0).writes(Writes::Nothing),
+        Probe::sink("slow", 10.0).writes(Writes::Nothing),
+    );
+    let slow_log = slow.log.clone();
+    let mut rt = runtime(
+        plan(&["a", "b", "fast", "slow"], &[("b", "fast"), ("a", "slow")]),
+        vec![
+            level("a", 0.0, 1),
+            level("b", 4.0, 1),
+            fast.boxed(),
+            slow.boxed(),
+        ],
+    );
+    rt.start_nodes().await.unwrap();
+    rt.tick(&tick_at(0, 0.0), &["fast", "slow"]).await;
+    let mut update = PlanUpdate::new(plan(
+        &["c", "b", "fast", "slow"],
+        &[("b", "fast"), ("c", "slow")],
+    ));
+    let (id, node) = level("c", 10.0, 1);
+    update.nodes = vec![(id.into(), node)];
+    update.added = vec!["c".into()];
+    update.removed = vec!["a".into()];
+    update.transition = 0.2;
+    rt.apply_update(update).await.unwrap();
+    // The first tick after the swap is 0.01; the slow sink is next due at 0.1
+    for n in 1..10 {
+        rt.tick(&tick_at(n, n as f64 * 0.01), &["fast"]).await;
+    }
+    rt.tick(&tick_at(10, 0.1), &["fast", "slow"]).await;
+    rt.stop_nodes().await;
+    let expected = [0.0, 10.0 * ease((0.1 - 0.01) / 0.2)];
+    assert!(close(&seen(&slow_log), &expected), "{:?}", seen(&slow_log));
+}
+
+/// A fade runs on through a swap that does not touch its input.
+#[tokio::test]
+async fn test_a_fade_runs_on_through_an_unrelated_reload() {
+    let (one, two) = (
+        Probe::sink("one", 50.0).writes(Writes::Nothing),
+        Probe::sink("two", 50.0).writes(Writes::Nothing),
+    );
+    let (one_log, two_log) = (one.log.clone(), two.log.clone());
+    let mut rt = runtime(
+        plan(&["a", "b", "one", "two"], &[("a", "one"), ("b", "two")]),
+        vec![
+            level("a", 0.0, 1),
+            level("b", 0.0, 1),
+            one.boxed(),
+            two.boxed(),
+        ],
+    );
+    let mut ticker = Ticker::start(&mut rt).await.unwrap();
+    ticks(&mut ticker, &[0.0]).await;
+    // a -> c in front of one, over 1 s
+    let mut update = PlanUpdate::new(plan(
+        &["c", "b", "one", "two"],
+        &[("c", "one"), ("b", "two")],
+    ));
+    let (id, node) = level("c", 10.0, 1);
+    update.nodes = vec![(id.into(), node)];
+    update.added = vec!["c".into()];
+    update.removed = vec!["a".into()];
+    update.transition = 1.0;
+    ticker.runtime.apply_update(update).await.unwrap();
+    ticks(&mut ticker, &[1.0, 1.25]).await;
+    // b -> d in front of two, cut: one's fade goes on
+    let mut update = PlanUpdate::new(plan(
+        &["c", "d", "one", "two"],
+        &[("c", "one"), ("d", "two")],
+    ));
+    let (id, node) = level("d", 8.0, 1);
+    update.nodes = vec![(id.into(), node)];
+    update.added = vec!["d".into()];
+    update.removed = vec!["b".into()];
+    ticker.runtime.apply_update(update).await.unwrap();
+    ticks(&mut ticker, &[1.5, 2.0]).await;
+    ticker.finish().await;
+    let expected = [0.0, 0.0, 10.0 * ease(0.25), 5.0, 10.0];
+    assert!(close(&seen(&one_log), &expected), "{:?}", seen(&one_log));
+    assert_eq!(seen(&two_log), vec![0.0, 0.0, 0.0, 8.0, 8.0]);
+}
+
+/// Colours of two models cannot be mixed without a conversion: the payload type's mix
+/// refuses them, and the fade cuts.
+#[tokio::test]
+async fn test_a_colour_of_another_model_cuts() {
+    use rasl_color::{new_generic_color, Model, COLOR};
+    let sink = Probe::sink("sink", 50.0).writes(Writes::Nothing);
+    let log = sink.log.clone();
+    let hsl = new_generic_color(Model::Hsl, ndarray::array![[0.5, 1.0, 0.5]], None).unwrap();
+    let oklab = new_generic_color(Model::Oklab, ndarray::array![[0.7, 0.1, 0.1]], None).unwrap();
+    let mut rt = runtime(
+        plan(&["a", "sink"], &[("a", "sink")]),
+        vec![source("a", hsl, &COLOR), sink.boxed()],
+    );
+    let mut ticker = Ticker::start(&mut rt).await.unwrap();
+    ticks(&mut ticker, &[0.0]).await;
+    let mut update = PlanUpdate::new(plan(&["b", "sink"], &[("b", "sink")]));
+    let (id, node) = source("b", oklab, &COLOR);
+    update.nodes = vec![(id.into(), node)];
+    update.added = vec!["b".into()];
+    update.removed = vec!["a".into()];
+    update.transition = 1.0;
+    ticker.runtime.apply_update(update).await.unwrap();
+    ticks(&mut ticker, &[0.5, 1.0]).await;
+    ticker.finish().await;
+    let read = log.lock().unwrap().read.clone();
+    assert_eq!(read[1], Some(vec![0.7, 0.1, 0.1]));
+    assert_eq!(read[2], Some(vec![0.7, 0.1, 0.1]));
+}
+
+/// Two sources sliced into one input: the input fades as a whole, so the row whose source
+/// changed fades and the other holds.
+#[tokio::test]
+async fn test_a_sliced_input_fades_as_a_whole() {
+    let sink = Probe::sink("sink", 50.0).writes(Writes::Nothing);
+    let log = sink.log.clone();
+    let row = |start: usize| rasl_graph::Slice {
+        start,
+        end: Some(start + 1),
+    };
+    let sliced = |a: &str, b: &str| {
+        let mut ea = rasl_graph::Edge::new(a, "out", "sink", "in");
+        ea.target_slice = Some(row(0));
+        let mut eb = rasl_graph::Edge::new(b, "out", "sink", "in");
+        eb.target_slice = Some(row(1));
+        RunPlan::new([a, b, "sink"]).connect(ea).connect(eb)
+    };
+    let mut rt = runtime(
+        sliced("a", "b"),
+        vec![level("a", 0.0, 1), level("b", 4.0, 1), sink.boxed()],
+    );
+    let mut ticker = Ticker::start(&mut rt).await.unwrap();
+    ticks(&mut ticker, &[0.0]).await;
+    let mut update = PlanUpdate::new(sliced("c", "b"));
+    let (id, node) = level("c", 10.0, 1);
+    update.nodes = vec![(id.into(), node)];
+    update.added = vec!["c".into()];
+    update.removed = vec!["a".into()];
+    update.transition = 1.0;
+    ticker.runtime.apply_update(update).await.unwrap();
+    ticks(&mut ticker, &[1.0, 1.5, 2.0]).await;
+    ticker.finish().await;
+    let read = log.lock().unwrap().read.clone();
+    assert_eq!(read[0], Some(vec![0.0, 4.0]));
+    assert_eq!(read[2], Some(vec![5.0, 4.0]));
+    assert_eq!(read[3], Some(vec![10.0, 4.0]));
 }

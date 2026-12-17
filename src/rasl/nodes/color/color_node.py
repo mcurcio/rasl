@@ -104,7 +104,9 @@ class ColorNode(BaseNode):
         def from_positional(cls, words: Sequence[str], written: Sequence[str]) -> dict[str, Any]:
             """``node Color <name> <model>``: the one value is the output model."""
             if len(words) > 1:
-                raise ValueError(f"a Color node takes one value after its name, the color model (got {len(words)})")
+                raise ValueError(
+                    f"a Color node takes one value after its name, the color model (got {len(words)})"
+                )
             return {"model": words[0]} if words else {}
 
     # Class-level ports

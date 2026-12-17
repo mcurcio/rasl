@@ -107,7 +107,9 @@ def test_a_linear_window_over_an_end_is_cut_there() -> None:
 
 
 @pytest.mark.parametrize("binning", BINNINGS, ids=_id)
-def test_window_sums_are_the_sums_over_rows_and_linear_ones_that_do_not_fit_are_minus_inf(binning: Binning) -> None:
+def test_window_sums_are_the_sums_over_rows_and_linear_ones_that_do_not_fit_are_minus_inf(
+    binning: Binning,
+) -> None:
     values = np.random.default_rng(binning.bins).random(binning.bins)
     for span in range(1, binning.bins + 1, max(binning.bins // 12, 1)):
         sums = binning.window_sums(values, span)
@@ -179,8 +181,12 @@ def test_a_malformed_slot_names_no_rows_and_never_raises(slot: list[float]) -> N
     assert slot_rows(np.asarray(slot, dtype=np.float64), Binning(360, True), 2).size == 0
 
 
-@pytest.mark.parametrize(("binning", "extras"), [(Binning(360, True), 2), (Binning(8, False), 1)], ids=["hue", "linear-8"])
-def test_what_encode_slots_writes_slot_rows_reads_back_as_the_window_that_was_scored(binning: Binning, extras: int) -> None:
+@pytest.mark.parametrize(
+    ("binning", "extras"), [(Binning(360, True), 2), (Binning(8, False), 1)], ids=["hue", "linear-8"]
+)
+def test_what_encode_slots_writes_slot_rows_reads_back_as_the_window_that_was_scored(
+    binning: Binning, extras: int
+) -> None:
     rng = np.random.default_rng(binning.bins)
     for span in range(1, binning.bins + 1, max(binning.bins // 9, 1)):
         held: list[int | None] = [None, *range(binning.bins, binning.bins + extras)]
@@ -197,7 +203,11 @@ def test_what_encode_slots_writes_slot_rows_reads_back_as_the_window_that_was_sc
                 assert np.isnan(slots[j, SlotCol.WIDTH])
             else:
                 window = row + offsets  # the window window_sums scored for centre row
-                expected = window % binning.bins if binning.circular else window[(window >= 0) & (window < binning.bins)]
+                expected = (
+                    window % binning.bins
+                    if binning.circular
+                    else window[(window >= 0) & (window < binning.bins)]
+                )
                 assert got == expected.tolist(), (span, row)
 
 
@@ -218,7 +228,9 @@ def test_encode_slots_writes_the_layout_and_refuses_a_bad_span_or_row() -> None:
 def test_slot_sums_are_the_brute_force_sums_zeros_for_an_empty_slot_and_overlaps_count_twice() -> None:
     hue = Binning(360, True)
     table = np.random.default_rng(4).random((362, 7))
-    slots = np.array([[1, 100.5 / 360, 40 / 360], [1, 110.5 / 360, 40 / 360], [2, 1, NAN], [0, NAN, NAN], [1, 29, 40]])
+    slots = np.array(
+        [[1, 100.5 / 360, 40 / 360], [1, 110.5 / 360, 40 / 360], [2, 1, NAN], [0, NAN, NAN], [1, 29, 40]]
+    )
     sums = slot_sums(table, slots, hue)
     assert sums.shape == (5, 7)
     np.testing.assert_allclose(sums[0], table[np.arange(80, 120)].sum(axis=0))
@@ -227,7 +239,10 @@ def test_slot_sums_are_the_brute_force_sums_zeros_for_an_empty_slot_and_overlaps
     assert np.array_equal(sums[3:], np.zeros((2, 7)))  # empty, and an old degree literal
     eight = Binning(8, False)
     small = np.arange(27.0).reshape(9, 3)  # 8 bins and an extra row
-    np.testing.assert_allclose(slot_sums(small, np.array([[1, 0.5 / 8, 3 / 8], [2, 0, NAN]]), eight), [small[:2].sum(axis=0), small[8]])
+    np.testing.assert_allclose(
+        slot_sums(small, np.array([[1, 0.5 / 8, 3 / 8], [2, 0, NAN]]), eight),
+        [small[:2].sum(axis=0), small[8]],
+    )
     assert slot_sums(table, np.zeros((0, 3)), hue).shape == (0, 7)
     with pytest.raises(ValueError):
         slot_sums(table[:359], slots, hue)
@@ -249,7 +264,9 @@ def _rows(bins: int, extras: int = 0, **values: float) -> np.ndarray:
     return out
 
 
-def _pick(cover: np.ndarray, binning: Binning, score: np.ndarray | None = None, **settings: object) -> list[Candidate]:
+def _pick(
+    cover: np.ndarray, binning: Binning, score: np.ndarray | None = None, **settings: object
+) -> list[Candidate]:
     """``pick`` with today's defaults (count 1, span 22 or the binning's, min_coverage 0.03, stickiness 1.2)."""
     count = int(settings.pop("count", 1))  # type: ignore[call-overload]
     options: dict[str, object] = {"span": min(22, binning.bins), "min_coverage": 0.03, "stickiness": 1.2}
@@ -269,7 +286,10 @@ def test_a_window_is_centred_on_its_score_among_windows_of_equal_score() -> None
 def test_windows_are_ranked_by_score_spaced_a_span_apart_and_cover_gates_them() -> None:
     cover = _rows(360, 2, b100=0.5, b110=0.2, b200=0.3)
     got = _pick(cover, HUE, count=3)
-    assert [c.row for c in got] == [100, 200]  # 100 and 110 share one window (centred on the stronger); none nearer
+    assert [c.row for c in got] == [
+        100,
+        200,
+    ]  # 100 and 110 share one window (centred on the stronger); none nearer
     score = _rows(360, 2, b100=0.5, b110=0.2, b200=2.0)
     assert [c.row for c in _pick(cover, HUE, score, count=3)] == [200, 100]  # ranked by score, gated by cover
     assert [c.row for c in _pick(cover, HUE, count=3, min_coverage=0.4)] == [100]  # 200's 0.3 is under 0.4
@@ -285,7 +305,9 @@ def test_nothing_lit_picks_nothing_and_a_lit_part_under_the_limit_is_taken_anywa
     assert _pick(np.zeros(362), HUE, count=4) == []
     assert _pick(_rows(360, 2, b100=5e-7), HUE, count=4) == []  # 5e-7 lit: at or under PART_EPS
     assert PART_EPS == 1e-6
-    assert _pick(_rows(360, 2, b100=0.01, b200=0.02), HUE, count=4) == [Candidate(200, None)]  # the best one anyway
+    assert _pick(_rows(360, 2, b100=0.01, b200=0.02), HUE, count=4) == [
+        Candidate(200, None)
+    ]  # the best one anyway
     assert _pick(_rows(360, 2, e0=0.01), HUE, count=4) == [Candidate(360, None)]  # an extra row alone, too
     assert _pick(_rows(360, 2, e1=0.01), HUE, count=4) == [Candidate(361, None)]
 
@@ -302,8 +324,13 @@ def test_a_part_measured_elsewhere_gates_in_place_of_the_cover_sum() -> None:
 def test_an_extra_row_competes_alone_with_its_own_score() -> None:
     cover = _rows(360, 2, b100=0.4, e0=0.5)
     assert _pick(cover, HUE, count=2) == [Candidate(360, None), Candidate(100, None)]
-    assert _pick(cover, HUE, _rows(360, 2, b100=0.4, e0=0.1), count=2) == [Candidate(100, None), Candidate(360, None)]
-    assert _pick(_rows(360, 2, b100=0.4, e0=0.02), HUE, count=2) == [Candidate(100, None)]  # under min_coverage
+    assert _pick(cover, HUE, _rows(360, 2, b100=0.4, e0=0.1), count=2) == [
+        Candidate(100, None),
+        Candidate(360, None),
+    ]
+    assert _pick(_rows(360, 2, b100=0.4, e0=0.02), HUE, count=2) == [
+        Candidate(100, None)
+    ]  # under min_coverage
 
 
 def test_a_shown_extra_row_keeps_its_stickiness_margin() -> None:
@@ -347,7 +374,9 @@ def test_a_linear_tie_break_counts_nothing_past_the_ends() -> None:
 @pytest.mark.parametrize("extras", [0, 1])
 def test_a_linear_binning_takes_only_windows_that_fit_and_nothing_wraps(extras: int) -> None:
     eight = Binning(8, False)
-    assert _pick(_rows(8, extras, b0=1.0), eight, span=3) == [Candidate(1, None)]  # centre 0's window does not fit
+    assert _pick(_rows(8, extras, b0=1.0), eight, span=3) == [
+        Candidate(1, None)
+    ]  # centre 0's window does not fit
     assert _pick(_rows(8, extras, b7=1.0), eight, span=3) == [Candidate(6, None)]
     ends = _rows(8, extras, b0=0.4, b7=0.4)  # circular, one window would hold both
     assert sorted(c.row for c in _pick(ends, eight, span=3, count=2)) == [1, 6]  # 5 bins apart, |a - b|
@@ -358,11 +387,38 @@ def test_a_linear_binning_takes_only_windows_that_fit_and_nothing_wraps(extras: 
 
 def test_pick_refuses_rows_that_do_not_fit() -> None:
     with pytest.raises(ValueError):
-        pick(np.zeros(362), np.zeros(361), HUE, count=1, span=22, min_coverage=0.03, stickiness=1.2, shown=[None])
+        pick(
+            np.zeros(362),
+            np.zeros(361),
+            HUE,
+            count=1,
+            span=22,
+            min_coverage=0.03,
+            stickiness=1.2,
+            shown=[None],
+        )
     with pytest.raises(ValueError):
-        pick(np.zeros(359), np.zeros(359), HUE, count=1, span=22, min_coverage=0.03, stickiness=1.2, shown=[None])
+        pick(
+            np.zeros(359),
+            np.zeros(359),
+            HUE,
+            count=1,
+            span=22,
+            min_coverage=0.03,
+            stickiness=1.2,
+            shown=[None],
+        )
     with pytest.raises(ValueError):
-        pick(np.zeros(362), np.zeros(362), HUE, count=2, span=22, min_coverage=0.03, stickiness=1.2, shown=[None])
+        pick(
+            np.zeros(362),
+            np.zeros(362),
+            HUE,
+            count=2,
+            span=22,
+            min_coverage=0.03,
+            stickiness=1.2,
+            shown=[None],
+        )
 
 
 def test_a_kept_slot_stays_in_its_row_and_a_new_window_takes_the_nearest_row_a_window_freed() -> None:
@@ -380,7 +436,11 @@ def test_a_new_extra_row_takes_the_row_that_held_it_else_another_extra_rows() ->
 
 
 def test_a_new_slot_never_prefers_a_row_the_other_kind_freed_and_else_takes_the_lowest_free() -> None:
-    assert assign([Candidate(50, None)], [None, 360, 200], HUE) == [None, None, 50]  # 200's row, not the extra's
+    assert assign([Candidate(50, None)], [None, 360, 200], HUE) == [
+        None,
+        None,
+        50,
+    ]  # 200's row, not the extra's
     assert assign([Candidate(200, 2), Candidate(50, None)], [None, 360, 200], HUE) == [50, None, 200]
     assert assign([Candidate(360, None)], [None, 100, None], HUE) == [360, None, None]
     assert assign([], [100, 360], HUE) == [None, None]

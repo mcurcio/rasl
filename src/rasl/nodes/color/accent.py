@@ -74,7 +74,8 @@ class AccentNode(BaseNode):
 
     inputs = PortGroup.inputs(
         input=InputPortSpec(
-            ColorPayload, description="The picture's cells, N x 3 of any model; a plain N x 3 matrix is taken as sRGB"
+            ColorPayload,
+            description="The picture's cells, N x 3 of any model; a plain N x 3 matrix is taken as sRGB",
         )
     )
     outputs = PortGroup.outputs(

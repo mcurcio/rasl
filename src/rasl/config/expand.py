@@ -50,6 +50,7 @@ GRAPH_INPUT_PORT: Final = "in"
 """The input port of an input's plan node (``GraphInputNode``): what an outside ``connect``
 into the input fills."""
 
+
 def path_id(owner: str, local_id: str) -> str:
     """The plan id of the inner node ``local_id`` of the node ``owner``: the one place
     path ids are made."""
@@ -322,7 +323,9 @@ class _Expander:
             param = by_name.get(value.key)
             if param is not None:  # read_graph_lines checked the param line's key
                 for target in param.targets:
-                    settings.setdefault(target.node, []).append(ParamValue(key=target.key, directive=value.directive))
+                    settings.setdefault(target.node, []).append(
+                        ParamValue(key=target.key, directive=value.directive)
+                    )
         missing = required_settings(graph_type.name, self.lines.types) - written - supplied
         errors = tuple(
             config_error(

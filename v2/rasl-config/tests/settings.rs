@@ -53,7 +53,7 @@ fn test_defaults_to_ten() {
         RuntimeSettings {
             max_consecutive_errors: 10,
             debug_frames: false,
-            transition: 0.0,
+            transition: rasl_units::Duration::from_seconds(0.0).unwrap(),
         }
     );
 }
@@ -89,7 +89,7 @@ fn test_debug_frames_is_off_unless_set_true() {
         RuntimeSettings {
             max_consecutive_errors: 10,
             debug_frames: true,
-            transition: 0.0,
+            transition: rasl_units::Duration::from_seconds(0.0).unwrap(),
         }
     );
     let e = runtime_settings(&tree("runtime { debug_frames yes; }\ngraph { }")).unwrap_err();
@@ -145,25 +145,32 @@ fn test_a_node_can_set_its_own_limit() {
 }
 
 #[test]
-fn test_transition_is_seconds_zero_or_more() {
-    assert_eq!(
-        runtime_settings(&tree("graph { }")).unwrap().transition,
-        0.0
-    );
-    let t = tree("runtime { transition 0.75; }\ngraph { }");
-    assert_eq!(runtime_settings(&t).unwrap().transition, 0.75);
-    let t = tree("runtime { transition 3600; }\ngraph { }");
-    assert_eq!(runtime_settings(&t).unwrap().transition, 3600.0);
-    for bad in ["-1", "nan", "inf", "3601", "soon"] {
+fn test_transition_is_a_duration_up_to_an_hour() {
+    let seconds = |text: &str| runtime_settings(&tree(text)).unwrap().transition.seconds();
+    assert_eq!(seconds("graph { }"), 0.0);
+    assert_eq!(seconds("runtime { transition 500ms; }\ngraph { }"), 0.5);
+    assert_eq!(seconds("runtime { transition 1h; }\ngraph { }"), 3600.0);
+    for (bad, message) in [
+        (
+            "0.5",
+            "'transition': a duration needs a unit, such as 0.5ms or 0.5s (got '0.5')",
+        ),
+        (
+            "-1s",
+            "'transition': a duration cannot be negative (got '-1s')",
+        ),
+        ("2hz", "'transition': a duration takes a time"),
+        (
+            "soon",
+            "'transition': cannot read 'soon' as a number with a unit",
+        ),
+        ("61min", "'transition' must be at most 3600s, got '61min'"),
+    ] {
         let e = runtime_settings(&tree(&format!(
             "runtime {{ transition {bad}; }}\ngraph {{ }}"
         )))
         .unwrap_err();
-        assert!(
-            e.to_string()
-                .contains("'transition' must be 0 to 3600 seconds"),
-            "{bad}: {e}"
-        );
+        assert!(e.to_string().contains(message), "{bad}: {e}");
     }
 }
 

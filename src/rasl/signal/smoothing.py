@@ -32,9 +32,7 @@ def share(dt: float, period: float, rate: float = 0.0) -> float: ...
 def share(dt: float, period: float, rate: NDArray[np.float32]) -> NDArray[np.float32]: ...
 
 
-def share(
-    dt: float, period: float, rate: float | NDArray[np.float32] = 0.0
-) -> float | NDArray[np.float32]:
+def share(dt: float, period: float, rate: float | NDArray[np.float32] = 0.0) -> float | NDArray[np.float32]:
     """The share of the way to its target a filter moves in a step: ``1 - exp(-dt * (1 / period + rate))``.
 
     Args:

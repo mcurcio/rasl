@@ -100,7 +100,9 @@ class TestAddNode:
 
 class TestConnect:
     def test_a_connection_goes_in_the_receiving_nodes_block(self, config: Path) -> None:
-        result = _apply(config, AddNode("ConsoleSink", "debug", settings=(("fps", "1"),)), Connect("hue[0~2]", "debug"))
+        result = _apply(
+            config, AddNode("ConsoleSink", "debug", settings=(("fps", "1"),)), Connect("hue[0~2]", "debug")
+        )
         assert result.ok, result.error
         assert "        fps 1;\n        connect hue[0~2];\n    }" in config.read_text()
 
@@ -168,8 +170,7 @@ class TestLocked:
     def test_a_node_from_a_snippet_is_locked(self, tmp_path: Path) -> None:
         path = tmp_path / "rasl.conf"
         path.write_text(
-            "@snippet clock $name {\n    node cron $name * * * * *;\n}\n"
-            "graph {\n    @use clock minute;\n}\n"
+            "@snippet clock $name {\n    node cron $name * * * * *;\n}\ngraph {\n    @use clock minute;\n}\n"
         )
         with pytest.raises(EditRefused, match="written in @snippet clock; it is locked"):
             _apply(path, RemoveNode("minute"))
@@ -179,7 +180,9 @@ class TestGraphTypeEdits:
     """rasl-e1a.6: a type's own edits name no node of the running graph."""
 
     def test_a_type_edit_in_a_running_graph_batch_is_refused(self, config: Path) -> None:
-        with pytest.raises(EditRefused, match="RenamePort works on a graph type: send it with graphType") as caught:
+        with pytest.raises(
+            EditRefused, match="RenamePort works on a graph type: send it with graphType"
+        ) as caught:
             _apply(config, RemoveNode("hue"), RenamePort("out", "main"))
         assert caught.value.index == 1
         assert config.read_text() == BASE
@@ -218,7 +221,10 @@ def test_a_trailing_comment_moves_after_the_new_block(tmp_path: Path) -> None:
     )
     editor = ConfigEditor(path)
     result = editor.preview([Connect("hue", "sink")], base_version=editor.version())
-    assert "    node ConsoleSink sink fps {\n        connect hue;\n    } # note; not code\n" in result.changes[0].after
+    assert (
+        "    node ConsoleSink sink fps {\n        connect hue;\n    } # note; not code\n"
+        in result.changes[0].after
+    )
 
 
 class TestSettings:
@@ -250,7 +256,9 @@ class TestSettings:
 
     def test_a_node_values_are_set(self, tmp_path: Path) -> None:
         path = tmp_path / "rasl.conf"
-        path.write_text("graph {\n    node Waveform w { output_channels 3; }\n    node Color c srgb { connect w; }\n}\n")
+        path.write_text(
+            "graph {\n    node Waveform w { output_channels 3; }\n    node Color c srgb { connect w; }\n}\n"
+        )
         editor = ConfigEditor(path)
         result = editor.preview([SetNodeValues("c", "hsl")], base_version=editor.version())
         assert "node Color c hsl { connect w; }" in result.changes[0].after
@@ -379,10 +387,14 @@ class TestWhereANewNodeGoes:
     def root(self, tmp_path: Path) -> Path:
         (tmp_path / "room.conf").write_text(self.ROOM)
         path = tmp_path / "rasl.conf"
-        path.write_text('@include "room.conf";\ngraph {\n    node Waveform a;\n}\ngraph {\n    node Waveform c;\n}\n')
+        path.write_text(
+            '@include "room.conf";\ngraph {\n    node Waveform a;\n}\ngraph {\n    node Waveform c;\n}\n'
+        )
         return path
 
-    def test_with_no_frame_it_goes_in_the_root_files_last_block_not_an_included_first_one(self, root: Path) -> None:
+    def test_with_no_frame_it_goes_in_the_root_files_last_block_not_an_included_first_one(
+        self, root: Path
+    ) -> None:
         result = _apply(root, AddNode("Waveform", "b"))
         assert result.ok, result.error
         assert root.read_text().endswith("graph {\n    node Waveform c;\n    node Waveform b;\n}\n")
@@ -410,7 +422,9 @@ class TestWhereANewNodeGoes:
         root.write_text('@include "room.conf";\n')
         result = _apply(root, AddNode("Waveform", "b"))
         assert result.ok, result.error
-        assert (tmp_path / "room.conf").read_text() == "graph {\n    node Waveform r;\n    node Waveform b;\n}\n"
+        assert (
+            tmp_path / "room.conf"
+        ).read_text() == "graph {\n    node Waveform r;\n    node Waveform b;\n}\n"
 
     def test_a_connected_node_follows_its_neighbour_whatever_the_frame(self, root: Path) -> None:
         room = root.parent / "room.conf"
@@ -462,7 +476,9 @@ class TestWhereANewNodeGoes:
         room = tmp_path / "room.conf"
         room.write_text(self.ROOM)
         root = tmp_path / "rasl.conf"
-        root.write_text('@include "room.conf";\ngraph {\n    node Waveform a;\n    node ConsoleSink s { fps 1; }\n}\n')
+        root.write_text(
+            '@include "room.conf";\ngraph {\n    node Waveform a;\n    node ConsoleSink s { fps 1; }\n}\n'
+        )
         result = _apply(root, AddNode("Waveform", "n", frame=str(room.resolve())), Connect("n", "s"))
         assert result.ok, result.error
         assert "    node Waveform a;\n    node Waveform n;\n    node ConsoleSink s {" in root.read_text()

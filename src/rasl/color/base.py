@@ -16,14 +16,14 @@ from rasl.signal import FramePayload, MatrixPayload, PayloadCoercionError, Paylo
 @payload("color")
 class ColorPayload(MatrixPayload):
     """Color signal frame with color model tag.
-    
+
     ColorPayload wraps color data with a model tag indicating the color space.
     Use `to_model()` to convert between color spaces.
-    
+
     Shape: [elements, channels] where channels depends on model:
     - srgb, hsl, oklch, oklab, okhsl, okhsv, linear, rec709_rgb_prime: 3 channels
     - rgbw, hsbk: 4 channels
-    
+
     Supported models: srgb (also written rgb), hsl, oklch, oklab, okhsl, okhsv, linear,
     rec709_rgb_prime, rgbw, hsbk
     """
@@ -126,9 +126,7 @@ class ColorPayload(MatrixPayload):
 
         target_model = getattr(target, "model_name", None)
         if not isinstance(target_model, str):
-            raise TypeError(
-                "ColorPayload.to_model() target must define class var 'model_name: str'"
-            )
+            raise TypeError("ColorPayload.to_model() target must define class var 'model_name: str'")
 
         target_model = _normalize_color_model(target_model)
         if self._model == target_model and isinstance(self, target):
@@ -188,7 +186,7 @@ class ColorPayload(MatrixPayload):
             iv = int(v)
             if float(iv) == float(v):
                 return str(iv)
-            return (f"{float(v):.3f}".rstrip("0").rstrip("."))
+            return f"{float(v):.3f}".rstrip("0").rstrip(".")
 
         model = self._model
         channels_per_pixel = MODEL_COMPONENTS.get(model)
@@ -239,7 +237,6 @@ class ColorPayload(MatrixPayload):
             },
         )
 
-
     @classmethod
     def _coerce_component_shape(
         cls, data: NDArray[np.float32], components: int | None = None
@@ -259,9 +256,7 @@ class ColorPayload(MatrixPayload):
         if data.ndim == 1:
             total = int(data.size)
             if total % components != 0:
-                raise ValueError(
-                    f"{cls.__name__} expects data length divisible by {components}, got {total}"
-                )
+                raise ValueError(f"{cls.__name__} expects data length divisible by {components}, got {total}")
             return data.reshape(-1, components)
 
         if data.ndim != 2:
@@ -280,6 +275,5 @@ class ColorPayload(MatrixPayload):
             return data.reshape(-1, components)
 
         raise ValueError(
-            f"{cls.__name__} expects data with {components} components per element, "
-            f"got {channels}"
+            f"{cls.__name__} expects data with {components} components per element, got {channels}"
         )

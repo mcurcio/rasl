@@ -107,7 +107,13 @@ def test_a_root_with_no_includes_has_no_frames(tmp_path: Path) -> None:
 
 
 def test_frames_of_lists_every_prefix_once_parents_first() -> None:
-    chains = [("/c/b.conf", "/c/c.conf"), (), ("/c/a.conf",), ("/c/b.conf", "/c/c.conf"), ("/c/b.conf", "/c/d.conf")]
+    chains = [
+        ("/c/b.conf", "/c/c.conf"),
+        (),
+        ("/c/a.conf",),
+        ("/c/b.conf", "/c/c.conf"),
+        ("/c/b.conf", "/c/d.conf"),
+    ]
     frames = frames_of(chains)
     assert [(f.id, f.label, f.parent) for f in frames] == [
         ("/c/b.conf", "b.conf", None),

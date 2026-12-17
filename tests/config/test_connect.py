@@ -350,7 +350,9 @@ class TestNotSliceableIsPlaced:
             }
         }
         """
-        with pytest.raises(ConfigError, match=r"rasl/connect: Node 'sink': Not sliceable: count\.out emits RollingCounter") as caught:
+        with pytest.raises(
+            ConfigError, match=r"rasl/connect: Node 'sink': Not sliceable: count\.out emits RollingCounter"
+        ) as caught:
             parse_config(config)
         assert caught.value.line == 5
         assert caught.value.connection is not None

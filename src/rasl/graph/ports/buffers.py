@@ -32,7 +32,16 @@ class FrameBuffers:
     ``(count, components)`` view of the back one, so alternating widths never reallocate.
     """
 
-    __slots__ = ("_front", "_back", "_pending", "_ready", "_swap", "_shape", "_published_shape", "_previous_ok")
+    __slots__ = (
+        "_front",
+        "_back",
+        "_pending",
+        "_ready",
+        "_swap",
+        "_shape",
+        "_published_shape",
+        "_previous_ok",
+    )
 
     def __init__(self) -> None:
         """Start with no arrays and nothing pending."""
@@ -129,7 +138,9 @@ _POISONED: Dict[int, "weakref.ReferenceType[np.ndarray]"] = {}
 """Every array a ``DebugFrameBuffers`` recycled and filled with NaN, by id (debug runs only)."""
 
 
-def _forget(registry: Dict[int, "weakref.ReferenceType[np.ndarray]"], key: int) -> Callable[["weakref.ReferenceType[np.ndarray]"], None]:
+def _forget(
+    registry: Dict[int, "weakref.ReferenceType[np.ndarray]"], key: int
+) -> Callable[["weakref.ReferenceType[np.ndarray]"], None]:
     def drop(_: "weakref.ReferenceType[np.ndarray]") -> None:
         registry.pop(key, None)
 
@@ -195,9 +206,7 @@ class DebugFrameBuffers(FrameBuffers):
         """Commit, after checking ``frame`` is not over an array of an earlier ``acquire``."""
         owner = _owner(_data(frame))
         if _registered(_ALLOCATED, owner) and (self._back is None or owner is not _owner(self._back)):
-            raise FrameLifetimeError(
-                "commit() needs a frame built on the view the latest acquire() returned"
-            )
+            raise FrameLifetimeError("commit() needs a frame built on the view the latest acquire() returned")
         super().commit(frame)
 
     def write(self, frame: "Frame") -> None:

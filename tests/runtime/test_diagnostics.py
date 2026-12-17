@@ -7,6 +7,7 @@ from rasl.runtime.diagnostics import TickTrace
 
 def test_a_tick_trace_adds_each_node_in_constant_time_with_the_running_total() -> None:
     """Recording a node never re-reads the nodes before it, so a tick's trace costs one step per node."""
+
     class Unread(list):
         """The timings so far, which add_node must not read."""
 

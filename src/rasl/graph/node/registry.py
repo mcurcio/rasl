@@ -66,9 +66,7 @@ def node(name: str, *aliases: str):
 
     def decorator(cls: Type[T]) -> Type[T]:
         if not hasattr(cls, "Config"):
-            raise TypeError(
-                f"Node class {cls.__name__} must define a nested Config class"
-            )
+            raise TypeError(f"Node class {cls.__name__} must define a nested Config class")
         for type_name in (name, *aliases):
             existing = _NODE_REGISTRY.get(type_name)
             if existing is not None and not _same_class(existing, cls):

@@ -1,5 +1,4 @@
-"""Oklab and Oklch.
-"""
+"""Oklab and Oklch."""
 
 from __future__ import annotations
 

@@ -52,7 +52,9 @@ class HueColorNode(BaseNode):
             description="k x 7: each slot's hue-table rows summed (n, peak, L, a, b, chroma, satw)",
         ),
         slots=InputPortSpec(
-            MatrixPayload, components=SLOT_COLUMNS, description=f"The same k slots ({SLOTS_LAYOUT}); kind read only"
+            MatrixPayload,
+            components=SLOT_COLUMNS,
+            description=f"The same k slots ({SLOTS_LAYOUT}); kind read only",
         ),
     )
     outputs = PortGroup.outputs(
@@ -74,7 +76,8 @@ class HueColorNode(BaseNode):
         count = None if sums is None else sums.count
         if count is not None and slots is not None and slots.count is not None and slots.count != count:
             raise InputCountError(
-                "slots", f"HueColor {self.id}: sums has {count} rows and slots {slots.count}; they are one row per slot"
+                "slots",
+                f"HueColor {self.id}: sums has {count} rows and slots {slots.count}; they are one row per slot",
             )
         return {"out": InputSize(count, 3)}
 

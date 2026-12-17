@@ -125,7 +125,9 @@ class TestResolution:
         assert "rasl:nothing" in caught.value.message
 
     @pytest.mark.parametrize("spec", ["rasl:glow.conf", "rasl:gl*", "rasl:Glow"])
-    def test_a_misspelt_one_fails_the_load_at_the_include_line_naming_the_spec(self, shipped: Path, spec: str) -> None:
+    def test_a_misspelt_one_fails_the_load_at_the_include_line_naming_the_spec(
+        self, shipped: Path, spec: str
+    ) -> None:
         # A glob too: never knobly's warning W3005, which would load the config without the file
         with pytest.raises(ConfigError) as caught:
             parse_document(f'graph {{}}\n@include "{spec}";\n')
@@ -199,7 +201,9 @@ def _shipped_statement(graph, name: str = "glow.conf"):
 class TestSave:
     """Acceptance 5: ``save_written`` writes nothing when a shipped file was edited."""
 
-    def test_an_edited_shipped_file_is_refused_and_nothing_is_written(self, root: Path, shipped: Path) -> None:
+    def test_an_edited_shipped_file_is_refused_and_nothing_is_written(
+        self, root: Path, shipped: Path
+    ) -> None:
         graph = load_written(root)
         statement = _shipped_statement(graph)
         statement.insert_after(config_text("node Waveform extra;"))
@@ -235,7 +239,7 @@ class TestLocks:
         assert statement_lock(statement) == f"is in rasl:glow, {LOCKED}"
 
     def test_the_editors_view_shows_the_reason_on_shipped_lines(self, root: Path, shipped: Path) -> None:
-        root.write_text(ROOT.replace("rasl:glow", "rasl:glow\";\n@include \"rasl:lamp"))
+        root.write_text(ROOT.replace("rasl:glow", 'rasl:glow";\n@include "rasl:lamp'))
         view = describe_config(root)
         nodes = {node.id: node for node in view.nodes}
         assert nodes["lamp"].locked == f"is in rasl:lamp, {LOCKED}"
@@ -253,11 +257,13 @@ class TestEdits:
 
     @pytest.fixture
     def with_lamp(self, root: Path) -> Path:
-        root.write_text(ROOT.replace("rasl:glow", "rasl:glow\";\n@include \"rasl:lamp"))
+        root.write_text(ROOT.replace("rasl:glow", 'rasl:glow";\n@include "rasl:lamp'))
         return root
 
     @pytest.mark.parametrize("preview", [False, True])
-    def test_a_setting_of_a_node_in_a_shipped_file_is_refused(self, with_lamp: Path, shipped: Path, preview: bool) -> None:
+    def test_a_setting_of_a_node_in_a_shipped_file_is_refused(
+        self, with_lamp: Path, shipped: Path, preview: bool
+    ) -> None:
         with pytest.raises(EditRefused, match=f"rasl:lamp, {LOCKED}; it is locked") as caught:
             _edit(with_lamp, SetSetting("lamp", "output_channels", "2"), preview=preview)
         assert caught.value.index == 0
@@ -267,13 +273,18 @@ class TestEdits:
         frame = str(shipped / "lamp.conf")
         assert frame in {f.id for f in describe_config(with_lamp).frames}
         with pytest.raises(EditRefused, match="rasl:lamp") as caught:
-            _edit(with_lamp, SetSetting("wave", "output_channels", "2"), AddNode("Waveform", "extra", frame=frame))
+            _edit(
+                with_lamp,
+                SetSetting("wave", "output_channels", "2"),
+                AddNode("Waveform", "extra", frame=frame),
+            )
         assert caught.value.index == 1
         assert (shipped / "lamp.conf").read_text() == LAMP
-        assert with_lamp.read_text() == ROOT.replace("rasl:glow", "rasl:glow\";\n@include \"rasl:lamp")
+        assert with_lamp.read_text() == ROOT.replace("rasl:glow", 'rasl:glow";\n@include "rasl:lamp')
 
     @pytest.mark.parametrize(
-        "edit", [SetParam("speed", "wave", "fps"), RenameNode("smooth", "soft"), SetSetting("wave", "fps", "20")]
+        "edit",
+        [SetParam("speed", "wave", "fps"), RenameNode("smooth", "soft"), SetSetting("wave", "fps", "20")],
     )
     def test_a_graph_type_edit_is_refused(self, root: Path, shipped: Path, edit) -> None:
         with pytest.raises(EditRefused, match="rasl:glow") as caught:
@@ -287,7 +298,9 @@ class TestEdits:
     ) -> None:
         # The lock rule blind to shipped files: the editor's own check refuses the changed file
         monkeypatch.setattr("rasl.config.locks.is_shipped", lambda path: False)
-        with pytest.raises(EditRefused, match="It would change rasl:lamp, a graph file shipped with rasl") as caught:
+        with pytest.raises(
+            EditRefused, match="It would change rasl:lamp, a graph file shipped with rasl"
+        ) as caught:
             _edit(with_lamp, SetSetting("lamp", "output_channels", "2"))
         assert caught.value.index == 0
         assert (shipped / "lamp.conf").read_text() == LAMP

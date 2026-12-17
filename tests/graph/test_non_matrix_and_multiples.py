@@ -23,7 +23,9 @@ from rasl.signal import Frame, MatrixPayload, RollingCounter
 class _Ported:
     """A node with one output ``out`` and one input ``in``, of the given specs."""
 
-    def __init__(self, node_id: str, *, out: OutputPortSpec | None = None, inp: InputPortSpec | None = None) -> None:
+    def __init__(
+        self, node_id: str, *, out: OutputPortSpec | None = None, inp: InputPortSpec | None = None
+    ) -> None:
         self.id = node_id
         self.outputs = PortGroup.outputs(out=out or OutputPortSpec(MatrixPayload))
         self.inputs = PortGroup.inputs(**{"in": inp or InputPortSpec(MatrixPayload)})
@@ -77,7 +79,9 @@ class TestNotSliceable:
             (None, None, 1, 4),
         ],
     )
-    def test_a_slice_or_repeat_of_a_counter_is_refused(self, source_slice, target_slice, repeat, repeat_until) -> None:
+    def test_a_slice_or_repeat_of_a_counter_is_refused(
+        self, source_slice, target_slice, repeat, repeat_until
+    ) -> None:
         builder = _builder(_Ported("a", out=COUNTER_OUT), _Ported("b", inp=EITHER_IN))
         with pytest.raises(ConnectTypeError, match=r"Not sliceable: a\.out.* emits RollingCounter") as caught:
             builder.connect("a", "out", "b", "in", source_slice, target_slice, repeat, repeat_until)
@@ -91,7 +95,9 @@ class TestNotSliceable:
             _Ported("b", inp=EITHER_IN),
         )
         builder.connect("a", "out", "b", "in")
-        with pytest.raises(ConnectTypeError, match=r"a\.out emits RollingCounter, .* cannot share b\.in") as caught:
+        with pytest.raises(
+            ConnectTypeError, match=r"a\.out emits RollingCounter, .* cannot share b\.in"
+        ) as caught:
             builder.connect("m", "out", "b", "in", None, Slice(5, 6))
         assert caught.value.problem is ConnectProblem.NOT_SLICEABLE
         assert caught.value.source.node == "m"
@@ -140,7 +146,9 @@ class TestValuesMultipleOf:
 
     def test_a_single_edge_counts_rows_times_width(self) -> None:
         builder = self._into(3, (OutputPortSpec(MatrixPayload, count=512, components=1), None))
-        with pytest.raises(PortValuesError, match=r"t\.in is supplied 512 values .* not a multiple of 3") as caught:
+        with pytest.raises(
+            PortValuesError, match=r"t\.in is supplied 512 values .* not a multiple of 3"
+        ) as caught:
             builder.build()
         error = caught.value
         assert isinstance(error, PortTypeError)
@@ -183,9 +191,7 @@ class TestValuesMultipleOf:
             (OutputPortSpec(MatrixPayload, count=2, components=1), Slice(0, 2)),
             (OutputPortSpec(MatrixPayload, count=2, components=3), Slice(3, 5)),
         )
-        expected = builder._supplied_values(
-            InputPortSpec(MatrixPayload), builder.edges
-        )
+        expected = builder._supplied_values(InputPortSpec(MatrixPayload), builder.edges)
         program = builder.build().input_programs[("t", "in")]
         frames = {
             "s0": Frame(topic="t", timestamp=0.0, payload=MatrixPayload(np.ones((2, 1), dtype=np.float32))),
@@ -209,7 +215,9 @@ class TestComponents:
 
     @staticmethod
     def _into(width: int, source: OutputPortSpec) -> GraphBuilder:
-        builder = _builder(_Ported("s", out=source), _Ported("t", inp=InputPortSpec(MatrixPayload, components=width)))
+        builder = _builder(
+            _Ported("s", out=source), _Ported("t", inp=InputPortSpec(MatrixPayload, components=width))
+        )
         builder.connect("s", "out", "t", "in")
         return builder
 
@@ -219,7 +227,9 @@ class TestComponents:
 
     def test_a_source_of_a_known_other_width_is_refused_at_load(self) -> None:
         # 3 x 1 holds 3 values, a multiple of 3: only the width tells it from one row of 3
-        with pytest.raises(ConnectTypeError, match=r"s\.out emits 1 columns, but t\.in takes rows of 3") as caught:
+        with pytest.raises(
+            ConnectTypeError, match=r"s\.out emits 1 columns, but t\.in takes rows of 3"
+        ) as caught:
             self._into(3, OutputPortSpec(MatrixPayload, count=3, components=1))
         assert caught.value.problem is ConnectProblem.COMPONENTS
         assert (caught.value.supplied, caught.value.takes) == (1, 3)

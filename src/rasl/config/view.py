@@ -380,7 +380,9 @@ _Shapes = Mapping[str, Mapping[str, _Shape]]
 """The shapes of each plan node's output ports, by plan id, then port name."""
 
 
-def _shapes(builds: Mapping[str, tuple[BaseNode | None, str | None]], expansion: Expansion, tree: Rendered) -> _Shapes:
+def _shapes(
+    builds: Mapping[str, tuple[BaseNode | None, str | None]], expansion: Expansion, tree: Rendered
+) -> _Shapes:
     """Each built plan node's output ports through the graph's connections (``GraphBuilder.output_shapes``): the
     type and width a pass-through output carries (``PadRows``, ``Smooth``, a graph type's input), a width an
     ``output_counts`` hook gives. Lines that do not connect are left out; none when the graph cannot be followed."""
@@ -448,7 +450,9 @@ def _refused_names(refused: tuple[Any, ...]) -> tuple[str, ...]:
     from rasl.signal import get_payload_registry
 
     return tuple(
-        sorted(name for name, cls in get_payload_registry().items() if any(issubclass(cls, r) for r in refused))
+        sorted(
+            name for name, cls in get_payload_registry().items() if any(issubclass(cls, r) for r in refused)
+        )
     )
 
 
@@ -717,7 +721,9 @@ def _inner_view(found: NodeOfType, expansion: Expansion, builds: _Builds, shapes
             reader = by_local.get(output.node)
             if port is None and reader is not None:
                 port = _default_port(reader.outputs)
-            ports.append(InnerPortView(record.id, "output", output.name, path_id(record.id, output.node), port))
+            ports.append(
+                InnerPortView(record.id, "output", output.name, path_id(record.id, output.node), port)
+            )
 
     walk(found)
     return InnerView(nodes=tuple(nodes), edges=tuple(edges), ports=tuple(ports))
@@ -750,7 +756,9 @@ def describe_config(path: str | Path) -> ConfigView:
     for line in lines.nodes:
         found = expansion.of_type.get(line.id)
         if found is not None:
-            view = replace(_type_view(found, builds, shapes), inner=_inner_view(found, expansion, builds, shapes))
+            view = replace(
+                _type_view(found, builds, shapes), inner=_inner_view(found, expansion, builds, shapes)
+            )
         else:
             assert expansion.node(line.id) is not None  # a plain node is its own plan node
             view = _built_view(line, builds[line.id], (line.id,), shapes.get(line.id))

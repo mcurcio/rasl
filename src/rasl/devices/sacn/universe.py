@@ -80,20 +80,28 @@ class SacnUniverseNode(BaseNode):
         """Configuration for SacnUniverseNode."""
 
         universe: int = Field(..., ge=0, le=63999, description="sACN universe number")
-        channels: int = Field(512, ge=1, le=512, description="DMX channels (slots) on the dmx output and in packets sent")
+        channels: int = Field(
+            512, ge=1, le=512, description="DMX channels (slots) on the dmx output and in packets sent"
+        )
         bind: str = Field(
-            "0.0.0.0", description="Local address: the interface multicast groups are joined on, and the one packets are sent from"
+            "0.0.0.0",
+            description="Local address: the interface multicast groups are joined on, and the one packets are sent from",
         )
         port: int = Field(5568, ge=1, le=65535, description="UDP port to receive on")
         target: Optional[str] = Field(
-            None, description="Send to this IP address by unicast; unset sends to the universe's multicast group"
+            None,
+            description="Send to this IP address by unicast; unset sends to the universe's multicast group",
         )
         fps: Frequency = Field(Frequency("40hz"), description="Packets sent per second (1 to 1000)")
         priority: int = Field(100, ge=0, le=200, description="sACN priority of packets sent")
-        source_name: str = Field("RASL", description="sACN source name of packets sent (UTF-8, 63 bytes at most)")
+        source_name: str = Field(
+            "RASL", description="sACN source name of packets sent (UTF-8, 63 bytes at most)"
+        )
         ttl: int = Field(8, ge=1, le=255, description="Time to live of multicast packets sent")
         send_port: int = Field(0, ge=0, le=65535, description="Local UDP port to send from; 0 picks one")
-        sync: int = Field(0, ge=0, le=63999, description="Synchronization universe of packets sent; 0 for none")
+        sync: int = Field(
+            0, ge=0, le=63999, description="Synchronization universe of packets sent; 0 for none"
+        )
 
         @field_validator("source_name")
         @classmethod
@@ -168,9 +176,7 @@ class SacnUniverseNode(BaseNode):
         """
         sends = any(edge.target_port == "dmx" for edge in incoming_edges)
         if sends and self._universe == 0 and self._destination is None:
-            raise ValueError(
-                f"Node '{self.id}': universe 0 has no multicast group; set target to send it"
-            )
+            raise ValueError(f"Node '{self.id}': universe 0 has no multicast group; set target to send it")
 
     @classmethod
     def plan_warnings(cls, plan: ExecutionPlan, node_ids: Sequence[str]) -> list[PlanWarning]:
@@ -193,10 +199,16 @@ class SacnUniverseNode(BaseNode):
         for (universe, destination), ids in by_target.items():
             for node_id in ids[1:]:
                 where = destination or "its multicast group"
-                warnings.append(PlanWarning(node_id, "rasl/sacn-duplicate", (
-                    f"'{node_id}' and '{ids[0]}' both send universe {universe} to {where}; "
-                    "their packets will interleave"
-                )))
+                warnings.append(
+                    PlanWarning(
+                        node_id,
+                        "rasl/sacn-duplicate",
+                        (
+                            f"'{node_id}' and '{ids[0]}' both send universe {universe} to {where}; "
+                            "their packets will interleave"
+                        ),
+                    )
+                )
         by_sync: dict[int, list[str]] = {}
         for node_id in senders:
             sync = plan.nodes[node_id].sync_universe  # type: ignore[attr-defined]
@@ -208,10 +220,16 @@ class SacnUniverseNode(BaseNode):
             uneven = [n for n, r in rates.items() if (fastest / r).denominator != 1]
             if uneven:
                 listed = ", ".join(f"'{n}' at {float(rates[n]):g} Hz" for n in ids)
-                warnings.append(PlanWarning(uneven[0], "rasl/sacn-sync-rate", (
-                    f"sync universe {sync} has senders at rates that rarely share a tick ({listed}); "
-                    "use equal rates or whole multiples so they change together"
-                )))
+                warnings.append(
+                    PlanWarning(
+                        uneven[0],
+                        "rasl/sacn-sync-rate",
+                        (
+                            f"sync universe {sync} has senders at rates that rarely share a tick ({listed}); "
+                            "use equal rates or whole multiples so they change together"
+                        ),
+                    )
+                )
         warnings += cls._direction_warnings(plan, node_ids, senders)
         return warnings
 
@@ -229,32 +247,57 @@ class SacnUniverseNode(BaseNode):
             wiring = plan.wiring(node_id)
             if node_id not in senders and node._send_settings:  # type: ignore[attr-defined]
                 listed = ", ".join(node._send_settings)  # type: ignore[attr-defined]
-                warnings.append(PlanWarning(node_id, "rasl/sacn-send-settings", (
-                    f"'{node_id}' sets {listed}, which only apply when it sends, "
-                    "but nothing is connected to its dmx input"
-                )))
+                warnings.append(
+                    PlanWarning(
+                        node_id,
+                        "rasl/sacn-send-settings",
+                        (
+                            f"'{node_id}' sets {listed}, which only apply when it sends, "
+                            "but nothing is connected to its dmx input"
+                        ),
+                    )
+                )
             sender = sent.get(node._universe)  # type: ignore[attr-defined]
             if wiring.outputs and sender is not None:
-                warnings.append(PlanWarning(node_id, "rasl/sacn-own-universe", (
-                    f"'{node_id}' receives universe {node._universe}, which '{sender}' sends from this rasl; "  # type: ignore[attr-defined]
-                    "rasl drops its own packets, so it receives only other sources"
-                )))
+                warnings.append(
+                    PlanWarning(
+                        node_id,
+                        "rasl/sacn-own-universe",
+                        (
+                            f"'{node_id}' receives universe {node._universe}, which '{sender}' sends from this rasl; "  # type: ignore[attr-defined]
+                            "rasl drops its own packets, so it receives only other sources"
+                        ),
+                    )
+                )
             supplied = cls._supplied_to_dmx(plan, node_id)
             if node_id in senders and supplied is not None and supplied > node._channels:  # type: ignore[attr-defined]
-                warnings.append(PlanWarning(node_id, "rasl/sacn-truncated", (
-                    f"'{node_id}' is fed {supplied} values but sends {node._channels} channels; "  # type: ignore[attr-defined]
-                    f"the rest are dropped (raise channels, up to 512, or split across universes)"
-                )))
+                warnings.append(
+                    PlanWarning(
+                        node_id,
+                        "rasl/sacn-truncated",
+                        (
+                            f"'{node_id}' is fed {supplied} values but sends {node._channels} channels; "  # type: ignore[attr-defined]
+                            f"the rest are dropped (raise channels, up to 512, or split across universes)"
+                        ),
+                    )
+                )
         return warnings
 
     @staticmethod
     def _supplied_to_dmx(plan: ExecutionPlan, node_id: str) -> Optional[int]:
         """Values one whole edge into ``dmx`` supplies, when known before the graph runs."""
-        edges = [e for es in plan.adjacency.values() for e in es if e.target == node_id and e.target_port == "dmx"]
+        edges = [
+            e for es in plan.adjacency.values() for e in es if e.target == node_id and e.target_port == "dmx"
+        ]
         if len(edges) != 1:
             return None
         edge = edges[0]
-        if edge.source_slice is not None or edge.target_slice is not None or edge.repeat > 1 or edge.repeat_until:
+        if (
+            edge.source_slice is not None
+            or edge.target_slice is not None
+            or edge.repeat > 1
+            or edge.repeat_until
+        ):
             return None
         port = plan.nodes[edge.source].outputs.get(edge.source_port)  # type: ignore[attr-defined]
         spec = getattr(port, "spec", None)

@@ -123,7 +123,6 @@ class BaseNode(ABC):
     id: str
     """Unique node identifier within the graph."""
 
-
     restart_on_change: ClassVar[frozenset[str]] = frozenset()
     """Settings this node cannot take in place: a live reload that changes any of them
     restarts the node (a new one is built with them) instead of calling ``update_config``.

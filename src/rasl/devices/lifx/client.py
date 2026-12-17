@@ -52,11 +52,7 @@ class LifxLanClient:
 
     def describe(self) -> dict[str, str | int | None]:
         """Return the endpoint's ip, port and MAC (hex, or None) as log fields."""
-        mac = (
-            self._endpoint.mac.hex()
-            if self._endpoint.mac is not None
-            else None
-        )
+        mac = self._endpoint.mac.hex() if self._endpoint.mac is not None else None
         return {
             "ip": self._endpoint.ip,
             "port": self._endpoint.port,
@@ -209,7 +205,7 @@ def _encode_set_color_packet(
 def _build_frame_flags(*, tagged: int) -> int:
     origin = 0
     addressable = 1
-    value = (_PROTOCOL_NUMBER & 0x0FFF)
+    value = _PROTOCOL_NUMBER & 0x0FFF
     value |= (addressable & 0x1) << 12
     value |= (tagged & 0x1) << 13
     value |= (origin & 0x3) << 14

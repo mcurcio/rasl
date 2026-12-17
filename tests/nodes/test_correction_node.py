@@ -66,7 +66,6 @@ class TestColorCorrectionPull:
         assert out.data.shape == (1, 3)
         assert out.data[0, 0] == pytest.approx(1.0, abs=1e-3)
 
-
     @pytest.mark.parametrize("gamma", [1.0, 1.2, 2.2])
     async def test_the_output_is_plain_device_levels_at_every_gamma(self, gamma: float) -> None:
         srgb = RgbColorPayload(np.array([[0.5, 0.25, 1.0], [0.1, 0.9, 0.0]], dtype=np.float32))
@@ -85,7 +84,9 @@ class TestColorCorrectionPull:
     )
     async def test_other_models_are_converted_to_linear_light_on_input(self, payload) -> None:
         out = await _correct(payload, gamma=1.0)
-        np.testing.assert_allclose(out.data, np.clip(color_rows(payload, LinearRgbColorPayload), 0, 1), atol=1e-5)
+        np.testing.assert_allclose(
+            out.data, np.clip(color_rows(payload, LinearRgbColorPayload), 0, 1), atol=1e-5
+        )
 
 
 def test_in_a_graph_it_declares_k_x_3_device_levels() -> None:
@@ -122,11 +123,13 @@ graph {
         "node Color c oklab { connect cc; }",
         "node Color c hsl { connect cc; }",
         "node Lift c { connect cc; }",
-        "node LifxSink c { target \"192.0.2.9\"; connect cc; }",
+        'node LifxSink c { target "192.0.2.9"; connect cc; }',
     ],
     ids=["Color oklab", "Color hsl", "Lift", "LifxSink"],
 )
-def test_its_device_levels_are_refused_at_load_by_every_node_that_would_read_them_as_a_colour(reader: str) -> None:
+def test_its_device_levels_are_refused_at_load_by_every_node_that_would_read_them_as_a_colour(
+    reader: str,
+) -> None:
     """A Color node labels a plain matrix with its model, and a colour port reads one as sRGB: device levels are
     neither, so the chain is refused when the config loads, never sent with wrong colours."""
     with pytest.raises(ConfigError, match=r"cc\.out emits LevelsPayload, but c\.\w+ does not accept it"):

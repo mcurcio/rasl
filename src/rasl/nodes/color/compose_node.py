@@ -112,9 +112,7 @@ class ComposeNode(BaseNode):
         self._payload_cls = self._resolve_payload_cls(self._output_type)
 
         # The output carries the configured type, so connections are checked against it
-        self.outputs = PortGroup.outputs(
-            out=OutputPortSpec(self._payload_cls, components=self._num_ports)
-        )
+        self.outputs = PortGroup.outputs(out=OutputPortSpec(self._payload_cls, components=self._num_ports))
 
         # Override class-level inputs with instance-specific ports
         self.inputs = PortGroup.inputs(
@@ -160,9 +158,7 @@ class ComposeNode(BaseNode):
             has_connection = port_name in connected_ports
 
             if not has_fill and not has_connection:
-                raise ValueError(
-                    f"Port '{port_name}' has no connection and no fill value"
-                )
+                raise ValueError(f"Port '{port_name}' has no connection and no fill value")
 
     def _compose_matrix(
         self,

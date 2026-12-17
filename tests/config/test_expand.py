@@ -167,7 +167,9 @@ class TestTypesInsideTypes:
         assert (value.key, value.directive.values[0].text) == ("mix", "0.25")
 
     def test_without_a_setting_the_type_graphs_value_is_given(self) -> None:
-        mix = _expand(BLEND.replace("node Room room { amount 0.25; }", "node Room room;")).node("room/left/mix")
+        mix = _expand(BLEND.replace("node Room room { amount 0.25; }", "node Room room;")).node(
+            "room/left/mix"
+        )
         assert mix is not None
         [value] = mix.params
         assert value.directive.values[0].text == "0.5"
@@ -243,7 +245,9 @@ class TestParamFanOut:
         lines = read_graph_lines(parse_document(text))
         node = expand(lines).node(node_id)
         assert node is not None
-        _, config = node_config(node.type, node.path_id, node.directive, lines.tree, node.params, node.supplied)
+        _, config = node_config(
+            node.type, node.path_id, node.directive, lines.tree, node.params, node.supplied
+        )
         return float(config.min_saturation)
 
     def test_a_written_setting_reaches_every_target(self) -> None:

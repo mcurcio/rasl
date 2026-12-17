@@ -147,9 +147,7 @@ class CoercionError(ValueError):
         self.source = source
         self.supplied = supplied
         self.takes = takes
-        super().__init__(
-            f"{source.node}.{source.port} into {target.node}.{target.port}: {reason}"
-        )
+        super().__init__(f"{source.node}.{source.port} into {target.node}.{target.port}: {reason}")
 
 
 class ConnectValueError(ConnectError, ValueError):

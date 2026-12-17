@@ -57,7 +57,8 @@ pub(crate) struct FadeTarget {
 }
 
 /// The inputs of the nodes `update` keeps whose upstream it changes (step 1), in the new
-/// plan's node order, then port order. Runs on the control side.
+/// plan's node order, then port order. Runs on the control side. Relies on the update's
+/// `added`, `removed` and `restarted` (which the plans cannot show), not on `rerouted`.
 pub(crate) fn targets(current: &RunPlan, update: &PlanUpdate) -> Vec<FadeTarget> {
     let fresh: HashSet<&str> = update
         .added
@@ -65,16 +66,28 @@ pub(crate) fn targets(current: &RunPlan, update: &PlanUpdate) -> Vec<FadeTarget>
         .chain(&update.restarted)
         .map(|id| &**id)
         .collect();
-    let changed: HashSet<&str> = update
+    let old_in = inputs_of(current);
+    let new_in = inputs_of(&update.plan);
+    // Changed: a node new or gone (by the update's lists or by the plans), restarted, or
+    // whose incoming edges differ between the plans. `rerouted` is not trusted: the plans
+    // are compared here
+    let mut changed: HashSet<&str> = update
         .added
         .iter()
         .chain(&update.removed)
         .chain(&update.restarted)
-        .chain(&update.rerouted)
         .map(|id| &**id)
         .collect();
-    let old_in = inputs_of(current);
-    let new_in = inputs_of(&update.plan);
+    for id in update.plan.node_order() {
+        if !current.contains(id) || wiring(&old_in, id) != wiring(&new_in, id) {
+            changed.insert(id);
+        }
+    }
+    for id in current.node_order() {
+        if !update.plan.contains(id) {
+            changed.insert(id);
+        }
+    }
     let old_up = sources_of(current);
     let new_up = sources_of(&update.plan);
     let mut found = Vec::new();
@@ -132,6 +145,20 @@ fn inputs_of(plan: &RunPlan) -> HashMap<(&str, &str), Vec<InEdge<'_>>> {
     map
 }
 
+/// Every edge into `id`, by port, sorted: what "its wiring changed" compares.
+fn wiring<'a>(
+    map: &HashMap<(&'a str, &'a str), Vec<InEdge<'a>>>,
+    id: &str,
+) -> Vec<(&'a str, InEdge<'a>)> {
+    let mut edges: Vec<(&'a str, InEdge<'a>)> = map
+        .iter()
+        .filter(|((node, _), _)| *node == id)
+        .flat_map(|((_, port), edges)| edges.iter().map(move |e| (*port, e.clone())))
+        .collect();
+    edges.sort();
+    edges
+}
+
 /// Each node's sources, over every edge.
 fn sources_of(plan: &RunPlan) -> HashMap<&str, Vec<&str>> {
     let mut map: HashMap<&str, Vec<&str>> = HashMap::new();
@@ -161,6 +188,28 @@ fn reaches<'a>(
         }
     }
     false
+}
+
+/// Drop the targets fed (in `plan`, over any edges) by another target's node: that node
+/// already fades, so what it passes on is smooth, and fading again would only slow it.
+/// Runs on the control side, after the show kept the rate drivers.
+pub(crate) fn drop_downstream(targets: &mut Vec<FadeTarget>, plan: &RunPlan) {
+    let sources = sources_of(plan);
+    let fading: HashSet<&str> = targets.iter().map(|t| &*t.node).collect();
+    let keep: Vec<bool> = targets
+        .iter()
+        .map(|t| {
+            let others: HashSet<&str> = fading
+                .iter()
+                .copied()
+                .filter(|id| *id != &*t.node)
+                .collect();
+            let start = sources.get(&*t.node).into_iter().flatten().copied();
+            !reaches(&sources, start, &others)
+        })
+        .collect();
+    let mut keep = keep.into_iter();
+    targets.retain(|_| keep.next().unwrap_or(true));
 }
 
 /// Step 2, on the show at prepare: keep the targets that are rate drivers in the new plan
@@ -388,6 +437,11 @@ impl Fade {
 #[derive(Default)]
 pub(crate) struct FadeSet {
     pub(crate) list: Vec<Fade>,
+    /// How many fades in `list` have not ended: the tick's guard, so ended fades cost
+    /// nothing until the next swap takes them out.
+    pub(crate) running: usize,
+    /// Fades started at the last swap whose clock the next tick sets.
+    unstamped: bool,
     /// Output buffers allocated because a reader held all of a fade's (never falls).
     pub(crate) fallbacks: u64,
 }
@@ -431,9 +485,24 @@ impl FadeSet {
                 Err(buffers) => start.buffers = Some(buffers),
             }
         }
+        self.running = self.list.iter().filter(|f| !f.done).count();
+        self.unstamped = self.list.iter().any(|f| f.start.is_none());
         SpentFades {
             ended,
             starts: incoming.starts,
+        }
+    }
+
+    /// At the start of a tick at time `t`: the fades started at the last swap start now,
+    /// whenever their sink is next pulled (a sink slower than the show does not show the
+    /// old frame for one more of its periods).
+    pub(crate) fn begin_tick(&mut self, t: f64) {
+        if !self.unstamped {
+            return;
+        }
+        self.unstamped = false;
+        for fade in &mut self.list {
+            fade.start.get_or_insert(t);
         }
     }
 
@@ -444,13 +513,11 @@ impl FadeSet {
             .list
             .iter_mut()
             .find(|f| !f.done && f.is_on(node, port))?;
-        fade.apply(frame, t, &mut self.fallbacks)
-    }
-
-    /// Whether any fade is still running.
-    #[cfg(test)]
-    pub(crate) fn running(&self) -> bool {
-        self.list.iter().any(|f| !f.done)
+        let blended = fade.apply(frame, t, &mut self.fallbacks);
+        if fade.done {
+            self.running -= 1;
+        }
+        blended
     }
 }
 
@@ -508,7 +575,7 @@ mod tests {
         ));
         update.added = vec!["c".into()];
         update.removed = vec!["a".into()];
-        update.rerouted = vec!["mix".into()];
+        // No rerouted list: the plans show mix's new wiring
         assert_eq!(
             found(&current, &update),
             vec![pair("mix", "x"), pair("sink", "in")]
@@ -553,6 +620,35 @@ mod tests {
         let mut update = PlanUpdate::new(plan(&["a", "sink"], &[("a", "sink", "in")]));
         update.removed = vec!["b".into()];
         assert_eq!(found(&current, &update), vec![pair("sink", "in")]);
+    }
+
+    #[test]
+    fn test_a_rerouted_list_that_is_wrong_changes_nothing() {
+        // The caller says the sink was rerouted; its wiring is the same
+        let current = plan(&["a", "sink"], &[("a", "sink", "in")]);
+        let mut update = PlanUpdate::new(plan(&["a", "sink"], &[("a", "sink", "in")]));
+        update.rerouted = vec!["sink".into()];
+        assert!(found(&current, &update).is_empty());
+    }
+
+    #[test]
+    fn test_a_target_fed_by_another_targets_node_is_dropped() {
+        // a -> one -> two, both sinks: one fades, so two reads a smooth frame already
+        let new = plan(
+            &["a", "one", "two"],
+            &[("a", "one", "in"), ("one", "two", "in")],
+        );
+        let mut targets: Vec<FadeTarget> = ["one", "two"]
+            .into_iter()
+            .map(|id| FadeTarget {
+                node: id.into(),
+                port: "in".into(),
+                shape: Some((1, 1)),
+            })
+            .collect();
+        drop_downstream(&mut targets, &new);
+        assert_eq!(targets.len(), 1);
+        assert_eq!(&*targets[0].node, "one");
     }
 
     fn frame(value: f32) -> Frame {

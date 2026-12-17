@@ -1,5 +1,4 @@
-"""HSL and HSV, to and from sRGB.
-"""
+"""HSL and HSV, to and from sRGB."""
 
 from __future__ import annotations
 
@@ -33,13 +32,9 @@ def _hsl_to_srgb(hsl: NDArray) -> NDArray:
 
     chromatic = s > 0
     if np.any(chromatic):
-        rgb[chromatic, 0] = hue_to_rgb(
-            p[chromatic], q[chromatic], h[chromatic] + 1 / 3
-        )
+        rgb[chromatic, 0] = hue_to_rgb(p[chromatic], q[chromatic], h[chromatic] + 1 / 3)
         rgb[chromatic, 1] = hue_to_rgb(p[chromatic], q[chromatic], h[chromatic])
-        rgb[chromatic, 2] = hue_to_rgb(
-            p[chromatic], q[chromatic], h[chromatic] - 1 / 3
-        )
+        rgb[chromatic, 2] = hue_to_rgb(p[chromatic], q[chromatic], h[chromatic] - 1 / 3)
 
     achromatic = ~chromatic
     if np.any(achromatic):

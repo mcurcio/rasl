@@ -98,9 +98,7 @@ async def test_range_map_vector_data_grouped() -> None:
             ranges=((0.0, 1.0), (0.0, 2.0), (0.0, 4.0)),
         )
     )
-    payload = MatrixPayload(
-        np.array([0.5, 1.0, 2.0, 0.25, 0.5, 1.0], dtype=np.float32)
-    )
+    payload = MatrixPayload(np.array([0.5, 1.0, 2.0, 0.25, 0.5, 1.0], dtype=np.float32))
 
     node.inputs.input._write(_frame(payload))
     await node.pull(_tick())

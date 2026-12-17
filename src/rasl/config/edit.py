@@ -519,7 +519,11 @@ class ConfigEditor:
         changes, error, nodes_of_type = self._apply(graph, edits, graph_type)
         if error is not None or not changes:
             return EditResult(
-                ok=error is None, changes=changes, error=error, version=base_version, nodes_of_type=nodes_of_type
+                ok=error is None,
+                changes=changes,
+                error=error,
+                version=base_version,
+                nodes_of_type=nodes_of_type,
             )
         try:
             saved = save_written(graph)
@@ -578,7 +582,9 @@ def _refuse_shipped_changes(graph: WrittenGraph, index: int) -> None:
     """
     shipped = changed_shipped(graph)
     if shipped:
-        raise EditRefused(index, f"It would change {shipped_spec(shipped[0])}, a graph file shipped with rasl")
+        raise EditRefused(
+            index, f"It would change {shipped_spec(shipped[0])}, a graph file shipped with rasl"
+        )
 
 
 class _Batch:
@@ -590,7 +596,9 @@ class _Batch:
     lines.
     """
 
-    def __init__(self, graph: WrittenGraph, edits: Sequence[Edit], index: int, graph_type: str | None) -> None:
+    def __init__(
+        self, graph: WrittenGraph, edits: Sequence[Edit], index: int, graph_type: str | None
+    ) -> None:
         self.graph = graph
         self.edits = edits
         self.index = index
@@ -686,7 +694,9 @@ class _Batch:
         if node_id in self.nodes:
             raise self.refuse(f"A node '{node_id}' already exists")
         if self.graph_type is not None and any(port.name == node_id for port in self.graph_type.inputs):
-            raise self.refuse(f"graph {self.graph_type.name} has an input '{node_id}'; give the node another id")
+            raise self.refuse(
+                f"graph {self.graph_type.name} has an input '{node_id}'; give the node another id"
+            )
 
     # -- edits -----------------------------------------------------------------------
 
@@ -745,10 +755,10 @@ class _Batch:
     def remove_node(self, node_id: str) -> None:
         if self.graph_type is not None:
             naming = [
-                f"setting '{p.name}'" for p in self.graph_type.params if any(t.node == node_id for t in p.targets)
-            ] + [
-                f"output '{o.name}'" for o in self.graph_type.outputs if o.node == node_id
-            ]
+                f"setting '{p.name}'"
+                for p in self.graph_type.params
+                if any(t.node == node_id for t in p.targets)
+            ] + [f"output '{o.name}'" for o in self.graph_type.outputs if o.node == node_id]
             if naming:
                 raise self.refuse(
                     f"Node '{node_id}' is named by the {', '.join(naming)} of graph {self.graph_type.name}: "
@@ -817,10 +827,7 @@ class _Batch:
             if tuple(_canonical(value) for value in line.values) == wanted:
                 self.editable(line, f"The connect line in node '{edit.target}'").remove()
                 return
-        raise self.refuse(
-            f"Node '{edit.target}' has no line 'connect {' '.join(wanted)}'"
-        )
-
+        raise self.refuse(f"Node '{edit.target}' has no line 'connect {' '.join(wanted)}'")
 
     def setting_lines(self, node_id: str, key: str) -> list[Directive]:
         """The node's rendered lines named ``key``, in order (``connect`` is not a setting)."""
@@ -834,7 +841,9 @@ class _Batch:
         try:
             if edit.index == len(lines):
                 if edit.scope != "line":
-                    raise self.refuse(f"Node '{edit.node}' has no line '{edit.key}' to follow to a definition")
+                    raise self.refuse(
+                        f"Node '{edit.node}' has no line '{edit.key}' to follow to a definition"
+                    )
                 self.add_setting(edit.node, f"{edit.key} {edit.values};")
             elif 0 <= edit.index < len(lines):
                 line = lines[edit.index]
@@ -845,7 +854,9 @@ class _Batch:
                 else:
                     raise self.refuse(f"Unknown scope '{edit.scope}': 'line' or 'definition'")
             else:
-                raise self.refuse(f"Node '{edit.node}' has {len(lines)} lines '{edit.key}', no line {edit.index + 1}")
+                raise self.refuse(
+                    f"Node '{edit.node}' has {len(lines)} lines '{edit.key}', no line {edit.index + 1}"
+                )
         except BadText as error:
             raise self.refuse(edit_error(error, edit.values).message) from error
 
@@ -880,7 +891,9 @@ class _Batch:
                     raise self.refuse(f"${winner.name} is set in @snippet {parent.name}; it is locked")
                 parent = parent.parent
             if len(set_line.copies()) != 1:
-                raise self.refuse(f"${winner.name} is set in a file read {len(set_line.copies())} times; it is locked")
+                raise self.refuse(
+                    f"${winner.name} is set in a file read {len(set_line.copies())} times; it is locked"
+                )
             winner.set(config_text(values))
             return
         # A snippet parameter: its value is the @use line's argument at its position
@@ -932,7 +945,9 @@ class _Batch:
         directive = self.node(node_id)
         statement = self.editable(directive, f"Node '{node_id}'")
         if len(directive.values) < 2:
-            raise self.refuse(f"Node '{node_id}' is written 'node {node_id} {{ type ...; }}': it has no values after its id")
+            raise self.refuse(
+                f"Node '{node_id}' is written 'node {node_id} {{ type ...; }}': it has no values after its id"
+            )
         head = " ".join(value.text for value in statement.values[:2])
         text = f"{head} {values}".strip()
         try:
@@ -1010,7 +1025,9 @@ class _Batch:
         inputs = [port.name for port in graph_type.inputs]
         outputs = [port.name for port in graph_type.outputs]
         if name in inputs and name in outputs:
-            raise self.refuse(f"graph {graph_type.name} has an input and an output '{name}'; rename one first")
+            raise self.refuse(
+                f"graph {graph_type.name} has an input and an output '{name}'; rename one first"
+            )
         if name in inputs:
             return "input", inputs.index(name)
         if name in outputs:
@@ -1052,7 +1069,9 @@ class _Batch:
         elif edit.kind == "output":
             ref = _source_ref(edit.source or "")
             if ref is None or ref.node is None or ref.slice_ is not None:
-                raise self.refuse(f"An output reads 'node' or 'node.port' of {self.where}, not '{edit.source}'")
+                raise self.refuse(
+                    f"An output reads 'node' or 'node.port' of {self.where}, not '{edit.source}'"
+                )
             if ref.node not in self.nodes:
                 raise self.refuse(f"No node '{ref.node}' in {self.where}")
             line = f"output {edit.name} {edit.source};"
@@ -1082,7 +1101,13 @@ class _Batch:
         self.check_new_port(kind, new_name)
         graph_type = self.edited
         ports = graph_type.inputs if kind == "input" else graph_type.outputs
-        changes = [(self.written_value(ports[position].directive, 0, f"The {kind} '{name}'"), rf"^{name}\b", new_name)]
+        changes = [
+            (
+                self.written_value(ports[position].directive, 0, f"The {kind} '{name}'"),
+                rf"^{name}\b",
+                new_name,
+            )
+        ]
         if kind == "input":
             for line in self.readers(name):
                 changes.append((self.written_value(line, 0, _line_name(line)), rf"^{name}\b", new_name))
@@ -1090,14 +1115,18 @@ class _Batch:
                 changes.append((self.written_value(line, 1, _line_name(line)), rf"^{name}\b", new_name))
         else:
             for line, _ in self.outside_readers(name, default=False):
-                changes.append((self.written_value(line, 0, _line_name(line)), rf"\.{name}\b", f".{new_name}"))
+                changes.append(
+                    (self.written_value(line, 0, _line_name(line)), rf"\.{name}\b", f".{new_name}")
+                )
             # Another type's output line can read the port of a node of this type: `output x left.raw`
             for other in self.lines.types.values():
                 ids = {line.id for line in other.nodes if line.type == graph_type.name}
                 for output in other.outputs:
                     if output.node in ids and output.port == name:
                         what = f"The output '{output.name}' of graph {other.name}"
-                        changes.append((self.written_value(output.directive, 1, what), rf"\.{name}\b", f".{new_name}"))
+                        changes.append(
+                            (self.written_value(output.directive, 1, what), rf"\.{name}\b", f".{new_name}")
+                        )
         for value, pattern, replacement in changes:
             value.set(config_text(re.sub(pattern, replacement, value.text, count=1)))
 

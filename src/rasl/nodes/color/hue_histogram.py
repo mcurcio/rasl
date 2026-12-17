@@ -62,11 +62,14 @@ class HueHistogramNode(BaseNode):
 
     inputs = PortGroup.inputs(
         input=InputPortSpec(
-            ColorPayload, description="The picture's cells, N x 3 of any model; a plain N x 3 matrix is taken as sRGB"
+            ColorPayload,
+            description="The picture's cells, N x 3 of any model; a plain N x 3 matrix is taken as sRGB",
         )
     )
     outputs = PortGroup.outputs(
-        out=OutputPortSpec(HueTablePayload, count=ROWS, description=f"The picture's hue table ({TABLE_LAYOUT})")
+        out=OutputPortSpec(
+            HueTablePayload, count=ROWS, description=f"The picture's hue table ({TABLE_LAYOUT})"
+        )
     )
 
     def __init__(self, config: Config) -> None:
@@ -97,5 +100,10 @@ class HueHistogramNode(BaseNode):
                 self._stamp = frame.timestamp
         if self._table is not None:
             self.outputs.out.write(
-                Frame(topic=self._topic, timestamp=self._stamp, payload=self._table.detached(), metadata=self._metadata)
+                Frame(
+                    topic=self._topic,
+                    timestamp=self._stamp,
+                    payload=self._table.detached(),
+                    metadata=self._metadata,
+                )
             )

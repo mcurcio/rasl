@@ -1,5 +1,4 @@
-"""RGB encodings: sRGB and linear light, Rec. 709 video levels, RGBW.
-"""
+"""RGB encodings: sRGB and linear light, Rec. 709 video levels, RGBW."""
 
 from __future__ import annotations
 

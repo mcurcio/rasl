@@ -34,7 +34,9 @@ class Client:
     """Runs GraphQL against the schema with an app state, as the server does."""
 
     def __init__(self, session: ConfigSession, watched: bool = True) -> None:
-        self.state = AppState(runtime=Runtime(session.plan), plan=session.plan, session=session if watched else None)
+        self.state = AppState(
+            runtime=Runtime(session.plan), plan=session.plan, session=session if watched else None
+        )
 
 
 @pytest.fixture
@@ -76,10 +78,18 @@ def test_the_graph_as_written(client: Client) -> None:
         ("minute", "cron", 2),
         ("sink", "ConsoleSink", 3),
     ]
-    assert graph["nodes"][0]["outputs"] == [{"name": "out", "types": ["bool"], "default": True, "components": None}]
+    assert graph["nodes"][0]["outputs"] == [
+        {"name": "out", "types": ["bool"], "default": True, "components": None}
+    ]
     assert graph["edges"] == [
-        {"target": "sink", "source": "minute", "sourceNode": "minute", "sourcePort": "out",
-         "targetPort": "dmx", "place": {"line": 5}}
+        {
+            "target": "sink",
+            "source": "minute",
+            "sourceNode": "minute",
+            "sourcePort": "out",
+            "targetPort": "dmx",
+            "place": {"line": 5},
+        }
     ]
 
 
@@ -132,7 +142,9 @@ def test_a_new_node_goes_in_the_frame_it_is_added_in(tmp_path: Path) -> None:
 
 def test_a_batch_that_does_not_build_names_the_connection(client: Client, config: Path) -> None:
     version = _gql(client, GRAPH)["configGraph"]["version"]
-    outcome = _gql(client, APPLY, v=version, edits=[{"connect": {"source": "minute", "target": "sink"}}])["applyEdits"]
+    outcome = _gql(client, APPLY, v=version, edits=[{"connect": {"source": "minute", "target": "sink"}}])[
+        "applyEdits"
+    ]
     assert not outcome["ok"] and outcome["saved"] == []
     assert outcome["error"]["line"] == 6
     assert outcome["error"]["connection"] == {
@@ -162,9 +174,18 @@ def test_settings_carry_where_their_value_comes_from(tmp_path: Path) -> None:
     path = tmp_path / "rasl.conf"
     path.write_text("@set $rate 2;\ngraph {\n    node ConsoleSink sink { fps $rate; }\n}\n")
     client = Client(ConfigSession(path))
-    graph = _gql(client, "{ configGraph { version nodes { settings { key index values written definition { kind name uses } } } } }")
+    graph = _gql(
+        client,
+        "{ configGraph { version nodes { settings { key index values written definition { kind name uses } } } } }",
+    )
     assert graph["configGraph"]["nodes"][0]["settings"] == [
-        {"key": "fps", "index": 0, "values": "2", "written": "$rate", "definition": {"kind": "variable", "name": "rate", "uses": 1}}
+        {
+            "key": "fps",
+            "index": 0,
+            "values": "2",
+            "written": "$rate",
+            "definition": {"kind": "variable", "name": "rate", "uses": 1},
+        }
     ]
     outcome = _gql(
         client,
@@ -178,7 +199,8 @@ def test_settings_carry_where_their_value_comes_from(tmp_path: Path) -> None:
 
 def test_payload_types_say_what_a_port_takes(client: Client) -> None:
     types = {
-        t["name"]: t for t in _gql(client, "{ payloadTypes { name components takes coercesFrom } }")["payloadTypes"]
+        t["name"]: t
+        for t in _gql(client, "{ payloadTypes { name components takes coercesFrom } }")["payloadTypes"]
     }
     assert "matrix" in types["bool"]["coercesFrom"] and "matrix" not in types["bool"]["takes"]
     assert types["color:hsbk"]["components"] == 4
@@ -187,7 +209,9 @@ def test_payload_types_say_what_a_port_takes(client: Client) -> None:
     # only retyped; levels are a matrix, never a colour
     assert "color:oklab" in types["color:oklab"]["takes"] and "matrix" in types["color:oklab"]["coercesFrom"]
     assert "levels" in types["matrix"]["takes"]
-    assert all("levels" not in t["takes"] + t["coercesFrom"] for name, t in types.items() if name.startswith("color"))
+    assert all(
+        "levels" not in t["takes"] + t["coercesFrom"] for name, t in types.items() if name.startswith("color")
+    )
     assert "color:hsbk" in types["color"]["takes"]
 
 
@@ -316,11 +340,17 @@ GRAPH_TYPES = """
 } } }
 """
 
+
 def test_a_param_feeding_a_required_inner_setting_is_required(tmp_path: Path) -> None:
     """rasl-e1a.13: SacnUniverse requires universe; with the inner line's own value gone,
     the param feeding it is required, and the type reports no error for it."""
     path = tmp_path / "rasl.conf"
-    path.write_text(TYPED.replace("node SacnUniverse receive { universe 1; channels 3; }", "node SacnUniverse receive { channels 3; }"))
+    path.write_text(
+        TYPED.replace(
+            "node SacnUniverse receive { universe 1; channels 3; }",
+            "node SacnUniverse receive { channels 3; }",
+        )
+    )
     (video,) = _gql(Client(ConfigSession(path)), GRAPH_TYPES)["configGraph"]["graphTypes"]
     assert [(p["name"], p["required"]) for p in video["params"]] == [("universe", True), ("smoothing", False)]
     assert video["error"] is None
@@ -358,7 +388,9 @@ def test_graph_types_are_listed_and_edited_through_their_graph(tmp_path: Path) -
     """rasl-e1a.6, acceptance 7: graphTypes; a batch sent with graphType edits that graph."""
     path = tmp_path / "rasl.conf"
     path.write_text(TYPED.replace("graph {\n", 'graph {\n    @include "room.conf";\n'))
-    (tmp_path / "room.conf").write_text("node VideoView right { universe 8; }\nnode ConsoleSink sink2 { connect right.raw; }\n")
+    (tmp_path / "room.conf").write_text(
+        "node VideoView right { universe 8; }\nnode ConsoleSink sink2 { connect right.raw; }\n"
+    )
     client = Client(ConfigSession(path))
 
     graph = _gql(client, GRAPH_TYPES)["configGraph"]
@@ -371,8 +403,20 @@ def test_graph_types_are_listed_and_edited_through_their_graph(tmp_path: Path) -
         "error": None,
     }
     assert video["params"] == [
-        {"name": "universe", "targets": [{"node": "receive", "key": "universe"}], "place": {"line": 2}, "locked": None, "required": False},
-        {"name": "smoothing", "targets": [{"node": "smooth", "key": "smooth_period"}], "place": {"line": 3}, "locked": None, "required": False},
+        {
+            "name": "universe",
+            "targets": [{"node": "receive", "key": "universe"}],
+            "place": {"line": 2},
+            "locked": None,
+            "required": False,
+        },
+        {
+            "name": "smoothing",
+            "targets": [{"node": "smooth", "key": "smooth_period"}],
+            "place": {"line": 3},
+            "locked": None,
+            "required": False,
+        },
     ]
     assert video["inputs"] == []
     assert video["outputs"] == [
@@ -386,7 +430,11 @@ def test_graph_types_are_listed_and_edited_through_their_graph(tmp_path: Path) -
     assert video["edges"] == [{"target": "smooth", "source": "receive", "sourceNode": "receive"}]
 
     outcome = _gql(
-        client, TYPE_EDITS, v=graph["version"], t="VideoView", edits=[{"renamePort": {"name": "raw", "newName": "direct"}}]
+        client,
+        TYPE_EDITS,
+        v=graph["version"],
+        t="VideoView",
+        edits=[{"renamePort": {"name": "raw", "newName": "direct"}}],
     )["previewEdits"]
     assert outcome["ok"] and outcome["refused"] is None
     assert outcome["nodesOfType"] == ["right", "left"]
@@ -432,7 +480,9 @@ def test_frames_are_the_included_files_that_hold_nodes(tmp_path: Path) -> None:
     """rasl-e1a.3: configGraph.frames, and each node's frame; a file of snippets only is none."""
     path = tmp_path / "rasl.conf"
     path.write_text('@include "lib.conf";\n' + CONFIG + '@include "floor/hall.conf";\n')
-    (tmp_path / "lib.conf").write_text("@snippet tap $name { node ConsoleSink $name { fps 1; connect minute; } }\n")
+    (tmp_path / "lib.conf").write_text(
+        "@snippet tap $name { node ConsoleSink $name { fps 1; connect minute; } }\n"
+    )
     (tmp_path / "floor").mkdir()
     (tmp_path / "floor/hall.conf").write_text('@include "lamp.conf";\ngraph { @use tap hall; }\n')
     (tmp_path / "floor/lamp.conf").write_text("graph { node ConsoleSink lamp { fps 1; connect minute; } }\n")
@@ -533,7 +583,11 @@ def test_each_node_of_a_graph_type_has_its_own_inner_graph(tmp_path: Path) -> No
     far = nodes["far"]["inner"]
     assert [n["id"] for n in far["nodes"]] == ["far/level", "far/smooth"]
     assert far["nodes"][1]["settings"] == [
-        {"key": "smooth_period", "values": "1s", "locked": "is inside far (graph type Fade): edit the type's graph"}
+        {
+            "key": "smooth_period",
+            "values": "1s",
+            "locked": "is inside far (graph type Fade): edit the type's graph",
+        }
     ]
 
     pair = nodes["pair"]["inner"]
@@ -549,4 +603,6 @@ def test_each_node_of_a_graph_type_has_its_own_inner_graph(tmp_path: Path) -> No
         ("pair/level", "pair/first", "level"),
     ]
     # An output reads an inner node of a graph type: its port leads one level further in
-    assert {"within": "pair", "kind": "OUTPUT", "name": "out", "node": "pair/first", "port": "out"} in pair["ports"]
+    assert {"within": "pair", "kind": "OUTPUT", "name": "out", "node": "pair/first", "port": "out"} in pair[
+        "ports"
+    ]

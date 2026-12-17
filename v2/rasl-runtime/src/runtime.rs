@@ -972,6 +972,8 @@ impl Runtime {
             derived,
             mut unstarted,
         } = prepared;
+        let mut fades = fades;
+        crate::fade::drop_downstream(&mut fades, &update.plan);
         let fades = Fades::new(update.transition, fades, self.fades_live);
         let plan = Arc::new(std::mem::take(&mut update.plan));
         let stopping: Vec<Arc<str>> = update

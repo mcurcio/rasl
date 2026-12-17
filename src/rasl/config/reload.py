@@ -50,6 +50,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import structlog
+
 from rasl.config.build import build_plan
 from rasl.config.connect import ConnectScope, parse_connect_directive
 from rasl.config.document import ConfigError, Directive, Rendered, children, load_document, print_directive
@@ -67,6 +69,8 @@ from rasl.config.structure import (
 from rasl.graph import ExecutionPlan
 from rasl.graph.node import get_node_class
 from rasl.runtime.plan_update import PlanUpdate
+
+logger = structlog.get_logger()
 
 
 @dataclass(frozen=True)
@@ -209,6 +213,13 @@ class ConfigSession:
         self.tree: Rendered = load_document(self.path)
         self.ui: UiSettings = ui_settings(self.tree)
         self.runtime: RuntimeSettings = runtime_settings(self.tree)
+        if self.runtime.transition:
+            # Only the Rust runtime fades a reload; the setting is read so configs load in both
+            logger.warning(
+                "transition_not_supported",
+                transition=str(self.runtime.transition),
+                detail="this runtime applies every reload at once",
+            )
         self.plan: ExecutionPlan = build_plan(self.tree)[0]
         self._prints = node_prints(expand(read_graph_lines(self.tree)))
         self._pending: tuple[Rendered, dict[str, NodePrint]] | None = None

@@ -55,7 +55,7 @@ fn outcome(text: &str) -> Value {
         Ok(json!({
             "nodes": nodes,
             "ui": [ui.enabled, ui.host, ui.port],
-            "runtime": [runtime.max_consecutive_errors, runtime.debug_frames],
+            "runtime": [runtime.max_consecutive_errors, runtime.debug_frames, runtime.transition.to_string()],
         }))
     };
     run().unwrap_or_else(|error| json!({"error": error.formatted()}))

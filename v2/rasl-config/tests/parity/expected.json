@@ -46,7 +46,8 @@
     ],
     "runtime": [
       0,
-      true
+      true,
+      "0s"
     ]
   },
   "settings_port": {
@@ -63,6 +64,33 @@
   },
   "tabs_and_unicode": {
     "error": "config:3:37: rasl/unknown-directive: Unknown directive 'group' in a graph block: it holds only 'node' lines\n\tnode Waveform w { label \"héllo\"; } group g;\n\t                                   ^^^^^"
+  },
+  "transition_bare": {
+    "error": "config:2:5: rasl/settings: 'transition': a duration needs a unit, such as 0.5ms or 0.5s (got '0.5')\n    transition 0.5;\n    ^^^^^^^^^^"
+  },
+  "transition_negative": {
+    "error": "config:2:5: rasl/settings: 'transition': a duration cannot be negative (got '-1s')\n    transition -1s;\n    ^^^^^^^^^^"
+  },
+  "transition_ok": {
+    "nodes": [
+      "w"
+    ],
+    "ui": [
+      false,
+      "127.0.0.1",
+      8080
+    ],
+    "runtime": [
+      10,
+      false,
+      "750ms"
+    ]
+  },
+  "transition_too_long": {
+    "error": "config:2:5: rasl/settings: 'transition' must be at most 3600s, got '2h'\n    transition 2h;\n    ^^^^^^^^^^"
+  },
+  "transition_unreadable": {
+    "error": "config:2:5: rasl/settings: 'transition': cannot read 'soon' as a number with a unit\n    transition soon;\n    ^^^^^^^^^^"
   },
   "type_clash": {
     "error": "config:2:1: rasl/type-name-clash: graph A is also written at config:1\ngraph A { node Waveform v; }\n^^^^^"
@@ -96,7 +124,8 @@
     ],
     "runtime": [
       10,
-      false
+      false,
+      "0s"
     ]
   },
   "unicode_earlier_line": {

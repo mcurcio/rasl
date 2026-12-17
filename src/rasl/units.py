@@ -110,7 +110,9 @@ class _Quantity:
         return value if isinstance(value, cls) else cls(value)
 
     @classmethod
-    def __get_pydantic_core_schema__(cls, source: Any, handler: GetCoreSchemaHandler) -> core_schema.CoreSchema:
+    def __get_pydantic_core_schema__(
+        cls, source: Any, handler: GetCoreSchemaHandler
+    ) -> core_schema.CoreSchema:
         return core_schema.no_info_plain_validator_function(
             cls._validate,
             serialization=core_schema.plain_serializer_function_ser_schema(str, when_used="json"),
@@ -161,7 +163,9 @@ class Duration(_Quantity):
             raise TypeError("Duration takes either a written value or seconds=")
         if seconds is None:
             if isinstance(text, bool) or not isinstance(text, (str, int, float)):
-                raise ValueError(f"a duration is written as a number with a time unit, such as 50ms (got {text!r})")
+                raise ValueError(
+                    f"a duration is written as a number with a time unit, such as 50ms (got {text!r})"
+                )
             if isinstance(text, (int, float)):
                 raise ValueError(
                     f"a duration needs a unit, such as {_format(text)}ms or {_format(text)}s (got {_format(text)})"
@@ -171,7 +175,9 @@ class Duration(_Quantity):
                 shown = _format(magnitude)
                 raise ValueError(f"a duration needs a unit, such as {shown}ms or {shown}s (got {text!r})")
             if kind == "frequency":
-                raise ValueError(f"a duration takes a time, such as 50ms or 2s, not a frequency (got {text!r})")
+                raise ValueError(
+                    f"a duration takes a time, such as 50ms or 2s, not a frequency (got {text!r})"
+                )
             seconds = magnitude
         seconds = float(seconds)
         if not math.isfinite(seconds) or seconds < 0.0:
@@ -236,7 +242,9 @@ class Frequency(_Quantity):
             raise TypeError("Frequency takes either a written value or hz=")
         if hz is None:
             if isinstance(value, bool) or not isinstance(value, (str, int, float)):
-                raise ValueError(f"a frequency is a number of hertz, such as 30, 30hz or 30fps (got {value!r})")
+                raise ValueError(
+                    f"a frequency is a number of hertz, such as 30, 30hz or 30fps (got {value!r})"
+                )
             if isinstance(value, (int, float)):
                 hz = float(value)
             else:

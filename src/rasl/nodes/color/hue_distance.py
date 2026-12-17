@@ -54,7 +54,9 @@ class HueDistanceNode(BaseNode):
         ),
     )
     outputs = PortGroup.outputs(
-        out=OutputPortSpec(MatrixPayload, components=1, count=1, description="1 x 1, >= 0: the distance; 0 for equal tables")
+        out=OutputPortSpec(
+            MatrixPayload, components=1, count=1, description="1 x 1, >= 0: the distance; 0 for equal tables"
+        )
     )
 
     def __init__(self, config: Config) -> None:
@@ -71,7 +73,9 @@ class HueDistanceNode(BaseNode):
         if other is not None:
             stamp = max(stamp, other.timestamp)
             x, y = frame.payload, other.payload
-            assert isinstance(x, HueTablePayload) and isinstance(y, HueTablePayload)  # the ports take only tables
+            assert isinstance(x, HueTablePayload) and isinstance(
+                y, HueTablePayload
+            )  # the ports take only tables
             value = distance(x, y)
         self.outputs.out.write(
             Frame(

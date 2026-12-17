@@ -116,46 +116,59 @@ class TestAtLoad:
         assert (connection.supplied, connection.takes) == (512, 3)
 
     def test_510_channels_load(self) -> None:
-        parse_config(_graph(
-            "node TestFixedRowsSource dmx { rows 510; }",
-            "node Reshape rgb { components 3; connect dmx; }",
-        ))
+        parse_config(
+            _graph(
+                "node TestFixedRowsSource dmx { rows 510; }",
+                "node Reshape rgb { components 3; connect dmx; }",
+            )
+        )
 
     def test_fan_in_of_432_and_24_loads(self) -> None:
-        parse_config(_graph(
-            "node TestFixedRowsSource a { rows 432; }",
-            "node TestFixedRowsSource b { rows 24; }",
-            "node Reshape rgb {",
-            "    components 3;",
-            "    connect a input[0~432];",
-            "    connect b input[432~456];",
-            "}",
-        ))
+        parse_config(
+            _graph(
+                "node TestFixedRowsSource a { rows 432; }",
+                "node TestFixedRowsSource b { rows 24; }",
+                "node Reshape rgb {",
+                "    components 3;",
+                "    connect a input[0~432];",
+                "    connect b input[432~456];",
+                "}",
+            )
+        )
 
     def test_a_source_with_no_count_is_a_located_error(self) -> None:
         # Element counts are fixed when the plan is built (rasl-00l)
-        with pytest.raises(ConfigError, match=r"Element count unknown: dmx\.out has no element count") as caught:
-            parse_config(_graph(
-                "node TestFixedRowsSource dmx;",
-                "node Reshape rgb { components 3; connect dmx; }",
-            ))
+        with pytest.raises(
+            ConfigError, match=r"Element count unknown: dmx\.out has no element count"
+        ) as caught:
+            parse_config(
+                _graph(
+                    "node TestFixedRowsSource dmx;",
+                    "node Reshape rgb { components 3; connect dmx; }",
+                )
+            )
         assert caught.value.line == 3
 
     def test_the_output_count_is_the_values_over_components(self) -> None:
-        plan = parse_config(_graph(
-            "node Waveform dmx { output_channels 12; }",
-            "node Reshape rgb { components 3; connect dmx; }",
-            "node ConsoleSink sink { fps 1; connect rgb; }",
-        ))
+        plan = parse_config(
+            _graph(
+                "node Waveform dmx { output_channels 12; }",
+                "node Reshape rgb { components 3; connect dmx; }",
+                "node ConsoleSink sink { fps 1; connect rgb; }",
+            )
+        )
         assert plan.output_counts[("rgb", "output")] == 4
 
     def test_components_0_is_a_located_config_error(self) -> None:
-        with pytest.raises(ConfigError, match="components: Input should be greater than or equal to 1") as caught:
+        with pytest.raises(
+            ConfigError, match="components: Input should be greater than or equal to 1"
+        ) as caught:
             parse_config(_graph("node Reshape rgb {", "    components 0;", "}"))
         assert caught.value.line == 3
 
 
 # --- the colour model survives a reshape that keeps the width ---
+
 
 @node("TestReshapeBoolRows")
 class _BoolRows(BaseNode):
@@ -168,7 +181,9 @@ class _BoolRows(BaseNode):
 
     async def pull(self, tick: TickContext) -> None:
         """Write the mask."""
-        self.outputs.out.write(Frame(topic="t", timestamp=0.0, payload=BoolPayload(np.array([[1, 0, 1], [0, 1, 0]]))))
+        self.outputs.out.write(
+            Frame(topic="t", timestamp=0.0, payload=BoolPayload(np.array([[1, 0, 1], [0, 1, 0]])))
+        )
 
 
 @node("TestReshapeRgbIn")

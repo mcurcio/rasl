@@ -117,7 +117,9 @@ class BandsNode(BaseNode):
         self._apply_base_config(config)
         self._apply_settings(config)
 
-    def _bands(self, shares: NDArray[np.float64], k: int) -> tuple[NDArray[np.intp], NDArray[np.float64]] | None:
+    def _bands(
+        self, shares: NDArray[np.float64], k: int
+    ) -> tuple[NDArray[np.intp], NDArray[np.float64]] | None:
         """Indices of the kept bands and their widths (summing to 1), or None if no share counts."""
         raw = np.nan_to_num(shares[:k], nan=0.0, posinf=0.0, neginf=0.0)
         raw = np.clip(raw, 0.0, None)
@@ -131,7 +133,9 @@ class BandsNode(BaseNode):
         widths = frac[keep]
         return keep, widths / widths.sum()
 
-    def _layout(self, widths: NDArray[np.float64]) -> tuple[NDArray[np.intp], NDArray[np.float64], NDArray[np.float64]]:
+    def _layout(
+        self, widths: NDArray[np.float64]
+    ) -> tuple[NDArray[np.intp], NDArray[np.float64], NDArray[np.float64]]:
         """For each light: its band, and the mix weights toward the previous and next band."""
         n = self._count
         k = widths.size

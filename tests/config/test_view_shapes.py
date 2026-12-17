@@ -44,8 +44,14 @@ def test_a_graph_type_nodes_output_through_pad_rows_is_its_colors_type_and_width
     assert _port(slice_.outputs, "shares") == (("matrix",), 1)
     assert slice_.inner is not None
     assert _port(_node(slice_.inner.nodes, "slice/colors").outputs, "out") == (("color:oklab",), 3)
-    assert _port(_node(slice_.inner.nodes, "slice/sums").outputs, "sums") == (("matrix",), 7)  # the hook's width
-    assert _port(_node(slice_.inner.nodes, "slice/table").outputs, "out") == (("hue_table",), 7)  # a graph input
+    assert _port(_node(slice_.inner.nodes, "slice/sums").outputs, "sums") == (
+        ("matrix",),
+        7,
+    )  # the hook's width
+    assert _port(_node(slice_.inner.nodes, "slice/table").outputs, "out") == (
+        ("hue_table",),
+        7,
+    )  # a graph input
 
 
 def test_a_plain_pass_through_node_shows_what_feeds_it(tmp_path: Path) -> None:
@@ -53,7 +59,11 @@ def test_a_plain_pass_through_node_shows_what_feeds_it(tmp_path: Path) -> None:
     path.write_text(PALETTE)
     nodes = describe_config(path).nodes
     # A colour literal declares its model's own type, and the pass-through shows it
-    assert _port(_node(nodes, "padded").outputs, "out") == _port(_node(nodes, "lab").outputs, "out") == (("color:oklab",), 3)
+    assert (
+        _port(_node(nodes, "padded").outputs, "out")
+        == _port(_node(nodes, "lab").outputs, "out")
+        == (("color:oklab",), 3)
+    )
 
 
 def test_a_graph_types_own_outputs_follow_its_inner_connections(tmp_path: Path) -> None:
@@ -75,7 +85,12 @@ def test_lift_and_the_palette_types_show_the_model_lift_passes_on(tmp_path: Path
 
 def test_a_palette_string_node_shows_oklab_lights(tmp_path: Path) -> None:
     path = tmp_path / "rasl.conf"
-    path.write_text(PALETTE.replace("    node ConsoleSink level", "    node PaletteString tv { count 2; lights 10; connect pic; }\n    node ConsoleSink level"))
+    path.write_text(
+        PALETTE.replace(
+            "    node ConsoleSink level",
+            "    node PaletteString tv { count 2; lights 10; connect pic; }\n    node ConsoleSink level",
+        )
+    )
     view = describe_config(path)
     assert view.error is None
     assert _port(_node(view.nodes, "tv").outputs, "out") == (("color:oklab",), 3)

@@ -91,7 +91,10 @@ class TestUseOrigin:
         origin = use_origin(made.directive.origin.via)
         assert origin is not None
         assert origin.snippet == "two"
-        assert (origin.path, origin.offset) == ("config", tree.graph.documents["config"].text.index("@use two"))
+        assert (origin.path, origin.offset) == (
+            "config",
+            tree.graph.documents["config"].text.index("@use two"),
+        )
 
 
 def _diagnostics(text: str) -> list[tuple[str, int, str]]:
@@ -121,7 +124,9 @@ class TestGraphTypes:
         )
         pulse = lines.types["Pulse"]
         assert [line.id for line in pulse.nodes] == ["wave", "smooth"]
-        assert [(param.name, param.targets) for param in pulse.params] == [("rate", (ParamTarget("wave", "fps"),))]
+        assert [(param.name, param.targets) for param in pulse.params] == [
+            ("rate", (ParamTarget("wave", "fps"),))
+        ]
         assert [(output.name, output.node, output.port) for output in pulse.outputs] == [
             ("out", "smooth", None),
             ("raw", "wave", "output"),
@@ -182,7 +187,9 @@ class TestGraphTypes:
             "graph { node Pick p; }\n"
         )
         found = _diagnostics(text)
-        assert [(code, line) for code, line, _ in found] == [("rasl/graph-type-line", line) for line in (4, 5, 6, 7)]
+        assert [(code, line) for code, line, _ in found] == [
+            ("rasl/graph-type-line", line) for line in (4, 5, 6, 7)
+        ]
         form = "param takes a setting and one or more targets, like 'param <setting> <node>.<key> [<node>.<key> ...]'"
         assert found[0][2] == f"graph Pick: {form}"
         assert found[1][2] == "graph Pick: param 'ms' gives 'a.min_saturation' twice"
@@ -310,11 +317,16 @@ class TestTypeChecks:
             "graph Late { node Early e; }\n"
             "graph { node Waveform w; }\n"
         )
-        assert _diagnostics(text) == [("rasl/graph-type-cycle", 2, "graph Early uses itself: Early -> Late -> Early")]
+        assert _diagnostics(text) == [
+            ("rasl/graph-type-cycle", 2, "graph Early uses itself: Early -> Late -> Early")
+        ]
 
     @pytest.mark.parametrize(
         ("name", "cls"),
-        [("Smooth", "rasl.nodes.effects.smooth.SmoothNode"), ("SineSource", "rasl.nodes.debug.sine_source.SineSourceNode")],
+        [
+            ("Smooth", "rasl.nodes.effects.smooth.SmoothNode"),
+            ("SineSource", "rasl.nodes.debug.sine_source.SineSourceNode"),
+        ],
     )
     def test_a_type_named_like_a_registered_node_type_or_alias_names_both(self, name: str, cls: str) -> None:
         # Mutation probe (c): checking primary names only would let the alias `SineSource` load
@@ -325,12 +337,7 @@ class TestTypeChecks:
         assert cls in message
 
     def test_a_written_id_may_not_hold_a_slash(self) -> None:
-        text = (
-            "graph Pulse { node Waveform in/side; }\n"
-            "graph {\n"
-            "    node Smooth a/b;\n"
-            "}\n"
-        )
+        text = "graph Pulse { node Waveform in/side; }\ngraph {\n    node Smooth a/b;\n}\n"
         found = _diagnostics(text)
         assert [(code, line) for code, line, _ in found] == [("rasl/node-id", 1), ("rasl/node-id", 3)]
         assert "Node id 'a/b' holds '/'" in found[1][2]
