@@ -75,7 +75,6 @@ tests/config/test_shipped.py::TestLoading::test_the_folder_is_read_when_called  
 
 # S5b Color nodes (PR 36).
 tests/nodes/test_color_node.py::test_color_node_does_not_pass_on_its_inputs_array  frames share data copy-on-write in Rust (S0 contract), so no node can alter its input's array
-tests/color/test_hue_table.py::test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_table  ported by name in rasl-nodes (src/color/tests/graph.rs): it needs HueStats, which rasl-color cannot depend on
 
 # S5b Color nodes (PR 36): deferred, not exempt. Each needs the config loader (S8) and some the runtime (S7);
 # port them by name in rasl-config's tests and remove the line (bead rasl-k7d). The coverage tool counts

@@ -1,5 +1,6 @@
 //! Graph-level tests of the colour nodes, through rasl-graph's builder: Python's
-//! `tests/color/test_hue_table.py` (the hue-table port coercion) and
+//! `tests/color/test_hue_table.py` (the graph half of the hue-table port coercion, bead
+//! rasl-c3t; rasl-color ports the payload half) and
 //! `tests/nodes/test_hue_table_ports.py`.
 
 use std::any::Any;
@@ -67,7 +68,7 @@ impl Node for Plain {
 }
 
 #[test]
-fn test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_table() {
+fn test_a_plain_matrix_coerces_through_a_hue_table_port_only_when_it_is_a_valid_table_graph_half() {
     let config: PlainConfig = serde_json::from_value(serde_json::json!({"id": "stats"})).unwrap();
     let mut builder = GraphBuilder::new();
     builder.add_node(Box::new(Plain::new())).unwrap();
