@@ -6,7 +6,6 @@ The device is a real UDP socket on 127.0.0.1; a closed port is one bound and rel
 from __future__ import annotations
 
 import asyncio
-import json
 import socket
 from collections.abc import Iterator
 
@@ -32,11 +31,14 @@ def closed_port() -> int:
         return int(sock.getsockname()[1])
 
 
-def test_colorwc_is_the_public_api_shape() -> None:
-    assert json.loads(encode_colorwc(255, 16, 0)) == {
-        "msg": {"cmd": "colorwc", "data": {"color": {"r": 255, "g": 16, "b": 0}, "colorTemInKelvin": 0}}
-    }
-    assert b"\n" not in encode_colorwc(1, 2, 3)
+# The Node-RED flow "Control Govee Lights via LAN API" (flows.nodered.org/flow/748d349df8dc4543ebf6ea2f74a08a46)
+# sends this template over UDP to port 4003; here filled with r=255, g=16, b=0. An independent source, kept as
+# exact bytes: key order and spacing included.
+NODE_RED_COLORWC = b'{"msg":{"cmd":"colorwc","data":{"color":{"r":255,"g":16,"b":0},"colorTemInKelvin":0}}}'
+
+
+def test_colorwc_is_byte_for_byte_what_other_lan_clients_send() -> None:
+    assert encode_colorwc(255, 16, 0) == NODE_RED_COLORWC
 
 
 @pytest.mark.parametrize("rgb", [(256, 0, 0), (0, -1, 0)])

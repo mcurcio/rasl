@@ -14,6 +14,11 @@ from rasl.graph.ports import InputPortSpec, PortGroup
 from rasl.signal import MatrixPayload
 from rasl.units import Frequency
 
+RECOVER_AFTER_S = 5.0
+"""Seconds without a socket error after which a failing send is logged as recovered. ICMP errors
+arrive rate-limited (Linux: about one a second per destination), so a quieter pull or two proves
+nothing."""
+
 
 @node("GoveeLightNode", "GoveeLight")
 class GoveeLightNode(BaseNode):
@@ -55,23 +60,26 @@ class GoveeLightNode(BaseNode):
 
         self._frames_sent = 0
         self._frames_dropped = 0
+        self._send_errors = 0
         # Log on state changes only, never once per frame.
         self._failing = False
-        self._bad_row_count: int | None = None
+        self._last_error_at = 0.0
+        self._frame_problem: tuple[Any, ...] | None = None
 
     async def start(self, ctx: NodeContext) -> None:
         """Open the UDP endpoint to the device. Sends nothing and waits for no answer.
 
         Raises:
-            OSError: The host name does not resolve or the address has no route; the
-                runtime retries the start.
+            OSError: The host name does not resolve to an IPv4 address within a second
+                (``TimeoutError`` when it is slow), or the address has no route; the runtime
+                retries the start.
         """
         self._ctx = ctx
         client = GoveeLightClient(self._host, self._port)
         await client.start()
         self._client = client
         self._failing = False
-        self._bad_row_count = None
+        self._frame_problem = None
         ctx.logger.info(
             event="govee_node_started",
             host=self._host,
@@ -90,6 +98,7 @@ class GoveeLightNode(BaseNode):
             host=self._host,
             frames_sent=self._frames_sent,
             frames_dropped=self._frames_dropped,
+            send_errors=self._send_errors,
         )
 
     @pull_rate(lambda self: self._fps)
@@ -99,11 +108,17 @@ class GoveeLightNode(BaseNode):
         Converts the payload to rgb (a plain MatrixPayload is read as RGB), rounds each component
         of its one row to a byte (clipped to 0..1 first) and sends one ``colorwc`` datagram.
 
-        Does nothing when the input has no frame. Drops the frame, and counts it, when it is not
-        exactly one row, its conversion fails, the previous datagram is still unsent, or the
-        socket reports an error (which UDP reports on a later send, so it may be about an
-        earlier datagram). Never raises for a device that is unreachable: the first failed send
-        logs ``govee_send_failed`` and the next good one ``govee_send_recovered``.
+        Does nothing when the input has no frame. Counts, and logs once a problem starts (not on
+        every frame):
+
+        - ``frames_sent``: datagrams handed to the socket. UDP does not say whether one arrived.
+        - ``frames_dropped``: frames never handed to it: not exactly one row, not convertible,
+          or the previous datagram still waiting in the socket's buffer.
+        - ``send_errors``: socket errors reported, often about an earlier datagram.
+
+        Never raises for an unreachable device. The first socket error logs ``govee_send_failed``;
+        ``govee_send_recovered`` follows once ``RECOVER_AFTER_S`` seconds pass without one. Both
+        are about errors the socket saw, not about the device: one that is off may report none.
         """
         if self._client is None:
             return
@@ -120,28 +135,37 @@ class GoveeLightNode(BaseNode):
         if rgb is None:
             self._frames_dropped += 1
             return
+        self._frame_problem = None
 
-        sent = self._client.send_color(*rgb)
-        error = self._client.take_error()
-        if error is not None or not sent:
+        if self._client.send_color(*rgb):
+            self._frames_sent += 1
+        else:
             self._frames_dropped += 1
+        error = self._client.take_error()
+        now = tick.wall_time
+
+        if error is not None:
+            self._send_errors += 1
+            self._last_error_at = now
             if not self._failing and self._ctx:
                 self._ctx.logger.warning(
-                    event="govee_send_failed",
-                    host=self._host,
-                    port=self._port,
-                    error=str(error) if error is not None else "send buffer full",
+                    event="govee_send_failed", host=self._host, port=self._port, error=str(error)
                 )
             self._failing = True
-            return
+        elif self._failing and now - self._last_error_at >= RECOVER_AFTER_S:
+            self._failing = False
+            if self._ctx:
+                self._ctx.logger.info(event="govee_send_recovered", host=self._host, port=self._port)
 
-        if self._failing and self._ctx:
-            self._ctx.logger.info(event="govee_send_recovered", host=self._host, port=self._port)
-        self._failing = False
-        self._frames_sent += 1
+    def _frame_problem_once(self, event: str, *key: Any, **fields: Any) -> None:
+        """Log a frame that cannot be sent, unless the frame before it had the same problem."""
+        problem = (event, *key)
+        if problem != self._frame_problem and self._ctx:
+            self._ctx.logger.warning(event=event, host=self._host, **fields)
+        self._frame_problem = problem
 
     def _to_rgb_row(self, payload: Any) -> tuple[int, int, int] | None:
-        """The payload's one row as rgb bytes, or None (logged) when it cannot be sent."""
+        """The payload's one row as rgb bytes, or None (logged once per problem) when it cannot be sent."""
         color = self._coerce_color_payload(payload)
         if color is None:
             return None
@@ -149,26 +173,19 @@ class GoveeLightNode(BaseNode):
             try:
                 color = color.to_model(RgbColorPayload)
             except Exception as exc:
-                if self._ctx:
-                    self._ctx.logger.error(
-                        event="govee_convert_failed",
-                        error=str(exc),
-                        source_model=getattr(color, "model", None),
-                    )
+                model = getattr(color, "model", None)
+                self._frame_problem_once("govee_convert_failed", model, error=str(exc), source_model=model)
                 return None
 
         arr = np.asarray(color, dtype=np.float32)
         if arr.ndim != 2 or arr.shape[1] != 3:
-            if self._ctx:
-                self._ctx.logger.error(event="govee_channel_mismatch", observed_shape=tuple(arr.shape))
+            shape = tuple(arr.shape)
+            self._frame_problem_once("govee_channel_mismatch", shape, observed_shape=shape)
             return None
         rows = int(arr.shape[0])
         if rows != 1:
-            if rows != self._bad_row_count and self._ctx:
-                self._ctx.logger.warning(event="govee_row_count", expected=1, received=rows)
-            self._bad_row_count = rows
+            self._frame_problem_once("govee_row_count", rows, expected=1, received=rows)
             return None
-        self._bad_row_count = None
 
         r, g, b = (np.clip(arr[0], 0.0, 1.0) * 255.0 + 0.5).astype(np.uint8)
         return int(r), int(g), int(b)
@@ -184,18 +201,10 @@ class GoveeLightNode(BaseNode):
             try:
                 return RgbColorPayload(arr)
             except Exception as exc:
-                if self._ctx:
-                    self._ctx.logger.error(
-                        event="govee_matrix_convert_failed",
-                        error=str(exc),
-                        payload_shape=tuple(arr.shape),
-                    )
+                shape = tuple(arr.shape)
+                self._frame_problem_once("govee_matrix_convert_failed", shape, error=str(exc), payload_shape=shape)
                 return None
 
-        if self._ctx:
-            self._ctx.logger.error(
-                event="govee_invalid_payload",
-                reason="unsupported_type",
-                payload_type=type(payload).__name__,
-            )
+        kind = type(payload).__name__
+        self._frame_problem_once("govee_invalid_payload", kind, reason="unsupported_type", payload_type=kind)
         return None

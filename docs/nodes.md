@@ -1297,12 +1297,24 @@ answer, so a device that is off or unreachable never holds up a tick.
 
 Its input takes one colour of any model, converted to rgb (a plain 1 x 3 matrix is read as sRGB). A source of
 more than one colour is refused when the config loads; a frame of more than one row whose count is known only at
-run time is dropped, with one `govee_row_count` warning for each new count.
+run time is dropped. A frame that cannot be sent (`govee_row_count`, `govee_convert_failed` and the like) is logged
+once, and again only when the problem changes or after a good frame.
 
-A send that fails is dropped and counted. UDP reports a refused datagram (nothing listening on the port) on a
-later send, so the first failure logs one `govee_send_failed` warning and the first good send after it one
-`govee_send_recovered`; the node is never disabled for it. A host name that does not resolve fails the node's
-start, which the runtime retries.
+UDP gives no reachability signal: a datagram sent is not a datagram received, and a device that is off, or has
+LAN Control off, may report nothing at all. What the node sees are socket errors, such as an ICMP "port
+unreachable", which hosts send rate-limited (Linux: about one a second) and which arrive on a later send. The
+first one logs a `govee_send_failed` warning; `govee_send_recovered` follows once 5 seconds pass without one. Both
+describe the socket's errors, not the device. A pull never raises for them, so the node is never disabled.
+`govee_node_stopped` reports three counts: `frames_sent` (datagrams handed to the socket), `frames_dropped`
+(frames never handed to it: not one row, not convertible, or the previous datagram still in the socket's buffer,
+in which case that older colour goes out and the newer one is dropped) and `send_errors`.
+
+The host name is resolved once, to an IPv4 address (the LAN API serves no IPv6), when the node starts. A name
+that does not resolve within a second fails the start, which the runtime retries. A device that later gets a
+new address is not followed until the node restarts, so give it a fixed address or a DHCP reservation.
+
+`segment_channels` was removed when the node moved to UDP (the LAN API has no per-segment or white-channel
+colour). A config that still sets it fails to load with "Extra inputs are not permitted": delete the setting.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|

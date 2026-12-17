@@ -22,7 +22,7 @@ from rasl.color import OklabColorPayload, RgbColorPayload
 from rasl.config.build import parse_config
 from rasl.config.document import ConfigError
 from rasl.devices.govee.client import encode_colorwc
-from rasl.devices.govee.node import GoveeLightNode
+from rasl.devices.govee.node import RECOVER_AFTER_S, GoveeLightNode
 from rasl.runtime import Runtime
 from tests.devices.govee.test_client import closed_port
 from tests.runtime.ticking import ticking
@@ -98,33 +98,63 @@ def test_a_frame_of_more_than_one_row_is_dropped_and_logged_once_per_count() -> 
     assert [e["received"] for e in _events(logs, "govee_row_count")] == [2, 3, 2]
 
 
-async def test_an_unreachable_device_logs_once_never_raises_and_recovers() -> None:
-    port = closed_port()
-    runtime = Runtime(parse_config(_config("node literal src color:srgb [[1, 0, 0]];", port)))
+async def test_a_refused_port_is_counted_and_never_raises() -> None:
+    """On loopback the kernel answers every datagram to a closed port with an ICMP refusal."""
+    runtime = Runtime(parse_config(_config("node literal src color:srgb [[1, 0, 0]];", closed_port())))
     with capture_logs() as logs:
         async with ticking(runtime) as ticker:
             for n in range(10):
                 await ticker.tick(n * 0.1)
                 await asyncio.sleep(0.01)  # let the ICMP answer arrive
-            device = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            device.bind(("127.0.0.1", port))
-            device.setblocking(False)
-            try:
-                for n in range(10, 15):
-                    await ticker.tick(n * 0.1)
-                    await asyncio.sleep(0.01)
-                datagrams = await _received(device)
-            finally:
-                device.close()
     assert "lamp" not in runtime.executor.disabled
     assert len(_events(logs, "govee_send_failed")) == 1
-    assert len(_events(logs, "govee_send_recovered")) == 1
-    assert datagrams and datagrams[-1] == encode_colorwc(255, 0, 0)
     stopped = _events(logs, "govee_node_stopped")[0]
-    assert stopped["frames_dropped"] >= 1 and stopped["frames_sent"] >= 1
+    assert stopped["frames_sent"] == 10 and stopped["frames_dropped"] == 0 and stopped["send_errors"] >= 1
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "192.0.2.1"], ids=["silent-peer", "no-such-host"])
+async def test_intermittent_errors_stay_failing_until_a_quiet_spell(device: socket.socket) -> None:
+    """ICMP errors off loopback arrive rate-limited (about one a second): the pulls between them
+    must not read as recovered. Errors are injected as asyncio reports them, not through ICMP."""
+    runtime = Runtime(parse_config(_config("node literal src color:srgb [[1, 0, 0]];", device.getsockname()[1])))
+    with capture_logs() as logs:
+        async with ticking(runtime) as ticker:
+            client = runtime.nodes["lamp"].node._client  # type: ignore[attr-defined]
+            t = 0.0
+            for n in range(100):  # 10 s at 10 Hz, one error a second
+                if n % 10 == 0:
+                    client._error = ConnectionRefusedError("refused")
+                await ticker.tick(t)
+                t += 0.1
+            assert _events(logs, "govee_send_recovered") == []
+            for _ in range(int(RECOVER_AFTER_S * 10) + 1):  # a quiet spell just past the window
+                await ticker.tick(t)
+                t += 0.1
+    assert len(_events(logs, "govee_send_failed")) == 1
+    assert len(_events(logs, "govee_send_recovered")) == 1
+    stopped = _events(logs, "govee_node_stopped")[0]
+    assert stopped["send_errors"] == 10
+    assert stopped["frames_sent"] == 100 + int(RECOVER_AFTER_S * 10) + 1
+
+
+async def test_a_frame_problem_is_logged_once_until_a_good_frame() -> None:
+    node = GoveeLightNode(GoveeLightNode.Config(id="lamp", host="127.0.0.1"))
+    node._ctx = SimpleNamespace(logger=structlog.get_logger())  # type: ignore[assignment]
+    with capture_logs() as logs:
+        for _ in range(20):
+            assert node._to_rgb_row("not a colour") is None
+    assert len(_events(logs, "govee_invalid_payload")) == 1
+
+
+async def test_a_host_name_that_does_not_resolve_fails_the_start_within_a_second() -> None:
+    node = GoveeLightNode(GoveeLightNode.Config(id="lamp", host="no-such-light.invalid"))
+    ctx = SimpleNamespace(logger=structlog.get_logger())
+    began = time.monotonic()
+    with pytest.raises(OSError):  # socket.gaierror, or TimeoutError from a slow resolver
+        await node.start(ctx)  # type: ignore[arg-type]
+    assert time.monotonic() - began < 1.5
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "192.0.2.1"], ids=["silent-peer", "test-net-no-answer"])
 async def test_start_and_pulls_do_not_block_the_loop(device: socket.socket, host: str) -> None:
     """The old TCP client blocked 2 s in start and on every reconnect (rasl-pd0.22).
 
