@@ -659,7 +659,7 @@ impl Runtime {
             added = ?update.added,
             removed = ?update.removed,
             restarted = ?update.restarted,
-            updated = ?update.updated.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+            updated = ?update.updated.iter().map(|u| &u.id).collect::<Vec<_>>(),
             rerouted = ?update.rerouted,
             duration_ms = started.elapsed().as_secs_f64() * 1000.0,
             "plan_updated"
@@ -668,13 +668,13 @@ impl Runtime {
     }
 
     /// Check every changed setting of `update` with its running node, changing nothing on
-    /// the nodes. One the node takes in place becomes a [`Commit`]; one it cannot is a
-    /// restart, its new object built with `update.rebuild` and the node moved to
-    /// `update.restarted`.
+    /// the nodes. One the node takes in place becomes a [`Commit`]; for one it cannot, the
+    /// node built while preparing joins `update.nodes` and its id `update.restarted`.
     fn prepare_settings(&self, update: &mut PlanUpdate) -> Result<Vec<Commit>, UpdateRefused> {
         let mut commits = Vec::new();
         let mut rebuilt = Vec::new();
-        for (id, config) in &update.updated {
+        for settings in &update.updated {
+            let id = &settings.id;
             let replaced = update
                 .removed
                 .iter()
@@ -685,26 +685,18 @@ impl Runtime {
                     "node {id} has new settings but is not a running node the update keeps"
                 )));
             };
-            let prepared = catch(|| prepare_update(runtime.node.as_ref(), config))
-                .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
-                .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
+            let prepared = catch(|| {
+                prepare_update(runtime.node.as_ref(), settings.node_type, &settings.config)
+            })
+            .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
+            .map_err(|e| UpdateRefused(format!("node {id}: {}", e.message)))?;
             match prepared {
                 PreparedUpdate::InPlace { base, own } => commits.push((Arc::clone(id), base, own)),
-                PreparedUpdate::Restart => {
-                    let Some(rebuild) = &update.rebuild else {
-                        return Err(UpdateRefused(format!(
-                            "node {id} needs a restart for its new settings, and the update gives no way to rebuild it"
-                        )));
-                    };
-                    let node = catch(|| rebuild(id, config))
-                        .map_err(|m| UpdateRefused(format!("node {id}: {}", panicked(&m))))?
-                        .map_err(|e| UpdateRefused(format!("node {id}: {e}")))?;
-                    rebuilt.push((Arc::clone(id), node));
-                }
+                PreparedUpdate::Restart(node) => rebuilt.push((Arc::clone(id), node)),
             }
         }
         for (id, node) in rebuilt {
-            update.updated.retain(|(u, _)| *u != id);
+            update.updated.retain(|u| u.id != id);
             update.restarted.push(Arc::clone(&id));
             update.nodes.push((id, node));
         }

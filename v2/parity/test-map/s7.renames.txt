@@ -1,0 +1,2 @@
+# S7 Runtime (PR 37). Format as in ../test-renames.txt.
+tests/graph/test_ports.py::TestOutputPortCarries::test_it_is_the_produced_type_until_the_runtime_binds_one  rasl-runtime::test_it_is_the_produced_type_until_the_runtime_binds_one

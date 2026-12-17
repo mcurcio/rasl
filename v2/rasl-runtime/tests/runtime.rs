@@ -569,7 +569,6 @@ mod nodes {
 
     /// Writes one row of `value` to `out`, retyped as the type the plan gives `out`.
     pub struct Typed {
-        pub id: String,
         pub carried: Arc<Mutex<Vec<&'static str>>>,
         inputs: PortSpecs<InputPortSpec>,
         outputs: PortSpecs<OutputPortSpec>,
@@ -579,7 +578,6 @@ mod nodes {
     impl Typed {
         pub fn new(id: &str) -> Self {
             Self {
-                id: id.into(),
                 carried: Arc::default(),
                 inputs: PortSpecs::empty(),
                 outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX))]),

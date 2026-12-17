@@ -22,9 +22,11 @@ pub trait Clock: Send + Sync + 'static {
 /// it in tests.
 ///
 /// tokio's timer fires on whole milliseconds, late by up to one. So a sleep ends
-/// [`SystemClock::spin`] early on the timer and waits out the rest yielding to other tasks:
-/// ticks then start within microseconds of their due time, for about a tenth of a core at
-/// 60 Hz. A spin of zero sleeps on the timer alone.
+/// [`SystemClock::spin`] early on the timer and waits out the rest yielding to other tasks.
+/// With the default spin a 60 Hz sink's ticks start about 0.05 ms late on average instead of
+/// about 1.25 ms, for about 3% of a core instead of under 1% (`examples/jitter.rs`, one
+/// shared 4-core container). The cost is per distinct tick time, so sinks at several rates
+/// spin for each (bead rasl-t9q). A spin of zero sleeps on the timer alone.
 #[derive(Debug, Clone, Copy)]
 pub struct SystemClock {
     base: tokio::time::Instant,

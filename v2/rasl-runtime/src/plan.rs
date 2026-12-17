@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use rasl_graph::{ConfigValue, Edge, Node, NodeError, Wiring};
+use rasl_graph::{ConfigValue, Edge, Node, NodeError, NodeType, Wiring};
 use rasl_signal::{Frame, Payload, PayloadType};
 
 pub use rasl_graph::{EdgeKey, PortKey};
@@ -17,8 +17,27 @@ pub use rasl_graph::{EdgeKey, PortKey};
 /// A node object with its id.
 pub type NamedNode = (Arc<str>, Box<dyn Node>);
 
-/// Builds a node object from its id and settings (see [`PlanUpdate::rebuild`]).
-pub type Rebuild = Box<dyn Fn(&str, &ConfigValue) -> Result<Box<dyn Node>, NodeError> + Send>;
+/// New settings for a running node, with the type they name.
+#[derive(Clone)]
+pub struct NewSettings {
+    /// The node.
+    pub id: Arc<str>,
+    /// The registered type the settings are for: it builds the node anew if the running
+    /// one cannot take them in place.
+    pub node_type: &'static NodeType,
+    /// Every setting, base ones included.
+    pub config: ConfigValue,
+}
+
+impl fmt::Debug for NewSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewSettings")
+            .field("id", &self.id)
+            .field("node_type", &self.node_type.name)
+            .field("config", &self.config)
+            .finish()
+    }
+}
 
 /// The identity of `edge`.
 pub fn edge_key(edge: &Edge) -> EdgeKey {
@@ -330,14 +349,11 @@ pub struct PlanUpdate {
     pub removed: Vec<Arc<str>>,
     /// Nodes to stop, whose new objects (in `nodes`) are then started.
     pub restarted: Vec<Arc<str>>,
-    /// New settings for running nodes, by node id. The runtime checks each with its node
-    /// first (`rasl_graph::prepare_update`); if every one is accepted, the nodes that can
-    /// take theirs in place do, and the rest are rebuilt with `rebuild` and restarted.
-    pub updated: Vec<(Arc<str>, ConfigValue)>,
-    /// Builds a node anew from its settings (the node registry's builder), for a node in
-    /// `updated` that cannot take its new settings in place. Without it, such a node
-    /// refuses the update.
-    pub rebuild: Option<Rebuild>,
+    /// New settings for running nodes. The runtime prepares each with its node first
+    /// (`rasl_graph::prepare_update`, which builds the new node when the running one cannot
+    /// take them in place); one refusal refuses the update. Otherwise the nodes that take
+    /// theirs in place do, and the rest are stopped and their new nodes started.
+    pub updated: Vec<NewSettings>,
     /// Running nodes whose connections alone changed.
     pub rerouted: Vec<Arc<str>>,
     /// Every change found, for people (`changed graph > node "leds" > max_count`).
@@ -355,7 +371,7 @@ impl fmt::Debug for PlanUpdate {
             .field("restarted", &self.restarted)
             .field(
                 "updated",
-                &self.updated.iter().map(|(id, _)| id).collect::<Vec<_>>(),
+                &self.updated.iter().map(|u| &u.id).collect::<Vec<_>>(),
             )
             .field("rerouted", &self.rerouted)
             .finish()

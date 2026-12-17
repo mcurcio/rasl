@@ -201,10 +201,33 @@ mod test_panics {
 
 mod test_reloads {
     use super::*;
+    use rasl_graph::{NodeConfigError, NodeKind, NodeType};
+    use rasl_runtime::NewSettings;
     use serde_json::json;
 
-    fn settings(id: &str, mode: &str) -> (Arc<str>, rasl_graph::ConfigValue) {
-        (id.into(), json!({"id": id, "mode": mode}))
+    /// Builds a 25 Hz sink from settings, sharing its log through `BUILT`; `"mode": "typo"`
+    /// refuses to build.
+    static BUILT: Mutex<Vec<SharedLog>> = Mutex::new(Vec::new());
+
+    fn build(
+        config: &rasl_graph::ConfigValue,
+    ) -> Result<Box<dyn rasl_graph::Node>, NodeConfigError> {
+        if config["mode"] == "typo" {
+            return Err(NodeConfigError::field("mode", "no such mode"));
+        }
+        let probe = Probe::sink(config["id"].as_str().unwrap(), 25.0);
+        BUILT.lock().unwrap().push(probe.log.clone());
+        Ok(probe.boxed().1)
+    }
+
+    static PROBE: NodeType = NodeType::new("Probe", NodeKind::Sink, build, || json!({}));
+
+    fn settings(id: &str, mode: &str) -> NewSettings {
+        NewSettings {
+            id: id.into(),
+            node_type: &PROBE,
+            config: json!({"id": id, "mode": mode}),
+        }
     }
 
     fn two_sinks() -> (RunPlan, Probe, Probe) {
@@ -244,25 +267,23 @@ mod test_reloads {
     }
 
     #[tokio::test]
-    async fn test_a_node_that_cannot_take_its_settings_in_place_is_rebuilt_and_restarted() {
+    async fn test_a_node_that_cannot_take_its_settings_in_place_is_restarted_as_built() {
         let (p, a, b) = two_sinks();
         let old = a.log.clone();
         let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
-        let fresh = Probe::sink("a", 25.0);
-        let new_log = fresh.log.clone();
-        let fresh = Mutex::new(Some(fresh));
         let mut update = PlanUpdate::new(p);
         update.updated = vec![settings("a", "restart")];
-        update.rebuild = Some(Box::new(move |id, config| {
-            assert_eq!((id, &config["mode"]), ("a", &serde_json::json!("restart")));
-            Ok(fresh.lock().unwrap().take().unwrap().boxed().1)
-        }));
         ticker.runtime.apply_update(update).await.unwrap();
         let rates = ticker.runtime.rate_drivers().clone();
         ticker.finish().await;
         assert_eq!(old.lock().unwrap().stops, 1);
-        assert_eq!(new_log.lock().unwrap().starts, 1);
+        let built = BUILT.lock().unwrap();
+        let fresh = built.iter().find(|l| l.lock().unwrap().starts == 1);
+        assert!(
+            fresh.is_some(),
+            "the node built while preparing was started"
+        );
         assert_eq!(
             rates,
             vec![("a".to_string(), 25.0), ("b".to_string(), 50.0)]
@@ -270,15 +291,19 @@ mod test_reloads {
     }
 
     #[tokio::test]
-    async fn test_a_restart_with_no_way_to_rebuild_refuses_the_update() {
+    async fn test_a_restart_whose_new_node_cannot_be_built_refuses_the_update() {
         let (p, a, b) = two_sinks();
         let log = a.log.clone();
         let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p);
-        update.updated = vec![settings("a", "restart")];
+        // A changed id is a restart; the new node's settings do not build
+        update.updated = vec![NewSettings {
+            config: json!({"id": "renamed", "mode": "typo"}),
+            ..settings("a", "")
+        }];
         let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
-        assert!(why.contains("needs a restart"), "{why}");
+        assert_eq!(why, "node a: no such mode");
         assert_eq!(log.lock().unwrap().stops, 0);
         ticker.finish().await;
     }
