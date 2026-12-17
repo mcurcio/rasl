@@ -1,0 +1,97 @@
+//! `HueDistance`: how far apart two hue tables are. A port of `nodes/color/hue_distance.py`.
+
+use std::sync::Arc;
+
+use ndarray::Array2;
+use rasl_graph::{
+    register_node, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError, NodeError,
+    NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+};
+use rasl_signal::{MatrixPayload, MATRIX};
+
+use super::api;
+use super::PlainConfig;
+use crate::support::{matrix_of, node_accessors, parse, schema, NodeBase};
+
+/// The distance between hue tables `a` and `b` (`hue_table.distance`), 1 x 1 and >= 0,
+/// written on every pull once `a` has a frame, stamped with the newer of the two; 0 while
+/// `b` has no frame (a feedback loop's warm-up).
+pub struct HueDistanceNode {
+    base: NodeBase,
+    inputs: PortSpecs<InputPortSpec>,
+    outputs: PortSpecs<OutputPortSpec>,
+    topic: Arc<str>,
+}
+
+impl HueDistanceNode {
+    /// A node with these settings.
+    pub fn new(config: &PlainConfig) -> Self {
+        let table = |description: String| {
+            InputPortSpec::new(&api::HUE_TABLE)
+                .count(CountSpec::Fixed(api::ROWS))
+                .describe(description)
+        };
+        Self {
+            base: NodeBase::new(&config.base),
+            inputs: PortSpecs::new([
+                (
+                    "a",
+                    table(format!(
+                        "A hue table ({}). Reads n of every row and peak of rows 0-360",
+                        api::TABLE_LAYOUT
+                    )),
+                ),
+                (
+                    "b",
+                    table(format!(
+                        "The other hue table, read as a is; 0 out while it has no frame ({})",
+                        api::TABLE_LAYOUT
+                    )),
+                ),
+            ]),
+            outputs: PortSpecs::new([(
+                "out",
+                OutputPortSpec::new(&MATRIX)
+                    .components(1)
+                    .count(CountSpec::Fixed(1))
+                    .describe("1 x 1, >= 0: the distance; 0 for equal tables"),
+            )]),
+            topic: format!("hue_distance.{}", config.base.id).into(),
+        }
+    }
+
+    fn build(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
+        Ok(Box::new(Self::new(&parse(config)?)))
+    }
+}
+
+#[async_trait::async_trait]
+impl Node for HueDistanceNode {
+    node_accessors!();
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
+        let Some(frame) = io.read("a")? else {
+            return Ok(());
+        };
+        let mut value = 0.0;
+        let mut stamp = frame.timestamp();
+        if let Some(other) = io.read("b")? {
+            stamp = stamp.max(other.timestamp());
+            value = api::distance(
+                matrix_of(frame, &self.base.id)?,
+                matrix_of(other, &self.base.id)?,
+            );
+        }
+        let payload = MatrixPayload::new(Array2::from_elem((1, 1), value as f32));
+        io.write("out", self.base.frame(&self.topic, stamp, payload))
+    }
+}
+
+register_node!(NodeType::new(
+    "HueDistanceNode",
+    NodeKind::Transform,
+    HueDistanceNode::build,
+    schema::<PlainConfig>
+)
+.with_aliases(&["HueDistance"]));

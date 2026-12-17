@@ -1,0 +1,504 @@
+{
+ "back_edges": [],
+ "config": "family_room.conf",
+ "edges": [
+  [
+   "hue_ramp",
+   "out",
+   "hsl",
+   "hue",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hyperhdr_dmx",
+   "dmx",
+   "hyperhdr",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hyperhdr",
+   "output",
+   "hyperhdr_color",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "pure_white",
+   "out",
+   "white_150",
+   "color",
+   null,
+   null,
+   150,
+   null
+  ],
+  [
+   "hsl",
+   "out",
+   "hsl_rgb",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "hsl_rgb",
+   "color",
+   "rgb_150",
+   "color",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "rgb_150",
+   "color",
+   "twinkle",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "twinkle",
+   "out",
+   "minute_crossfade",
+   "input0",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "white_150",
+   "color",
+   "white_twinkle",
+   "input",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "white_twinkle",
+   "out",
+   "minute_crossfade",
+   "input1",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "minute_selector",
+   "out",
+   "minute_crossfade",
+   "selector",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "minute_crossfade",
+   "out",
+   "console",
+   "dmx",
+   null,
+   null,
+   1,
+   null
+  ],
+  [
+   "minute_crossfade",
+   "out",
+   "leds",
+   "pixels",
+   null,
+   null,
+   1,
+   2284
+  ]
+ ],
+ "format": 1,
+ "input_counts": {
+  "console": {
+   "dmx": 150
+  },
+  "hsl": {
+   "hue": 150
+  },
+  "hsl_rgb": {
+   "color": 150
+  },
+  "hyperhdr": {
+   "input": 510
+  },
+  "hyperhdr_color": {
+   "color": 170
+  },
+  "leds": {
+   "pixels": 2284
+  },
+  "minute_crossfade": {
+   "input0": 150,
+   "input1": 150,
+   "selector": 1
+  },
+  "rgb_150": {
+   "color": 150
+  },
+  "twinkle": {
+   "input": 150
+  },
+  "white_150": {
+   "color": 150
+  },
+  "white_twinkle": {
+   "input": 150
+  }
+ },
+ "order": [
+  "hue_ramp",
+  "xmas_light_colors",
+  "hyperhdr_dmx",
+  "pure_white",
+  "minute_selector",
+  "hsl",
+  "hyperhdr",
+  "white_150",
+  "hsl_rgb",
+  "hyperhdr_color",
+  "white_twinkle",
+  "rgb_150",
+  "twinkle",
+  "minute_crossfade",
+  "console",
+  "leds"
+ ],
+ "output_counts": {
+  "hsl": {
+   "out": 150
+  },
+  "hsl_rgb": {
+   "color": 150
+  },
+  "hue_ramp": {
+   "out": 150
+  },
+  "hyperhdr": {
+   "output": 170
+  },
+  "hyperhdr_color": {
+   "color": 170
+  },
+  "hyperhdr_dmx": {
+   "dmx": 510,
+   "terminated": 1
+  },
+  "minute_crossfade": {
+   "out": 150
+  },
+  "minute_selector": {
+   "out": 1
+  },
+  "pure_white": {
+   "out": 1
+  },
+  "rgb_150": {
+   "color": 150
+  },
+  "twinkle": {
+   "out": 150
+  },
+  "white_150": {
+   "color": 150
+  },
+  "white_twinkle": {
+   "out": 150
+  },
+  "xmas_light_colors": {
+   "out": 4
+  }
+ },
+ "output_types": {
+  "hsl": {
+   "out": "HslColorPayload"
+  },
+  "hsl_rgb": {
+   "color": "RgbColorPayload"
+  },
+  "hue_ramp": {
+   "out": "MatrixPayload"
+  },
+  "hyperhdr": {
+   "output": "MatrixPayload"
+  },
+  "hyperhdr_color": {
+   "color": "RgbColorPayload"
+  },
+  "hyperhdr_dmx": {
+   "count": "RollingCounter",
+   "dmx": "MatrixPayload",
+   "terminated": "BoolPayload"
+  },
+  "minute_crossfade": {
+   "out": "RgbColorPayload"
+  },
+  "minute_selector": {
+   "out": "BoolPayload"
+  },
+  "pure_white": {
+   "out": "RgbColorPayload"
+  },
+  "rgb_150": {
+   "color": "RgbColorPayload"
+  },
+  "twinkle": {
+   "out": "RgbColorPayload"
+  },
+  "white_150": {
+   "color": "RgbColorPayload"
+  },
+  "white_twinkle": {
+   "out": "RgbColorPayload"
+  },
+  "xmas_light_colors": {
+   "out": "HslColorPayload"
+  }
+ },
+ "routes": {
+  "console": {
+   "dmx": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "minute_crossfade",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 150,
+    "takes_plain": true
+   }
+  },
+  "hsl": {
+   "hue": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hue_ramp",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 150,
+    "takes_plain": true
+   }
+  },
+  "hsl_rgb": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hsl",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 150,
+    "takes_plain": true
+   }
+  },
+  "hyperhdr": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hyperhdr_dmx",
+     "dmx"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 510,
+    "takes_plain": true
+   }
+  },
+  "hyperhdr_color": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hyperhdr",
+     "output"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 170,
+    "takes_plain": true
+   }
+  },
+  "leds": {
+   "pixels": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": "RgbColorPayload",
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "repeat",
+      "repeat": 1,
+      "repeat_until": 2284,
+      "source": "minute_crossfade",
+      "source_port": "out",
+      "src": [
+       0,
+       null
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 2284,
+    "takes_plain": true
+   }
+  },
+  "minute_crossfade": {
+   "input0": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "twinkle",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 150,
+    "takes_plain": true
+   },
+   "input1": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "white_twinkle",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 150,
+    "takes_plain": true
+   },
+   "selector": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "minute_selector",
+     "out"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 1,
+    "takes_plain": true
+   }
+  },
+  "rgb_150": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "hsl_rgb",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 150,
+    "takes_plain": true
+   }
+  },
+  "twinkle": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "rgb_150",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 150,
+    "takes_plain": true
+   }
+  },
+  "white_150": {
+   "color": {
+    "buffer_type": "MatrixPayload",
+    "cols": null,
+    "device_model": null,
+    "ops": [
+     {
+      "dst": [
+       0,
+       null
+      ],
+      "is_back_edge": false,
+      "op": "repeat",
+      "repeat": 150,
+      "repeat_until": null,
+      "source": "pure_white",
+      "source_port": "out",
+      "src": [
+       0,
+       null
+      ]
+     }
+    ],
+    "passthrough": null,
+    "passthrough_is_back_edge": false,
+    "rows": 150,
+    "takes_plain": true
+   }
+  },
+  "white_twinkle": {
+   "input": {
+    "buffer_type": "MatrixPayload",
+    "cols": 3,
+    "device_model": null,
+    "ops": [],
+    "passthrough": [
+     "white_150",
+     "color"
+    ],
+    "passthrough_is_back_edge": false,
+    "rows": 150,
+    "takes_plain": true
+   }
+  }
+ }
+}

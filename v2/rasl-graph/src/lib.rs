@@ -27,6 +27,7 @@ pub mod node;
 pub mod node_map;
 pub mod order;
 pub mod plan;
+pub mod plan_dump;
 pub mod ports;
 pub mod routing;
 mod spec_ext;
@@ -41,6 +42,7 @@ pub use graph_input::GraphInputNode;
 pub use node_map::NodeMap;
 pub use order::EdgeKey;
 pub use plan::ExecutionPlan;
+pub use plan_dump::PLAN_DUMP_FORMAT;
 pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp, ToModelFn};
 
 pub use edge::{Edge, Slice};

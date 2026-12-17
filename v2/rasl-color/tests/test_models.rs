@@ -1,6 +1,5 @@
 //! Port of tests/color/test_models.py: the color models' facts, components, ranges, hue columns,
-//! and keeping values inside a model. `test_each_model_s_own_payload_type_has_its_number_of_components`
-//! is in tests/test_payloads.rs.
+//! and keeping values inside a model.
 
 mod common;
 
@@ -10,6 +9,15 @@ use rasl_color::{clamp_to_model, convert, difference, hue_columns, wrap_hues, Mo
 
 fn flat(a: &Array2<f32>) -> Vec<f32> {
     a.iter().copied().collect()
+}
+
+#[test]
+fn test_each_model_s_own_payload_type_has_its_number_of_components() {
+    for model in Model::ALL {
+        let ty = rasl_signal::get_payload_type(&format!("color:{model}")).unwrap();
+        assert_eq!(ty.components, Some(model.columns().len()));
+        assert_eq!(ty.components, Some(model.components()));
+    }
 }
 
 #[test]

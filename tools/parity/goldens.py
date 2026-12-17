@@ -1,0 +1,70 @@
+"""Regenerate (or check) every golden parity trace under ``v2/parity/golden/``.
+
+The goldens are the shipped configs (``family_room.conf``, ``hyperhdr.conf``, ``virtual.conf``)
+and one small graph per node type (``v2/parity/graphs/*.conf``), each traced for ``TICKS``
+ticks by ``tools.parity.trace`` and stored gzipped (no timestamp, so the bytes repeat).
+Run from the repository root::
+
+    uv run python -m tools.parity.goldens            # rewrite every golden
+    uv run python -m tools.parity.goldens --check    # exit 1 if any golden is stale or missing
+    uv run python -m tools.parity.goldens twinkle    # only the goldens whose name contains this
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import io
+import sys
+from pathlib import Path
+from typing import List, Optional, Tuple
+
+from tools.parity.baseline import ensure_baseline
+from tools.parity.trace import trace
+
+TICKS = 300
+SHIPPED = ("family_room.conf", "hyperhdr.conf", "virtual.conf")
+GRAPHS = Path("v2/parity/graphs")
+GOLDEN = Path("v2/parity/golden")
+
+
+def goldens() -> List[Tuple[Path, Path]]:
+    """Every ``(config, golden trace)`` pair, shipped configs first."""
+    pairs = [(Path(name), GOLDEN / f"{Path(name).stem}.jsonl.gz") for name in SHIPPED]
+    pairs += [(conf, GOLDEN / "graphs" / f"{conf.stem}.jsonl.gz") for conf in sorted(GRAPHS.glob("*.conf"))]
+    return pairs
+
+
+def render(config: Path) -> bytes:
+    """The trace of ``config`` as uncompressed JSON Lines."""
+    out = io.StringIO()
+    trace(config, TICKS, out)
+    return out.getvalue().encode()
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    """Write or check the goldens; returns the exit code."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="fail if a golden is stale or missing")
+    parser.add_argument("only", nargs="*", help="only goldens whose name contains one of these")
+    args = parser.parse_args(argv)
+    ensure_baseline("tools.parity.goldens")
+    stale = []
+    for config, golden in goldens():
+        if args.only and not any(o in golden.name for o in args.only):
+            continue
+        text = render(config)
+        if args.check:
+            if not golden.exists() or gzip.decompress(golden.read_bytes()) != text:
+                stale.append(golden)
+            continue
+        golden.parent.mkdir(parents=True, exist_ok=True)
+        golden.write_bytes(gzip.compress(text, compresslevel=9, mtime=0))
+        print(f"wrote {golden} ({golden.stat().st_size:,} bytes)")
+    for golden in stale:
+        print(f"{golden} is stale: rerun python -m tools.parity.goldens", file=sys.stderr)
+    return 1 if stale else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
