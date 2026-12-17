@@ -473,12 +473,7 @@ pub mod testing {
 
     /// A tick.
     pub fn tick(n: u64, t: f64, dt: f64) -> TickContext {
-        TickContext {
-            tick: n,
-            t,
-            dt,
-            wall_time: t,
-        }
+        TickContext::new(n, t, dt, t)
     }
 
     /// A plain matrix from rows.

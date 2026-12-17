@@ -111,12 +111,7 @@ impl Fixture {
             self.rt.start_nodes().await.unwrap();
         }
         let t = self.tick as f64 * 0.1;
-        let tick = TickContext {
-            tick: self.tick,
-            t,
-            dt: 0.0,
-            wall_time: t,
-        };
+        let tick = TickContext::new(self.tick, t, 0.0, t);
         self.rt.tick(&tick, &["fill"]).await;
         self.tick += 1;
         self.published()

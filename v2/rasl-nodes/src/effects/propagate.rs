@@ -207,12 +207,7 @@ mod tests {
             let t = self.pulls as f64 * self.dt;
             rasl_graph::testing::pull(
                 &mut self.node,
-                &TickContext {
-                    tick: self.pulls,
-                    t,
-                    dt,
-                    wall_time: 0.0,
-                },
+                &TickContext::new(self.pulls, t, dt, 0.0),
                 &mut self.io,
             )
             .unwrap();
@@ -354,12 +349,12 @@ mod tests {
         io.set("input", frame(6.0, MatrixPayload::new(level(5, 1.0))));
         let mut stamps = Vec::new();
         for n in 0..3u64 {
-            let t = TickContext {
-                tick: n,
-                t: n as f64 * DT,
-                dt: if n > 0 { DT } else { 0.0 },
-                wall_time: 10.0 + n as f64,
-            };
+            let t = TickContext::new(
+                n,
+                n as f64 * DT,
+                if n > 0 { DT } else { 0.0 },
+                10.0 + n as f64,
+            );
             rasl_graph::testing::pull(&mut node, &t, &mut io).unwrap();
             stamps.push(io.last("out").unwrap().timestamp());
         }
@@ -380,12 +375,7 @@ mod tests {
                 }
             }
             let before = io.written("out").len();
-            let t = TickContext {
-                tick: n,
-                t: n as f64 * DT,
-                dt: if n > 0 { DT } else { 0.0 },
-                wall_time: 0.0,
-            };
+            let t = TickContext::new(n, n as f64 * DT, if n > 0 { DT } else { 0.0 }, 0.0);
             rasl_graph::testing::pull(&mut node, &t, &mut io).unwrap();
             if io.written("out").len() == before {
                 Vec::new()

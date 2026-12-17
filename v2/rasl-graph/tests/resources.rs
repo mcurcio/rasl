@@ -42,12 +42,7 @@ async fn two_holders_share_one_hook_and_release_each_hold_once() {
     let second = Arc::new(Count(AtomicUsize::new(0)));
     a.on_end_tick(first.clone());
     b.on_end_tick(second.clone());
-    let tick = TickContext {
-        tick: 0,
-        t: 0.0,
-        dt: 0.0,
-        wall_time: 0.0,
-    };
+    let tick = TickContext::new(0, 0.0, 0.0, 0.0);
     resources.end_tick(&tick).unwrap();
     assert_eq!(
         (

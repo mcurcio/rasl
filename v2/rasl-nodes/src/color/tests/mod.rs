@@ -59,12 +59,7 @@ mod schemas;
 
 /// A tick at `tick`, its wall time `wall`.
 pub fn tick_at(tick: u64, wall: f64) -> TickContext {
-    TickContext {
-        tick,
-        t: tick as f64,
-        dt: 0.025,
-        wall_time: wall,
-    }
+    TickContext::new(tick, tick as f64, 0.025, wall)
 }
 
 /// Rows of one width as a float32 array.

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ndarray::ArrayView2;
-use rasl_graph::{Acquired, Edge, FrameHeader, NodeError, PortIo, TickContext};
+use rasl_graph::{Acquired, Edge, FrameHeader, NodeError, PortIo, ShowTime, TickContext};
 use rasl_signal::{Frame, PayloadType};
 
 use crate::diagnostics::{push_sample, TickTrace, TimingStats};
@@ -606,7 +606,7 @@ impl Executor {
             // different rates runs whenever any of them is due, so dt varies
             let dt = (tick.wall_time - runtime.last_invoke_time).max(0.0);
             runtime.last_invoke_time = tick.wall_time;
-            let node_tick = TickContext { dt, ..*tick };
+            let node_tick = tick.for_node(dt, ShowTime::root(tick.t, dt));
             let mut io = NodeIo {
                 ports: &mut runtime.ports,
             };

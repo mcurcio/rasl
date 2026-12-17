@@ -112,12 +112,7 @@ fn test_mix_matches_the_crossfade_node() {
         let select = |io: &mut TestIo, v: f32| {
             io.set("selector", Frame::new("t", 0.0, of(&BOOL, array![[v]])));
         };
-        let at = |t: f64, dt: f64| TickContext {
-            tick: 0,
-            t,
-            dt,
-            wall_time: t,
-        };
+        let at = |t: f64, dt: f64| TickContext::new(0, t, dt, t);
         select(&mut io, 0.0);
         pull(node.as_mut(), &at(0.0, 0.0), &mut io).unwrap();
         select(&mut io, 1.0);

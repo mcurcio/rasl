@@ -158,12 +158,7 @@ async fn test_start_and_pulls_do_not_block_the_loop() {
         // A container with no route may refuse the connect at once; either way, no wait
         if node.start(&ctx).await.is_ok() {
             for n in 0..20u64 {
-                let tick = TickContext {
-                    tick: n,
-                    t: n as f64 * 0.1,
-                    dt: 0.1,
-                    wall_time: 0.0,
-                };
+                let tick = TickContext::new(n, n as f64 * 0.1, 0.1, 0.0);
                 let mut io = TestIo::for_node(&node);
                 io.set("light", Frame::new("src", 0.0, rows(&[[0.0, 1.0, 0.0]])));
                 rasl_graph::testing::pull(&mut node, &tick, &mut io).unwrap();

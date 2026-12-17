@@ -471,12 +471,7 @@ mod test_end_of_tick {
     }
 
     fn tick() -> TickContext {
-        TickContext {
-            tick: 0,
-            t: 0.0,
-            dt: 0.0,
-            wall_time: 0.0,
-        }
+        TickContext::new(0, 0.0, 0.0, 0.0)
     }
 
     #[tokio::test]

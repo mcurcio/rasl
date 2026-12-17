@@ -598,12 +598,7 @@ fn test_a_fades_swap_allocates_nothing() {
     let show = rt.show_mut();
     let tick = |show: &mut crate::show::Show, n: u64| {
         let t = n as f64 * 0.01;
-        let tick = TickContext {
-            tick: n,
-            t,
-            dt: 0.01,
-            wall_time: 1000.0 + t,
-        };
+        let tick = TickContext::new(n, t, 0.01, 1000.0 + t);
         show.tick(&tick, &["sink"]);
     };
     for n in 0..5 {

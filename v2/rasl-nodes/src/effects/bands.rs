@@ -349,12 +349,7 @@ mod tests {
         fn pull_lab(&mut self, dt: f64) -> Option<Array2<f32>> {
             self.t += dt;
             let before = self.io.written("out").len();
-            let t = TickContext {
-                tick: self.pulls,
-                t: self.t,
-                dt,
-                wall_time: self.t,
-            };
+            let t = TickContext::new(self.pulls, self.t, dt, self.t);
             rasl_graph::testing::pull(&mut self.node, &t, &mut self.io).unwrap();
             self.pulls += 1;
             if self.io.written("out").len() == before {

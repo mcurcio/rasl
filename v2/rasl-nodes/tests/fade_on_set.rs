@@ -17,12 +17,7 @@ const DT: f64 = 0.025;
 
 fn tick(n: u64) -> TickContext {
     let t = 1000.0 + n as f64 * DT;
-    TickContext {
-        tick: n,
-        t,
-        dt: DT,
-        wall_time: t,
-    }
+    TickContext::new(n, t, DT, t)
 }
 
 fn build(name: &str, settings: &Value) -> Box<dyn Node> {

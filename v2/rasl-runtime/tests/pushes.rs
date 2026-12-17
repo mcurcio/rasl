@@ -11,12 +11,7 @@ use rasl_runtime::Runtime;
 
 fn tick(n: u64) -> TickContext {
     let t = n as f64 * 0.02;
-    TickContext {
-        tick: n,
-        t,
-        dt: 0.0,
-        wall_time: t,
-    }
+    TickContext::new(n, t, 0.0, t)
 }
 
 fn latest(rt: &Runtime, node: &str) -> Option<Vec<f32>> {

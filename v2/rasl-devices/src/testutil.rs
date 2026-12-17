@@ -245,12 +245,7 @@ impl Resources for Registry {
 }
 
 /// A tick for tests.
-pub(crate) const TICK: TickContext = TickContext {
-    tick: 0,
-    t: 0.0,
-    dt: 0.0,
-    wall_time: 0.0,
-};
+pub(crate) const TICK: TickContext = TickContext::new(0, 0.0, 0.0, 0.0);
 
 /// A runtime's push slots for tests: every push and batch, by port name.
 #[derive(Default)]

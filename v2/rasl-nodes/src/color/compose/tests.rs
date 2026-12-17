@@ -173,12 +173,7 @@ fn test_all_filled_uses_output_channels_and_own_frame() {
         "id": "c", "ports": ["a", "b"], "fill": {"a": 0.25, "b": 0.75}, "output_channels": 2,
     }));
     let mut io = TestIo::for_node(&n);
-    let t = TickContext {
-        tick: 0,
-        t: 0.0,
-        dt: 0.0,
-        wall_time: 7.5,
-    };
+    let t = TickContext::new(0, 0.0, 0.0, 7.5);
     rasl_graph::testing::pull(&mut n, &t, &mut io).unwrap();
     let out = io.last("out").unwrap();
     assert_eq!(out.topic(), "compose.c");

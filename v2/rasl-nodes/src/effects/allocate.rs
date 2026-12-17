@@ -544,17 +544,8 @@ mod tests {
         let mut io = TestIo::for_node(&node);
         io.set("colors", frame(stamps.0, colors));
         io.set("shares", frame(stamps.1, col(shares)));
-        rasl_graph::testing::pull(
-            &mut node,
-            &TickContext {
-                tick: 0,
-                t: 0.0,
-                dt: 0.0,
-                wall_time: 1000.0,
-            },
-            &mut io,
-        )
-        .unwrap();
+        rasl_graph::testing::pull(&mut node, &TickContext::new(0, 0.0, 0.0, 1000.0), &mut io)
+            .unwrap();
         io.last("out").unwrap().clone()
     }
 
@@ -586,12 +577,7 @@ mod tests {
         d.pull(&[RED], &[1.0]);
         rasl_graph::testing::pull(
             &mut d.node,
-            &TickContext {
-                tick: 9,
-                t: 1.0,
-                dt: 0.025,
-                wall_time: 55.0,
-            },
+            &TickContext::new(9, 1.0, 0.025, 55.0),
             &mut d.io,
         )
         .unwrap();

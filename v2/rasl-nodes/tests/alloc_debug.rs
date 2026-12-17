@@ -17,12 +17,7 @@ use rasl_nodes as _;
 
 fn tick(n: u64) -> TickContext {
     let t = n as f64 * 0.025;
-    TickContext {
-        tick: n,
-        t,
-        dt: 0.025,
-        wall_time: t,
-    }
+    TickContext::new(n, t, 0.025, t)
 }
 
 #[tokio::test]

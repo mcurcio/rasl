@@ -18,12 +18,7 @@ use serde_json::json;
 use super::{DdpSinkConfig, DdpSinkNode};
 use crate::testutil::Device;
 
-const TICK: TickContext = TickContext {
-    tick: 0,
-    t: 0.0,
-    dt: 0.0,
-    wall_time: 0.0,
-};
+const TICK: TickContext = TickContext::new(0, 0.0, 0.0, 0.0);
 
 fn bytes(levels: &[f32]) -> Vec<u8> {
     levels

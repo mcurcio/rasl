@@ -384,12 +384,7 @@ async fn trace_on<W: Write>(run: &Run<'_>, out: W) -> Result<W, TracerError> {
             receiver.deliver();
         }
 
-        let tick = TickContext {
-            tick: n as u64,
-            t: target - t0,
-            dt: 0.0,
-            wall_time: target,
-        };
+        let tick = TickContext::new(n as u64, target - t0, 0.0, target);
         runtime.tick(&tick, &sinks).await;
         settle(&runtime).await;
         for receiver in offline.receivers() {

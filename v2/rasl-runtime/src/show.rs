@@ -381,12 +381,12 @@ impl Show {
 
         // The tick is the moment it was due, not the moment it was reached: nodes see
         // evenly spaced times however the wake-up jitters
-        let tick = TickContext {
-            tick: self.scheduler.tick_count,
-            t: target - self.scheduler.t0,
-            dt: 0.0,
-            wall_time: target,
-        };
+        let tick = TickContext::new(
+            self.scheduler.tick_count,
+            target - self.scheduler.t0,
+            0.0,
+            target,
+        );
         self.tick(&tick, sinks);
         self.scheduler.tick_count += 1;
 

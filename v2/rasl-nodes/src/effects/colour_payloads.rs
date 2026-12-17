@@ -28,17 +28,7 @@ fn pulled(
     for (name, at, payload) in inputs {
         io.set(name, Frame::new("t", *at, payload.clone()));
     }
-    rasl_graph::testing::pull(
-        node,
-        &TickContext {
-            tick: 0,
-            t: 0.0,
-            dt: 0.0,
-            wall_time,
-        },
-        &mut io,
-    )
-    .unwrap();
+    rasl_graph::testing::pull(node, &TickContext::new(0, 0.0, 0.0, wall_time), &mut io).unwrap();
     io.last(port).unwrap().clone()
 }
 
