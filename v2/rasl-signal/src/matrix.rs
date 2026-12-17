@@ -292,9 +292,8 @@ pub fn matrix(rows: &[&[f32]]) -> Payload {
     ))
 }
 
-/// Whether `data` is not yet the width a model's own colour type `ty` fixes. The generic colour
-/// type (no `model`) takes its width from the model its payload names, which its constructor
-/// checks (Python: `ColorPayload` reads `MODEL_COMPONENTS` for its own class).
+/// Whether `data` is not yet the width a colour type of one model `ty` fixes (the generic
+/// colour type takes its width from the model its payload names, as Python's does).
 fn needs_shape(ty: &PayloadType, data: &Array2<f32>) -> bool {
     ty.domain == "color"
         && ty.model.is_some()
