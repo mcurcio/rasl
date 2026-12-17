@@ -7,6 +7,7 @@ from pathlib import Path
 
 import anyio
 import pytest
+from structlog.testing import capture_logs
 
 from rasl.config.document import ConfigError
 from rasl.config.reload import ConfigSession
@@ -901,19 +902,20 @@ class TestRestartOnChange:
         assert "b" in reload_and_commit(session).updated
 
 
-def test_a_transition_warns_once_that_python_applies_reloads_at_once(tmp_path: Path) -> None:
-    """`runtime { transition }` is the Rust runtime's: Python reads it and says it ignores it."""
-    from structlog.testing import capture_logs
+class TestTransition:
+    """``runtime { transition }`` is the Rust runtime's: Python reads it, warns, and cuts."""
 
-    def warnings(text: str) -> list[dict]:
-        config = tmp_path / "rasl.conf"
-        config.write_text(text)
+    def test_a_nonzero_transition_loads_with_a_warning(self, config: Path) -> None:
+        config.write_text("runtime { transition 2s; }\n" + BASE)
+        with capture_logs() as logs:
+            session = ConfigSession(config)
+        assert session.runtime.transition.seconds == 2.0
+        warnings = [log for log in logs if log["event"] == "transition_not_supported"]
+        assert len(warnings) == 1
+        assert warnings[0]["log_level"] == "warning"
+        assert warnings[0]["transition"] == "2s"
+
+    def test_no_transition_loads_without_a_warning(self, config: Path) -> None:
         with capture_logs() as logs:
             ConfigSession(config)
-        return [entry for entry in logs if entry["event"] == "transition_not_supported"]
-
-    found = warnings("runtime { transition 500ms; }\n" + BASE)
-    assert len(found) == 1
-    assert found[0]["log_level"] == "warning"
-    assert warnings("runtime { transition 0s; }\n" + BASE) == []
-    assert warnings(BASE) == []
+        assert not [log for log in logs if log["event"] == "transition_not_supported"]

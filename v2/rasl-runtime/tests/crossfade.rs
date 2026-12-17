@@ -65,9 +65,10 @@ impl Node for Level {
     }
 }
 
-/// Passes `in` to `out`, and logs what it read.
+/// Passes `in` to `out`, and logs what it read; drives the show at `hz` if set.
 struct Pass {
     log: SharedLog,
+    hz: Option<f64>,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     base: rasl_graph::NodeBase,
@@ -86,6 +87,9 @@ impl Node for Pass {
     }
     fn base_mut(&mut self) -> &mut rasl_graph::NodeBase {
         &mut self.base
+    }
+    fn pull_rate(&self, _wiring: &rasl_graph::Wiring) -> Option<f64> {
+        self.hz
     }
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let frame = io.read("in")?.cloned();
@@ -331,6 +335,7 @@ async fn test_a_change_further_upstream_fades_only_at_the_sink() {
     let mid_log = SharedLog::default();
     let mid = Pass {
         log: mid_log.clone(),
+        hz: None,
         inputs: PortSpecs::new([("in", InputPortSpec::new(&MATRIX))]),
         outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX))]),
         base: test_base("mid"),
@@ -532,47 +537,6 @@ async fn test_a_slow_sink_fades_from_the_tick_after_the_swap() {
     assert!(close(&seen(&slow_log), &expected), "{:?}", seen(&slow_log));
 }
 
-/// A transition shorter than the sink's period would fall between two of its pulls and
-/// cut: it is stretched to two of the sink's periods, so the 10 Hz sink still blends at its
-/// next pull (PR 47 re-review).
-#[tokio::test]
-async fn test_a_transition_shorter_than_a_sinks_period_still_blends() {
-    let (fast, slow) = (
-        Probe::sink("fast", 100.0).writes(Writes::Nothing),
-        Probe::sink("slow", 10.0).writes(Writes::Nothing),
-    );
-    let slow_log = slow.log.clone();
-    let mut rt = runtime(
-        plan(&["a", "b", "fast", "slow"], &[("b", "fast"), ("a", "slow")]),
-        vec![
-            level("a", 0.0, 1),
-            level("b", 4.0, 1),
-            fast.boxed(),
-            slow.boxed(),
-        ],
-    );
-    rt.start_nodes().await.unwrap();
-    rt.tick(&tick_at(0, 0.0), &["fast", "slow"]).await;
-    let mut update = PlanUpdate::new(plan(
-        &["c", "b", "fast", "slow"],
-        &[("b", "fast"), ("c", "slow")],
-    ));
-    let (id, node) = level("c", 10.0, 1);
-    update.nodes = vec![(id.into(), node)];
-    update.added = vec!["c".into()];
-    update.removed = vec!["a".into()];
-    update.transition = 0.05;
-    rt.apply_update(update).await.unwrap();
-    // The first tick after the swap is 0.01; the slow sink is next due at 0.1
-    for n in 1..10 {
-        rt.tick(&tick_at(n, n as f64 * 0.01), &["fast"]).await;
-    }
-    rt.tick(&tick_at(10, 0.1), &["fast", "slow"]).await;
-    rt.stop_nodes().await;
-    let expected = [0.0, 10.0 * ease((0.1 - 0.01) / 0.2)];
-    assert!(close(&seen(&slow_log), &expected), "{:?}", seen(&slow_log));
-}
-
 /// A fade runs on through a swap that does not touch its input.
 #[tokio::test]
 async fn test_a_fade_runs_on_through_an_unrelated_reload() {
@@ -686,4 +650,158 @@ async fn test_a_sliced_input_fades_as_a_whole() {
     assert_eq!(read[0], Some(vec![0.0, 4.0]));
     assert_eq!(read[2], Some(vec![5.0, 4.0]));
     assert_eq!(read[3], Some(vec![10.0, 4.0]));
+}
+
+fn pass(id: &str, hz: f64) -> (Pass, SharedLog) {
+    let log = SharedLog::default();
+    let node = Pass {
+        log: log.clone(),
+        hz: Some(hz),
+        inputs: PortSpecs::new([("in", InputPortSpec::new(&MATRIX))]),
+        outputs: PortSpecs::new([("out", OutputPortSpec::new(&MATRIX))]),
+        base: test_base(id),
+    };
+    (node, log)
+}
+
+fn edge(source: &str, target: &str, port: &str) -> rasl_graph::Edge {
+    rasl_graph::Edge::new(source, "out", target, port)
+}
+
+/// Two sinks in a chain, a -> one -> two, both driving the show: the change is faded once,
+/// at one. two reads one's blend as it is, not a blend of it with its own old frame.
+#[tokio::test]
+async fn test_a_sink_fed_by_a_fading_sink_is_not_faded_again() {
+    let (one, one_log) = pass("one", 50.0);
+    let two = Probe::sink("two", 50.0).writes(Writes::Nothing);
+    let two_log = two.log.clone();
+    let mut rt = runtime(
+        plan(&["a", "one", "two"], &[("a", "one"), ("one", "two")]),
+        vec![
+            level("a", 0.0, 1),
+            ("one".to_string(), Box::new(one) as Box<dyn Node>),
+            two.boxed(),
+        ],
+    );
+    let mut ticker = Ticker::start(&mut rt).await.unwrap();
+    ticks(&mut ticker, &[0.0]).await;
+    let mut update = PlanUpdate::new(plan(&["b", "one", "two"], &[("b", "one"), ("one", "two")]));
+    let (id, node) = level("b", 10.0, 1);
+    update.nodes = vec![(id.into(), node)];
+    update.added = vec!["b".into()];
+    update.removed = vec!["a".into()];
+    update.transition = 1.0;
+    ticker.runtime.apply_update(update).await.unwrap();
+    ticks(&mut ticker, &[1.0, 1.5]).await;
+    ticker.finish().await;
+    assert!(
+        close(&seen(&one_log), &[0.0, 0.0, 5.0]),
+        "{:?}",
+        seen(&one_log)
+    );
+    // Faded twice it would read 2.5 at 1.5
+    assert!(
+        close(&seen(&two_log), &[0.0, 0.0, 5.0]),
+        "{:?}",
+        seen(&two_log)
+    );
+}
+
+/// Which input a fading sink upstream feeds is decided per port: a sink's `in`, changed on
+/// its own, fades, while its `side`, fed by a sink that fades, does not fade again.
+#[tokio::test]
+async fn test_only_the_port_a_fading_sink_feeds_is_left_to_it() {
+    let (one, _) = pass("one", 50.0);
+    let mut two = Probe::sink("two", 50.0).writes(Writes::Nothing);
+    two.set_inputs(PortSpecs::new([
+        ("in", InputPortSpec::new(&MATRIX)),
+        ("side", InputPortSpec::new(&MATRIX)),
+    ]));
+    let two_log = two.log.clone();
+    let wired = |src: &str, direct: &str| {
+        RunPlan::new([src, "one", direct, "two"])
+            .connect(edge(src, "one", "in"))
+            .connect(edge("one", "two", "side"))
+            .connect(edge(direct, "two", "in"))
+    };
+    let mut rt = runtime(
+        wired("a", "d"),
+        vec![
+            level("a", 0.0, 1),
+            ("one".to_string(), Box::new(one) as Box<dyn Node>),
+            level("d", 0.0, 1),
+            two.boxed(),
+        ],
+    );
+    let mut ticker = Ticker::start(&mut rt).await.unwrap();
+    ticks(&mut ticker, &[0.0]).await;
+    let mut update = PlanUpdate::new(wired("b", "e"));
+    let (b, b_node) = level("b", 10.0, 1);
+    let (e, e_node) = level("e", 10.0, 1);
+    update.nodes = vec![(b.into(), b_node), (e.into(), e_node)];
+    update.added = vec!["b".into(), "e".into()];
+    update.removed = vec!["a".into(), "d".into()];
+    update.transition = 1.0;
+    ticker.runtime.apply_update(update).await.unwrap();
+    ticks(&mut ticker, &[1.0, 1.5]).await;
+    ticker.finish().await;
+    assert!(
+        close(&seen(&two_log), &[0.0, 0.0, 5.0]),
+        "{:?}",
+        seen(&two_log)
+    );
+}
+
+/// A transition shorter than a sink's period: the clock runs from the tick after the swap,
+/// so the slow sink's next pull could fall after the fade and cut, by phase. The fade is
+/// stretched to two of the sink's periods instead, so it blends whatever the phase. Here a
+/// 10 Hz sink with a 0.05 s transition (stretched to 0.2 s), in a 100 Hz show.
+#[tokio::test]
+async fn test_a_transition_shorter_than_the_sinks_period_is_stretched_to_two_periods() {
+    async fn run(swap_after: u64) -> Vec<f32> {
+        let (fast, slow) = (
+            Probe::sink("fast", 100.0).writes(Writes::Nothing),
+            Probe::sink("slow", 10.0).writes(Writes::Nothing),
+        );
+        let slow_log = slow.log.clone();
+        let mut rt = runtime(
+            plan(&["a", "b", "fast", "slow"], &[("b", "fast"), ("a", "slow")]),
+            vec![
+                level("a", 0.0, 1),
+                level("b", 4.0, 1),
+                fast.boxed(),
+                slow.boxed(),
+            ],
+        );
+        rt.start_nodes().await.unwrap();
+        for n in 0..=10 {
+            if n == swap_after + 1 {
+                let mut update = PlanUpdate::new(plan(
+                    &["c", "b", "fast", "slow"],
+                    &[("b", "fast"), ("c", "slow")],
+                ));
+                let (id, node) = level("c", 10.0, 1);
+                update.nodes = vec![(id.into(), node)];
+                update.added = vec!["c".into()];
+                update.removed = vec!["a".into()];
+                update.transition = 0.05;
+                rt.apply_update(update).await.unwrap();
+            }
+            let due: &[&str] = if n % 10 == 0 {
+                &["fast", "slow"]
+            } else {
+                &["fast"]
+            };
+            rt.tick(&tick_at(n, n as f64 * 0.01), due).await;
+        }
+        rt.stop_nodes().await;
+        seen(&slow_log)
+    }
+    // Swap after tick 0: the fade runs 0.01 to 0.21; the sink's next pull, at 0.1, is
+    // 45% through (unstretched, 0.01 to 0.06 would have cut)
+    let early = run(0).await;
+    assert!(close(&early, &[0.0, 10.0 * ease(0.45)]), "{early:?}");
+    // Swap after tick 6: the fade runs 0.07 to 0.27; at 0.1 it is 15% through
+    let late = run(6).await;
+    assert!(close(&late, &[0.0, 10.0 * ease(0.15)]), "{late:?}");
 }

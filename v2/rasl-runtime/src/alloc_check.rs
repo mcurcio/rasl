@@ -571,7 +571,8 @@ fn test_a_crossfade_after_a_plan_update_allocates_nothing() {
 
 /// The swap's part of a fade, `FadeSet::swap`, allocates and frees nothing in each of its
 /// cases: a fade starting (copying the frame shown), a fade kept across a swap that does
-/// not touch its input, a fade retargeted from the blend it shows, and a fade cut (0 s).
+/// not touch its input, a fade retargeted from the blend it shows, a fade cut (0 s), and
+/// a fade cut for want of room (counted).
 #[test]
 fn test_a_fades_swap_allocates_nothing() {
     use crate::fade::{FadeTarget, Fades};
@@ -612,11 +613,12 @@ fn test_a_fades_swap_allocates_nothing() {
             period: 0.01,
         }]
     };
-    // Built on the control side, as each swap's are
-    let starting = Fades::new(1.0, target(), 0);
-    let kept = Fades::new(1.0, Vec::new(), 1);
-    let retarget = Fades::new(1.0, target(), 1);
-    let cut = Fades::new(0.0, target(), 1);
+    // Built on the control side, as each swap's are, against the plan it brings
+    let plan = RunPlan::new(["a", "sink"]).connect(Edge::new("a", "out", "sink", "in"));
+    let starting = Fades::new(1.0, target(), 0, &plan);
+    let kept = Fades::new(1.0, Vec::new(), 1, &plan);
+    let retarget = Fades::new(1.0, target(), 1, &plan);
+    let cut = Fades::new(0.0, target(), 1, &plan);
 
     let mut spent = Vec::new();
     let mut calls = Vec::new();
@@ -637,6 +639,22 @@ fn test_a_fades_swap_allocates_nothing() {
         tick(show, 5 + calls.len() as u64);
     }
     assert!(calls.iter().all(|(_, n)| *n == 0), "{calls:?}");
+    // A swap sized for fewer fades than run (the control side's count was stale) cuts the
+    // one it has no room for, and counts it
+    assert_eq!(show.counters().fades_cut_for_room, 0);
+    spent.push(Some(show.executor.fades.swap(
+        Fades::new(1.0, target(), 0, &plan),
+        &show.nodes,
+        &[],
+    )));
+    tick(show, 20);
+    let no_room = Fades::new(1.0, Vec::new(), 0, &plan);
+    let mut out = None;
+    let n = allocations(|| out = Some(show.executor.fades.swap(no_room, &show.nodes, &[])));
+    spent.push(out);
+    assert_eq!(n, 0);
+    assert_eq!(show.executor.fades.running, 0);
+    assert_eq!(show.counters().fades_cut_for_room, 1);
     drop(spent);
     tokio.block_on(rt.stop_nodes());
 }
