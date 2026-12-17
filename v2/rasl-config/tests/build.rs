@@ -258,8 +258,8 @@ fn test_one_block_fills_a_list_field_like_several_do() {
 
 #[test]
 fn test_a_bad_rate_from_settings_is_a_located_config_error() {
-    // Python also refuses `inf`; a config value here holds no infinity (`inf` stays a word),
-    // so `hz inf` is refused as an invalid setting instead.
+    // Python also refuses a rate of `inf`; Rust refuses inf and nan in every float setting
+    // (owner, 2026-12-17: "refuse them"), so `hz inf` is an invalid setting instead.
     for hz in ["0", "-1"] {
         let e = error(&format!(
             "graph {{\n    node TestRate sink {{ hz {hz}; }}\n}}\n"
