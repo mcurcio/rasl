@@ -58,8 +58,23 @@ impl GoveeLightClient {
     /// The host does not resolve, or the socket cannot be opened or connected (no route).
     pub async fn start(&mut self) -> io::Result<()> {
         let addr = crate::common::resolve(&self.host, self.port).await?;
+        self.start_at(addr)
+    }
+
+    /// Open (or reopen) the non-blocking UDP socket connected to `addr`, an address the
+    /// caller looked up. Sends nothing.
+    ///
+    /// # Errors
+    /// The socket cannot be opened or connected (no route).
+    pub fn start_at(&mut self, addr: std::net::SocketAddr) -> io::Result<()> {
         self.socket = Some(UdpOut::connect(addr)?);
+        self.error = None;
         Ok(())
+    }
+
+    /// Whether a socket is open.
+    pub fn is_started(&self) -> bool {
+        self.socket.is_some()
     }
 
     /// Close the socket. Closing twice, or before `start`, does nothing.

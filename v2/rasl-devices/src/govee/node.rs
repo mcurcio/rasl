@@ -19,7 +19,7 @@ use super::razer::{self, MAX_SEGMENTS};
 use super::scan;
 use crate::check::{self, CheckMode, Gates};
 use crate::common::{
-    check_range, rounded_byte, spawn_outlet, Events, Outbox, Outlet, RawMatrix, SinkStats,
+    check_range, rounded_byte, spawn_outlet, Events, Outbox, Outlet, RawMatrix, Resolver, SinkStats,
 };
 
 /// `GoveeLight`'s own settings (Python's `GoveeLightNode.Config` less the base settings).
@@ -313,12 +313,12 @@ impl Node for GoveeLightNode {
         }
     }
 
-    /// Open the UDP socket to the device. Sends nothing and waits for no answer; a host
-    /// that does not resolve or has no route fails the start (the runtime retries it).
+    /// Start the sending task. It looks the host up and opens the UDP socket itself
+    /// ([`Resolver`]): a host that does not resolve or has no route never fails the start,
+    /// so one dark light never stops the show (Python logged a failed discovery and went on).
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.span = ctx.span.clone();
-        let mut client = GoveeLightClient::new(&self.config.host, self.config.port as u16);
-        client.start().await?;
+        let client = GoveeLightClient::new(&self.config.host, self.config.port as u16);
         let gates = Gates::new(1);
         // Never offline: a parity run sends nothing but what Python sent
         // Nor while no SKU's segments are known: the scan could only warn "unknown model"
@@ -350,6 +350,7 @@ impl Node for GoveeLightNode {
                     next_enable: 0.0,
                     colors: Vec::with_capacity(rows),
                 }),
+                resolver: Resolver::new(&self.config.host, self.config.port as u16),
                 client,
                 host: self.config.host.clone(),
                 port: self.config.port,
@@ -416,6 +417,8 @@ struct GoveeOutlet {
     gates: Gates,
     /// Per-segment streaming, when `segments` is set.
     razer: Option<Razer>,
+    resolver: Resolver,
+    /// Its socket opens on the first send with an address, and again when the address changes.
     client: GoveeLightClient,
     host: String,
     port: i64,
@@ -463,6 +466,27 @@ impl Outlet for GoveeOutlet {
             tracing::error!(parent: &self.span, event = "govee_invalid_payload", reason = "unsupported_type");
             return;
         };
+        let lookup = self.resolver.lookup().await;
+        if let Some(e) = &lookup.error {
+            tracing::warn!(parent: &self.span, event = "govee_resolve_failed", host = %self.host,
+                port = self.port, error = %e, have_address = lookup.addr.is_some());
+            self.events.note("govee_resolve_failed", e.to_string());
+        }
+        let Some(addr) = lookup.addr else {
+            return;
+        };
+        if lookup.changed || !self.client.is_started() {
+            if let Err(e) = self.client.start_at(addr) {
+                tracing::error!(parent: &self.span, event = "govee_socket_error", host = %self.host,
+                    port = self.port, error = %e);
+                return;
+            }
+            if let Some(razer) = self.razer.as_mut() {
+                // A new socket (or address) starts streaming over
+                razer.enables_sent = 0;
+                razer.next_enable = 0.0;
+            }
+        }
         let sent = if let Some(razer) = self.razer.as_mut() {
             let now = rasl_signal::monotonic();
             if now >= razer.next_enable {
@@ -500,6 +524,9 @@ impl Outlet for GoveeOutlet {
         };
         let error = self.client.take_error();
         if error.is_some() || !sent {
+            if error.is_some() {
+                self.resolver.send_failed();
+            }
             if !self.failing {
                 let error = error.map_or_else(|| "send buffer full".to_string(), |e| e.to_string());
                 tracing::warn!(parent: &self.span, event = "govee_send_failed", host = %self.host,

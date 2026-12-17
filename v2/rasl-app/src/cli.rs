@@ -263,9 +263,13 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         );
     }
 
-    if !rasl_color::system_maths() {
+    // Also looks every maths function up now, so no colour conversion on the show thread runs
+    // dlsym
+    if let Some(why) = rasl_color::maths_drift() {
         tracing::warn!(
-            "rasl-color is not using the C library's maths (no dynamic libm.so.6): colours may differ from Python's by up to about 1e-4"
+            reason = %why,
+            "colour maths differ from the parity reference (x86_64, {}): colours may differ from Python's by 5e-4 or more",
+            rasl_color::REFERENCE_LIBC
         );
     }
     tracing::info!("starting_scheduler");

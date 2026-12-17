@@ -88,6 +88,106 @@ pub(crate) async fn resolve(host: &str, port: u16) -> std::io::Result<std::net::
         })
 }
 
+/// How long a host name's address is used before it is looked up again (so a device whose
+/// DHCP address changes is followed), and the wait after a failed lookup before the next.
+pub(crate) const RESOLVE_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
+/// The wait after a failed lookup, or after a send error, before the host is looked up again.
+pub(crate) const RESOLVE_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A device's address, looked up on its sending task, never at start: a host that does not
+/// resolve (DNS not up yet, a typo) leaves that device dark and logging while the show runs,
+/// as Python's per-packet `sendto` did. An IP literal is parsed once and never looked up.
+/// A host name is looked up again every [`RESOLVE_REFRESH`], and after a send error; a failed
+/// lookup keeps the last address and waits [`RESOLVE_RETRY`] before the next.
+#[derive(Debug)]
+pub(crate) struct Resolver {
+    host: String,
+    port: u16,
+    literal: bool,
+    addr: Option<std::net::SocketAddr>,
+    resolved_at: Option<tokio::time::Instant>,
+    retry_at: Option<tokio::time::Instant>,
+}
+
+/// What [`Resolver::lookup`] found.
+#[derive(Debug)]
+pub(crate) struct Lookup {
+    /// The address to send to, if there is one yet.
+    pub addr: Option<std::net::SocketAddr>,
+    /// Whether it differs from the address the last lookup gave (the socket must reopen).
+    pub changed: bool,
+    /// The lookup that failed this time, if one did (the caller logs it).
+    pub error: Option<std::io::Error>,
+}
+
+impl Resolver {
+    /// The device at `host` (an IP address or a host name) and `port`.
+    pub(crate) fn new(host: &str, port: u16) -> Self {
+        let literal = host.parse::<std::net::IpAddr>().ok();
+        Self {
+            host: host.to_string(),
+            port,
+            literal: literal.is_some(),
+            addr: literal.map(|ip| std::net::SocketAddr::new(ip, port)),
+            resolved_at: None,
+            retry_at: None,
+        }
+    }
+
+    /// The address to send to, looking the host name up first when it is due (never for an
+    /// IP literal, which returns at once).
+    pub(crate) async fn lookup(&mut self) -> Lookup {
+        let unchanged = |addr| Lookup {
+            addr,
+            changed: false,
+            error: None,
+        };
+        if self.literal {
+            return unchanged(self.addr);
+        }
+        let now = tokio::time::Instant::now();
+        let stale = self
+            .resolved_at
+            .is_none_or(|at| now.duration_since(at) >= RESOLVE_REFRESH);
+        let may_retry = self.retry_at.is_none_or(|at| now >= at);
+        if !stale || !may_retry {
+            return unchanged(self.addr);
+        }
+        match resolve(&self.host, self.port).await {
+            Ok(addr) => {
+                let changed = self.addr != Some(addr);
+                self.addr = Some(addr);
+                self.resolved_at = Some(now);
+                self.retry_at = None;
+                Lookup {
+                    addr: self.addr,
+                    changed,
+                    error: None,
+                }
+            }
+            Err(error) => {
+                self.retry_at = Some(now + RESOLVE_RETRY);
+                Lookup {
+                    addr: self.addr,
+                    changed: false,
+                    error: Some(error),
+                }
+            }
+        }
+    }
+
+    /// A send failed: look the host name up again at the next send, once [`RESOLVE_RETRY`]
+    /// has passed since the last try. Does nothing for an IP literal.
+    pub(crate) fn send_failed(&mut self) {
+        if !self.literal {
+            self.resolved_at = None;
+            if self.retry_at.is_none() {
+                self.retry_at = Some(tokio::time::Instant::now() + RESOLVE_RETRY);
+            }
+        }
+    }
+}
+
 /// The names of the log events a node wrote, kept only in tests (the Python tests read
 /// structlog's captured events; the logs here go to `tracing`).
 #[derive(Debug, Default)]
@@ -371,6 +471,47 @@ impl RawMatrix {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn an_ip_literal_is_its_own_address_and_never_looked_up() {
+        let mut r = Resolver::new("192.0.2.20", 4048);
+        let first = r.lookup().await;
+        assert_eq!(first.addr, Some("192.0.2.20:4048".parse().unwrap()));
+        assert!(!first.changed && first.error.is_none());
+        r.send_failed();
+        assert!(r.lookup().await.error.is_none());
+    }
+
+    /// `.invalid` never resolves (RFC 6761): the lookup fails without an address, and the
+    /// next try waits RESOLVE_RETRY.
+    #[tokio::test(start_paused = true)]
+    async fn a_host_that_does_not_resolve_is_retried_after_the_retry_wait() {
+        let mut r = Resolver::new("rasl-test.invalid", 4048);
+        let first = r.lookup().await;
+        assert!(first.addr.is_none());
+        assert!(first.error.is_some());
+        // within the wait: no new lookup, no new error
+        let again = r.lookup().await;
+        assert!(again.addr.is_none() && again.error.is_none());
+        tokio::time::advance(RESOLVE_RETRY).await;
+        assert!(r.lookup().await.error.is_some());
+    }
+
+    /// A host name that resolves is used until RESOLVE_REFRESH, then looked up again.
+    #[tokio::test(start_paused = true)]
+    async fn a_resolved_host_name_is_looked_up_again_after_the_refresh() {
+        let mut r = Resolver::new("localhost", 4048);
+        let first = r.lookup().await;
+        let addr = first.addr.expect("localhost resolves");
+        assert!(first.changed && first.error.is_none());
+        let cached = r.lookup().await;
+        assert_eq!(cached.addr, Some(addr));
+        assert!(!cached.changed);
+        tokio::time::advance(RESOLVE_REFRESH).await;
+        let refreshed = r.lookup().await;
+        assert_eq!(refreshed.addr, Some(addr));
+        assert!(!refreshed.changed && refreshed.error.is_none());
+    }
 
     #[test]
     fn level_bytes_truncate_like_numpy() {

@@ -159,3 +159,53 @@ async fn received_sacn_leaves_as_sacn_and_ddp_through_the_show_thread_and_a_relo
         .unwrap()
         .unwrap();
 }
+
+/// A DDP sink and a Govee light whose hosts do not resolve (`.invalid`, RFC 6761) neither
+/// fail their start nor stop the show: the run goes on, and the DDP sink's pulls succeed
+/// while its sending task keeps retrying the lookup (Python resolved on every send).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_device_whose_host_does_not_resolve_leaves_the_show_running() {
+    let port = free_port();
+    let stimulus = tokio::spawn(stimulus(
+        Arc::new(AtomicU16::new(port)),
+        Arc::new(AtomicU8::new(10)),
+    ));
+    let mut builder = GraphBuilder::new();
+    let configs = [
+        ("SacnUniverse", receiving(port)),
+        (
+            "DdpSink",
+            json!({"id": "ddp", "target": "rasl-test.invalid"}),
+        ),
+        (
+            "GoveeLightNode",
+            json!({"id": "govee", "host": "rasl-test.invalid"}),
+        ),
+    ];
+    for (ty, config) in &configs {
+        let node = (get_node_type(ty).unwrap().build)(config).unwrap();
+        builder.add_node(node).unwrap();
+    }
+    builder
+        .connect("in", "dmx", "ddp", "input", None, None, 1, None)
+        .unwrap();
+    let mut plan = builder.build(false).unwrap();
+    for (ty, config) in configs {
+        let id = config["id"].as_str().unwrap().to_string();
+        plan.set_node_info(&id, ty, config);
+    }
+    let (run_plan, nodes) = RunPlan::from_execution_plan(plan);
+    let mut rt = Runtime::new(run_plan, nodes, RuntimeOptions::default()).unwrap();
+    rt.stop_after(0.5);
+    let ran = tokio::time::timeout(Duration::from_secs(10), rt.run()).await;
+    stimulus.abort();
+    ran.expect("the runtime stopped in time")
+        .expect("the show ran although two hosts do not resolve");
+    let stats = rt.monitor().get_all_stats();
+    assert!(
+        stats
+            .get("ddp")
+            .is_some_and(|s| s.success_count > 0 && s.failure_count == 0),
+        "{stats:?}"
+    );
+}

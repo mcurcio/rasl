@@ -88,12 +88,7 @@ mod libm {
         ($($name:ident($($arg:ident: $t:ty),+) -> $r:ty = $fallback:expr;)+) => {
             $(
                 pub fn $name($($arg: $t),+) -> $r {
-                    static F: OnceLock<Option<usize>> = OnceLock::new();
-                    let found = *F.get_or_init(|| {
-                        lookup(CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes())
-                            .expect("a C name"))
-                    });
-                    match found {
+                    match $name::found() {
                         // SAFETY: the C library's function of this name has this signature, and
                         // takes and returns plain floats with no other effect
                         Some(a) => unsafe {
@@ -102,14 +97,27 @@ mod libm {
                         None => $fallback,
                     }
                 }
+
+                /// The C function's address, looked up once (`dlsym`) and kept.
+                pub mod $name {
+                    use super::*;
+
+                    pub fn found() -> Option<usize> {
+                        static F: OnceLock<Option<usize>> = OnceLock::new();
+                        *F.get_or_init(|| {
+                            lookup(CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes())
+                                .expect("a C name"))
+                        })
+                    }
+                }
             )+
 
             /// Whether every maths function was found in the C library (else Rust's own is used).
+            /// Looks each one up and keeps it, so a later call (in a pull on the show thread)
+            /// never runs `dlsym`.
             pub fn all_found() -> bool {
-                [$(stringify!($name)),+].iter().all(|name| {
-                    let c = std::ffi::CString::new(*name).expect("a C name");
-                    lookup(&c).is_some()
-                })
+                let found = [$($name::found().is_some()),+];
+                found.iter().all(|f| *f)
             }
         };
     }
@@ -133,9 +141,56 @@ mod libm {
 /// Whether rasl-color calls the C library's maths functions, as numpy's baseline loops do, and so
 /// can match Python's numbers exactly. `false` on a build with no dynamic C maths library (static
 /// musl, non-unix): there Rust's own functions are used, and results move from Python's by up to
-/// about 1e-4 in ill-conditioned spots (OkHSL saturation of a dark blue).
+/// about 1e-4 in ill-conditioned spots (OkHSL saturation of a dark blue). Looks every function up,
+/// so call it once at start: no colour conversion on the show thread then runs `dlsym`.
 pub fn system_maths() -> bool {
     libm::all_found()
+}
+
+/// The C library the parity reference ran on: Python's colour fixtures and golden traces were
+/// made on x86_64 with this glibc and numpy's baseline kernels (owner, 2026-12-17, rasl-c3m).
+/// Another glibc rounds some maths functions differently (2.41 and later round `cbrtf`, `atan2f`
+/// and others correctly; rasl-c3m measured 5e-4 in OkHSL saturation).
+pub const REFERENCE_LIBC: &str = "glibc 2.39";
+
+/// This process's C library, as the colour fixtures name it (`"glibc 2.39"`), or `None` where it
+/// is not glibc.
+pub fn libc_version() -> Option<String> {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[allow(unsafe_code)]
+    {
+        extern "C" {
+            fn gnu_get_libc_version() -> *const std::ffi::c_char;
+        }
+        // SAFETY: glibc returns a static NUL-terminated string
+        let version = unsafe { std::ffi::CStr::from_ptr(gnu_get_libc_version()) };
+        Some(format!("glibc {}", version.to_string_lossy()))
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    {
+        None
+    }
+}
+
+/// Why this host's colour maths may differ from the parity reference, or `None` when it is the
+/// reference: x86_64, the C library's maths functions found ([`system_maths`]), and
+/// [`REFERENCE_LIBC`].
+pub fn maths_drift() -> Option<String> {
+    let mut why = Vec::new();
+    if !cfg!(target_arch = "x86_64") {
+        why.push(format!("the CPU is {}, not x86_64", std::env::consts::ARCH));
+    }
+    if !system_maths() {
+        why.push("Rust's own maths functions are used (no dynamic libm.so.6)".to_string());
+    }
+    match libc_version() {
+        Some(v) if v == REFERENCE_LIBC => {}
+        Some(v) => why.push(format!("the C library is {v}, not {REFERENCE_LIBC}")),
+        None => why.push(format!(
+            "the C library is not glibc ({REFERENCE_LIBC} is the reference)"
+        )),
+    }
+    (!why.is_empty()).then(|| why.join("; "))
 }
 
 macro_rules! c_maths {

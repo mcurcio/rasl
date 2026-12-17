@@ -469,8 +469,10 @@ mod tests {
             samples.push(start.elapsed().as_secs_f64());
         }
         samples.sort_by(f64::total_cmp);
-        // Python's 1 ms budget, in debug builds too (CI tests those): about 0.5 ms there
-        let budget = 0.001;
+        // Python's 1 ms budget in release. Debug builds (which CI tests) take about 0.4 ms,
+        // and a busy runner pushed that past 1 ms, so they get 3 ms: slack for load, still
+        // well under a 25 ms frame
+        let budget = if cfg!(debug_assertions) { 0.003 } else { 0.001 };
         assert!(samples[100] < budget, "median {}", samples[100]);
     }
 }

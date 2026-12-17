@@ -31,5 +31,7 @@ crc32fast.workspace = true
 base64.workspace = true
 
 [dev-dependencies]
+# test-util: the resolver tests pause tokio's clock
+tokio = { workspace = true, features = ["test-util"] }
 approx.workspace = true
 rasl-runtime.workspace = true

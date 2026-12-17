@@ -36,7 +36,7 @@ pub use models::{
     clamp_to_model, clamp_to_model_in_place, difference, difference_at, hue_columns, mix_into,
     normalize_model, wrap_hue, wrap_hues, wrap_hues_in_place, Component, Model,
 };
-pub use np::system_maths;
+pub use np::{libc_version, maths_drift, system_maths, REFERENCE_LIBC};
 pub use payloads::{
     as_model, coerce_color, color_rows, model_type, new_color, new_generic_color, to_model, COLOR,
     HSBK, HSL, LINEAR, OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW,

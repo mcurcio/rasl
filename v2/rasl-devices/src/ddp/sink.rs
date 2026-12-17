@@ -17,7 +17,7 @@ use serde::Deserialize;
 
 use super::client::{DdpClient, DDP_PORT};
 use crate::common::{
-    check_ge, level_byte, resolve, spawn_outlet, value_error, Outbox, Outlet, SinkStats,
+    check_ge, level_byte, spawn_outlet, value_error, Outbox, Outlet, Resolver, SinkStats,
 };
 
 /// `DdpSink`'s own settings (Python's `DdpSinkNode.Config` less the base settings). The
@@ -196,14 +196,11 @@ impl Node for DdpSinkNode {
         Some(self.config.fps.hz())
     }
 
-    /// Resolve the target once, open a non-blocking socket and start the sending task. A
-    /// target that does not resolve fails the start (the runtime retries it); Python
-    /// resolved on every packet.
+    /// Start the sending task. It looks the target up and opens the socket itself
+    /// ([`Resolver`]): a target that does not resolve never fails the start, so one dark
+    /// strip never stops the show (Python resolved on every packet).
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.span = ctx.span.clone();
-        let addr = resolve(&self.config.target, self.port).await?;
-        let mut client = DdpClient::new(addr);
-        client.connect(false)?;
         let capacity = self.config.max_count.map_or(DEFAULT_FRAME_BYTES, |n| {
             usize::try_from(n)
                 .unwrap_or(usize::MAX)
@@ -220,7 +217,8 @@ impl Node for DdpSinkNode {
             &self.stats,
             DdpOutlet {
                 wait: SEND_WAIT.min(period),
-                client,
+                resolver: Resolver::new(&self.config.target, self.port),
+                client: None,
                 target: self.config.target.clone(),
                 push_every_packet: self.config.push_every_packet,
                 span: self.span.clone(),
@@ -287,7 +285,9 @@ impl Node for DdpSinkNode {
 /// The sending task's side of a [`DdpSinkNode`].
 struct DdpOutlet {
     wait: Duration,
-    client: DdpClient,
+    resolver: Resolver,
+    /// Opened on the first send with an address, and again when the address changes.
+    client: Option<DdpClient>,
     target: String,
     push_every_packet: bool,
     span: tracing::Span,
@@ -303,6 +303,26 @@ impl Outlet for DdpOutlet {
     /// outlet's wait; what is left after that is dropped with the frame (the push flag is on
     /// the last packet only, so a device never shows a part).
     async fn send(&mut self, frame: &DdpFrame) {
+        let lookup = self.resolver.lookup().await;
+        if let Some(e) = &lookup.error {
+            tracing::warn!(parent: &self.span, event = "ddp_resolve_failed", target = %self.target,
+                error = %e, have_address = lookup.addr.is_some());
+        }
+        let Some(addr) = lookup.addr else {
+            return;
+        };
+        if lookup.changed || self.client.is_none() {
+            let mut client = DdpClient::new(addr);
+            if let Err(e) = client.connect(false) {
+                tracing::error!(parent: &self.span, event = "ddp_socket_error", target = %self.target,
+                    error = %e);
+                return;
+            }
+            self.client = Some(client);
+        }
+        let Some(client) = self.client.as_mut() else {
+            return;
+        };
         let started = Instant::now();
         self.diag
             .run(&self.span, &self.target, &frame.bytes, frame.channels);
@@ -310,9 +330,7 @@ impl Outlet for DdpOutlet {
         let mut sending = Duration::ZERO;
         let outcome = loop {
             let attempt = Instant::now();
-            let result = self
-                .client
-                .send_nonblocking(&frame.bytes, offset, self.push_every_packet);
+            let result = client.send_nonblocking(&frame.bytes, offset, self.push_every_packet);
             sending += attempt.elapsed();
             match result {
                 Ok(0) => break Ok(true),
@@ -332,6 +350,7 @@ impl Outlet for DdpOutlet {
                     waited_ms = started.elapsed().as_secs_f64() * 1000.0);
             }
             Err(e) => {
+                self.resolver.send_failed();
                 tracing::error!(parent: &self.span, event = "ddp_send_error", target = %self.target,
                     error = %e);
             }
