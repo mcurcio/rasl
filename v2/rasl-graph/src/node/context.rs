@@ -173,16 +173,6 @@ type PushersFn = Arc<dyn Fn(&str) -> Option<Pusher> + Send + Sync>;
 /// The runtime's clock, seconds.
 pub type ClockFn = Arc<dyn Fn() -> f64 + Send + Sync>;
 
-/// A monotonic clock counting from its first read in the process; the clock a context has
-/// until the runtime gives it its own.
-fn process_clock() -> f64 {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    START
-        .get_or_init(std::time::Instant::now)
-        .elapsed()
-        .as_secs_f64()
-}
-
 /// What the runtime gives a node at start and stop.
 #[derive(Clone)]
 pub struct NodeContext {
@@ -216,11 +206,13 @@ impl NodeContext {
             wiring,
             spawn: Arc::new(spawn),
             pushers: Arc::new(pushers),
-            clock: Arc::new(process_clock),
+            clock: Arc::new(rasl_signal::monotonic),
         }
     }
 
-    /// This context with the runtime's clock, the one [`crate::TickContext::wall_time`] reads.
+    /// This context with the runtime's clock, the one [`crate::TickContext::wall_time`] reads
+    /// (by default [`rasl_signal::monotonic`], which a live runtime uses; a test or a
+    /// simulated clock replaces it).
     #[must_use]
     pub fn with_clock(mut self, clock: ClockFn) -> Self {
         self.clock = clock;

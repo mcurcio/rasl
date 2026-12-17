@@ -12,6 +12,7 @@
 //! - [`bins`]: positions as fractions of a range, the bins of a table, and slots of bins.
 
 pub mod bins;
+pub mod clock;
 pub mod counter;
 pub mod frame;
 pub mod matrix;
@@ -19,6 +20,7 @@ pub mod payload;
 pub mod rng;
 pub mod smoothing;
 
+pub use clock::monotonic;
 pub use counter::RollingCounter;
 pub use frame::{Frame, MetaValue, Metadata};
 pub use matrix::{MatrixPayload, Tags};
@@ -27,6 +29,7 @@ pub use payload::{
     PayloadDescriptor, PayloadError, PayloadKind, PayloadRegistration, PayloadType, ToModelFn,
     BOOL, COUNTER, FRAME_PAYLOAD, LEVELS, MATRIX,
 };
+pub use rng::RngError;
 pub use smoothing::share;
 
 #[doc(hidden)]

@@ -162,8 +162,21 @@ mod frequency {
 
     #[test]
     fn test_anything_else_is_refused() {
-        // Python also refuses True, None and [30]; Rust's types rule those out.
         assert!(Frequency::parse("fast").is_err());
+        // what a config can hold that is not text or a number, as Python refuses it
+        for (value, repr) in [
+            (serde_json::json!(true), "True"),
+            (serde_json::Value::Null, "None"),
+            (serde_json::json!([30]), "[...]"),
+        ] {
+            let error = serde_json::from_value::<Frequency>(value)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                format!("a frequency is a number of hertz, such as 30, 30hz or 30fps (got {repr})")
+            );
+        }
     }
 
     #[test]
@@ -246,4 +259,38 @@ mod in_a_config {
             r#"{"period":"2s","fps":"30hz"}"#
         );
     }
+}
+
+#[test]
+fn a_unit_of_another_quantity_is_named_as_python_names_it() {
+    assert_eq!(
+        Duration::parse("5m").unwrap_err().0,
+        "'5m' is neither a time nor a frequency"
+    );
+    assert_eq!(
+        Duration::parse("5xyz").unwrap_err().0,
+        "cannot read '5xyz' as a number with a unit"
+    );
+    let error = serde_json::from_value::<Duration>(serde_json::json!(false)).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a duration is written as a number with a time unit, such as 50ms (got False)"
+    );
+}
+
+#[test]
+fn minus_zero_is_zero_for_eq_hash_and_ord() {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let minus = Duration::parse("-0s").unwrap();
+    let zero = Duration::parse("0s").unwrap();
+    let hash = |d: Duration| {
+        let mut h = DefaultHasher::new();
+        d.hash(&mut h);
+        h.finish()
+    };
+    assert_eq!(minus, zero);
+    assert_eq!(minus.cmp(&zero), std::cmp::Ordering::Equal);
+    assert_eq!(hash(minus), hash(zero));
+    assert_eq!(Duration::from_seconds(-0.0).unwrap(), zero);
 }

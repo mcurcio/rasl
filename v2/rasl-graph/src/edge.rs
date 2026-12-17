@@ -19,13 +19,12 @@ impl Slice {
         self.end.is_none()
     }
 
-    /// The slice's length on a port of `port_channels` elements, or `None` when both are unbounded.
-    pub fn length(&self, port_channels: Option<usize>) -> Option<usize> {
-        match (self.end, port_channels) {
-            (Some(end), _) => Some(end - self.start),
-            (None, Some(n)) => Some(n - self.start),
-            (None, None) => None,
-        }
+    /// The slice's length on a port of `port_channels` elements, or `None` when both are
+    /// unbounded. Negative when `start` is past the end, as Python's (a load error then
+    /// reports it as written).
+    pub fn length(&self, port_channels: Option<usize>) -> Option<i64> {
+        let end = self.end.or(port_channels)?;
+        Some(end as i64 - self.start as i64)
     }
 }
 
