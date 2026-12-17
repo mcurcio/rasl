@@ -7,6 +7,10 @@
 
 use std::path::Path;
 
+// The node crates register their types through inventory, which links only crates in use.
+use rasl_devices as _;
+use rasl_nodes as _;
+
 fn check(name: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let config = root.join(format!("{name}.conf"));

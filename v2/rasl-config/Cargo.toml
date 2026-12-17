@@ -12,9 +12,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-rasl-runtime.workspace = true
-rasl-nodes.workspace = true
-rasl-devices.workspace = true
 rasl-graph.workspace = true
 rasl-signal.workspace = true
 rasl-units.workspace = true
@@ -27,4 +24,7 @@ knobly.workspace = true
 
 
 [dev-dependencies]
+# Linked for the shipped-config plan check (tests/shipped_plans.rs), whose node types they register.
+rasl-nodes.workspace = true
+rasl-devices.workspace = true
 serde_json.workspace = true

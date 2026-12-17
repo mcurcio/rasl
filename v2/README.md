@@ -19,7 +19,7 @@ so an import against the order does not compile. Crates joined by `|` never depe
 | `rasl-nodes` | `nodes/` | graph, color, signal, units |
 | `rasl-devices` | `devices/` | graph, color, signal, units |
 | `rasl-runtime` | `runtime/` | graph, color, signal, units |
-| `rasl-config` | `config/` | runtime, nodes, devices and below; knobly |
+| `rasl-config` | `config/` | graph and below; knobly (nodes and devices in its tests) |
 | `rasl-app` (binary `rasl`) | `app/` | everything |
 | `rasl-parity` | the parity harness | everything |
 
