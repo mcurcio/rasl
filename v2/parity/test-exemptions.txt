@@ -29,8 +29,6 @@ tests/graph/test_routing.py::TestInputPortProgram::test_a_source_that_fails_its_
 tests/graph/test_node.py::TestTransformNodeConfig::test_transform_node_config_defaults  TransformNodeConfig aliases BaseNodeConfig in Rust; a node's kind is on NodeType.kind
 
 # S6 Devices (PR 40)
-tests/devices/sacn/test_transport.py::test_a_closed_loop_does_not_raise_on_the_receive_thread  no library receive thread in Rust: the receive task ends with its socket
-tests/devices/sacn/test_protocol.py::test_decode_tolerates_non_bytes  decode takes &[u8]; non-bytes cannot reach it
 
 # S7 Runtime (PR 37)
 tests/runtime/test_collector.py::test_nothing_is_collected_before_begin  IdleCollector has no Rust counterpart: no garbage collector
@@ -45,12 +43,8 @@ tests/runtime/test_runtime.py::TestDebugFrames::test_reading_a_recycled_frame_fa
 tests/runtime/test_runtime.py::TestNodesOwnTheirPorts::test_each_node_gets_its_own_ports_from_the_class_declaration  a Rust node owns its port specs by construction
 tests/runtime/test_timing.py::test_a_wiring_rate_without_wiring_is_an_error  pull_rate always receives the wiring
 tests/runtime/test_timing.py::test_a_rate_function_of_the_wrong_shape_names_the_node_and_the_fix  pull_rate's signature is checked by the compiler
-tests/runtime/test_timing.py::test_an_error_inside_a_rate_function_is_not_reported_as_a_wrong_shape  pull_rate's signature is checked by the compiler
 
 # S8 Config: config tests with no rasl-config counterpart.
-tests/config/test_shipped.py::TestIsShipped::test_paths_under_the_folder  shipped graph files are compiled into rasl-config; their path is rasl:<name>.conf, not a folder
-tests/config/test_shipped.py::TestIsShipped::test_a_link_into_the_folder_is_followed  shipped graph files are compiled in: there is no folder to link into
-tests/config/test_shipped.py::TestLoading::test_the_folder_is_read_when_called  shipped graph files are compiled in: there is no folder to read
 
 # S0 Foundation (PR 33)
 tests/signal/test_counter.py::test_it_is_immutable  RollingCounter has no mutating API; Rust's types enforce it
