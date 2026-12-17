@@ -33,19 +33,30 @@ import-linter does.
   Coercion follows Python's rules: a port of a type takes a strict ancestor by retyping it.
 - **Nodes** (`rasl-graph`): the `Node` trait mirrors `graph/node/protocol.py` and `base.py`:
   async `start` and `stop`, a synchronous `pull(tick, io)`, and hooks with Python's defaults
-  (`pull_rate`, `output_counts`, `validate_connections`, `prepare_update`/`apply_update`).
+  (`pull_rate`, `output_counts`, `validate_connections`, `apply_update`).
   Every node embeds a `NodeBase` (id, metadata, error limit) built from its `BaseNodeConfig`.
   A node type registers with `register_node!` under its Python name; `parse_node_config`
   reads the base settings and the node's own serde struct (Python's field names,
-  `deny_unknown_fields`) apart. Reloads are two-phase (`prepare_update`, then
-  `commit_update`), so a refused reload changes nothing. Shared resources are held by a
+  `deny_unknown_fields`) apart. Reloads are two-phase: `prepare_update` runs the node
+  type's check (`NodeType::with_update`) on the old and new settings, and builds any
+  restarting node, on the control side; `commit_update` only moves the result in on the
+  show thread. A refused reload changes nothing. Shared resources are held by a
   `Lease`. `rasl_graph::testing` runs a node without a runtime;
   `rasl-graph/tests/contract.rs` is a worked example.
-- **Real time**: `pull` and end-of-tick hooks run on the show thread and, in the steady
-  state, never block, make a system call or allocate. Outputs are double-buffered
-  (`PortIo::acquire`, `commit`, `previous`; `OutputBuffers`), and all device I/O runs in
-  other tasks, fed through `rasl_graph::mailbox` (latest-wins `Mailbox`, every-value `Queue`)
-  (owner, 2026-12-17).
+- **Real time** (owner, 2026-12-17): `pull` and end-of-tick hooks run on the show thread
+  and, in the steady state, never block, lock, make a system call, or allocate or free.
+  - Outputs are double-buffered as Python's `OutputPort` (`PortIo::acquire`, `commit`,
+    `previous`; `OutputBuffers`): published after the pull, buffers kept for good and lent
+    through `Arc::get_mut`, a third allocated only when a reader holds a frame past the next
+    publish (counted: `OutputBuffers::fallbacks`).
+  - All device I/O runs in other tasks, fed through `rasl_graph::mailbox` (latest-wins
+    `Mailbox`, every-value `Queue`, both wait-free). Show-side writers do not wake their
+    readers: the runtime rings a `Bell` once per tick and a relay thread wakes them, so the
+    show thread's only system call besides its tick sleep is that one futex wake.
+  - Pushed frames (`PushSink`) are latest-wins per slot, batches atomic and bounded, and
+    never freed on the show thread.
+  - `rasl_graph::testing::alloc` counts a pull's allocator calls; the contract tests show
+    a pull at zero.
 - **Time**: every frame is stamped on one clock, `rasl_signal::monotonic` (the runtime's, which
   `NodeContext::now` and `TickContext::wall_time` read).
 - **Errors**: a message-only error whose text is Python's is a `thiserror` newtype over
