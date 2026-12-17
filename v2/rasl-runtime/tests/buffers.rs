@@ -191,18 +191,24 @@ async fn test_an_acquire_without_a_commit_publishes_nothing() {
         })
         .await;
     assert_eq!(published, Some(vec![1.0; 3]));
-    let seen: Seen<bool> = Arc::default();
+    assert_eq!(
+        previous_next_pull(&mut f).await,
+        Some(vec![1.0; 3]),
+        "previous is the last published frame"
+    );
+}
+
+/// What `previous` gives in the next pull.
+async fn previous_next_pull(f: &mut Fixture) -> Option<Vec<f32>> {
+    let seen: Seen<Option<Vec<f32>>> = Arc::default();
     let s = Arc::clone(&seen);
     f.pull(move |io| {
-        *s.lock().unwrap() = Some(io.previous("out").is_none());
+        *s.lock().unwrap() = Some(io.previous("out").map(|p| p.iter().copied().collect()));
         Ok(())
     })
     .await;
-    assert_eq!(
-        *seen.lock().unwrap(),
-        Some(true),
-        "nothing unpublished is a previous frame"
-    );
+    let previous = seen.lock().unwrap().clone();
+    previous.expect("pulled")
 }
 
 #[tokio::test]
@@ -290,6 +296,35 @@ async fn test_a_failed_pull_publishes_nothing_it_committed() {
         })
         .await;
     assert_eq!(published, Some(vec![1.0; 3]));
+    assert_eq!(
+        previous_next_pull(&mut f).await,
+        Some(vec![1.0; 3]),
+        "previous is the last published frame"
+    );
+}
+
+#[tokio::test]
+async fn test_a_node_that_commits_every_pull_reuses_its_buffers_once_warm() {
+    let mut f = Fixture::new(&MATRIX);
+    let mut arrays = std::collections::BTreeSet::new();
+    for n in 0..20 {
+        f.pull(move |io| commit(io, n as f32, 3)).await;
+        let data = f
+            .published_frame()
+            .unwrap()
+            .payload()
+            .as_matrix()
+            .unwrap()
+            .shared_data();
+        if n >= 2 {
+            arrays.insert(Arc::as_ptr(data) as usize);
+        }
+    }
+    assert_eq!(
+        arrays.len(),
+        2,
+        "two arrays take turns: nothing is allocated per pull"
+    );
 }
 
 #[tokio::test]

@@ -92,8 +92,9 @@ impl PortIo for NodeIo<'_> {
                 Ok(())
             }
             Err(e) => {
-                // The data was not published, so it is no output's previous frame
-                slot.buffers.forget_previous();
+                // Nothing this pull put on the output is published
+                slot.pending = None;
+                slot.buffers.discard_unpublished();
                 Err(NodeError::from_error(e))
             }
         }
@@ -538,25 +539,24 @@ impl Executor {
 
     /// After a pull: publish what it wrote or committed (a pushed output's at the start of
     /// the next tick), or drop it if the pull failed. What was committed before a buffer was
-    /// acquired again and not committed is incomplete, and dropped too.
+    /// acquired again and not committed is incomplete, and dropped too. A dropped frame is
+    /// no output's previous one: the next pull's previous is the last published frame.
     fn settle_outputs(ports: &mut NodePorts, latest: &mut HashMap<PortKey, Frame>, publish: bool) {
         for slot in &mut ports.outputs {
             let written = slot.pending.take();
             let complete = !std::mem::take(&mut slot.acquired);
-            match written {
-                Some(frame) if publish && complete => {
-                    if slot.pushed {
-                        slot.next_tick = Some(frame);
-                    } else {
-                        latest.insert(slot.key.clone(), frame);
-                    }
-                }
-                Some(_) => {
-                    // Never published, so no reader's previous frame
-                    slot.buffers.forget_previous();
-                }
-                None => {}
+            if !(publish && complete) {
+                slot.buffers.discard_unpublished();
+                continue;
             }
+            if let Some(frame) = written {
+                if slot.pushed {
+                    slot.next_tick = Some(frame);
+                } else {
+                    latest.insert(slot.key.clone(), frame);
+                }
+            }
+            slot.buffers.mark_published();
         }
     }
 }
