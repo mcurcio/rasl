@@ -1,6 +1,7 @@
 //! Effect nodes for animation and modulation. A port of `src/rasl/nodes/effects/`.
 
 pub mod allocate;
+pub mod bands;
 pub mod cron;
 pub mod crossfade;
 pub mod energy;
