@@ -12,11 +12,14 @@
 //!
 //! The builder, routing, counts, plan and order (S4) build on these.
 
+pub mod buffers;
 pub mod edge;
+pub mod mailbox;
 pub mod node;
 pub mod ports;
 pub mod testing;
 
+pub use buffers::OutputBuffers;
 pub use edge::{Edge, Slice};
 pub use node::{
     base::{commit_update, prepare_update, NodeBase, PreparedUpdate},
@@ -29,7 +32,7 @@ pub use node::{
         Resources,
     },
     error::NodeError,
-    io::PortIo,
+    io::{Acquired, FrameHeader, PortIo},
     registry::{
         get_node_type, list_node_types, node_registry, NodeKind, NodeType, PlanView,
         PlanWarningsFn, PositionalFn,

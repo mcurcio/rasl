@@ -41,6 +41,11 @@ import-linter does.
   `commit_update`), so a refused reload changes nothing. Shared resources are held by a
   `Lease`. `rasl_graph::testing` runs a node without a runtime;
   `rasl-graph/tests/contract.rs` is a worked example.
+- **Real time**: `pull` and end-of-tick hooks run on the show thread and, in the steady
+  state, never block, make a system call or allocate. Outputs are double-buffered
+  (`PortIo::acquire`, `commit`, `previous`; `OutputBuffers`), and all device I/O runs in
+  other tasks, fed through `rasl_graph::mailbox` (latest-wins `Mailbox`, every-value `Queue`)
+  (owner, 2026-12-17).
 - **Time**: every frame is stamped on one clock, `rasl_signal::monotonic` (the runtime's, which
   `NodeContext::now` and `TickContext::wall_time` read).
 - **Errors**: a message-only error whose text is Python's is a `thiserror` newtype over

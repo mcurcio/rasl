@@ -78,7 +78,9 @@ pub type CloseFn =
 /// sender sends its sync packet, a receiver drops idle universes.
 pub trait EndOfTick: Send + Sync {
     /// Called once per tick after every pull, also when a pull failed, never during a plan
-    /// update. An error is logged by the runtime, rate-limited, as Python logs it; the hook
+    /// update. Runs on the show thread under the same rules as [`crate::Node::pull`]: no
+    /// blocking, system calls or allocation in the steady state (hand I/O to a task through
+    /// [`crate::mailbox`]). An error is logged by the runtime, rate-limited, as Python logs it; the hook
     /// stays registered.
     ///
     /// # Errors
