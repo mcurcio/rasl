@@ -16,8 +16,8 @@ use std::sync::Arc;
 
 use ndarray::{Array1, Array2, ArrayView1, Axis};
 use rasl_signal::{
-    register_payload_type, MatrixPayload, Payload, PayloadCoercionError, PayloadError, PayloadKind,
-    PayloadType, Tags, MATRIX,
+    register_payload_type, MatrixPayload, MixError, Payload, PayloadCoercionError, PayloadError,
+    PayloadKind, PayloadType, Tags, MATRIX,
 };
 
 use crate::error::ColorError;
@@ -31,6 +31,7 @@ use crate::{convert, convert_finite};
 /// built with [`new_generic_color`].
 pub static COLOR: PayloadType = PayloadType {
     coerced_type: Some(color_coerced_type),
+    mix: Some(color_mix),
     from_data: Some(color_from_data),
     ..PayloadType::plain(
         "ColorPayload",
@@ -48,6 +49,7 @@ macro_rules! model_type {
             from_data: Some(model_from_data),
             model: Some($model),
             to_model: Some(convert_into),
+            mix: Some(color_mix),
             ..PayloadType::plain(
                 $class,
                 "color",
@@ -186,6 +188,40 @@ pub fn model_of(payload: &MatrixPayload) -> Option<Model> {
         .as_deref()
         .and_then(|m| m.parse().ok())
         .or_else(|| model_of_type(payload.payload_type()))
+}
+
+/// [`MixFn`](rasl_signal::MixFn) for every colour type: both colours in their model
+/// ([`model_of`]), blended by [`crate::mix_into`], so hues go the short way round as the
+/// Crossfade node blends them. An untagged [`COLOR`] payload has no hue columns (it is read as
+/// sRGB) and blends linearly.
+///
+/// # Errors
+/// [`MixError::Models`] when the two colours are in different models, and
+/// [`MixError::Shapes`] when their width is not their model's.
+fn color_mix(
+    a: &MatrixPayload,
+    b: &MatrixPayload,
+    w: f32,
+    out: ndarray::ArrayViewMut2<'_, f32>,
+) -> Result<(), MixError> {
+    let (ma, mb) = (model_of(a), model_of(b));
+    if ma != mb {
+        let name = |m: Option<Model>| m.map_or("srgb", Model::name);
+        return Err(MixError::Models {
+            a: name(ma),
+            b: name(mb),
+        });
+    }
+    let shape = |d: &[usize]| [d[0], d[1]];
+    let shapes = MixError::Shapes {
+        a: shape(a.data().shape()),
+        b: shape(b.data().shape()),
+        out: shape(out.shape()),
+    };
+    if ma.is_some_and(|m| m.components() != a.channels()) {
+        return Err(shapes);
+    }
+    crate::mix_into(a.data().view(), b.data().view(), w, ma, out).map_err(|_| shapes)
 }
 
 /// The encoding label a type's constructor gives when none is named: `hsbk`, `linear` and

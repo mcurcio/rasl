@@ -69,6 +69,64 @@ pub type CompatibleFn = fn(&'static PayloadType, &'static PayloadType) -> bool;
 /// model): [`PayloadType::to_model`].
 pub type ToModelFn =
     fn(target: &'static PayloadType, &MatrixPayload) -> Result<MatrixPayload, PayloadError>;
+/// Mixes two payloads of one type into a buffer: [`PayloadType::mix_into`] has the rules.
+/// Called only with `a`, `b` and `out` of one shape, and both payloads of the type.
+pub type MixFn = fn(
+    a: &MatrixPayload,
+    b: &MatrixPayload,
+    w: f32,
+    out: ndarray::ArrayViewMut2<'_, f32>,
+) -> Result<(), MixError>;
+
+/// Two payloads that [`PayloadType::mix_into`] cannot mix. Building one allocates nothing,
+/// so a caller on the show thread can refuse a mix and fall back to a cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MixError {
+    /// A payload is not of the type mixing it.
+    #[error("cannot mix a {a} with a {b} as a {with}")]
+    Types {
+        /// The first payload's type.
+        a: &'static str,
+        /// The second payload's type.
+        b: &'static str,
+        /// The type asked to mix them.
+        with: &'static str,
+    },
+    /// The payloads, or the buffer, differ in shape (rows x columns).
+    #[error("cannot mix a {a:?} payload with a {b:?} one into a {out:?} buffer")]
+    Shapes {
+        /// The first payload's shape.
+        a: [usize; 2],
+        /// The second payload's shape.
+        b: [usize; 2],
+        /// The buffer's shape.
+        out: [usize; 2],
+    },
+    /// The payloads hold their values in different models (colours tagged `hsl` and
+    /// `oklab`): mixing them needs a conversion first.
+    #[error("cannot mix {a} values with {b} values")]
+    Models {
+        /// The first payload's model.
+        a: &'static str,
+        /// The second payload's model.
+        b: &'static str,
+    },
+}
+
+/// [`MixFn`] for values that blend linearly: `out = a + (b - a) * w`, element by element,
+/// in `f32` and in that order (the Crossfade node's arithmetic). NaN stays NaN.
+pub fn mix_linear(
+    a: &MatrixPayload,
+    b: &MatrixPayload,
+    w: f32,
+    mut out: ndarray::ArrayViewMut2<'_, f32>,
+) -> Result<(), MixError> {
+    ndarray::Zip::from(&mut out)
+        .and(a.data())
+        .and(b.data())
+        .for_each(|o, &x, &y| *o = x + (y - x) * w);
+    Ok(())
+}
 
 /// A payload type: Python's payload class, as data.
 ///
@@ -104,6 +162,10 @@ pub struct PayloadType {
     /// this model), or `None` if none does. Set by the crate that declares the type, so a
     /// port that needs a conversion is checked when the graph is built.
     pub to_model: Option<ToModelFn>,
+    /// How two payloads of this type blend ([`PayloadType::mix_into`]), or `None` for a type
+    /// whose values do not blend (a mask, a table, discrete values), which switches from
+    /// one payload to the other halfway. Not inherited: a type declares its own.
+    pub mix: Option<MixFn>,
 }
 
 impl PayloadType {
@@ -128,6 +190,56 @@ impl PayloadType {
             is_compatible_with: None,
             model: None,
             to_model: None,
+            mix: None,
+        }
+    }
+
+    /// Write `a` moved `w` of the way towards `b` into `out`, for `w` from 0 to 1 (other
+    /// values are not checked and extrapolate). `w = 0` gives `a`; `w = 1` gives `b` to
+    /// within rounding, so a fade that has ended uses `b` itself. The
+    /// type's [`PayloadType::mix`] does the blend; a type without one copies `a` while `w`
+    /// is under 0.5 and `b` from 0.5 on.
+    ///
+    /// For the show thread: it allocates, locks and frees nothing, and neither does a
+    /// refusal. `out` is a buffer the caller sized beforehand.
+    ///
+    /// # Errors
+    /// [`MixError::Types`] unless both payloads are of exactly this type,
+    /// [`MixError::Shapes`] unless `a`, `b` and `out` have one shape, and what the type's
+    /// own blend refuses ([`MixError::Models`] for colours of two models).
+    pub fn mix_into(
+        &'static self,
+        a: &MatrixPayload,
+        b: &MatrixPayload,
+        w: f32,
+        mut out: ndarray::ArrayViewMut2<'_, f32>,
+    ) -> Result<(), MixError> {
+        if !std::ptr::eq(a.payload_type(), self) || !std::ptr::eq(b.payload_type(), self) {
+            return Err(MixError::Types {
+                a: a.payload_type().class_name,
+                b: b.payload_type().class_name,
+                with: self.class_name,
+            });
+        }
+        let shape = |d: &[usize]| [d[0], d[1]];
+        let (sa, sb, so) = (
+            shape(a.data().shape()),
+            shape(b.data().shape()),
+            shape(out.shape()),
+        );
+        if sa != sb || sa != so {
+            return Err(MixError::Shapes {
+                a: sa,
+                b: sb,
+                out: so,
+            });
+        }
+        match self.mix {
+            Some(mix) => mix(a, b, w, out),
+            None => {
+                out.assign(if w < 0.5 { a.data() } else { b.data() });
+                Ok(())
+            }
         }
     }
 
@@ -256,26 +368,33 @@ pub static FRAME_PAYLOAD: PayloadType =
     PayloadType::plain("FramePayload", "payload", None, None, PayloadKind::Abstract);
 
 /// `MatrixPayload`: numeric rows, the base of every numeric type. Names `matrix`, `array`.
-pub static MATRIX: PayloadType = PayloadType::plain(
-    "MatrixPayload",
-    "matrix",
-    Some(&FRAME_PAYLOAD),
-    None,
-    PayloadKind::Matrix,
-);
+/// Mixes linearly.
+pub static MATRIX: PayloadType = PayloadType {
+    mix: Some(mix_linear),
+    ..PayloadType::plain(
+        "MatrixPayload",
+        "matrix",
+        Some(&FRAME_PAYLOAD),
+        None,
+        PayloadKind::Matrix,
+    )
+};
 
 /// `LevelsPayload`: device levels, already encoded for a device's output stage. Never a
-/// color: no color type descends from it. Name `levels`.
-pub static LEVELS: PayloadType = PayloadType::plain(
-    "LevelsPayload",
-    "levels",
-    Some(&MATRIX),
-    None,
-    PayloadKind::Matrix,
-);
+/// color: no color type descends from it. Name `levels`. Mixes linearly.
+pub static LEVELS: PayloadType = PayloadType {
+    mix: Some(mix_linear),
+    ..PayloadType::plain(
+        "LevelsPayload",
+        "levels",
+        Some(&MATRIX),
+        None,
+        PayloadKind::Matrix,
+    )
+};
 
 /// `BoolPayload`: a mask; every value is 0.0 or 1.0 (non-zero data reads as 1). Names
-/// `bool`, `boolean`.
+/// `bool`, `boolean`. Does not blend: a mix switches halfway.
 pub static BOOL: PayloadType = PayloadType {
     validate: Some(|_, data| {
         data.mapv_inplace(|v| if v != 0.0 { 1.0 } else { 0.0 });

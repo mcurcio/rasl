@@ -33,7 +33,7 @@ pub use convert::convert;
 pub use error::ColorError;
 pub use light::LIGHT_TYPES;
 pub use models::{
-    clamp_to_model, difference, hue_columns, normalize_model, wrap_hues, Component, Model,
+    clamp_to_model, difference, hue_columns, mix_into, normalize_model, wrap_hues, Component, Model,
 };
 pub use np::system_maths;
 pub use payloads::{

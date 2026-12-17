@@ -8,7 +8,7 @@
 use std::fmt;
 use std::str::FromStr;
 
-use ndarray::{Array2, ArrayView2, Zip};
+use ndarray::{Array2, ArrayView2, ArrayViewMut2, Zip};
 
 use crate::error::{shape_repr, ColorError};
 use crate::np;
@@ -188,6 +188,11 @@ impl FromStr for Model {
 /// # Errors
 /// [`ColorError::Value`] (`Unknown color model: ...`) for any other name.
 pub fn normalize_model(name: &str) -> Result<Model, ColorError> {
+    // A canonical name, as tags hold them, is found without allocating (mixing on the show
+    // thread reads a colour's model tag)
+    if let Some(&model) = Model::ALL.iter().find(|m| m.name() == name) {
+        return Ok(model);
+    }
     let lower = name.to_lowercase();
     let model = match lower.as_str() {
         "rgb" | "srgb" => Model::Srgb,
@@ -314,6 +319,44 @@ pub fn difference(
             };
         });
     Ok(delta)
+}
+
+/// `from` moved `w` of the way to `to`, written into `out`: hue columns of `model` go the
+/// short way round the wheel and are wrapped into 0 up to 1, every other column (and every
+/// column when `model` is `None`) blends linearly. The same numbers, bit for bit, as
+/// `wrap_hues(from + difference(to, from, model) * w, model)`, which the Crossfade node
+/// computes, but with no broadcasting and nothing allocated. NaN stays NaN.
+///
+/// # Errors
+/// [`ColorError::Value`] if the three arrays differ in shape or do not have the model's
+/// number of columns (the message allocates; the check before it does not).
+pub fn mix_into(
+    from: ArrayView2<'_, f32>,
+    to: ArrayView2<'_, f32>,
+    w: f32,
+    model: Option<Model>,
+    mut out: ArrayViewMut2<'_, f32>,
+) -> Result<(), ColorError> {
+    if from.shape() != to.shape() || from.shape() != out.shape() {
+        return Err(ColorError::value(format!(
+            "cannot mix {} with {} into {}",
+            shape_repr(from.shape()),
+            shape_repr(to.shape()),
+            shape_repr(out.shape())
+        )));
+    }
+    check_width(model, from.ncols())?;
+    Zip::indexed(&mut out)
+        .and(&from)
+        .and(&to)
+        .for_each(|(_, j), o, &y, &x| {
+            let plain = x - y;
+            *o = match model {
+                Some(m) if m.is_hue(j) => wrap_hue(y + (np::rem(plain + 0.5, 1.0) - 0.5) * w),
+                _ => y + plain * w,
+            };
+        });
+    Ok(())
 }
 
 /// `data` with each hue column of `model` wrapped into 0 up to, not including, 1 (1.25 turns becomes
