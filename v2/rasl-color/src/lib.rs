@@ -35,6 +35,7 @@ pub use light::LIGHT_TYPES;
 pub use models::{
     clamp_to_model, difference, hue_columns, normalize_model, wrap_hues, Component, Model,
 };
+pub use np::system_maths;
 pub use payloads::{
     as_model, coerce_color, color_rows, model_type, new_color, new_generic_color, to_model, COLOR,
     HSBK, HSL, LINEAR, OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW,

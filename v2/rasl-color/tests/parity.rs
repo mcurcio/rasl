@@ -4,20 +4,24 @@
 
 mod common;
 
-use common::{close32, close64, f64s, fixtures, rows, ulps32};
+use common::{close64, f64s, fixtures, rows, ulps32};
 use ndarray::Array2;
-use rasl_color::light::{
-    peak_light_rows, scale_light_rows, srgb_decode, srgb_encode, Factor, LIGHT_MODELS,
-};
+use rasl_color::light::{peak_light_rows, scale_light_rows, srgb_decode, srgb_encode, Factor};
 use rasl_color::{convert, normalize_model, Model};
 
-/// The largest float32 difference between two arrays, and whether every value is within contract 3.
+/// The plan's S3 bound: equal (NaN to NaN), or within 1e-12 absolute (only matmul sums near 0
+/// differ, by about 1e-15).
+fn exact(a: f32, b: f32) -> bool {
+    a == b || (a.is_nan() && b.is_nan()) || (f64::from(a) - f64::from(b)).abs() <= 1e-12
+}
+
+/// The largest float32 difference between two arrays, and how many values break [`exact`].
 fn compare(rust: &Array2<f32>, python: &Array2<f32>) -> (u64, f32, usize) {
     assert_eq!(rust.shape(), python.shape());
     let (mut worst_ulp, mut worst_abs, mut bad) = (0, 0.0_f32, 0);
     for (&a, &b) in rust.iter().zip(python.iter()) {
         let u = ulps32(a, b);
-        if !close32(a, b) {
+        if !exact(a, b) {
             bad += 1;
         }
         if u != u64::MAX {
@@ -31,7 +35,16 @@ fn compare(rust: &Array2<f32>, python: &Array2<f32>) -> (u64, f32, usize) {
 }
 
 #[test]
-fn every_conversion_matches_python_within_float32_tolerance() {
+fn the_maths_functions_are_the_c_library_s() {
+    // Without them (a static or non-glibc build) results move from Python's by up to 1e-4
+    assert!(
+        rasl_color::system_maths(),
+        "rasl-color is using Rust's own maths functions, not the C library's"
+    );
+}
+
+#[test]
+fn every_conversion_matches_python_within_1e_12() {
     let data = fixtures();
     let mut failures = Vec::new();
     let mut overall = 0;
@@ -51,7 +64,15 @@ fn every_conversion_matches_python_within_float32_tolerance() {
         }
     }
     println!("largest difference over all conversions: {overall} float32 ulp");
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "{}\n(fixtures written on {} {} with numpy {}; another C library or numpy's SIMD kernels move \
+         results, see rasl-c3m)",
+        failures.join("\n"),
+        data["libc"].as_str().unwrap_or("?"),
+        data["machine"].as_str().unwrap_or("?"),
+        data["numpy"].as_str().unwrap_or("?"),
+    );
 }
 
 #[test]
@@ -81,16 +102,7 @@ fn peak_and_scaled_light_match_python() {
         let peaks = peak_light_rows(model, input.view()).expect("peak");
         let want = f64s(&entry["peak"]);
         for (i, (&p, &w)) in peaks.iter().zip(&want).enumerate() {
-            // float64 out, but read from float32 rows converted in float32 for non-light models
-            let tol = if LIGHT_MODELS.contains(&model) {
-                1e-12
-            } else {
-                1e-6
-            };
-            assert!(
-                (p - w).abs() <= tol * w.abs().max(1.0),
-                "{name} peak {i}: {p} vs {w}"
-            );
+            assert!(close64(p, w), "{name} peak {i}: {p} vs {w}");
         }
         if let Some(factors) = entry.get("factors") {
             let factors = f64s(factors);

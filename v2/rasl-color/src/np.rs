@@ -31,92 +31,111 @@ pub(crate) trait Real: Float + std::fmt::Debug + Default + 'static {
 
 /// The C library's maths, which numpy's baseline loops call, so results stay equal to numpy's.
 ///
-/// Rust links its own correctly rounded `cbrt` and `cbrtf` into every binary, which hides the C
-/// library's (glibc's `cbrtf` is off by an ULP now and then, and Okhsl's saturation of a dark blue
-/// turns that into 1e-4). So those two are looked up at run time in the C library ([`system`]),
-/// falling back to Rust's where there is no dynamic loader.
+/// Every function is looked up at run time in the C maths library itself (`libm.so.6` on Linux,
+/// the process's own symbols on macOS), never linked by name: Rust links its own correctly rounded
+/// `cbrt` and `cbrtf` into every binary, which would hide the C library's (glibc's `cbrtf` is off
+/// by an ULP now and then, and OkHSL's saturation of a dark blue turns that into 1e-4), and a
+/// future toolchain could do the same for any other. Where the lookup fails (a static or non-glibc
+/// build, no dynamic loader) Rust's own function is used, and [`system_maths`] says so.
 #[allow(unsafe_code)]
 mod libm {
+    use std::ffi::{c_void, CStr};
     use std::sync::OnceLock;
 
+    /// The handle symbols are looked up in, or null for none.
     #[cfg(unix)]
-    fn lookup(name: &std::ffi::CStr) -> Option<usize> {
+    fn library() -> usize {
         extern "C" {
-            fn dlsym(
-                handle: *mut std::ffi::c_void,
-                symbol: *const std::ffi::c_char,
-            ) -> *mut std::ffi::c_void;
+            fn dlopen(filename: *const std::ffi::c_char, flag: i32) -> *mut c_void;
         }
-        // RTLD_DEFAULT: the global symbols, where Rust's own (local) cbrt is not
-        #[cfg(target_os = "macos")]
-        let default = -2isize as *mut std::ffi::c_void;
-        #[cfg(not(target_os = "macos"))]
-        let default = std::ptr::null_mut();
+        static HANDLE: OnceLock<usize> = OnceLock::new();
+        *HANDLE.get_or_init(|| {
+            #[cfg(target_os = "macos")]
+            {
+                // RTLD_DEFAULT: libSystem's maths, which Python's numpy calls there too
+                -2isize as usize
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                const RTLD_LAZY: i32 = 1;
+                // SAFETY: dlopen reads a NUL-terminated name; libm is already loaded by std, so
+                // this only returns its handle (null when there is no such library)
+                unsafe { dlopen(c"libm.so.6".as_ptr(), RTLD_LAZY) as usize }
+            }
+        })
+    }
+
+    #[cfg(unix)]
+    fn lookup(name: &CStr) -> Option<usize> {
+        extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
+        }
+        let handle = library();
+        if handle == 0 {
+            return None;
+        }
         // SAFETY: dlsym reads a NUL-terminated name and returns an address or null
-        let address = unsafe { dlsym(default, name.as_ptr()) };
+        let address = unsafe { dlsym(handle as *mut c_void, name.as_ptr()) };
         (!address.is_null()).then_some(address as usize)
     }
 
     #[cfg(not(unix))]
-    fn lookup(_name: &std::ffi::CStr) -> Option<usize> {
+    fn lookup(_name: &CStr) -> Option<usize> {
         None
     }
 
-    pub fn cbrtf(x: f32) -> f32 {
-        static F: OnceLock<Option<usize>> = OnceLock::new();
-        match *F.get_or_init(|| lookup(c"cbrtf")) {
-            // SAFETY: the C library's cbrtf has this signature
-            Some(a) => unsafe { std::mem::transmute::<usize, extern "C" fn(f32) -> f32>(a)(x) },
-            None => x.cbrt(),
-        }
-    }
+    macro_rules! system {
+        ($($name:ident($($arg:ident: $t:ty),+) -> $r:ty = $fallback:expr;)+) => {
+            $(
+                pub fn $name($($arg: $t),+) -> $r {
+                    static F: OnceLock<Option<usize>> = OnceLock::new();
+                    let found = *F.get_or_init(|| {
+                        lookup(CStr::from_bytes_with_nul(concat!(stringify!($name), "\0").as_bytes())
+                            .expect("a C name"))
+                    });
+                    match found {
+                        // SAFETY: the C library's function of this name has this signature, and
+                        // takes and returns plain floats with no other effect
+                        Some(a) => unsafe {
+                            std::mem::transmute::<usize, extern "C" fn($($t),+) -> $r>(a)($($arg),+)
+                        },
+                        None => $fallback,
+                    }
+                }
+            )+
 
-    pub fn cbrt(x: f64) -> f64 {
-        static F: OnceLock<Option<usize>> = OnceLock::new();
-        match *F.get_or_init(|| lookup(c"cbrt")) {
-            // SAFETY: the C library's cbrt has this signature
-            Some(a) => unsafe { std::mem::transmute::<usize, extern "C" fn(f64) -> f64>(a)(x) },
-            None => x.cbrt(),
-        }
-    }
-
-    mod sys {
-        extern "C" {
-            pub fn powf(x: f32, y: f32) -> f32;
-            pub fn pow(x: f64, y: f64) -> f64;
-            pub fn atan2f(y: f32, x: f32) -> f32;
-            pub fn atan2(y: f64, x: f64) -> f64;
-            pub fn sinf(x: f32) -> f32;
-            pub fn sin(x: f64) -> f64;
-            pub fn cosf(x: f32) -> f32;
-            pub fn cos(x: f64) -> f64;
-            pub fn logf(x: f32) -> f32;
-            pub fn log(x: f64) -> f64;
-        }
-    }
-
-    macro_rules! safe {
-        ($($name:ident($($arg:ident: $t:ty),+) -> $r:ty;)+) => {$(
-            pub fn $name($($arg: $t),+) -> $r {
-                // SAFETY: the C library's maths functions take and return plain floats, with no
-                // other effect
-                unsafe { sys::$name($($arg),+) }
+            /// Whether every maths function was found in the C library (else Rust's own is used).
+            pub fn all_found() -> bool {
+                [$(stringify!($name)),+].iter().all(|name| {
+                    let c = std::ffi::CString::new(*name).expect("a C name");
+                    lookup(&c).is_some()
+                })
             }
-        )+};
+        };
     }
 
-    safe! {
-        powf(x: f32, y: f32) -> f32;
-        pow(x: f64, y: f64) -> f64;
-        atan2f(y: f32, x: f32) -> f32;
-        atan2(y: f64, x: f64) -> f64;
-        sinf(x: f32) -> f32;
-        sin(x: f64) -> f64;
-        cosf(x: f32) -> f32;
-        cos(x: f64) -> f64;
-        logf(x: f32) -> f32;
-        log(x: f64) -> f64;
+    system! {
+        cbrtf(x: f32) -> f32 = x.cbrt();
+        cbrt(x: f64) -> f64 = x.cbrt();
+        powf(x: f32, y: f32) -> f32 = x.powf(y);
+        pow(x: f64, y: f64) -> f64 = x.powf(y);
+        atan2f(y: f32, x: f32) -> f32 = y.atan2(x);
+        atan2(y: f64, x: f64) -> f64 = y.atan2(x);
+        sinf(x: f32) -> f32 = x.sin();
+        sin(x: f64) -> f64 = x.sin();
+        cosf(x: f32) -> f32 = x.cos();
+        cos(x: f64) -> f64 = x.cos();
+        logf(x: f32) -> f32 = x.ln();
+        log(x: f64) -> f64 = x.ln();
     }
+}
+
+/// Whether rasl-color calls the C library's maths functions, as numpy's baseline loops do, and so
+/// can match Python's numbers exactly. `false` on a build with no dynamic C maths library (static
+/// musl, non-unix): there Rust's own functions are used, and results move from Python's by up to
+/// about 1e-4 in ill-conditioned spots (OkHSL saturation of a dark blue).
+pub fn system_maths() -> bool {
+    libm::all_found()
 }
 
 macro_rules! c_maths {
