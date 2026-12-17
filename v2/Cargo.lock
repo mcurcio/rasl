@@ -440,6 +440,7 @@ checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
 name = "rasl-app"
 version = "0.0.0"
 dependencies = [
+ "rasl-color",
  "rasl-config",
  "rasl-devices",
  "rasl-graph",

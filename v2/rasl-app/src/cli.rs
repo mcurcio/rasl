@@ -258,6 +258,11 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         tracing::info!("reloading on change is not ported to Rust yet; the config is read once");
     }
 
+    if !rasl_color::system_maths() {
+        tracing::warn!(
+            "rasl-color is not using the C library's maths (no dynamic libm.so.6): colours may differ from Python's by up to about 1e-4"
+        );
+    }
     tracing::info!("starting_scheduler");
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
