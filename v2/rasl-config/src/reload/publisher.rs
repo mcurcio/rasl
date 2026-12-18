@@ -10,6 +10,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
+use rasl_runtime::Generation;
 use tokio::sync::broadcast;
 
 use crate::load::FilesVersion;
@@ -175,24 +176,33 @@ impl State {
     }
 }
 
-/// The reload task's writer: the running version, the running graph, the last reload and
-/// (from 3c and 3d) settled and the restart set. Never writes the files version. Not `Clone`.
+/// The reload task's writer: the running version, the running graph, the last reload,
+/// settled and (from 3d) the restart set. Never writes the files version. Not `Clone`.
 pub struct RunningWriter {
     inner: Arc<Inner>,
 }
 
 impl RunningWriter {
-    /// The show runs `running` now: STATUS `running`, `graph` and `last_reload` (succeeded,
-    /// now) change; sends RELOADED.
-    pub fn reloaded(&self, running: FilesVersion, update: UpdateSummary, graph: Arc<RunningGraph>) {
+    /// The show runs `running` now, as update generation `generation`: STATUS `running`,
+    /// `graph` and `last_reload` (succeeded, now) change, and `settled` becomes false;
+    /// sends RELOADED.
+    pub fn reloaded(
+        &self,
+        running: FilesVersion,
+        update: UpdateSummary,
+        generation: Generation,
+        graph: Arc<RunningGraph>,
+    ) {
         let event = ChangeEvent::Reloaded {
             running: running.clone(),
             update: Arc::new(update),
+            generation,
         };
         self.inner.publish(
             |status| {
                 status.running = running;
                 status.graph = graph;
+                status.settled = false;
                 status.last_reload = Some(ReloadEnd {
                     at: SystemTime::now(),
                     problem: None,
@@ -219,7 +229,16 @@ impl RunningWriter {
         });
         state.send(event);
     }
-    // 3c: pub fn settled(&self, running: FilesVersion)
+
+    /// The show has finished easing into `running`, the version of the last RELOADED:
+    /// STATUS `settled` becomes true; sends SETTLED. Called once per RELOADED at most, by
+    /// the reload task only, and never for a version a newer RELOADED replaced.
+    pub fn settled(&self, running: FilesVersion) {
+        self.inner.publish(
+            |status| status.settled = true,
+            ChangeEvent::Settled { running },
+        );
+    }
     // 3d: pub fn needs_restart(&self, files: FilesVersion, changes: Vec<String>)
 }
 
@@ -330,6 +349,7 @@ mod tests {
             last_reload: None,
             restart_changes: Vec::new(),
             graph: Arc::default(),
+            settled: true,
         }
     }
 
@@ -339,7 +359,12 @@ mod tests {
         files.saved(version("a"));
         let mut stream = changes.subscribe();
         files.saved(version("b"));
-        running.reloaded(version("b"), UpdateSummary::default(), Arc::default());
+        running.reloaded(
+            version("b"),
+            UpdateSummary::default(),
+            Generation(1),
+            Arc::default(),
+        );
         let Some(ChangeEvent::Status(status)) = stream.next().await else {
             panic!("STATUS first");
         };
@@ -358,6 +383,34 @@ mod tests {
         assert_eq!(changes.status().running, version("b"));
         drop((files, running));
         assert_eq!(stream.next().await, None);
+    }
+
+    /// STATUS `settled` is false from a RELOADED until its SETTLED, which says so.
+    #[tokio::test]
+    async fn settled_is_false_from_reloaded_until_settled() {
+        let (_files, running, changes) = publisher(start());
+        assert!(changes.status().settled, "true at start");
+        let mut stream = changes.subscribe();
+        running.reloaded(
+            version("b"),
+            UpdateSummary::default(),
+            Generation(1),
+            Arc::default(),
+        );
+        assert!(!changes.status().settled);
+        running.settled(version("b"));
+        assert!(changes.status().settled);
+        assert!(matches!(stream.next().await, Some(ChangeEvent::Status(s)) if s.settled));
+        assert!(matches!(
+            stream.next().await,
+            Some(ChangeEvent::Reloaded { .. })
+        ));
+        assert_eq!(
+            stream.next().await,
+            Some(ChangeEvent::Settled {
+                running: version("b")
+            })
+        );
     }
 
     #[tokio::test]
@@ -393,7 +446,7 @@ mod tests {
         let (files, running, changes) = publisher(start());
         files.saved(version("x"));
         let mut stream = changes.subscribe();
-        running.reload_failed(Some(version("x")), ReloadProblem::Busy);
+        running.reload_failed(Some(version("x")), ReloadProblem::RuntimeStopped);
         let status = changes.status();
         assert_eq!(status.files, Some(version("x")));
         assert_eq!(status.running, version("graph { }"));

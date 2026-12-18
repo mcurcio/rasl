@@ -101,7 +101,7 @@ register_node!(NodeType::new(
 
 /// `text` loaded from a file of its own, as a runtime on a simulated clock, started, with a
 /// recorder on what its nodes publish.
-async fn started(name: &str, text: &str) -> (Runtime, SimClock, Seen) {
+async fn started(name: &str, text: &str) -> (Runtime, rasl_runtime::Updater, SimClock, Seen) {
     let dir = std::env::temp_dir().join(format!("rasl-clocks-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("clocks.conf");
@@ -109,14 +109,14 @@ async fn started(name: &str, text: &str) -> (Runtime, SimClock, Seen) {
     let engine = Engine::load(&path);
     std::fs::remove_dir_all(&dir).unwrap();
     let clock = SimClock::new();
-    let mut runtime = engine
+    let (mut runtime, updater) = engine
         .unwrap()
         .into_runtime(Some(Arc::new(clock.clone())), ShowMode::Inline)
         .unwrap();
     let seen: Seen = Arc::default();
     runtime.executor_mut().observer = Some(Box::new(Recorder(seen.clone())));
     runtime.start_nodes().await.unwrap();
-    (runtime, clock, seen)
+    (runtime, updater, clock, seen)
 }
 
 /// Run tick `n` (10 Hz) of `sinks`.
@@ -146,7 +146,7 @@ graph {
 
 #[tokio::test]
 async fn two_waveforms_in_a_nested_graph_stay_locked_through_its_commands() {
-    let (mut runtime, clock, seen) = started("pair", PAIR).await;
+    let (mut runtime, _updater, clock, seen) = started("pair", PAIR).await;
     let pair = ClockId(2);
     let mut shown = Vec::new();
     for n in 0..50u32 {
@@ -201,7 +201,7 @@ async fn two_waveforms_in_a_nested_graph_stay_locked_through_its_commands() {
 
 #[tokio::test]
 async fn a_stop_on_the_shows_clock_freezes_all_show_time() {
-    let (mut runtime, clock, seen) = started("show-stop", PAIR).await;
+    let (mut runtime, _updater, clock, seen) = started("show-stop", PAIR).await;
     for n in 0..20u32 {
         clock.set(f64::from(n) * 0.1);
         if n == 10 {
@@ -269,7 +269,7 @@ fn simpson(eases: &[Ease], a: f64, b: f64, steps: usize) -> f64 {
 
 #[tokio::test]
 async fn fifty_nested_graphs_easing_at_once_run_exactly() {
-    let (mut runtime, clock, _) = started("deep", &deep_config()).await;
+    let (mut runtime, _updater, clock, _) = started("deep", &deep_config()).await;
     let probe = format!("{}/probe", level_path(DEPTH));
     let innermost = ClockId::from_index(DEPTH + 1);
     let at = 0.55;
@@ -345,7 +345,7 @@ graph {
 
 #[tokio::test]
 async fn a_nested_graph_with_a_live_rate_input_follows_it_from_the_next_tick() {
-    let (mut runtime, clock, seen) = started("live", LIVE).await;
+    let (mut runtime, _updater, clock, seen) = started("live", LIVE).await;
     for n in 0..10u32 {
         tick(&mut runtime, &clock, n, &["a"]).await;
     }
@@ -419,7 +419,7 @@ async fn a_live_rate_reaches_graphs_inside_and_commands_on_them_keep_time_contin
     let text = |leaf: &str| live_tree("lv", "clock { connect fader; }", leaf, "");
     let old = load("tree-old", &text(""));
     let running = old.plan.clone();
-    let (mut runtime, clock, _) = started("tree", &text("")).await;
+    let (mut runtime, mut updater, clock, _) = started("tree", &text("")).await;
     let sinks = ["lv/own", "lv/leaf/probe"];
     for n in 0..60u32 {
         clock.set(f64::from(n) * 0.1);
@@ -443,7 +443,7 @@ async fn a_live_rate_reaches_graphs_inside_and_commands_on_them_keep_time_contin
                 let mut edited = load("tree-edit", &text("clock { rate 3; }"));
                 let update =
                     rasl_config::reload::plan_update(&running, edited.next_plan()).unwrap();
-                runtime.apply_update(update).await.unwrap();
+                updater.update_now(&mut runtime, update).await.unwrap();
             }
             _ => {}
         }
@@ -477,7 +477,7 @@ async fn a_live_rate_reaches_graphs_inside_and_commands_on_them_keep_time_contin
 async fn a_reload_removing_the_live_input_keeps_the_subtree_integrating() {
     let old = live_tree("rm", "clock { connect fader; }", "", "");
     let running = load("rm-old", &old).plan;
-    let (mut runtime, clock, _) = started("rm", &old).await;
+    let (mut runtime, mut updater, clock, _) = started("rm", &old).await;
     let sinks = ["rm/own", "rm/leaf/probe", "rm/extra/probe"];
     for n in 0..40u32 {
         clock.set(f64::from(n) * 0.1);
@@ -493,7 +493,7 @@ async fn a_reload_removing_the_live_input_keeps_the_subtree_integrating() {
                 ),
             );
             let update = rasl_config::reload::plan_update(&running, edited.next_plan()).unwrap();
-            runtime.apply_update(update).await.unwrap();
+            updater.update_now(&mut runtime, update).await.unwrap();
         }
         tick(&mut runtime, &clock, n, &sinks).await;
     }

@@ -251,8 +251,9 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         last_reload: None,
         restart_changes: Vec::new(),
         graph,
+        settled: true,
     };
-    let runtime = match engine.into_runtime(None, rasl_runtime::ShowMode::default()) {
+    let (runtime, updater) = match engine.into_runtime(None, rasl_runtime::ShowMode::default()) {
         Ok(r) => r,
         Err(e) => {
             tracing::error!(error = %e, "config_error");
@@ -260,17 +261,21 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
             return 1;
         }
     };
-    // Applying fed by the config's watch, or a STATUS that never changes
+    // Applying fed by the config's watch, or a STATUS that never changes. Under
+    // `--no-watch` the updater is dropped: nothing in this process can update the show
     let (watched, changes) = match started {
         Some((started, watch)) => {
             let Applying {
                 changes,
                 watch: step,
                 reload,
-            } = applying(started, runtime.handle());
+            } = applying(started, updater);
             (Some((reload, watch.feed(step))), changes)
         }
-        None => (None, Changes::fixed(fixed)),
+        None => {
+            drop(updater);
+            (None, Changes::fixed(fixed))
+        }
     };
     let (reload, watching) = watched.unzip();
 

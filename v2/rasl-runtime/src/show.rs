@@ -32,6 +32,8 @@
 //! 4. [`Show::swap`]: at a tick boundary, the new plan, the new nodes and the in-place
 //!    settings go in at once; the old nodes, plan and routing go back to the control side
 //!    ([`Retired`]), which stops and frees them.
+//! 5. After the swap and after each tick, [`crate::settle`] judges whether the update has
+//!    finished easing; its reply, [`Ret::Settled`], follows the swap's.
 
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
@@ -53,9 +55,11 @@ use crate::push::{NewSlot, SlotEnd};
 use crate::resources::{EndTicks, ResourceRegistry};
 use crate::runtime::UpdateRefused;
 use crate::scheduler::Scheduler;
+use crate::settle::{Eases, Settle};
 use crate::timing::{
     find_rate_drivers, find_undriven, DueSinks, DueTimes, NodeSet, RateError, Rates,
 };
+use crate::update::Generation;
 
 /// Where the show runs.
 #[derive(Debug, Clone)]
@@ -202,6 +206,10 @@ pub(crate) struct Swap {
     pub(crate) fades: Fades,
     /// The new plan's show clocks, when the update changes them.
     pub(crate) clocks: Option<crate::clocks::ClockSwap>,
+    /// The generation the show runs from this swap on.
+    pub(crate) generation: Generation,
+    /// Whether the update edits a clock's config rate (applied once the show has taken it).
+    pub(crate) clock_edits: bool,
 }
 
 /// The nodes a swap took out, in the order to stop them (downstream first).
@@ -246,6 +254,8 @@ pub(crate) enum Ret {
     Detached(Vec<(Arc<str>, NodeRuntime)>),
     /// The run reached its stop time ([`crate::Runtime::stop_after`]).
     Reached,
+    /// The generation the show runs has finished easing ([`crate::settle`]).
+    Settled(Generation),
 }
 
 /// Node objects looked up in an update's incoming nodes first, then the running ones, then
@@ -297,6 +307,8 @@ pub(crate) struct Show {
     /// Whether the show writes the timing report itself. On its own thread it does not: the
     /// control side writes it from the statistics, since building it allocates.
     pub(crate) reports: bool,
+    /// Whether the newest plan update has finished easing ([`crate::settle`]).
+    pub(crate) settle: Settle,
 }
 
 impl Show {
@@ -327,6 +339,7 @@ impl Show {
             stats,
             stats_at: f64::NEG_INFINITY,
             reports: true,
+            settle: Settle::default(),
         };
         drop(show.install(derived));
         show
@@ -370,6 +383,18 @@ impl Show {
         if let Some(end_ticks) = self.end_ticks.as_mut() {
             end_ticks.run(tick);
         }
+        let executor = &self.executor;
+        self.settle.after_tick(
+            tick,
+            Eases {
+                fades: &executor.fades,
+                clocks: &executor.clocks,
+                nodes: &mut self.nodes,
+                drivers: &self.rate_drivers,
+                disabled: &executor.disabled,
+                unstarted: &executor.unstarted,
+            },
+        );
         self.bell.ring();
     }
 
@@ -573,8 +598,10 @@ impl Show {
             derived,
             gone_slots,
             new_slots,
-            fades,
+            mut fades,
             mut clocks,
+            generation,
+            clock_edits,
         } = swap;
         let old_plan = std::mem::replace(&mut self.plan, plan);
         if let Some(clocks) = clocks.as_mut() {
@@ -599,6 +626,7 @@ impl Show {
 
         // Inputs the update changes fade from the frame they hold now, before the new plan
         // binds the ports (which empties a port it disconnects)
+        fades.generation = generation;
         let fades = self.executor.fades.swap(fades, &self.nodes, &stopping);
 
         // Nothing computed or measured for the old plan may leak into the new one
@@ -626,7 +654,10 @@ impl Show {
             if let Some(runtime) = self.nodes.get_mut(&id) {
                 // Applying cannot fail; a panic is logged and the node runs on
                 match catch(|| commit_update(runtime.node.as_mut(), &base, own, transition)) {
-                    Ok(()) => runtime.record(NodeEventKind::UpdateApplied, 0),
+                    Ok(()) => {
+                        runtime.record(NodeEventKind::UpdateApplied, 0);
+                        self.settle.eased_in_place(runtime, transition, generation);
+                    }
                     Err(message) => {
                         runtime.record(NodeEventKind::UpdateFailed, 0);
                         tracing::error!(node_id = %id, error = %panicked(&message), "node_update_failed");
@@ -644,6 +675,9 @@ impl Show {
 
         let derived = self.install(derived);
         bind_ports(&self.plan, &mut self.nodes);
+        let now = self.clock.now();
+        self.settle
+            .swapped(generation, now, clock_edits, !self.rate_drivers.is_empty());
         Retired {
             nodes: retired,
             slots,
@@ -730,6 +764,7 @@ impl Show {
         let mut deferred = false;
         'boundary: loop {
             replies.send(None);
+            replies.settled(&mut self.settle);
             // Commands wait while the next tick is too close to take them first, but only
             // once: at the boundary after that tick they are taken whatever comes next
             let near = !deferred
@@ -748,6 +783,8 @@ impl Show {
                     Cmd::Swap(swap) => {
                         let retired = self.swap(*swap);
                         replies.send(Some(Ret::Retired(Box::new(retired))));
+                        // A plan with no rate driver settles here, and nothing ticks
+                        replies.settled(&mut self.settle);
                         self.warn_undriven();
                         due = None;
                     }
@@ -843,6 +880,21 @@ impl Replies {
             }
         }
         // A triple-buffer write and two atomic stores, then at most a futex wake of the relay
+        self.replied.put(|n| *n += 1);
+        self.bell.ring();
+    }
+
+    /// Send the settled reply `settle` has ready, if any, after every reply held before
+    /// it. One the queue has no room for stays in `settle` (latest wins), never in `held`,
+    /// whose room is for the control side's requests.
+    fn settled(&mut self, settle: &mut Settle) {
+        let Some(generation) = settle.take_reply() else {
+            return;
+        };
+        if !self.held.is_empty() || self.rets.push(Ret::Settled(generation)).is_err() {
+            settle.keep_reply(generation);
+            return;
+        }
         self.replied.put(|n| *n += 1);
         self.bell.ring();
     }

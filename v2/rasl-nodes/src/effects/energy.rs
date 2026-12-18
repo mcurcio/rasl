@@ -194,6 +194,10 @@ impl Node for EnergyNode {
         self.apply_settings(&c, seconds);
     }
 
+    fn fading(&self) -> bool {
+        self.gain.is_fading()
+    }
+
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let dt = if self.started { tick.dt } else { 0.0 };
         let gain = self.gain.at(tick.t);

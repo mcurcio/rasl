@@ -45,7 +45,7 @@
 //!   never changes clock and a kept clock never changes parent: the runtime refuses such an
 //!   update ([`crate::UpdateRefused::ClockMoved`], [`crate::UpdateRefused::ClockReparented`]).
 //!   The control side builds the new schedules and the show's table, publishes the
-//!   schedules under a new generation (which the show ignores until the swap), and hands the
+//!   schedules under a new clock epoch (which the show ignores until the swap), and hands the
 //!   table to the show in the swap; the old one comes back to be freed. A kept clock's
 //!   schedule is the one the show runs (or, when it becomes integrated, one the show
 //!   anchors at the swap), so however late the show takes the swap, no kept clock moves.
@@ -75,6 +75,9 @@ use rasl_signal::quintic;
 use rasl_signal::timewarp::{
     rate_above, Anchor, ClockSchedule, ClockTime, Ease, GaussRules, ParentClock, RateCurve,
 };
+
+use crate::settle::UpdateEases;
+use crate::update::Generation;
 
 pub use rasl_graph::ClockSpec;
 
@@ -205,8 +208,10 @@ pub struct ClockSet {
     /// Each clock's parent (the root's is itself).
     parents: Vec<ClockId>,
     /// Which plan's clocks these are: a plan update that changes the clocks starts a new
-    /// generation, which the show takes only at the swap.
-    generation: u64,
+    /// clock epoch, which the show takes only at the swap.
+    clock_epoch: u64,
+    /// The clock eases plan updates started, for Settle ([`crate::settle`]).
+    eases: UpdateEases,
 }
 
 impl ClockSet {
@@ -421,6 +426,8 @@ pub(crate) struct Reconfigured {
     edits: Vec<(usize, f64)>,
     /// Wall seconds a config rate edit eases over.
     transition: f64,
+    /// Per new clock (by id), its kept clock's edit end.
+    edit_ends: Vec<(f64, Generation)>,
     pub(crate) set: Arc<ClockSet>,
 }
 
@@ -433,7 +440,7 @@ struct Saved {
     running: Vec<f64>,
     integrated: Vec<bool>,
     parents: Vec<ClockId>,
-    generation: u64,
+    clock_epoch: u64,
     set: Arc<ClockSet>,
     /// The installed update's config rate edits and their transition, applied at the commit.
     edits: Vec<(usize, f64)>,
@@ -443,6 +450,8 @@ struct Saved {
     held: Vec<(ClockId, ClockCommand)>,
     /// The release before the update.
     release: f64,
+    /// The edit ends before the update.
+    edit_ends: Vec<(f64, Generation)>,
 }
 
 /// One clock's entry in the show's table at a tick.
@@ -475,7 +484,7 @@ impl TableEntry {
 /// to the control side to be freed.
 #[derive(Debug)]
 pub(crate) struct ClockSwap {
-    generation: u64,
+    clock_epoch: u64,
     parents: Vec<ClockId>,
     live: Vec<Option<Live>>,
     carried: Vec<Option<usize>>,
@@ -529,8 +538,8 @@ pub(crate) struct ClockControl {
     pub(crate) lead: f64,
     /// The rate `Start` goes to, per clock by id (index 0 unused).
     running: Vec<f64>,
-    /// The generation of the clocks published.
-    generation: u64,
+    /// The clock epoch of the clocks published.
+    clock_epoch: u64,
     /// Per clock by id: whether its time is integrated on the show
     /// ([`integrated_clocks`]: a live rate input, one it had in this run, or a clock above
     /// it that is integrated).
@@ -539,6 +548,11 @@ pub(crate) struct ClockControl {
     rules: GaussRules,
     /// The clocks an installed update replaced, until the show takes the new ones.
     saved: Option<Saved>,
+    /// Per clock by id: where its last config rate edit ends (wall time, as `tick.t`), cut
+    /// where a live command on it starts, and the update that made it.
+    edit_ends: Vec<(f64, Generation)>,
+    /// The newest update whose rate edits were applied ([`ClockControl::commit`]).
+    committed: Generation,
     /// Wall seconds a clock's release lasts on the show ([`ShowClocks`]): the config's
     /// `transition`, as the runtime started or the last update installed it.
     release: f64,
@@ -569,6 +583,13 @@ impl ClockCommand {
             Self::SetRate { rate, seconds } => rate.is_finite() && seconds.is_finite(),
             Self::Start { seconds } | Self::Stop { seconds } => seconds.is_finite(),
         }
+    }
+}
+
+impl Reconfigured {
+    /// Whether it edits a kept clock's config rate (applied at the commit).
+    pub(crate) fn edits_rates(&self) -> bool {
+        !self.edits.is_empty()
     }
 }
 
@@ -603,7 +624,8 @@ impl ClockControl {
         let set = Arc::new(ClockSet {
             schedules,
             parents: parents.clone(),
-            generation: 0,
+            clock_epoch: 0,
+            eases: UpdateEases::default(),
         });
         let (writer, reader) = mailbox(Arc::clone(&set), &Bell::immediate());
         // Every clock starts at show time 0 at wall time 0, at its own config rate
@@ -628,22 +650,25 @@ impl ClockControl {
                         .map(|s| if s.rate > 0.0 { s.rate } else { 1.0 }),
                 )
                 .collect(),
-            generation: 0,
+            clock_epoch: 0,
             integrated,
             rules: GaussRules::default(),
             saved: None,
+            edit_ends: vec![NO_EDIT; parents.len()],
+            committed: Generation::START,
             parents: parents.clone(),
             release,
         };
         let show = ShowClocks {
             reader,
-            generation: 0,
+            clock_epoch: 0,
             current: set,
             table,
             t: 0.0,
             parents,
             live: Live::of(&followed, &[]),
             release,
+            release_ends_at: f64::NEG_INFINITY,
         };
         (control, show)
     }
@@ -699,6 +724,7 @@ impl ClockControl {
             saved.held.push((clock, command));
             return;
         }
+        self.cut_edit(id, now);
         self.apply(&[Change::Command { id, command }], now);
     }
 
@@ -763,7 +789,8 @@ impl ClockControl {
         let set = ClockSet {
             schedules,
             parents: self.parents.clone(),
-            generation: self.generation,
+            clock_epoch: self.clock_epoch,
+            eases: eases_of(&self.edit_ends, self.committed),
         };
         self.publish(Arc::new(set));
     }
@@ -831,6 +858,13 @@ impl ClockControl {
             running.push(run);
             carried.push(kept[i]);
         }
+        let edit_ends: Vec<(f64, Generation)> = carried
+            .iter()
+            .map(|kept| {
+                kept.and_then(|j| self.edit_ends.get(j).copied())
+                    .unwrap_or(NO_EDIT)
+            })
+            .collect();
         Reconfigured {
             specs: specs.to_vec(),
             curves,
@@ -838,18 +872,20 @@ impl ClockControl {
             set: Arc::new(ClockSet {
                 schedules,
                 parents: parents.clone(),
-                generation: self.generation + 1,
+                clock_epoch: self.clock_epoch + 1,
+                eases: eases_of(&edit_ends, self.committed),
             }),
             parents,
             carried,
             integrated,
             edits,
             transition: release_seconds(transition),
+            edit_ends,
         }
     }
 
     /// Take the clocks `reconfigured` worked out, with the live rate inputs `inputs`
-    /// (checked by [`check_clock_inputs`]): publish their schedules under a new generation,
+    /// (checked by [`check_clock_inputs`]): publish their schedules under a new clock epoch,
     /// and give back the show's tables for them, for the swap. The clocks they replace are
     /// kept until [`ClockControl::commit`] or [`ClockControl::rollback`].
     pub(crate) fn install(
@@ -866,6 +902,7 @@ impl ClockControl {
             integrated,
             edits,
             transition,
+            edit_ends,
             set,
         } = reconfigured;
         let release = std::mem::replace(&mut self.release, transition);
@@ -885,23 +922,24 @@ impl ClockControl {
             running: std::mem::replace(&mut self.running, running),
             integrated: std::mem::replace(&mut self.integrated, integrated),
             parents: std::mem::replace(&mut self.parents, parents),
-            generation: self.generation,
+            clock_epoch: self.clock_epoch,
             set: Arc::clone(&self.current),
             edits,
             transition,
             held: Vec::new(),
             release,
+            edit_ends: std::mem::replace(&mut self.edit_ends, edit_ends),
         };
         self.index = index_of(&self.specs);
         // Updates are serialized: each install is committed or rolled back before the next
         debug_assert!(self.saved.is_none(), "an install waits for the last swap");
         self.saved = Some(saved);
-        self.generation = set.generation;
+        self.clock_epoch = set.clock_epoch;
         self.publish(set);
         let mut swap_inputs = Vec::with_capacity(inputs.len());
         swap_inputs.extend_from_slice(inputs);
         ClockSwap {
-            generation: self.generation,
+            clock_epoch: self.clock_epoch,
             parents: self.parents.clone(),
             live,
             table: vec![TableEntry::root(0.0); self.parents.len()],
@@ -911,13 +949,23 @@ impl ClockControl {
         }
     }
 
-    /// The show took the clocks last installed, at about wall time `now`: forget the ones
-    /// they replaced, then apply the update's config rate edits and the commands held for
-    /// it, in that order, from `now + lead`.
-    pub(crate) fn commit(&mut self, now: f64) {
+    /// The show took the clocks last installed, those of the update `generation`, at about
+    /// wall time `now`: forget the ones they replaced, then apply the update's config rate
+    /// edits and the commands held for it, in that order, from `now + lead`. The clock sets
+    /// published from here on carry `generation` as committed, and where each edit ends
+    /// ([`UpdateEases`]); a held command cuts an edit on its clock.
+    pub(crate) fn commit(&mut self, now: f64, generation: Generation) {
         let Some(saved) = self.saved.take() else {
             return;
         };
+        self.committed = generation;
+        let at = now + self.lead;
+        for &(id, _) in &saved.edits {
+            self.edit_ends[id] = (at + saved.transition, generation);
+        }
+        for &(clock, _) in &saved.held {
+            self.cut_edit(clock.index(), now);
+        }
         let changes: Vec<Change> = saved
             .edits
             .iter()
@@ -936,15 +984,23 @@ impl ClockControl {
         }
     }
 
-    /// At the end of a run at wall time `now`, with the generation of the clocks the show
-    /// stopped on: keep the installed clocks if it took them, else go back to the ones they
-    /// replaced. Covers every way a swap can be lost (never sent, or sent to a show that
+    /// At the end of a run at wall time `now`, with the clock epoch of the clocks the show
+    /// stopped on and the generation it ran: keep the installed clocks if it took them
+    /// (committed as `generation`'s), else go back to the ones they replaced. Covers every way a swap can be lost (never sent, or sent to a show that
     /// stopped or failed first).
-    pub(crate) fn settle(&mut self, shown: u64, now: f64) {
-        if self.saved.as_ref().is_some_and(|s| s.generation == shown) {
+    pub(crate) fn end_run(&mut self, shown: u64, now: f64, generation: Generation) {
+        if self.saved.as_ref().is_some_and(|s| s.clock_epoch == shown) {
             self.rollback();
         }
-        self.commit(now);
+        self.commit(now, generation);
+    }
+
+    /// A live command on clock `id` from `now + lead` ends any config rate edit on it there.
+    fn cut_edit(&mut self, id: usize, now: f64) {
+        let at = now + self.lead;
+        if let Some((end, _)) = self.edit_ends.get_mut(id) {
+            *end = end.min(at);
+        }
     }
 
     /// The show will never take the clocks last installed (the run stopped with the swap
@@ -968,8 +1024,9 @@ impl ClockControl {
         self.integrated = saved.integrated;
         self.parents = saved.parents;
         self.release = saved.release;
+        self.edit_ends = saved.edit_ends;
         self.index = index_of(&self.specs);
-        self.generation = saved.generation;
+        self.clock_epoch = saved.clock_epoch;
         self.publish(saved.set);
     }
 
@@ -986,11 +1043,25 @@ impl ClockControl {
     }
 }
 
+/// No config rate edit on a clock.
+const NO_EDIT: (f64, Generation) = (f64::NEG_INFINITY, Generation::START);
+
+/// The clock eases a published set carries: `committed`, and the latest edit end that holds
+/// SETTLED for it ([`crate::settle::holds`]).
+fn eases_of(edit_ends: &[(f64, Generation)], committed: Generation) -> UpdateEases {
+    let ends_at = edit_ends
+        .iter()
+        .filter(|(_, by)| crate::settle::holds(*by, committed))
+        .map(|(end, _)| *end)
+        .fold(f64::NEG_INFINITY, f64::max);
+    UpdateEases { committed, ends_at }
+}
+
 /// The show's clocks: the newest published set, and each clock's time at this tick.
 pub(crate) struct ShowClocks {
     reader: MailboxReader<Arc<ClockSet>>,
-    /// The generation of the plan's clocks: a newer set waits for the swap.
-    generation: u64,
+    /// The clock epoch of the plan's clocks: a newer set waits for the swap.
+    clock_epoch: u64,
     current: Arc<ClockSet>,
     /// Each clock's entry at this tick, by id; sized by the control side.
     table: Vec<TableEntry>,
@@ -1003,6 +1074,9 @@ pub(crate) struct ShowClocks {
     /// Wall seconds a clock eases back over, from its live input's last rate to its own
     /// rate curve, when the input goes absent: the config's `transition` (0 steps).
     release: f64,
+    /// The latest end (tick time) of a release a plan update started, by removing a clock's
+    /// live input ([`ShowClocks::swap`]); a release because an input went absent is not one.
+    release_ends_at: f64,
 }
 
 /// A clock's live rate input (T7), as the show last read it.
@@ -1085,7 +1159,7 @@ impl ShowClocks {
     /// along the quintic. Allocates and frees nothing.
     pub(crate) fn begin_tick(&mut self, t: f64) {
         let (latest, fresh) = self.reader.latest();
-        if fresh && latest.generation == self.generation {
+        if fresh && latest.clock_epoch == self.clock_epoch {
             // The control side keeps the old set until it sees it let go: not freed here
             self.current = Arc::clone(latest);
         }
@@ -1129,7 +1203,7 @@ impl ShowClocks {
     }
 
     /// Take a plan update's clocks, at the swap: its tables, and the newest schedules of its
-    /// generation (published before the swap was sent). The new table is filled with each
+    /// clock epoch (published before the swap was sent). The new table is filled with each
     /// clock's entry at the last tick, parents first: a kept clock keeps its own (an
     /// integrated one its anchor, so it goes on from there; one that becomes integrated
     /// starts from its time then); a new integrated clock starts at its parent's time then;
@@ -1140,15 +1214,15 @@ impl ShowClocks {
         std::mem::swap(&mut self.parents, &mut swap.parents);
         std::mem::swap(&mut self.live, &mut swap.live);
         std::mem::swap(&mut self.table, &mut swap.table);
-        self.generation = swap.generation;
+        self.clock_epoch = swap.clock_epoch;
         self.release = swap.release;
         let (latest, _) = self.reader.latest();
         debug_assert_eq!(
-            latest.generation, self.generation,
+            latest.clock_epoch, self.clock_epoch,
             "a swap's clocks are published before it is sent"
         );
         // The control side keeps the old set until it sees it let go: not freed here
-        let old = if latest.generation == self.generation {
+        let old = if latest.clock_epoch == self.clock_epoch {
             std::mem::replace(&mut self.current, Arc::clone(latest))
         } else {
             Arc::clone(&self.current)
@@ -1217,6 +1291,7 @@ impl ShowClocks {
                     // Its input removed: released from its rate at the last tick
                     let rel = swap.table.get(old).map_or(1.0, |e| e.anchor.own_rate());
                     live.easing_back = Some((t, rel, self.release));
+                    self.release_ends_at = self.release_ends_at.max(t + self.release);
                 } else {
                     live.easing_back = was.easing_back;
                 }
@@ -1224,9 +1299,19 @@ impl ShowClocks {
         }
     }
 
-    /// The generation of the clocks this show runs.
-    pub(crate) fn generation(&self) -> u64 {
-        self.generation
+    /// The clock epoch of the clocks this show runs.
+    pub(crate) fn clock_epoch(&self) -> u64 {
+        self.clock_epoch
+    }
+
+    /// The clock eases plan updates started, as the newest set taken carries them.
+    pub(crate) fn update_eases(&self) -> UpdateEases {
+        self.current.eases
+    }
+
+    /// The latest end of a release a plan update started (`-inf` for none).
+    pub(crate) fn release_ends_at(&self) -> f64 {
+        self.release_ends_at
     }
 
     /// The value a clock's live rate input read at the end of this tick, for the next:
@@ -1255,7 +1340,7 @@ impl ShowClocks {
     }
 
     /// How many clocks the table and the schedules both hold: the same number, since the
-    /// control side sizes the table for the schedules of its generation. A mismatch is a bug:
+    /// control side sizes the table for the schedules of its clock epoch. A mismatch is a bug:
     /// it fails a debug build and is logged (the clocks past the shorter then stand still).
     fn sized(&self) -> usize {
         let (table, schedules) = (self.table.len(), self.current.len());
@@ -1728,7 +1813,7 @@ mod tests {
         let next = control.reconfigure(specs, inputs, transition, now);
         let mut swap = control.install(next, inputs);
         show.swap(&mut swap);
-        control.commit(now);
+        control.commit(now, Generation(1));
     }
 
     #[test]
@@ -1950,16 +2035,16 @@ mod tests {
         let (mut control, show) = ClockControl::new(&one, &[], 0.0);
         let next = control.reconfigure(&specs, &[], 0.0, 1.0);
         let _lost = control.install(next, &[]);
-        control.settle(show.generation(), 1.0);
+        control.end_run(show.clock_epoch(), 1.0, Generation::START);
         assert_eq!(control.id("b"), None);
         // It took it: kept
         let (mut control, mut show) = ClockControl::new(&one, &[], 0.0);
         let next = control.reconfigure(&specs, &[], 0.0, 1.0);
         let mut swap = control.install(next, &[]);
         show.swap(&mut swap);
-        control.settle(show.generation(), 1.0);
+        control.end_run(show.clock_epoch(), 1.0, Generation::START);
         assert_eq!(control.id("b"), Some(ClockId(2)));
-        assert_eq!(control.current().generation, show.generation());
+        assert_eq!(control.current().clock_epoch, show.clock_epoch());
     }
 
     #[test]
@@ -1970,12 +2055,12 @@ mod tests {
         let next = control.reconfigure(&specs, &[], 0.0, 1.0);
         let swap = control.install(next, &[]);
         // Meanwhile the show runs the old clocks, which is what the runtime reports
-        assert_eq!(control.shown().generation, 0);
+        assert_eq!(control.shown().clock_epoch, 0);
         assert_eq!(control.id("b"), Some(ClockId(2)));
         drop(swap);
         control.rollback();
         assert_eq!(control.id("b"), None);
-        assert_eq!(control.current().generation, 0);
+        assert_eq!(control.current().clock_epoch, 0);
         // Commands reach the clocks the show runs
         control.command(ClockId(2), ClockCommand::Stop { seconds: 0.0 }, 2.0);
         assert_eq!(tick(&mut show, 3.0, 2), time(2.0, 0.0));
@@ -1993,7 +2078,7 @@ mod tests {
         for t in [0.6, 0.7, 0.8, 0.9, 1.0] {
             if t == 0.9 {
                 show.swap(&mut swap);
-                control.commit(0.8);
+                control.commit(0.8, Generation(1));
             }
             let now = tick(&mut show, t, 2);
             assert_continuous(last, now, 0.1, &format!("{t}"));
@@ -2018,7 +2103,7 @@ mod tests {
         for t in [0.6, 0.7, 0.8, 0.9, 1.0] {
             if t == 0.9 {
                 show.swap(&mut swap);
-                control.commit(0.8);
+                control.commit(0.8, Generation(1));
                 clock = 3;
             }
             let now = tick(&mut show, t, clock);

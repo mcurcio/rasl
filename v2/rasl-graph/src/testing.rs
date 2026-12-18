@@ -588,3 +588,194 @@ pub fn assert_pure_unwired(
         }
     }
 }
+
+/// How a node type takes a change to one of its continuous settings
+/// ([`crate::NodeType::continuous`]) in place, as [`assert_fades`] checks it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingEase {
+    /// Eased over the update's transition: the node reports [`Node::fading`] until done.
+    Eased,
+    /// Taken at once; the output stays continuous because the setting acts only through
+    /// time (a smoothing period). Never [`Node::fading`].
+    AtOnce,
+}
+
+/// The step between the pulls [`assert_fades`] makes, in seconds: a power of two, so the
+/// pulls' times, the ease's start and its end are exact.
+const FADES_STEP: f64 = 0.25;
+
+/// Check that a node type keeps the [`Node::fading`] contract when exactly one continuous
+/// setting, `setting`, changes from its value in `base` to `to`, over `seconds` (> 0; a
+/// multiple of 0.25, so the ease's end falls exactly on a pull). The new settings are
+/// `base` with `setting` replaced, so no other setting can change.
+///
+/// The change goes through the type's own reload check ([`crate::prepare_update`]), which
+/// must take it in place, and must not step ([`crate::NodeType::steps`]). `ports` sets up the
+/// ports as [`TestIo::for_node`] leaves them; `inputs` sets the input frames for a tick at
+/// `t`. The check builds a node from `base`, starts it with every port wired, pulls it once
+/// at `t = 1`, then:
+///
+/// - [`SettingEase::Eased`]: commits the change with `seconds`; `fading()` is true at once,
+///   and after pulls at `1 + dt` (the ease starts there) and just before
+///   `1 + dt + seconds`; false after the pull at `1 + dt + seconds`, and stays false. A
+///   second node committed at 0 s is not `fading()` at once.
+/// - [`SettingEase::AtOnce`]: commits it with `seconds` on one node and at 0 s on another;
+///   neither is ever `fading()`, and both publish the same payloads, bit for bit, at every
+///   later pull (so an easing node cannot pass as `AtOnce`).
+///
+/// `dt` is 0.25 s.
+///
+/// # Panics
+/// If `setting` is not in `node_type.continuous`, `base` is not an object or does not set
+/// `setting`, `to` equals `base[setting]`, the reload check restarts the node or the change
+/// steps, a start or a pull fails, or the node breaks the contract; the message names the
+/// setting, the pull's `t` and what was expected.
+#[allow(clippy::too_many_arguments)]
+pub fn assert_fades(
+    node_type: &'static crate::NodeType,
+    base: &crate::ConfigValue,
+    setting: &'static str,
+    to: crate::ConfigValue,
+    expect: SettingEase,
+    seconds: f64,
+    ports: impl Fn(&mut TestIo),
+    mut inputs: impl FnMut(f64, &mut TestIo),
+) {
+    let name = node_type.name;
+    assert!(
+        node_type.continuous.contains(&setting),
+        "{name}: {setting:?} is not one of its continuous settings {:?}",
+        node_type.continuous
+    );
+    assert!(
+        seconds > 0.0 && (seconds / FADES_STEP).fract() == 0.0,
+        "{name} {setting}: the transition must be a positive multiple of {FADES_STEP} s, got {seconds}"
+    );
+    let object = base
+        .as_object()
+        .unwrap_or_else(|| panic!("{name} {setting}: the base settings are not an object"));
+    let from = object
+        .get(setting)
+        .unwrap_or_else(|| panic!("{name}: the base settings do not set {setting:?}"));
+    assert!(
+        *from != to,
+        "{name} {setting}: the new value {to} is the base's: nothing changes"
+    );
+    let mut new = object.clone();
+    new.insert(setting.to_owned(), to);
+    let new = crate::ConfigValue::Object(new);
+    assert!(
+        !node_type.steps(base, &new),
+        "{name} {setting}: the change steps (another setting differs, or it is not continuous)"
+    );
+
+    let started = || {
+        let mut node = (node_type.build)(base)
+            .unwrap_or_else(|e| panic!("{name} {setting}: the base settings do not build: {e}"));
+        let wiring = Wiring {
+            inputs: node.inputs().names().map(Arc::from).collect(),
+            outputs: node.outputs().names().map(Arc::from).collect(),
+        };
+        let ctx = test_context(node.id(), wiring);
+        if let Err(e) = block_on(node.start(&ctx)) {
+            panic!("{name} {setting}: the node failed to start: {e}");
+        }
+        let mut io = TestIo::for_node(node.as_ref());
+        ports(&mut io);
+        (node, io)
+    };
+    let commit = |node: &mut dyn Node, seconds: f64| {
+        let prepared = crate::prepare_update(node_type, base, node_type, &new)
+            .unwrap_or_else(|e| panic!("{name} {setting}: the reload check refuses it: {e}"));
+        let crate::PreparedUpdate::InPlace { base, own } = prepared else {
+            panic!("{name} {setting}: the reload check restarts the node instead of taking the change in place");
+        };
+        crate::commit_update(node, &base, own, seconds);
+    };
+    let mut tick = 0;
+    let mut pull_at = |node: &mut dyn Node, io: &mut TestIo, t: f64| -> Published {
+        inputs(t, io);
+        let before: BTreeMap<String, usize> = node
+            .outputs()
+            .names()
+            .map(|p| (p.to_string(), io.written(p).len()))
+            .collect();
+        let ctx = TickContext::new(tick, t, FADES_STEP, 1000.0 + t);
+        tick += 1;
+        if let Err(e) = pull(node, &ctx, io) {
+            panic!("{name} {setting}: the pull at t = {t} failed: {e}");
+        }
+        before
+            .into_iter()
+            .map(|(port, n)| {
+                let payload = io.written(&port).get(n).map(|f| f.payload().clone());
+                (port, payload)
+            })
+            .collect()
+    };
+    // The pulls after the change: from 1 + dt until well past the ease's end
+    let start = 1.0 + FADES_STEP;
+    let end = start + seconds;
+    let after: Vec<f64> = (0..)
+        .map(|k| start + f64::from(k) * FADES_STEP)
+        .take_while(|&t| t <= end + 4.0 * FADES_STEP)
+        .collect();
+
+    match expect {
+        SettingEase::Eased => {
+            let (mut node, mut io) = started();
+            pull_at(node.as_mut(), &mut io, 1.0);
+            commit(node.as_mut(), seconds);
+            assert!(
+                node.fading(),
+                "{name} {setting}: not fading() right after an eased update of {seconds} s"
+            );
+            for &t in &after {
+                pull_at(node.as_mut(), &mut io, t);
+                let expected = t < end;
+                assert_eq!(
+                    node.fading(),
+                    expected,
+                    "{name} {setting}: after the pull at t = {t} (ease from {start} to {end}), fading() should be {expected}"
+                );
+            }
+            let (mut stepped, mut io) = started();
+            pull_at(stepped.as_mut(), &mut io, 1.0);
+            commit(stepped.as_mut(), 0.0);
+            assert!(
+                !stepped.fading(),
+                "{name} {setting}: fading() after an update at 0 s"
+            );
+        }
+        SettingEase::AtOnce => {
+            let (mut eased, mut eased_io) = started();
+            let (mut stepped, mut stepped_io) = started();
+            pull_at(eased.as_mut(), &mut eased_io, 1.0);
+            pull_at(stepped.as_mut(), &mut stepped_io, 1.0);
+            commit(eased.as_mut(), seconds);
+            commit(stepped.as_mut(), 0.0);
+            for &t in std::iter::once(&1.0).chain(&after) {
+                if t > 1.0 {
+                    let a = pull_at(eased.as_mut(), &mut eased_io, t);
+                    let b = pull_at(stepped.as_mut(), &mut stepped_io, t);
+                    for (port, x) in &a {
+                        let y = b.get(port).and_then(Option::as_ref);
+                        let same = match (x, y) {
+                            (Some(x), Some(y)) => same_payload(x, y),
+                            (None, None) => true,
+                            _ => false,
+                        };
+                        assert!(
+                            same,
+                            "{name} {setting}: listed as taken at once, but at t = {t} on {port:?} the node updated over {seconds} s made\n  {x:?}\nwhere one updated at 0 s made\n  {y:?}"
+                        );
+                    }
+                }
+                assert!(
+                    !eased.fading() && !stepped.fading(),
+                    "{name} {setting}: listed as taken at once, but fading() at t = {t}"
+                );
+            }
+        }
+    }
+}

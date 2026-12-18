@@ -53,7 +53,7 @@ async fn a_config_cue_stack_fades_to_the_cue_goto_names() {
     let engine = engine.unwrap();
 
     let clock = SimClock::new();
-    let mut runtime = engine
+    let (mut runtime, _updater) = engine
         .into_runtime(Some(Arc::new(clock.clone())), ShowMode::Inline)
         .unwrap();
     let seen: Seen = Arc::default();

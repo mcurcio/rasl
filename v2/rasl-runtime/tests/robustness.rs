@@ -19,7 +19,7 @@ fn refused(error: UpdateError) -> String {
     match error {
         UpdateError::Refused(rasl_runtime::UpdateRefused::Invalid(why)) => why,
         UpdateError::Refused(e) => panic!("expected an invalid update, got {e}"),
-        UpdateError::Pending(_) => panic!("expected a refusal, got pending"),
+        UpdateError::Stopped => panic!("expected a refusal, got stopped"),
     }
 }
 
@@ -65,12 +65,17 @@ mod test_node_objects {
     async fn test_an_added_node_with_no_object_refuses_the_update_and_changes_nothing() {
         let sink = Probe::sink("sink", 50.0);
         let log = sink.log.clone();
-        let mut rt = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
+        let (mut rt, mut updater) = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         ticker.tick(0.0).await.unwrap();
         let mut update = PlanUpdate::new(plan(&["new", "sink"], &[("new", "sink")]));
         update.added = vec!["new".into()];
-        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        let why = refused(
+            updater
+                .update_now(ticker.runtime, update)
+                .await
+                .unwrap_err(),
+        );
         assert!(why.contains("no object for new"), "{why}");
         assert_eq!(ticker.runtime.plan().node_order().len(), 1);
         ticker.tick(0.02).await.unwrap();
@@ -84,11 +89,16 @@ mod test_node_objects {
         let (a, sink) = (Probe::new("a"), Probe::sink("sink", 50.0));
         let a_log = a.log.clone();
         let p = plan(&["a", "sink"], &[("a", "sink")]);
-        let mut rt = runtime(p.clone(), vec![a.boxed(), sink.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), sink.boxed()]);
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p);
         update.nodes = vec![("a".into(), Probe::new("a").boxed().1)];
-        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        let why = refused(
+            updater
+                .update_now(ticker.runtime, update)
+                .await
+                .unwrap_err(),
+        );
         assert!(why.contains("an object not expected for a"), "{why}");
         ticker.tick(0.0).await.unwrap();
         ticker.finish().await;
@@ -100,12 +110,12 @@ mod test_node_objects {
 
     #[tokio::test]
     async fn test_a_kept_node_the_runtime_does_not_have_refuses_the_update() {
-        let mut rt = runtime(
+        let (mut rt, mut updater) = runtime(
             plan(&["sink"], &[]),
             vec![Probe::sink("sink", 50.0).boxed()],
         );
         let update = PlanUpdate::new(plan(&["ghost", "sink"], &[]));
-        let why = refused(rt.apply_update(update).await.unwrap_err());
+        let why = refused(updater.update_now(&mut rt, update).await.unwrap_err());
         assert!(why.contains("no object for ghost"), "{why}");
     }
 }
@@ -118,7 +128,7 @@ mod test_panics {
         let bad = Probe::new("bad").panicking();
         let (other, sink) = (Probe::sink("other", 50.0), Probe::sink("sink", 50.0));
         let (other_log, sink_log) = (other.log.clone(), sink.log.clone());
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["bad", "sink", "other"], &[("bad", "sink")]),
             vec![bad.boxed(), sink.boxed(), other.boxed()],
         );
@@ -141,7 +151,7 @@ mod test_panics {
     async fn test_a_panicking_pull_counts_toward_disabling_the_node() {
         let clock = SimClock::new();
         let bad = Probe::new("bad").panicking();
-        let mut rt = sim_runtime(
+        let (mut rt, _updater) = sim_runtime(
             plan(&["bad", "sink"], &[("bad", "sink")]),
             vec![bad.boxed(), Probe::sink("sink", 50.0).boxed()],
             &clock,
@@ -161,7 +171,7 @@ mod test_panics {
         let sink = Probe::sink("sink", 50.0);
         let log = sink.log.clone();
         let p = plan(&["sink"], &[]);
-        let mut rt = runtime(p.clone(), vec![sink.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![sink.boxed()]);
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         let replacement = Probe::sink("sink", 50.0);
         replacement.rate_panics.store(true, Ordering::SeqCst);
@@ -171,7 +181,12 @@ mod test_panics {
             .into_iter()
             .map(|(id, n)| (id.into(), n))
             .collect();
-        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        let why = refused(
+            updater
+                .update_now(ticker.runtime, update)
+                .await
+                .unwrap_err(),
+        );
         assert!(
             why.contains("panicked") && why.contains("an interval"),
             "{why}"
@@ -190,14 +205,14 @@ mod test_panics {
     #[tokio::test]
     async fn test_a_panicking_start_in_an_update_is_a_failed_start() {
         let sink = Probe::sink("sink", 50.0);
-        let mut rt = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
+        let (mut rt, mut updater) = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         let added = Probe::sink("added", 50.0);
         added.start_panics.store(true, Ordering::SeqCst);
         let mut update = PlanUpdate::new(plan(&["sink", "added"], &[]));
         update.added = vec!["added".into()];
         update.nodes = vec![("added".into(), added.boxed().1)];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         assert_eq!(ticker.runtime.unstarted(), vec!["added"]);
         ticker.tick(0.0).await.unwrap();
         ticker.finish().await;
@@ -256,11 +271,16 @@ mod test_reloads {
     async fn test_new_settings_for_a_node_whose_settings_are_not_known_are_refused() {
         let (_, a, b) = two_sinks();
         let p = plan(&["a", "b"], &[]);
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p);
         update.updated = vec![settings("a", "brighter")];
-        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        let why = refused(
+            updater
+                .update_now(ticker.runtime, update)
+                .await
+                .unwrap_err(),
+        );
         ticker.finish().await;
         rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(
@@ -272,11 +292,11 @@ mod test_reloads {
     #[tokio::test]
     async fn test_settings_taken_in_place_are_the_old_ones_of_the_next_update() {
         let (p, a, b) = two_sinks();
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p.clone());
         update.updated = vec![settings("a", "brighter")];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         assert_eq!(
             ticker.runtime.plan().settings["a"].config["mode"],
             "brighter"
@@ -290,11 +310,11 @@ mod test_reloads {
     async fn test_settings_a_node_takes_in_place_are_applied_and_it_keeps_running() {
         let (p, a, b) = two_sinks();
         let (applied, log) = (Arc::clone(&a.applied), a.log.clone());
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p);
         update.updated = vec![settings("a", "brighter")];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         ticker.finish().await;
         rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(applied.lock().unwrap()[0]["mode"], "brighter");
@@ -305,15 +325,15 @@ mod test_reloads {
     async fn test_a_running_node_gets_the_updates_transition_and_zero_by_default() {
         let (p, a, b) = two_sinks();
         let transitions = Arc::clone(&a.transitions);
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p.clone());
         update.updated = vec![settings("a", "brighter")];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         let mut update = PlanUpdate::new(p);
         update.updated = vec![settings("a", "dimmer")];
         update.transition = 0.75;
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         ticker.finish().await;
         assert_eq!(*transitions.lock().unwrap(), vec![0.0, 0.75]);
     }
@@ -323,12 +343,17 @@ mod test_reloads {
         for bad in [-0.5, f64::NAN, f64::INFINITY, 3600.5, 1e300] {
             let (p, a, b) = two_sinks();
             let applied = Arc::clone(&a.applied);
-            let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+            let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
             let ticker = Ticker::start(&mut rt).await.unwrap();
             let mut update = PlanUpdate::new(p);
             update.updated = vec![settings("a", "brighter")];
             update.transition = bad;
-            let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+            let why = refused(
+                updater
+                    .update_now(ticker.runtime, update)
+                    .await
+                    .unwrap_err(),
+            );
             ticker.finish().await;
             assert!(
                 why.starts_with("transition must be 0 to 3600 seconds"),
@@ -342,11 +367,16 @@ mod test_reloads {
     async fn test_one_refused_setting_refuses_the_whole_update_and_applies_none() {
         let (p, a, b) = two_sinks();
         let applied = Arc::clone(&a.applied);
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p);
         update.updated = vec![settings("a", "brighter"), settings("b", "refuse")];
-        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        let why = refused(
+            updater
+                .update_now(ticker.runtime, update)
+                .await
+                .unwrap_err(),
+        );
         ticker.finish().await;
         rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(why, "node b: refused");
@@ -357,11 +387,11 @@ mod test_reloads {
     async fn test_a_node_that_cannot_take_its_settings_in_place_is_restarted_as_built() {
         let (p, a, b) = two_sinks();
         let old = a.log.clone();
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p);
         update.updated = vec![settings("a", "restart")];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         let rates = ticker.runtime.rate_drivers().clone();
         ticker.finish().await;
         rasl_runtime::testing::assert_released(&rt).await;
@@ -382,7 +412,7 @@ mod test_reloads {
     async fn test_a_restart_whose_new_node_cannot_be_built_refuses_the_update() {
         let (p, a, b) = two_sinks();
         let log = a.log.clone();
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p);
         // A changed id is a restart; the new node's settings do not build
@@ -390,7 +420,12 @@ mod test_reloads {
             config: json!({"id": "renamed", "mode": "typo"}),
             ..settings("a", "")
         }];
-        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        let why = refused(
+            updater
+                .update_now(ticker.runtime, update)
+                .await
+                .unwrap_err(),
+        );
         assert_eq!(why, "node a: no such mode");
         assert_eq!(log.lock().unwrap().stops, 0);
         ticker.finish().await;
@@ -401,11 +436,16 @@ mod test_reloads {
     async fn test_a_running_node_refusing_its_settings_refuses_the_whole_update() {
         let (p, a, b) = two_sinks();
         let applied = Arc::clone(&a.applied);
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p);
         update.updated = vec![settings("a", "brighter"), settings("b", "busy")];
-        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        let why = refused(
+            updater
+                .update_now(ticker.runtime, update)
+                .await
+                .unwrap_err(),
+        );
         ticker.finish().await;
         rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(why, "node b: not now");
@@ -415,58 +455,19 @@ mod test_reloads {
     #[tokio::test]
     async fn test_a_panicking_prepare_refuses_the_update() {
         let (p, a, b) = two_sinks();
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p);
         update.updated = vec![settings("b", "panic")];
-        let why = refused(ticker.runtime.apply_update(update).await.unwrap_err());
+        let why = refused(
+            updater
+                .update_now(ticker.runtime, update)
+                .await
+                .unwrap_err(),
+        );
         ticker.finish().await;
         rasl_runtime::testing::assert_released(&rt).await;
         assert_eq!(why, "node b: panicked: prepare exploded");
-    }
-}
-
-mod test_update_races {
-    use super::*;
-
-    #[tokio::test(start_paused = true)]
-    async fn test_a_waiting_update_is_dropped_when_the_run_stops() {
-        let p = plan(&["sink"], &[]);
-        let mut rt = runtime(p.clone(), vec![Probe::sink("sink", 50.0).boxed()]);
-        let handle = rt.handle();
-        handle.stop();
-        let done = handle.request_update(PlanUpdate::new(p)).unwrap();
-        rt.run().await.unwrap();
-        rasl_runtime::testing::assert_released(&rt).await;
-        assert!(
-            done.await.is_err(),
-            "the update's receiver ends with the run"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_a_second_update_is_refused_while_one_is_being_applied() {
-        let p = plan(&["sink"], &[]);
-        let mut rt = runtime(p.clone(), vec![Probe::sink("sink", 50.0).boxed()]);
-        let handle = rt.handle();
-        let ticker = Ticker::start(&mut rt).await.unwrap();
-        // The added node asks for another update from inside its start, mid-swap
-        let added = Probe::new("added");
-        let answer: Arc<Mutex<Option<bool>>> = Arc::default();
-        {
-            let (answer, p) = (Arc::clone(&answer), p.clone());
-            *added.on_start.lock().unwrap() = Some(Box::new(move || {
-                let refused = handle.request_update(PlanUpdate::new(p.clone())).is_err();
-                *answer.lock().unwrap() = Some(refused);
-            }));
-        }
-        let mut update = PlanUpdate::new(plan(&["added", "sink"], &[]));
-        update.added = vec!["added".into()];
-        update.nodes = vec![("added".into(), added.boxed().1)];
-        ticker.runtime.apply_update(update).await.unwrap();
-        ticker.finish().await;
-        rasl_runtime::testing::assert_released(&rt).await;
-        assert_eq!(*answer.lock().unwrap(), Some(true));
     }
 }
 
@@ -505,7 +506,7 @@ async fn test_a_source_that_fails_its_type_check_publishes_nothing() {
     );
     let sink = Probe::sink("sink", 50.0);
     let log = sink.log.clone();
-    let mut rt = runtime(p, vec![Probe::new("a").boxed(), sink.boxed()]);
+    let (mut rt, _updater) = runtime(p, vec![Probe::new("a").boxed(), sink.boxed()]);
     let mut ticker = Ticker::start(&mut rt).await.unwrap();
     ticker.tick(0.0).await.unwrap();
     ticker.tick(0.02).await.unwrap();

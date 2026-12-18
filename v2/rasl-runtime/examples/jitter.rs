@@ -270,7 +270,7 @@ async fn main() {
         show,
         ..RuntimeOptions::default()
     };
-    let mut runtime = Runtime::new(plan, nodes, options).unwrap();
+    let (mut runtime, mut updater) = Runtime::new(plan, nodes, options).unwrap();
     runtime.stop_after(args.seconds);
     if args.load {
         start_load();
@@ -295,8 +295,8 @@ async fn main() {
     }
     let mut reloads = 0;
     if let Some(every) = args.reload_every {
-        let handle = runtime.handle();
         let stop = Arc::clone(&stop);
+        // The task owns the updater: a reload that falls due while one applies waits for it
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(std::time::Duration::from_secs_f64(every)).await;
@@ -306,11 +306,8 @@ async fn main() {
                 let mut update = PlanUpdate::new(update_plan.clone());
                 update.restarted = vec!["n4".into()];
                 update.nodes = vec![("n4".into(), step("n4", false))];
-                match handle.request_update(update) {
-                    Ok(applied) => {
-                        let _ = applied.await;
-                    }
-                    Err(e) => eprintln!("reload not sent: {e}"),
+                if let Err(e) = updater.update(update).await {
+                    eprintln!("reload not applied: {e}");
                 }
             }
         });

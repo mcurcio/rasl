@@ -48,6 +48,7 @@ fn config(graphs: usize, edited: bool) -> String {
 /// A show of `graphs` nested graphs, and the two configs it reloads between.
 struct Show {
     runtime: Runtime,
+    updater: rasl_runtime::Updater,
     running: RunPlan,
     dir: PathBuf,
     texts: [String; 2],
@@ -61,12 +62,13 @@ impl Show {
         let texts = [config(graphs, false), config(graphs, true)];
         let engine = load(&dir, &texts[0]);
         let running = engine.plan.clone();
-        let mut runtime = engine
+        let (mut runtime, updater) = engine
             .into_runtime(Some(Arc::new(SimClock::new())), ShowMode::Inline)
             .unwrap();
         runtime.start_nodes().await.unwrap();
         Self {
             runtime,
+            updater,
             running,
             dir,
             texts,
@@ -78,7 +80,10 @@ impl Show {
         let start = Instant::now();
         let mut engine = load(&self.dir, &self.texts[which]);
         let update = plan_update(&self.running, engine.next_plan()).expect("a change");
-        self.runtime.apply_update(update).await.unwrap();
+        self.updater
+            .update_now(&mut self.runtime, update)
+            .await
+            .unwrap();
         let took = start.elapsed();
         self.running = engine.plan;
         took

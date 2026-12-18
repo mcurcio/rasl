@@ -55,6 +55,7 @@ use rasl_signal::{Frame, MatrixPayload};
 use crate::lifecycle::NodeMap;
 use crate::plan::{PlanUpdate, RunPlan};
 use crate::timing::Rates;
+use crate::update::Generation;
 
 /// Output buffers per fading input: the one the sink was given last tick may still be
 /// held (a device sink hands its frame to its I/O task), and one more for a reader a tick
@@ -291,6 +292,8 @@ pub(crate) struct Fades {
     /// Empty, with room for every fade the show will hold after the swap: the ones running
     /// (at most `live`) and the ones starting.
     pub(crate) list: Vec<Fade>,
+    /// The update that starts them, set at the swap ([`crate::settle::holds`]).
+    pub(crate) generation: Generation,
 }
 
 impl Fades {
@@ -332,6 +335,7 @@ impl Fades {
         Self {
             starts,
             list: Vec::with_capacity(live + starting),
+            generation: Generation::START,
         }
     }
 }
@@ -358,6 +362,10 @@ pub(crate) struct Fade {
     out: [Arc<Array2<f32>>; OUT_BUFFERS],
     next: usize,
     done: bool,
+    /// The tick time of its last fill; NaN before the first.
+    filled_at: f64,
+    /// The update that started it.
+    started_by: Generation,
 }
 
 impl Fade {
@@ -370,6 +378,7 @@ impl Fade {
         seconds: f64,
         mut buffers: FadeBuffers,
         frame: Option<&Frame>,
+        started_by: Generation,
     ) -> Result<Self, FadeBuffers> {
         let Some(matrix) = frame.and_then(|f| f.payload().as_matrix()) else {
             return Err(buffers);
@@ -404,6 +413,8 @@ impl Fade {
             out: buffers.out,
             next: 0,
             done: false,
+            filled_at: f64::NAN,
+            started_by,
         })
     }
 
@@ -427,6 +438,7 @@ impl Fade {
         if self.done {
             return None;
         }
+        self.filled_at = t;
         let start = *self.start.get_or_insert(t);
         let progress = (t - start) / self.seconds;
         if progress >= 1.0 || !progress.is_finite() {
@@ -536,7 +548,14 @@ impl FadeSet {
                 .get(&start.node)
                 .and_then(|runtime| runtime.ports.inputs.iter().find(|s| s.name == start.port))
                 .and_then(|slot| slot.frame.as_ref());
-            match Fade::begin(&start.node, &start.port, start.seconds, buffers, frame) {
+            match Fade::begin(
+                &start.node,
+                &start.port,
+                start.seconds,
+                buffers,
+                frame,
+                incoming.generation,
+            ) {
                 Ok(fade) if self.list.len() < self.list.capacity() => {
                     self.list.push(fade);
                     start.began = true;
@@ -583,6 +602,16 @@ impl FadeSet {
         for fade in &mut self.list {
             fade.start.get_or_insert(t);
         }
+    }
+
+    /// Whether a fade not yet done filled its sink's input at the tick at tick time `t`, and
+    /// was started by an update that holds the reply for `judged` ([`crate::settle`]). One
+    /// pass over the list, which the control side sized; nothing when none is running.
+    pub(crate) fn holds_settle(&self, t: f64, judged: Generation) -> bool {
+        self.running > 0
+            && self.list.iter().any(|fade| {
+                !fade.done && fade.filled_at == t && crate::settle::holds(fade.started_by, judged)
+            })
     }
 
     /// The frame `node`'s input `port` takes in place of `frame` at tick time `t`, if a fade
@@ -764,9 +793,16 @@ mod tests {
         let node: Arc<str> = "sink".into();
         let port: Arc<str> = "in".into();
         let from = frame(0.0);
-        Fade::begin(&node, &port, seconds, FadeBuffers::new((2, 1)), Some(&from))
-            .ok()
-            .expect("starts")
+        Fade::begin(
+            &node,
+            &port,
+            seconds,
+            FadeBuffers::new((2, 1)),
+            Some(&from),
+            Generation(1),
+        )
+        .ok()
+        .expect("starts")
     }
 
     fn first(frame: &Frame) -> f32 {
@@ -815,9 +851,24 @@ mod tests {
     fn test_a_frame_larger_than_the_buffers_does_not_start() {
         let node: Arc<str> = "sink".into();
         let big = Frame::new("t", 0.0, MatrixPayload::new(Array2::zeros((3, 1))));
-        assert!(Fade::begin(&node, &node, 1.0, FadeBuffers::new((2, 1)), Some(&big)).is_err());
+        assert!(Fade::begin(
+            &node,
+            &node,
+            1.0,
+            FadeBuffers::new((2, 1)),
+            Some(&big),
+            Generation(1)
+        )
+        .is_err());
         let small = Frame::new("t", 0.0, MatrixPayload::new(Array2::zeros((1, 1))));
-        let fade = Fade::begin(&node, &node, 1.0, FadeBuffers::new((2, 1)), Some(&small));
+        let fade = Fade::begin(
+            &node,
+            &node,
+            1.0,
+            FadeBuffers::new((2, 1)),
+            Some(&small),
+            Generation(1),
+        );
         assert!(fade.is_ok(), "a smaller frame fits the same memory");
     }
 }

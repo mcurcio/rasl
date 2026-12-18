@@ -14,7 +14,7 @@ fn config(name: &str) -> Engine {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn virtual_conf_ticks_on_the_show_thread() {
-    let mut runtime = config("virtual.conf")
+    let (mut runtime, _updater) = config("virtual.conf")
         .into_runtime(None, ShowMode::default())
         .expect("a runtime");
     let handle = runtime.handle();
@@ -45,7 +45,7 @@ impl rasl_runtime::TickObserver for Nothing {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_observer_is_refused_on_the_show_thread() {
-    let mut runtime = config("virtual.conf")
+    let (mut runtime, _updater) = config("virtual.conf")
         .into_runtime(None, ShowMode::default())
         .expect("a runtime");
     runtime.executor_mut().observer = Some(Box::new(Nothing));

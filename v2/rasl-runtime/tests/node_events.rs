@@ -51,7 +51,7 @@ mod test_events {
 
     #[tokio::test(start_paused = true)]
     async fn test_a_run_reports_each_node_started_then_stopped() {
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["src", "sink"], &[("src", "sink")]),
             vec![Probe::new("src").boxed(), Probe::sink("sink", 50.0).boxed()],
         );
@@ -78,7 +78,8 @@ mod test_events {
     async fn test_a_node_failing_every_tick_costs_one_event_per_interval() {
         let clock = SimClock::new();
         let sink = Probe::sink("sink", 100.0).broken();
-        let mut rt = sim_runtime(plan(&["sink"], &[]), vec![sink.boxed()], &clock, None);
+        let (mut rt, _updater) =
+            sim_runtime(plan(&["sink"], &[]), vec![sink.boxed()], &clock, None);
         let mut rx = rt.events();
         run_for(&mut rt, 1.0).await;
         let events = of(&received(&mut rx), "sink");
@@ -108,7 +109,7 @@ mod test_events {
         broken.store(true, Ordering::SeqCst);
         let mut a = a;
         a.max_errors = Some(3);
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let mut rx = rt.events();
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         ticker.runtime.publish_events();
@@ -138,7 +139,7 @@ mod test_events {
         broken.store(false, Ordering::SeqCst);
         let mut update = PlanUpdate::new(p);
         update.updated = vec![settings("a", "brighter")];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         ticker.runtime.publish_events();
         assert_eq!(kinds(&received(&mut rx)), [("a".into(), UpdateApplied)]);
         ticker.tick(0.2).await.unwrap();
@@ -153,7 +154,7 @@ mod test_events {
     async fn test_a_node_that_succeeds_after_failing_is_reported_recovered() {
         let sink = Probe::sink("sink", 50.0).broken();
         let broken = Arc::clone(&sink.broken);
-        let mut rt = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
+        let (mut rt, _updater) = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
         let mut rx = rt.events();
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         for n in 0..3 {
@@ -176,7 +177,7 @@ mod test_events {
     #[tokio::test(start_paused = true)]
     async fn test_refused_settings_and_a_restart_are_reported_per_node_and_instance() {
         let (p, a, b) = two_sinks();
-        let mut rt = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![a.boxed(), b.boxed()]);
         let mut rx = rt.events();
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         ticker.runtime.publish_events();
@@ -186,14 +187,14 @@ mod test_events {
         // The running node refuses "busy": the whole update is refused
         let mut update = PlanUpdate::new(p.clone());
         update.updated = vec![settings("a", "busy")];
-        assert!(ticker.runtime.apply_update(update).await.is_err());
+        assert!(updater.update_now(ticker.runtime, update).await.is_err());
         ticker.runtime.publish_events();
         assert_eq!(kinds(&received(&mut rx)), [("a".into(), UpdateRefused)]);
 
         // A restart: a new object, a new instance, started before the old one stops
         let mut update = PlanUpdate::new(p);
         update.updated = vec![settings("a", "restart")];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         ticker.runtime.publish_events();
         let restart = received(&mut rx);
         // Sent in the order the objects were made: the old one first
@@ -220,7 +221,7 @@ mod test_events {
     async fn test_a_node_that_fails_to_start_is_reported_then_started_on_retry() {
         let sink = Probe::sink("sink", 50.0);
         let p = plan(&["sink"], &[]);
-        let mut rt = runtime(p.clone(), vec![sink.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![sink.boxed()]);
         let mut rx = rt.events();
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         let mut late = Probe::new("late");
@@ -228,7 +229,7 @@ mod test_events {
         let mut update = PlanUpdate::new(plan(&["late", "sink"], &[("late", "sink")]));
         update.added = vec!["late".into()];
         update.nodes = vec![("late".into(), late.boxed().1)];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         ticker.runtime.publish_events();
         let late_events = of(&received(&mut rx), "late");
         assert_eq!(late_events.last().unwrap().kind, StartFailed);
@@ -245,7 +246,7 @@ mod test_events {
     async fn test_a_node_disabled_in_one_run_is_reported_disabled_in_the_next() {
         let mut sink = Probe::sink("sink", 50.0).broken();
         sink.max_errors = Some(2);
-        let mut rt = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
+        let (mut rt, _updater) = runtime(plan(&["sink"], &[]), vec![sink.boxed()]);
         run_for(&mut rt, 0.1).await;
         let mut rx = rt.events();
         let ticker = Ticker::start(&mut rt).await.unwrap();
@@ -264,7 +265,7 @@ mod test_events {
     async fn test_a_run_that_cannot_start_still_reports_why() {
         let mut bad = Probe::new("bad");
         bad.start_failures = 1;
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["bad", "sink"], &[("bad", "sink")]),
             vec![bad.boxed(), Probe::sink("sink", 50.0).boxed()],
         );
@@ -283,7 +284,7 @@ mod test_events {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_the_show_thread_reports_failures_to_subscribers() {
         let sink = Probe::sink("sink", 100.0).broken();
-        let mut rt = Runtime::new(
+        let (mut rt, _updater) = Runtime::new(
             plan(&["sink"], &[]),
             vec![sink.boxed()],
             RuntimeOptions::default(),
@@ -436,7 +437,7 @@ mod test_leaks {
         }
     }
 
-    fn leaky_runtime(node: Leaky) -> Runtime {
+    fn leaky_runtime(node: Leaky) -> (Runtime, rasl_runtime::Updater) {
         runtime(
             plan(&["leaky"], &[]),
             vec![("leaky".into(), Box::new(node))],
@@ -446,7 +447,7 @@ mod test_leaks {
     #[tokio::test(start_paused = true)]
     async fn test_a_node_that_releases_everything_passes_and_its_task_counts_while_it_runs() {
         let kept = Kept::default();
-        let mut rt = leaky_runtime(Leaky::new(&kept));
+        let (mut rt, _updater) = leaky_runtime(Leaky::new(&kept));
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let running = leaks(ticker.runtime);
         assert_eq!(running.running, [("leaky".into(), 1)]);
@@ -461,7 +462,7 @@ mod test_leaks {
         let kept = Kept::default();
         let mut node = Leaky::new(&kept);
         node.keeps_lease = true;
-        let mut rt = leaky_runtime(node);
+        let (mut rt, _updater) = leaky_runtime(node);
         run_for_unchecked(&mut rt, 0.1).await;
         assert_eq!(leaks(&rt).leases, [(key(), 1)]);
     }
@@ -471,7 +472,7 @@ mod test_leaks {
         let kept = Kept::default();
         let mut node = Leaky::new(&kept);
         node.keeps_mailbox = true;
-        let mut rt = leaky_runtime(node);
+        let (mut rt, _updater) = leaky_runtime(node);
         run_for_unchecked(&mut rt, 0.1).await;
         assert_eq!(leaks(&rt).mailboxes, 1);
         kept.mailboxes.lock().unwrap().clear();
@@ -485,7 +486,7 @@ mod test_leaks {
         let kept = Kept::default();
         let mut node = Leaky::new(&kept);
         node.hooks = true;
-        let mut rt = leaky_runtime(node);
+        let (mut rt, _updater) = leaky_runtime(node);
         run_for(&mut rt, 0.1).await;
     }
 
@@ -495,12 +496,12 @@ mod test_leaks {
         let mut first = Leaky::new(&kept);
         first.keeps_context = true;
         let p = plan(&["leaky"], &[]);
-        let mut rt = leaky_runtime(first);
+        let (mut rt, mut updater) = leaky_runtime(first);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut update = PlanUpdate::new(p);
         update.restarted = vec!["leaky".into()];
         update.nodes = vec![("leaky".into(), Box::new(Leaky::new(&kept)))];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         ticker.finish().await;
         assert_eq!(leaks(&rt).unfreed, [("leaky".into(), 1, 0)]);
         kept.contexts.lock().unwrap().clear();
@@ -513,7 +514,7 @@ mod test_leaks {
         let kept = Kept::default();
         let mut node = Leaky::new(&kept);
         node.spawns_raw = true;
-        let mut rt = leaky_runtime(node);
+        let (mut rt, _updater) = leaky_runtime(node);
         let baseline = rasl_runtime::testing::alive_tasks();
         run_for_unchecked(&mut rt, 0.1).await;
         assert_released(&rt).await;
@@ -522,7 +523,7 @@ mod test_leaks {
 
     #[tokio::test(start_paused = true)]
     async fn test_a_clean_run_passes_against_a_baseline() {
-        let mut rt = leaky_runtime(Leaky::new(&Kept::default()));
+        let (mut rt, _updater) = leaky_runtime(Leaky::new(&Kept::default()));
         let baseline = rasl_runtime::testing::alive_tasks();
         run_for_unchecked(&mut rt, 0.1).await;
         rasl_runtime::testing::assert_released_since(&rt, baseline).await;
@@ -534,7 +535,7 @@ mod test_leaks {
         let kept = Kept::default();
         let mut node = Leaky::new(&kept);
         node.keeps_lease = true;
-        let mut rt = leaky_runtime(node);
+        let (mut rt, _updater) = leaky_runtime(node);
         run_for_unchecked(&mut rt, 0.1).await;
         assert_released(&rt).await;
     }

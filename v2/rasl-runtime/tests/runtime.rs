@@ -18,7 +18,7 @@ mod test_what_is_driven {
 
     #[test]
     fn test_rate_drivers_are_the_nodes_that_declare_a_rate() {
-        let rt = runtime(
+        let (rt, _updater) = runtime(
             plan(&["src", "out"], &[("src", "out")]),
             vec![Probe::new("src").boxed(), Probe::sink("out", 25.0).boxed()],
         );
@@ -39,7 +39,7 @@ mod test_what_is_driven {
 
     #[test]
     fn test_nodes_not_upstream_of_a_rate_driver_are_undriven() {
-        let rt = runtime(
+        let (rt, _updater) = runtime(
             plan(
                 &["src", "mid", "out", "stray", "dead_end"],
                 &[("src", "mid"), ("mid", "out"), ("src", "dead_end")],
@@ -73,7 +73,7 @@ mod test_what_is_driven {
     async fn test_a_graph_nothing_drives_loads_and_idles() {
         let (src, out) = (Probe::new("src"), Probe::new("out"));
         let (src_log, out_log) = (src.log.clone(), out.log.clone());
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["src", "out"], &[("src", "out")]),
             vec![src.boxed(), out.boxed()],
         );
@@ -93,7 +93,7 @@ mod test_ticks {
     async fn test_t_and_dt_are_the_due_times_not_the_wake_up_times() {
         let sink = Probe::sink("out", 50.0);
         let log = sink.log.clone();
-        let mut rt = runtime(plan(&["out"], &[]), vec![sink.boxed()]);
+        let (mut rt, _updater) = runtime(plan(&["out"], &[]), vec![sink.boxed()]);
         run_for(&mut rt, 0.25).await;
         let ticks = &log.lock().unwrap().ticks;
         assert!(ticks.len() >= 8);
@@ -108,7 +108,8 @@ mod test_ticks {
 
     #[tokio::test(start_paused = true)]
     async fn test_the_scheduler_records_when_it_ran_and_last_ticked() {
-        let mut rt = runtime(plan(&["out"], &[]), vec![Probe::sink("out", 50.0).boxed()]);
+        let (mut rt, _updater) =
+            runtime(plan(&["out"], &[]), vec![Probe::sink("out", 50.0).boxed()]);
         assert!(rt.scheduler().run_started_at == 0.0 && rt.scheduler().last_tick_at.is_none());
         let before = rt.clock().now();
         run_for(&mut rt, 0.2).await;
@@ -123,7 +124,7 @@ mod test_ticks {
     async fn test_a_rate_below_one_hz_is_not_pulled_every_second() {
         let (slow, fast) = (Probe::sink("slow", 2.5), Probe::sink("fast", 20.0));
         let log = slow.log.clone();
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["slow", "fast"], &[]),
             vec![slow.boxed(), fast.boxed()],
         );
@@ -146,7 +147,7 @@ mod test_ticks {
             Probe::sink("b", 20.0),
         );
         let (sl, al, bl) = (src.log.clone(), a.log.clone(), b.log.clone());
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["src", "a", "b"], &[("src", "a"), ("src", "b")]),
             vec![src.boxed(), a.boxed(), b.boxed()],
         );
@@ -190,7 +191,7 @@ mod test_push {
     async fn test_a_pushed_frame_is_read_at_the_next_tick() {
         let (src, out) = (Probe::pusher("src", 0.01), Probe::sink("out", 20.0));
         let log = out.log.clone();
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["src", "out"], &[("src", "out")]),
             vec![src.boxed(), out.boxed()],
         );
@@ -204,7 +205,7 @@ mod test_push {
     async fn test_a_push_never_causes_a_tick_or_wakes_the_scheduler() {
         let (src, out) = (Probe::pusher("src", 0.002), Probe::sink("out", 10.0));
         let (pushes, log) = (Arc::clone(&src.pushes), out.log.clone());
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["src", "out"], &[("src", "out")]),
             vec![src.boxed(), out.boxed()],
         );
@@ -223,7 +224,7 @@ mod test_overload {
         let mut sink = Probe::sink("out", 100.0);
         sink.work = Some((clock.clone(), 0.03)); // 30 ms of work every 10 ms
         let log = sink.log.clone();
-        let mut rt = sim_runtime(plan(&["out"], &[]), vec![sink.boxed()], &clock, None);
+        let (mut rt, _updater) = sim_runtime(plan(&["out"], &[]), vec![sink.boxed()], &clock, None);
         let others = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let counter = Arc::clone(&others);
         let other = tokio::spawn(async move {
@@ -294,6 +295,7 @@ mod test_failures {
             },
         )
         .unwrap()
+        .0
     }
 
     #[tokio::test(start_paused = true)]
@@ -301,7 +303,7 @@ mod test_failures {
         let bad = Probe::new("bad").broken();
         let (out, other) = (Probe::sink("out", 50.0), Probe::sink("other", 50.0));
         let out_log = out.log.clone();
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(
                 &["src", "bad", "out", "other"],
                 &[("src", "bad"), ("bad", "out")],
@@ -412,7 +414,7 @@ mod test_nodes_own_their_ports {
         let logs: Vec<SharedLog> = sinks.iter().map(|s| s.log.clone()).collect();
         let mut nodes = vec![a.boxed(), b.boxed(), c.writes(Writes::Nothing).boxed()];
         nodes.extend(sinks.into_iter().map(Probe::boxed));
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(
                 &["low", "high", "ramp", "s1", "s2", "s3"],
                 &[("low", "s1"), ("high", "s2"), ("ramp", "s3")],
@@ -435,7 +437,7 @@ mod test_nodes_own_their_ports {
     async fn test_an_unconnected_input_does_not_read_a_sibling_nodes_frame() {
         let (a, b) = (Probe::new("a"), Probe::new("b"));
         let (al, bl) = (a.log.clone(), b.log.clone());
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(
                 &["src", "a", "b", "out_a", "out_b"],
                 &[("src", "a"), ("a", "out_a"), ("b", "out_b")],
@@ -629,7 +631,7 @@ mod test_non_matrix_payloads {
         let counter = nodes::Counter::new();
         let reader = nodes::PayloadReader::new(&rasl_signal::COUNTER);
         let (written, read) = (Arc::clone(&counter.written), Arc::clone(&reader.read));
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["count", "reader"], &[("count", "reader")]),
             vec![
                 ("count".into(), Box::new(counter)),
@@ -743,7 +745,7 @@ mod test_end_of_tick {
                 }),
             )
         };
-        let mut rt = runtime(plan(&["a", "b"], &[]), vec![holder("a"), holder("b")]);
+        let (mut rt, _updater) = runtime(plan(&["a", "b"], &[]), vec![holder("a"), holder("b")]);
         run_for(&mut rt, 0.12).await;
         let log = log.lock().unwrap();
         assert_eq!(
@@ -784,7 +786,7 @@ mod test_pushed_outputs {
         let p = RunPlan::new(["src", "w", "r"])
             .connect(Edge::new("src", "out", "w", "in"))
             .connect(Edge::new("w", "live", "r", "in"));
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             p,
             vec![Probe::new("src").boxed(), writer.boxed(), reader.boxed()],
         );
@@ -828,7 +830,7 @@ mod test_routed_inputs {
             nodes.push(fill.boxed());
         }
         nodes.push(strip.boxed());
-        let mut rt = runtime(p, nodes);
+        let (mut rt, _updater) = runtime(p, nodes);
         run_for(&mut rt, 0.1).await;
         let log = log.lock().unwrap();
         assert!(!log.read.is_empty() && log.read.iter().all(Option::is_some));
@@ -852,7 +854,7 @@ mod test_routed_inputs {
             .connect(Edge::new("a", "out", "b", "in"))
             .connect(Edge::new("b", "out", "out", "in"))
             .connect_back(back);
-        let mut rt = runtime(p, vec![a.boxed(), b.boxed(), out.boxed()]);
+        let (mut rt, _updater) = runtime(p, vec![a.boxed(), b.boxed(), out.boxed()]);
         run_for(&mut rt, 0.12).await;
         // b writes 1, 2, 3... at ticks 0, 1, 2...; a reads b's write from the tick before
         let seen = al.lock().unwrap().seen.clone();
@@ -891,7 +893,7 @@ mod test_port_publishing {
     #[test]
     fn test_a_node_without_its_own_pull_has_every_output_pushed() {
         let (p, src, reader) = push_reader();
-        let rt = runtime(p, vec![src.boxed(), reader.boxed()]);
+        let (rt, _updater) = runtime(p, vec![src.boxed(), reader.boxed()]);
         // Its reader does not pull it: it delivers by push, and is not undriven
         assert!(rt.undriven().is_empty());
         assert!(!rt.node("src").unwrap().has_pull());
@@ -901,7 +903,7 @@ mod test_port_publishing {
     async fn test_a_push_is_published_when_the_tick_starts_before_anything_is_pulled() {
         let (p, src, reader) = push_reader();
         let pusher = Arc::clone(&src.pusher);
-        let mut rt = runtime(p, vec![src.boxed(), reader.boxed()]);
+        let (mut rt, _updater) = runtime(p, vec![src.boxed(), reader.boxed()]);
         rt.start_nodes().await.unwrap();
         let push = |v: f32| {
             pusher
@@ -927,7 +929,7 @@ mod test_port_publishing {
             reader.log.clone(),
             Arc::clone(&reader.during),
         );
-        let mut rt = runtime(p, vec![src.boxed(), reader.boxed()]);
+        let (mut rt, _updater) = runtime(p, vec![src.boxed(), reader.boxed()]);
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         let src_pusher = pusher.lock().unwrap().clone().unwrap();
         src_pusher.push(matrix_frame(1.0, 2));
@@ -963,7 +965,7 @@ mod test_port_publishing {
             Arc::clone(&early.during),
         );
         let pusher = Arc::clone(&src.pusher);
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(
                 &["src", "early", "late"],
                 &[("src", "early"), ("src", "late")],
@@ -996,7 +998,7 @@ mod test_port_publishing {
         let counter = Probe::new("count").writes(Writes::PullCount);
         let reader = Probe::sink("reader", 50.0).writes(Writes::Nothing);
         let log = reader.log.clone();
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["count", "reader"], &[("count", "reader")]),
             vec![counter.boxed(), reader.boxed()],
         );
@@ -1029,7 +1031,7 @@ mod test_port_publishing {
         // the same nothing. A pull that writes and then fails is covered below.
         let reader = Probe::sink("reader", 50.0).writes(Writes::Nothing);
         let log = reader.log.clone();
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["flaky", "reader"], &[("flaky", "reader")]),
             vec![flaky.boxed(), reader.boxed()],
         );
@@ -1050,7 +1052,7 @@ mod test_port_publishing {
     async fn test_forget_publishes_nothing_and_the_next_tick_does() {
         let (p, src, reader) = push_reader();
         let (pusher, log) = (Arc::clone(&src.pusher), reader.log.clone());
-        let mut rt = runtime(p, vec![src.boxed(), reader.boxed()]);
+        let (mut rt, _updater) = runtime(p, vec![src.boxed(), reader.boxed()]);
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         let src_pusher = pusher.lock().unwrap().clone().unwrap();
         src_pusher.push(matrix_frame(1.0, 2));
@@ -1074,14 +1076,14 @@ mod test_port_publishing {
     async fn test_a_plan_update_keeps_a_kept_nodes_buffers() {
         let (p, src, reader) = push_reader();
         let (pusher, log) = (Arc::clone(&src.pusher), reader.log.clone());
-        let mut rt = runtime(p.clone(), vec![src.boxed(), reader.boxed()]);
+        let (mut rt, mut updater) = runtime(p.clone(), vec![src.boxed(), reader.boxed()]);
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         let src_pusher = pusher.lock().unwrap().clone().unwrap();
         src_pusher.push(matrix_frame(1.0, 2));
         ticker.tick(0.00).await.unwrap();
         let mut update = PlanUpdate::new(p);
         update.rerouted = vec!["reader".into()];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         src_pusher.push(matrix_frame(2.0, 2));
         ticker.tick(0.02).await.unwrap();
         ticker.finish().await;
@@ -1107,7 +1109,7 @@ mod test_start_retries {
         p: RunPlan,
         nodes: Vec<(String, Box<dyn rasl_graph::Node>)>,
         clock: &SimClock,
-    ) -> rasl_runtime::Runtime {
+    ) -> (rasl_runtime::Runtime, rasl_runtime::Updater) {
         sim_runtime(p, nodes, clock, None)
     }
 
@@ -1117,7 +1119,7 @@ mod test_start_retries {
         clock.set(1000.0);
         let reader = Probe::sink("reader", 50.0).writes(Writes::Nothing);
         let rl = reader.log.clone();
-        let mut rt = sim(plan(&["reader"], &[]), vec![reader.boxed()], &clock);
+        let (mut rt, mut updater) = sim(plan(&["reader"], &[]), vec![reader.boxed()], &clock);
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         ticker.tick(0.00).await.unwrap();
 
@@ -1128,7 +1130,7 @@ mod test_start_retries {
         let mut update = PlanUpdate::new(plan(&["flaky", "reader"], &[("flaky", "reader")]));
         update.nodes = vec![("flaky".into(), flaky.boxed().1)];
         update.added = vec!["flaky".into()];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         assert_eq!(ticker.runtime.unstarted(), vec!["flaky"]);
         assert_eq!(fl.lock().unwrap().stops, 1); // half-started node stopped
 
@@ -1159,18 +1161,18 @@ mod test_start_retries {
     async fn test_a_later_update_that_removes_the_node_stops_retrying_it() {
         let clock = SimClock::new();
         let reader = Probe::sink("reader", 50.0);
-        let mut rt = sim(plan(&["reader"], &[]), vec![reader.boxed()], &clock);
+        let (mut rt, mut updater) = sim(plan(&["reader"], &[]), vec![reader.boxed()], &clock);
         let ticker = Ticker::start(&mut rt).await.unwrap();
         let mut broken = Probe::new("broken");
         broken.start_failures = usize::MAX;
         let mut update = PlanUpdate::new(plan(&["broken", "reader"], &[("broken", "reader")]));
         update.nodes = vec![("broken".into(), broken.boxed().1)];
         update.added = vec!["broken".into()];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         assert_eq!(ticker.runtime.unstarted(), vec!["broken"]);
         let mut update = PlanUpdate::new(plan(&["reader"], &[]));
         update.removed = vec!["broken".into()];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         assert!(ticker.runtime.unstarted().is_empty() && ticker.runtime.start_retries.is_empty());
         ticker.finish().await;
         rasl_runtime::testing::assert_released(&rt).await;
@@ -1181,14 +1183,13 @@ mod test_start_retries {
         let mut late = Probe::new("late");
         late.start_failures = 1;
         let ll = late.log.clone();
-        let mut rt = runtime(RunPlan::new(Vec::<&str>::new()), vec![]);
+        let (mut rt, mut updater) = runtime(RunPlan::new(Vec::<&str>::new()), vec![]);
         let handle = rt.handle();
         let mut update = PlanUpdate::new(plan(&["late"], &[]));
         update.nodes = vec![("late".into(), late.boxed().1)];
         update.added = vec!["late".into()];
-        let applied = handle.request_update(update).unwrap();
         let stopper = tokio::spawn(async move {
-            applied.await.unwrap().unwrap();
+            updater.update(update).await.unwrap();
             // The retry is due a second after the failed start; nothing ticks meanwhile
             tokio::time::sleep(std::time::Duration::from_secs(2)).await;
             handle.stop();
@@ -1219,7 +1220,7 @@ mod test_feedback_ports {
             .connect(Edge::new("b", "out", "c", "in"))
             .connect_back(Edge::new("c", "out", "a", "rate")) // c feeds nothing else
             .connect(Edge::new("b", "out", "out", "in"));
-        let mut rt = runtime(p, vec![a.boxed(), b.boxed(), c.boxed(), out.boxed()]);
+        let (mut rt, _updater) = runtime(p, vec![a.boxed(), b.boxed(), c.boxed(), out.boxed()]);
         assert!(rt.undriven().is_empty());
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         for n in 0..5 {
@@ -1250,7 +1251,7 @@ mod test_feedback_ports {
             .connect(Edge::new("src", "out", "mid", "in"))
             .connect(Edge::new("mid", "out", "sink", "in"))
             .connect_back(Edge::new("src", "out", "sink", "rate"));
-        let mut rt = runtime(p, vec![src.boxed(), mid.boxed(), sink.boxed()]);
+        let (mut rt, _updater) = runtime(p, vec![src.boxed(), mid.boxed(), sink.boxed()]);
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         for n in 0..5 {
             ticker.tick(f64::from(n) * 0.02).await.unwrap();
@@ -1276,7 +1277,7 @@ mod test_feedback_ports {
             .connect(Edge::new("a", "out", "c", "in"))
             .connect_back(Edge::new("c", "out", "a", "rate"))
             .connect(Edge::new("a", "out", "out", "in"));
-        let mut rt = runtime(p, vec![a.boxed(), c.boxed(), out.boxed()]);
+        let (mut rt, _updater) = runtime(p, vec![a.boxed(), c.boxed(), out.boxed()]);
         let mut ticker = Ticker::start(&mut rt).await.unwrap();
         for n in 0..3 {
             ticker.tick(f64::from(n) * 0.02).await.unwrap();
@@ -1301,7 +1302,7 @@ mod test_outputs_carry_the_plans_types {
     async fn test_it_is_the_produced_type_until_the_runtime_binds_one() {
         let typed = nodes::Typed::new("m");
         let carried = Arc::clone(&typed.carried);
-        let mut rt = runtime(
+        let (mut rt, _updater) = runtime(
             plan(&["m", "sink"], &[("m", "sink")]),
             vec![
                 ("m".into(), Box::new(typed)),
@@ -1323,7 +1324,7 @@ mod test_outputs_carry_the_plans_types {
         first
             .output_types
             .insert(("m".into(), "out".into()), &LEVELS);
-        let mut rt = runtime(
+        let (mut rt, mut updater) = runtime(
             first,
             vec![
                 ("m".into(), Box::new(typed)),
@@ -1347,7 +1348,7 @@ mod test_outputs_carry_the_plans_types {
             .insert(("m".into(), "out".into()), &MATRIX);
         let mut update = PlanUpdate::new(second);
         update.rerouted = vec!["m".into()];
-        ticker.runtime.apply_update(update).await.unwrap();
+        updater.update_now(ticker.runtime, update).await.unwrap();
         ticker.tick(0.05).await.unwrap();
         assert_eq!(
             ticker.runtime.executor().latest[&key]
@@ -1372,7 +1373,8 @@ mod test_published_run_start {
     /// from it), from the run's start and again from each swap.
     #[tokio::test(start_paused = true)]
     async fn the_run_start_is_published_and_moves_with_a_swap() {
-        let mut rt = runtime(plan(&["out"], &[]), vec![Probe::sink("out", 50.0).boxed()]);
+        let (mut rt, mut updater) =
+            runtime(plan(&["out"], &[]), vec![Probe::sink("out", 50.0).boxed()]);
         let handle = rt.handle();
         assert_eq!(handle.run_started_at(), 0.0, "not before the run");
         let watcher = handle.clone();
@@ -1384,12 +1386,7 @@ mod test_published_run_start {
             update.nodes = vec![("extra".into(), Probe::new("extra").boxed().1)];
             update.added = vec!["extra".into()];
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-            watcher
-                .request_update(update)
-                .unwrap()
-                .await
-                .unwrap()
-                .unwrap();
+            updater.update(update).await.unwrap();
             let second = watcher.run_started_at();
             assert!(second > first, "{second} after {first}");
             watcher.stop();

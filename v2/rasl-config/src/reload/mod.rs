@@ -5,7 +5,7 @@
 //! ```text
 //! knobly's watch (watch_files; ConfigWatch::feed runs its thread)
 //!   -> WatchThread::hand_over   SAVED; the load into the handoff slot
-//!   -> ReloadTask::run          build (crate::build), diff (plan_update), send (RuntimeHandle)
+//!   -> ReloadTask::run          build (crate::build), diff (plan_update), send (Updater)
 //!   -> RunningWriter            RELOADED | RELOAD_FAILED; STATUS kept current
 //!   -> Changes                  read by the server: status(), subscribe()
 //! ```
@@ -34,7 +34,7 @@ use std::pin::Pin;
 
 use rasl_graph::handoff::handoff;
 use rasl_graph::mailbox::Bell;
-use rasl_runtime::RuntimeHandle;
+use rasl_runtime::Updater;
 
 /// Applying, assembled and not yet running: what the composition root wires.
 pub struct Applying {
@@ -48,11 +48,10 @@ pub struct Applying {
 }
 
 /// Assemble Applying for a config that started as `started`, building through
-/// [`crate::build()`] and sending updates through `handle` (3b: an `Updater`, the only
-/// sender). STATUS starts with `started`'s version as both the files and the running
+/// [`crate::build()`] and sending updates through `updater`, the runtime's only sender. STATUS starts with `started`'s version as both the files and the running
 /// version, and no reload. The slot between `watch` and `reload` is a
 /// `rasl_graph::handoff` on `Bell::immediate()`: both ends are on the control side.
-pub fn applying(started: Started, handle: RuntimeHandle) -> Applying {
+pub fn applying(started: Started, updater: Updater) -> Applying {
     let status = Status {
         watching: Some(started.root.clone()),
         files: Some(started.version.clone()),
@@ -60,10 +59,11 @@ pub fn applying(started: Started, handle: RuntimeHandle) -> Applying {
         last_reload: None,
         restart_changes: Vec::new(),
         graph: std::sync::Arc::clone(&started.graph),
+        settled: true,
     };
     let (files, running, changes) = publisher(status);
     let (slot, loads) = handoff(&Bell::immediate());
-    let task = ReloadTask::new(started, handle, running);
+    let task = ReloadTask::new(started, updater, running);
     Applying {
         changes,
         watch: WatchThread::new(files, slot),

@@ -219,6 +219,26 @@ pub trait Node: Send + 'static {
         self.apply_update(update);
     }
 
+    /// Whether the node is still easing settings a plan update gave it in place
+    /// ([`Node::apply_update_eased`] with `seconds > 0`): true from that call until the end
+    /// of the first pull at a [`TickContext::t`] at or past the start of the ease plus
+    /// `seconds` (the ease starts at the node's first read of the setting after the
+    /// update), then false. False at once after an update at 0 s. Never true for any other
+    /// reason: smoothing the node always does, a live input, a setting that acts only
+    /// through time (a smoothing period) are not reload eases.
+    ///
+    /// The runtime asks it on the show thread, after a tick, only of nodes pulled in that
+    /// tick and only while a plan update has not settled; it counts a `true` for at most
+    /// `seconds` from the first tick it saw one, so a node that is true but not reading the
+    /// setting delays the update's settling by at most its transition, never forever. Read
+    /// a field, nothing more (no allocation, lock or system call). A panic counts as false.
+    /// A node that eases and leaves this false makes the update settle early; the
+    /// conformance check is [`crate::testing::assert_fades`]. The default, never fading, is
+    /// right for every node whose `apply_update_eased` is the default.
+    fn fading(&self) -> bool {
+        false
+    }
+
     /// How this node's payloads depend on time ([`TimeModel`]), given which of its ports the
     /// plan connects (`wiring`): Stateful by default, which promises nothing. Pure is
     /// relative to the node's own show clock (`tick.show.t`). A node that declares

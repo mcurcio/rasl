@@ -13,7 +13,7 @@ use rasl_config::{FilesVersion, Load, LoadError};
 use rasl_graph::GraphView;
 use rasl_runtime::{
     find_rate_drivers, find_undriven, Clock, NamedNode, RateError, Rates, RunPlan, Runtime,
-    RuntimeError, RuntimeOptions, ShowMode,
+    RuntimeError, RuntimeOptions, ShowMode, Updater,
 };
 
 // The node crates register their types through `inventory`, which only links a crate that is
@@ -154,7 +154,8 @@ impl Engine {
     }
 
     /// A runtime for this config, on `clock` (the system's when `None`), its show run as
-    /// `show` says, with the config's `max_consecutive_errors` (0 never disables a node).
+    /// `show` says, with the config's `max_consecutive_errors` (0 never disables a node),
+    /// and the runtime's one updater.
     ///
     /// # Errors
     /// [`RuntimeError`] if a node declares a rate that is not a positive, finite number, or a
@@ -163,7 +164,7 @@ impl Engine {
         self,
         clock: Option<Arc<dyn Clock>>,
         show: ShowMode,
-    ) -> Result<Runtime, RuntimeError> {
+    ) -> Result<(Runtime, Updater), RuntimeError> {
         let max = u32::try_from(self.runtime.max_consecutive_errors).unwrap_or(u32::MAX);
         if self.runtime.debug_frames {
             tracing::warn!(

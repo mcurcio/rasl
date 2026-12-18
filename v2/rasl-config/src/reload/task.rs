@@ -1,11 +1,14 @@
 //! The watch thread's step and the reload task.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use rasl_graph::handoff::{HandoffReader, HandoffWriter};
 use rasl_graph::GraphView;
-use rasl_runtime::{find_rate_drivers, RunPlan, RuntimeHandle};
+use rasl_runtime::{find_rate_drivers, Generation, RunPlan, Updater};
 
 use crate::build::{build, Built};
 use crate::error::ConfigError;
@@ -81,54 +84,106 @@ pub struct ReloadTask {
     /// such change is reported once, and a failed load reports none).
     ui: UiSettings,
     runtime: RuntimeSettings,
-    handle: RuntimeHandle,
+    /// The runtime's one sender of plan updates.
+    updater: Updater,
     events: RunningWriter,
+    /// The update generation the show runs, as last reported.
+    sent: Generation,
+    /// The last RELOADED's version, while its SETTLED is still to be sent.
+    unsettled: Option<FilesVersion>,
+    /// The updater said the runtime is gone (`Updater::settled` gave `None`): no settled
+    /// reply will come, and the reload task stops asking for one.
+    runtime_gone: bool,
 }
 
 impl ReloadTask {
     /// A reload task for a config that started as `started`, sending updates through
-    /// `handle` and reporting on `events`. 3b: `handle` becomes the runtime's `Updater`; 3c
-    /// adds its settle replies.
-    pub fn new(started: Started, handle: RuntimeHandle, events: RunningWriter) -> Self {
+    /// `updater` (so the only sender) and reporting on `events`.
+    pub fn new(started: Started, updater: Updater, events: RunningWriter) -> Self {
         Self {
             plan: started.plan,
             ui: started.ui,
             runtime: started.runtime,
-            handle,
+            updater,
             events,
+            sent: Generation::START,
+            unsettled: None,
+            runtime_gone: false,
         }
     }
 
-    /// Take each load from `loads` and apply it, one at a time, until the slot closes:
-    /// build, diff, send, then RELOADED or RELOAD_FAILED. Never waits for anything but the
-    /// next load and the runtime's answer to the update in flight; a build runs on a
-    /// blocking thread.
+    /// Until the slot closes, wait for whichever comes first (both cancel-safe), never for
+    /// anything else:
+    ///
+    /// - a load: build, diff, send through the updater, wait for its report; then RELOADED
+    ///   with the report's generation (or, when nothing changed and no update is sent, the
+    ///   generation already running, unless the runtime is gone), or RELOAD_FAILED. After a RELOADED, SETTLED at once
+    ///   when `Updater::last_settled` has reached the generation the show runs; else it
+    ///   waits for the reply. The next load is taken without waiting. A build runs on a
+    ///   blocking thread.
+    /// - while the runtime is there, a settled reply for generation `g`: SETTLED for the
+    ///   last RELOADED's version when `g` is the generation the show runs and that SETTLED
+    ///   is still to be sent; a reply for an older generation is ignored. Once the updater
+    ///   says the runtime is gone, it is not asked again.
+    ///
+    /// So SETTLED always names the newest running version, once per RELOADED. Once the
+    /// runtime is dropped, loads fail as RuntimeStopped and no SETTLED is sent.
     pub async fn run(mut self, mut loads: HandoffReader<Load>) {
-        while let Some(load) = loads.take().await {
-            let (version, tree) = match load {
-                Load::Unreadable { error, .. } => {
-                    self.failed(None, ReloadProblem::Unreadable(error));
-                    continue;
-                }
-                Load::Loaded { version, tree, .. } => (version, tree),
-            };
-            let tree = match tree {
-                Ok(tree) => tree,
-                Err(error) => {
-                    self.failed(Some(version), ReloadProblem::Config(error));
-                    continue;
-                }
-            };
-            let built = match tokio::task::spawn_blocking(move || build(&tree)).await {
-                Ok(built) => built,
-                Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
-                // The tokio runtime is shutting down
-                Err(_) => return,
-            };
-            match built {
-                Ok(built) => self.apply(version, built).await,
-                Err(error) => self.failed(Some(version), ReloadProblem::Config(error)),
+        loop {
+            tokio::select! {
+                load = loads.take() => match load {
+                    Some(load) => {
+                        if !self.load(load).await {
+                            return;
+                        }
+                    }
+                    None => return,
+                },
+                settled = self.updater.settled(), if !self.runtime_gone => match settled {
+                    Some(generation) => self.settled(generation),
+                    None => self.runtime_gone = true,
+                },
             }
+        }
+    }
+
+    /// Apply one load. False when the tokio runtime is shutting down.
+    async fn load(&mut self, load: Load) -> bool {
+        let (version, tree) = match load {
+            Load::Unreadable { error, .. } => {
+                self.failed(None, ReloadProblem::Unreadable(error));
+                return true;
+            }
+            Load::Loaded { version, tree, .. } => (version, tree),
+        };
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(error) => {
+                self.failed(Some(version), ReloadProblem::Config(error));
+                return true;
+            }
+        };
+        let built = match tokio::task::spawn_blocking(move || build(&tree)).await {
+            Ok(built) => built,
+            Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
+            // The tokio runtime is shutting down
+            Err(_) => return false,
+        };
+        match built {
+            Ok(built) => self.apply(version, built).await,
+            Err(error) => self.failed(Some(version), ReloadProblem::Config(error)),
+        }
+        true
+    }
+
+    /// The show reported `generation` settled: SETTLED for the last RELOADED, if it is the
+    /// generation the show runs and that SETTLED is still to be sent.
+    fn settled(&mut self, generation: Generation) {
+        if generation < self.sent {
+            return;
+        }
+        if let Some(running) = self.unsettled.take() {
+            self.events.settled(running);
         }
     }
 
@@ -153,30 +208,44 @@ impl ReloadTask {
             transition: runtime.transition.seconds(),
         };
         let Some(update) = plan_update(&self.plan, next) else {
+            // As an update sent would: once the runtime is gone nothing runs it, and no
+            // SETTLED could follow a RELOADED
+            if self.runtime_is_gone() {
+                self.failed(Some(version), ReloadProblem::RuntimeStopped);
+                return;
+            }
             tracing::info!(changes = 0, "config_reloaded");
             self.reloaded(version, UpdateSummary::default(), graph, (ui, runtime));
             return;
         };
-        let summary = UpdateSummary::of(&update);
         let changes = update.changes.clone();
         let plan = update.plan.clone();
         let transition = update.transition;
-        let answer = match self.handle.request_update(update) {
-            Ok(answer) => answer,
-            Err(_) => {
-                self.failed(Some(version), ReloadProblem::Busy);
-                return;
-            }
-        };
-        match answer.await {
-            Ok(Ok(())) => {
-                tracing::info!(changes = changes.len(), detail = ?changes, transition, "config_reloaded");
+        match self.updater.update(update).await {
+            Ok(report) => {
+                tracing::info!(changes = changes.len(), detail = ?changes, transition, generation = report.generation.0, "config_reloaded");
                 self.plan = plan;
-                self.reloaded(version, summary, graph, (ui, runtime));
+                self.sent = report.generation;
+                self.reloaded(version, report.summary, graph, (ui, runtime));
             }
-            Ok(Err(refused)) => self.failed(Some(version), ReloadProblem::Refused(refused)),
-            Err(_) => self.failed(Some(version), ReloadProblem::RuntimeStopped),
+            Err(error) => self.failed(Some(version), error.into()),
         }
+    }
+
+    /// Whether the runtime is gone, as of now, without waiting: a settled reply already in
+    /// is taken first (SETTLED for the RELOADED before), then the updater is asked once.
+    fn runtime_is_gone(&mut self) -> bool {
+        let mut cx = Context::from_waker(Waker::noop());
+        while !self.runtime_gone {
+            // `settled` is cancel-safe: dropping it unfinished loses no reply
+            let polled = pin!(self.updater.settled()).poll(&mut cx);
+            match polled {
+                Poll::Ready(Some(generation)) => self.settled(generation),
+                Poll::Ready(None) => self.runtime_gone = true,
+                Poll::Pending => break,
+            }
+        }
+        self.runtime_gone
     }
 
     /// The show runs `version` now: report it, then each start-time setting it changes
@@ -190,7 +259,12 @@ impl ReloadTask {
         graph: Arc<RunningGraph>,
         (ui, runtime): (UiSettings, RuntimeSettings),
     ) {
-        self.events.reloaded(version, summary, graph);
+        self.events
+            .reloaded(version.clone(), summary, self.sent, graph);
+        self.unsettled = Some(version);
+        if !self.runtime_gone && self.updater.last_settled() >= self.sent {
+            self.settled(self.sent);
+        }
         for change in needs_restart((&self.ui, &self.runtime), (&ui, &runtime)) {
             tracing::warn!(change, "config_change_needs_restart");
         }

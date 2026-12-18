@@ -158,7 +158,7 @@ async fn run(picture: &Array2<f32>, slots: &Slots, settings: &str, hist: &str) -
         show: ShowMode::Inline,
         ..RuntimeOptions::default()
     };
-    let mut runtime = Runtime::new(plan, nodes, options).expect("a runtime");
+    let mut runtime = Runtime::new(plan, nodes, options).expect("a runtime").0;
     if let Slots::Rows(rows) = slots {
         let feed = feed_of(&runtime, "meter").expect("a picture source");
         *feed.lock().expect("feed") =

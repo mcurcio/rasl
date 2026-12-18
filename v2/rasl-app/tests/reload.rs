@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use rasl_app::engine::Engine;
 use rasl_config::reload::plan_update;
 use rasl_config::settings::needs_restart;
-use rasl_runtime::{ShowMode, SimClock};
+use rasl_runtime::{Generation, ShowMode, SimClock};
 
 type Seen = Arc<Mutex<Vec<f32>>>;
 
@@ -111,7 +111,7 @@ async fn a_reload_with_a_transition_crossfades_the_kept_sink() {
     );
     let running = old.plan.clone();
     let clock = SimClock::new();
-    let mut runtime = old
+    let (mut runtime, mut updater) = old
         .into_runtime(Some(Arc::new(clock.clone())), ShowMode::Inline)
         .unwrap();
     let seen: Seen = Arc::default();
@@ -131,7 +131,7 @@ async fn a_reload_with_a_transition_crossfades_the_kept_sink() {
         &config("    node ConsoleSink out { fps 10; connect b; }", "1s"),
     );
     let update = plan_update(&running, new.next_plan()).unwrap();
-    runtime.apply_update(update).await.unwrap();
+    updater.update_now(&mut runtime, update).await.unwrap();
     for n in 5..25 {
         let t = tick(n);
         runtime.tick(&t, &["out"]).await;
@@ -143,6 +143,46 @@ async fn a_reload_with_a_transition_crossfades_the_kept_sink() {
     // Between the two looks for the second of the transition, not a cut
     let between = seen.iter().filter(|v| **v > 1.0 && **v < 3.0).count();
     assert!(between >= 5, "{seen:?}");
+}
+
+/// The runtime's report: a continuous setting (a waveform's frequency) is taken in place
+/// and reported so; the same node given another type is rebuilt, reported restarted and
+/// never also in place. Each update the show takes gets the next generation.
+#[tokio::test]
+async fn the_report_says_in_place_for_a_continuous_setting_and_restarted_for_a_type_change() {
+    let body =
+        |w: &str| format!("    node {w};\n    node ConsoleSink out {{ fps 10; connect w; }}");
+    let old = load(
+        "report-old",
+        &config(&body("Waveform w { frequency_hz 1.0; }"), "1s"),
+    );
+    let running = old.plan.clone();
+    let (mut runtime, mut updater) = old
+        .into_runtime(Some(Arc::new(SimClock::new())), ShowMode::Inline)
+        .unwrap();
+    runtime.start_nodes().await.unwrap();
+
+    let mut faster = load(
+        "report-faster",
+        &config(&body("Waveform w { frequency_hz 2.0; }"), "1s"),
+    );
+    let update = plan_update(&running, faster.next_plan()).unwrap();
+    let report = updater.update_now(&mut runtime, update).await.unwrap();
+    assert_eq!(report.generation, Generation(1));
+    assert_eq!(ids(&report.summary.updated_in_place), ["w"]);
+    assert!(report.summary.restarted.is_empty());
+    assert_eq!(report.summary.fade_seconds, 1.0);
+
+    let mut other = load(
+        "report-other",
+        &config(&body("literal w matrix [[0.5]]"), "1s"),
+    );
+    let update = plan_update(&faster.plan, other.next_plan()).unwrap();
+    let report = updater.update_now(&mut runtime, update).await.unwrap();
+    assert_eq!(report.generation, Generation(2));
+    assert_eq!(ids(&report.summary.restarted), ["w"]);
+    assert!(report.summary.updated_in_place.is_empty());
+    runtime.stop_nodes().await;
 }
 
 /// An sACN universe opens its receiver only when something reads it, so a reload that gives
@@ -183,13 +223,13 @@ fn clocked(rate_one: &str, extra: &str) -> String {
 
 /// A runtime on a simulated clock for `engine`, started, with its ticker: each call runs the
 /// next tick (10 Hz).
-async fn started(engine: Engine) -> (rasl_runtime::Runtime, SimClock) {
+async fn started(engine: Engine) -> (rasl_runtime::Runtime, rasl_runtime::Updater, SimClock) {
     let clock = SimClock::new();
-    let mut runtime = engine
+    let (mut runtime, updater) = engine
         .into_runtime(Some(Arc::new(clock.clone())), ShowMode::Inline)
         .unwrap();
     runtime.start_nodes().await.unwrap();
-    (runtime, clock)
+    (runtime, updater, clock)
 }
 
 async fn tick(runtime: &mut rasl_runtime::Runtime, clock: &SimClock, n: u32) {
@@ -210,7 +250,7 @@ async fn tick(runtime: &mut rasl_runtime::Runtime, clock: &SimClock, n: u32) {
 async fn a_clock_rate_edit_eases_from_the_time_shown_and_a_new_clock_starts_at_its_parent() {
     let old = load("rate-old", &clocked("1", ""));
     let running = old.plan.clone();
-    let (mut runtime, clock) = started(old).await;
+    let (mut runtime, mut updater, clock) = started(old).await;
     for n in 0..10 {
         tick(&mut runtime, &clock, n).await;
     }
@@ -229,7 +269,7 @@ async fn a_clock_rate_edit_eases_from_the_time_shown_and_a_new_clock_starts_at_i
         "{:?}",
         update.changes
     );
-    runtime.apply_update(update).await.unwrap();
+    updater.update_now(&mut runtime, update).await.unwrap();
     for n in 10..40 {
         tick(&mut runtime, &clock, n).await;
     }
@@ -252,7 +292,7 @@ async fn a_clock_rate_edit_eases_from_the_time_shown_and_a_new_clock_starts_at_i
 async fn a_clock_command_holds_until_a_reload_changes_that_clocks_rate() {
     let old = load("hold-old", &clocked("1", ""));
     let running = old.plan.clone();
-    let (mut runtime, clock) = started(old).await;
+    let (mut runtime, mut updater, clock) = started(old).await;
     tick(&mut runtime, &clock, 0).await;
     runtime
         .clock_command("one", rasl_runtime::ClockCommand::Stop { seconds: 0.0 })
@@ -262,7 +302,7 @@ async fn a_clock_command_holds_until_a_reload_changes_that_clocks_rate() {
     let mut edit = load("hold-edit", &clocked("1", "").replace("fps 10", "fps 20"));
     let update = plan_update(&running, edit.next_plan()).unwrap();
     let running = edit.plan.clone();
-    runtime.apply_update(update).await.unwrap();
+    updater.update_now(&mut runtime, update).await.unwrap();
     for n in 1..5 {
         tick(&mut runtime, &clock, n).await;
     }
@@ -270,7 +310,7 @@ async fn a_clock_command_holds_until_a_reload_changes_that_clocks_rate() {
     assert_eq!(stopped.rate, 0.0, "still stopped");
     let mut rate = load("hold-rate", &clocked("3", "").replace("fps 10", "fps 20"));
     let update = plan_update(&running, rate.next_plan()).unwrap();
-    runtime.apply_update(update).await.unwrap();
+    updater.update_now(&mut runtime, update).await.unwrap();
     for n in 5..30 {
         tick(&mut runtime, &clock, n).await;
     }
@@ -312,7 +352,7 @@ async fn a_stepped_setting_taken_in_place_crossfades_the_sink_below() {
     let old = load("step-old", &config(&body("add"), "1s"));
     let running = old.plan.clone();
     let clock = SimClock::new();
-    let mut runtime = old
+    let (mut runtime, mut updater) = old
         .into_runtime(Some(Arc::new(clock.clone())), ShowMode::Inline)
         .unwrap();
     let seen: Seen = Arc::default();
@@ -329,7 +369,7 @@ async fn a_stepped_setting_taken_in_place_crossfades_the_sink_below() {
     let mut new = load("step-new", &config(&body("multiply"), "1s"));
     let update = plan_update(&running, new.next_plan()).unwrap();
     assert_eq!(update.updated.len(), 1, "taken as new settings");
-    runtime.apply_update(update).await.unwrap();
+    updater.update_now(&mut runtime, update).await.unwrap();
     for n in 5..25 {
         runtime.tick(&tick(n), &["out"]).await;
     }
@@ -387,13 +427,13 @@ impl std::io::Write for Logged {
 async fn a_command_for_a_graph_a_reload_removed_is_refused_and_logged() {
     let old = load("gone-old", &clocked("1", "node Drift two;"));
     let running = old.plan.clone();
-    let (mut runtime, clock) = started(old).await;
+    let (mut runtime, mut updater, clock) = started(old).await;
     tick(&mut runtime, &clock, 0).await;
     let stop = rasl_runtime::ClockCommand::Stop { seconds: 0.0 };
     assert_eq!(runtime.clock_command("two", stop), Ok(()));
     let mut new = load("gone-new", &clocked("1", ""));
     let update = plan_update(&running, new.next_plan()).unwrap();
-    runtime.apply_update(update).await.unwrap();
+    updater.update_now(&mut runtime, update).await.unwrap();
     assert_eq!(
         runtime.clock_command("two", stop),
         Err(rasl_runtime::ClockError::NoSuchClock("two".into()))
@@ -454,9 +494,9 @@ async fn a_saved_file_is_seen_as_saved_then_reloaded_with_both_versions() {
     assert_ne!(after, before);
     let graph = Arc::new(engine.running().unwrap());
     let started = engine.started(graph);
-    let mut runtime = engine.into_runtime(None, ShowMode::default()).unwrap();
+    let (mut runtime, updater) = engine.into_runtime(None, ShowMode::default()).unwrap();
     let handle = runtime.handle();
-    let applying = applying(started, runtime.handle());
+    let applying = applying(started, updater);
     // The run's future is not Send: it gets a thread of its own, as `rasl` runs it on main
     let run = std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
@@ -486,11 +526,18 @@ async fn a_saved_file_is_seen_as_saved_then_reloaded_with_both_versions() {
             files: after.clone()
         }
     );
-    let ChangeEvent::Reloaded { running, update } = next(&mut stream).await else {
+    let ChangeEvent::Reloaded {
+        running,
+        update,
+        generation,
+    } = next(&mut stream).await
+    else {
         panic!("RELOADED after SAVED");
     };
-    assert_eq!(running, after);
-    assert_eq!(ids(&update.updated_in_place), ["a"]);
+    assert_eq!((running, generation), (after.clone(), Generation(1)));
+    // A literal takes no setting in place: the runtime rebuilt it, and says so
+    assert_eq!(ids(&update.restarted), ["a"]);
+    assert!(update.updated_in_place.is_empty());
     let status = applying.changes.status();
     assert_eq!(
         (status.files.as_ref(), &status.running),

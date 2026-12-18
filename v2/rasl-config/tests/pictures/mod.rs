@@ -337,7 +337,9 @@ pub fn inline_runtime(plan: ExecutionPlan) -> rasl_runtime::Runtime {
         show: rasl_runtime::ShowMode::Inline,
         ..rasl_runtime::RuntimeOptions::default()
     };
-    rasl_runtime::Runtime::new(plan, nodes, options).expect("a runtime")
+    rasl_runtime::Runtime::new(plan, nodes, options)
+        .expect("a runtime")
+        .0
 }
 
 /// What a tick showed: the last frame each node input was filled with, and each node's last

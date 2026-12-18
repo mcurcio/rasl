@@ -1,7 +1,7 @@
 //! The scheduler, executor and lifecycle that run a plan. A port of `src/rasl/runtime/`.
 //!
-//! - [`Runtime`]: what an application holds; runs a plan and swaps in new ones
-//!   ([`RuntimeHandle::request_update`] with a [`PlanUpdate`]).
+//! - [`Runtime`]: what an application holds; runs a plan and swaps in new ones, sent as a
+//!   [`PlanUpdate`] through its one [`Updater`], which answers with an [`UpdateReport`].
 //! - [`RunPlan`]: a plan as the runtime runs it; [`InputProgram`] builds an input's frame.
 //! - [`DueTimes`]: each rate driver's due times; [`Scheduler`]: when ticks happened.
 //! - [`Executor`]: what a tick does.
@@ -38,11 +38,13 @@ mod realtime;
 pub mod resources;
 pub mod runtime;
 pub mod scheduler;
+mod settle;
 pub mod show;
 pub mod testing;
 pub mod ticking;
 pub mod timing;
 mod trash;
+pub mod update;
 
 pub use clock::{Clock, SimClock, SystemClock};
 pub use clocks::{check_clock_inputs, check_clocks, ClockCommand, ClockError, ClockSet, ClockSpec};
@@ -60,7 +62,7 @@ pub use realtime::set_idle_priority;
 pub use resources::ResourceRegistry;
 pub use runtime::{
     start_retry_delay, Runtime, RuntimeError, RuntimeHandle, RuntimeOptions, StartRetry,
-    UpdateError, UpdatePending, UpdateRefused, START_RETRY_FIRST_SECONDS, START_RETRY_MAX_SECONDS,
+    UpdateRefused, START_RETRY_FIRST_SECONDS, START_RETRY_MAX_SECONDS,
 };
 pub use scheduler::Scheduler;
 pub use show::{Counters, ShowMode, ShowThreadOptions, Stats};
@@ -68,3 +70,4 @@ pub use ticking::{TickOrderError, Ticker};
 pub use timing::{
     find_rate_drivers, find_undriven, pull_rate_of, DueSinks, DueTimes, NodeSet, RateError, Rates,
 };
+pub use update::{Generation, UpdateError, UpdateReport, UpdateSummary, Updater};

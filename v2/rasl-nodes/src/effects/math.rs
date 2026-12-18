@@ -308,6 +308,12 @@ impl Node for MathNode {
         self.config = c;
     }
 
+    fn fading(&self) -> bool {
+        self.mix.is_fading()
+            || self.constant_a.is_some_and(|c| c.is_fading())
+            || self.constant_b.is_some_and(|c| c.is_fading())
+    }
+
     fn output_counts(
         &self,
         inputs: &BTreeMap<String, InputSize>,

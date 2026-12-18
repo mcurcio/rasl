@@ -294,6 +294,10 @@ impl Node for WaveformNode {
         self.duty.retarget(c.duty, seconds);
     }
 
+    fn fading(&self) -> bool {
+        self.phase.is_fading() || self.attack_ratio.is_fading() || self.duty.is_fading()
+    }
+
     /// Pure in show time while its phase is `frequency_hz · show.t` (no reload has moved
     /// it) and `speed` is not connected, or whenever `cycle` is connected (then a function of
     /// this tick's inputs); Stateful otherwise: a speed it integrates, or a re-anchored phase.

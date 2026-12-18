@@ -5,8 +5,8 @@
 //! [`RuntimeHandle`] other tasks steer it with. What a tick touches (the node objects, the
 //! [`Executor`], the scheduler's state and the running plan) is the show's
 //! ([`crate::show`]), which runs on its own thread or inline ([`ShowMode`]). A new plan
-//! goes in at a tick boundary, made before it is broken
-//! ([`RuntimeHandle::request_update`]).
+//! goes in at a tick boundary, made before it is broken, sent through the runtime's one
+//! [`Updater`].
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -37,6 +37,7 @@ use crate::show::{
 };
 use crate::timing::{DueTimes, RateError, Rates};
 use crate::trash::{trash, TrashBin};
+use crate::update::{Generation, UpdateReport, UpdateSummary, Updater};
 /// A node a plan update could not start is retried after this many seconds, doubling after
 /// each failure up to [`START_RETRY_MAX_SECONDS`] (owner, 2026-11-21, rasl-blc).
 pub const START_RETRY_FIRST_SECONDS: f64 = 1.0;
@@ -103,14 +104,6 @@ pub enum RuntimeError {
     },
 }
 
-/// A plan update is already waiting to be applied.
-#[derive(Debug, thiserror::Error)]
-#[error("a plan update is already waiting to be applied")]
-pub struct UpdatePending(
-    /// The update that was refused.
-    pub Box<PlanUpdate>,
-);
-
 /// The runtime refused a plan update; the old plan goes on running untouched.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UpdateRefused {
@@ -164,17 +157,6 @@ fn clock_label(path: &str) -> String {
     }
 }
 
-/// Why [`Runtime::apply_update`] did not apply an update.
-#[derive(Debug, thiserror::Error)]
-pub enum UpdateError {
-    /// An earlier update is still waiting or being applied.
-    #[error(transparent)]
-    Pending(#[from] UpdatePending),
-    /// The update was refused.
-    #[error(transparent)]
-    Refused(#[from] UpdateRefused),
-}
-
 /// Settings for a [`Runtime`].
 #[derive(Clone, Default)]
 pub struct RuntimeOptions {
@@ -202,20 +184,30 @@ impl std::fmt::Debug for RuntimeOptions {
     }
 }
 
-type Pending = Option<(PlanUpdate, oneshot::Sender<Result<(), UpdateRefused>>)>;
+/// The runtime's answer to an update, as the [`Updater`] waits for it.
+pub(crate) type Answer = Result<UpdateReport, UpdateRefused>;
 
+type Pending = Option<(PlanUpdate, oneshot::Sender<Answer>)>;
+
+/// What the control side shares with its [`RuntimeHandle`]s and its [`Updater`].
 #[derive(Default)]
-struct Shared {
-    pending: Mutex<Pending>,
-    /// Set while an update is being applied: another is refused until it is done.
-    applying: AtomicBool,
+pub(crate) struct Shared {
+    /// The update the updater handed over, until the control side takes it.
+    pub(crate) pending: Mutex<Pending>,
+    /// Set, under `pending`'s lock, when the runtime is dropped: an update handed over
+    /// later would wait for nobody, so it is answered `Stopped` at once.
+    pub(crate) closed: AtomicBool,
     stop: AtomicBool,
-    wake: Notify,
+    pub(crate) wake: Notify,
     /// Clock rate commands waiting for the control side, in order.
     clock_commands: Mutex<Vec<(String, ClockCommand)>>,
     /// When the scheduler last began running ticks, on the runtime's clock, as `f64` bits:
     /// 0.0 before the first run. Written by the control side ([`Shared::mark_run_started`]).
     run_started_at: AtomicU64,
+    /// Settled replies the control side took after its backstop wait ran out
+    /// ([`CONTROL_POLL`]) rather than being woken by them: a test hook (R2).
+    #[cfg(test)]
+    pub(crate) settled_by_backstop: AtomicU64,
 }
 
 impl Shared {
@@ -234,7 +226,8 @@ impl Shared {
     }
 }
 
-/// What another task holds to steer a running [`Runtime`] and read its statistics.
+/// What another task holds to steer a running [`Runtime`] (clock commands, stop) and read
+/// its statistics. It never sends plan updates: the runtime's one [`Updater`] does.
 #[derive(Clone)]
 pub struct RuntimeHandle {
     shared: Arc<Shared>,
@@ -250,32 +243,6 @@ impl std::fmt::Debug for RuntimeHandle {
 }
 
 impl RuntimeHandle {
-    /// Ask for a new plan to replace the running one at the next tick boundary. Nodes it
-    /// removes or replaces are stopped, nodes it adds are started, nodes that take new
-    /// settings in place get them, and every other node keeps running untouched while the
-    /// routing and the rates are rebuilt around it.
-    ///
-    /// Returns a receiver that completes once the update has been applied (`Ok`) or
-    /// refused (`Err`, and the old plan runs on). It fails (its sender dropped) when the run
-    /// stops before the update is applied.
-    ///
-    /// # Errors
-    /// If an earlier update is still waiting or being applied.
-    pub fn request_update(
-        &self,
-        update: PlanUpdate,
-    ) -> Result<oneshot::Receiver<Result<(), UpdateRefused>>, UpdatePending> {
-        let mut pending = self.shared.pending.lock().expect("pending lock");
-        if pending.is_some() || self.shared.applying.load(Ordering::SeqCst) {
-            return Err(UpdatePending(Box::new(update)));
-        }
-        let (tx, rx) = oneshot::channel();
-        *pending = Some((update, tx));
-        drop(pending);
-        self.shared.wake.notify_one();
-        Ok(rx)
-    }
-
     /// Move the clock of the graph at path `clock` ([`ClockCommand`]; `""` is the show's,
     /// a nested graph's is its path id, `left` or `left/inner`): set its rate, start it or
     /// stop it, each eased over wall seconds; every graph inside it follows. Applied by the
@@ -375,12 +342,16 @@ pub struct Runtime {
     pub start_retries: BTreeMap<String, StartRetry>,
     pub(crate) resources: Arc<ResourceRegistry>,
     clock: Arc<dyn Clock>,
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     pub(crate) hub: Arc<PushHub>,
     /// The show's bell, which nodes' mailboxes and queues mark ([`rasl_graph::mailbox`]).
     bell: Bell,
     /// Its relay, while no relay thread runs it: inline, it is called after each tick.
     relay: Option<Arc<BellRelay>>,
+    /// The generation the show runs: [`Generation::START`], then each applied update's.
+    generation: Generation,
+    /// The newest generation the show reported settled, which the [`Updater`] reads.
+    settled: tokio::sync::watch::Sender<Generation>,
     /// The thread running the relay while the show runs on its own thread.
     relay_thread: Option<std::thread::JoinHandle<()>>,
     stats: Arc<Mutex<MailboxReader<Stats>>>,
@@ -420,26 +391,20 @@ impl std::fmt::Debug for Runtime {
 struct Flight {
     update: Option<InFlight>,
     stop_sent: bool,
+    /// Whether this side's last wait ended by running out, not by a wake-up.
+    by_backstop: bool,
 }
 
 struct InFlight {
-    done: oneshot::Sender<Result<(), UpdateRefused>>,
+    done: oneshot::Sender<Answer>,
     started: std::time::Instant,
-    summary: Option<Summary>,
-}
-
-/// What an update did, for its log line.
-#[derive(Default)]
-struct Summary {
-    added: Vec<Arc<str>>,
-    removed: Vec<Arc<str>>,
-    restarted: Vec<Arc<str>>,
-    updated: Vec<Arc<str>>,
-    rerouted: Vec<Arc<str>>,
+    /// What it changes and the generation it runs as, once its new nodes have started.
+    report: Option<UpdateReport>,
 }
 
 impl Runtime {
-    /// Set up to run `plan` with its node objects, exactly one for each node of the plan.
+    /// Set up to run `plan` with its node objects, exactly one for each node of the plan,
+    /// and the one [`Updater`] that sends it plan updates.
     ///
     /// # Errors
     /// [`RuntimeError::Nodes`] if a node of the plan has no object, an object names no node
@@ -450,7 +415,7 @@ impl Runtime {
         plan: RunPlan,
         nodes: impl IntoIterator<Item = (impl Into<Arc<str>>, Box<dyn Node>)>,
         options: RuntimeOptions,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<(Self, Updater), RuntimeError> {
         let clock = options
             .clock
             .unwrap_or_else(|| Arc::new(SystemClock::new()));
@@ -528,18 +493,23 @@ impl Runtime {
         let mut show = show;
         show.executor.clocks = show_clocks;
         show.executor.clock_inputs = plan.clock_inputs.clone();
-        Ok(Self {
+        let shared: Arc<Shared> = Arc::default();
+        let (settled, settled_rx) = tokio::sync::watch::channel(Generation::START);
+        let updater = Updater::new(Arc::clone(&shared), settled_rx);
+        let runtime = Self {
             show: Some(Box::new(show)),
             plan,
             unstarted: NodeMap::new(),
             start_retries: BTreeMap::new(),
             resources,
             clock,
-            shared: Arc::default(),
+            shared,
             hub,
             bell: bell.clone(),
             relay: Some(Arc::new(relay)),
             relay_thread: None,
+            generation: Generation::START,
+            settled,
             stats: Arc::new(Mutex::new(stats_rx)),
             trash: trash_bin,
             mode: options.show,
@@ -551,7 +521,13 @@ impl Runtime {
             ledger,
             events_at: f64::NEG_INFINITY,
             bells: vec![bell],
-        })
+        };
+        Ok((runtime, updater))
+    }
+
+    /// Whether `shared` is this runtime's: its updater's check.
+    pub(crate) fn is_updated_by(&self, shared: &Arc<Shared>) -> bool {
+        Arc::ptr_eq(&self.shared, shared)
     }
 
     /// Write the timing report from the statistics the show thread publishes, if its
@@ -582,7 +558,7 @@ impl Runtime {
             .expect("the show is here outside run")
     }
 
-    /// A handle for other tasks: plan updates, stopping, statistics.
+    /// A handle for other tasks: clock commands, stopping, statistics.
     pub fn handle(&self) -> RuntimeHandle {
         RuntimeHandle {
             shared: Arc::clone(&self.shared),
@@ -946,6 +922,7 @@ impl Runtime {
                 self.retry_starts().await;
             }
             self.show_mut().tick_due(target, &sinks, &mut due);
+            self.forward_settled();
             self.wake_marked();
             self.empty_trash();
             self.publish_events_due();
@@ -1048,7 +1025,7 @@ impl Runtime {
                     let in_flight = InFlight {
                         done,
                         started: std::time::Instant::now(),
-                        summary: None,
+                        report: None,
                     };
                     match crate::prepare::check(&self.plan, update) {
                         Ok(checked) => {
@@ -1081,11 +1058,14 @@ impl Runtime {
             } else {
                 QUEUED_RETRY
             };
+            // Biased, so a reply that is in when the wait runs out counts as waking this side
+            flight.by_backstop = false;
             tokio::select! {
+                biased;
                 () = self.shared.wake.notified() => {}
                 _ = replies_seen.next() => {}
                 () = self.trash.half_full() => {}
-                () = tokio::time::sleep(wait) => {}
+                () = tokio::time::sleep(wait) => flight.by_backstop = true,
             }
         }
         let joined = tokio::task::spawn_blocking(move || thread.join())
@@ -1127,12 +1107,16 @@ impl Runtime {
                 self.plan = Arc::clone(&show.plan);
                 // An update the show never swapped in is over: the clocks are the ones the
                 // show stopped on, and commands flow again
-                self.clocks
-                    .settle(show.executor.clocks.generation(), self.wall_now());
-                self.shared.applying.store(false, Ordering::SeqCst);
+                self.clocks.end_run(
+                    show.executor.clocks.clock_epoch(),
+                    self.wall_now(),
+                    self.generation,
+                );
                 let mut show = show;
                 show.reports = true;
                 self.show = Some(Box::new(show));
+                // A settled reply the show could not send before it stopped
+                self.forward_settled();
                 match panic {
                     None => Ok(()),
                     Some(message) => Err(RuntimeError::ShowThread(format!("panicked: {message}"))),
@@ -1166,9 +1150,9 @@ impl Runtime {
                     flight.update = None;
                 }
                 PrepareOutcome::Ready(prepared) => {
-                    let (swap, summary) = self.start_incoming(*prepared).await;
+                    let (swap, report) = self.start_incoming(*prepared).await;
                     if let Some(update) = flight.update.as_mut() {
-                        update.summary = Some(summary);
+                        update.report = Some(report);
                     }
                     queued.push_back(Cmd::Swap(Box::new(swap)));
                 }
@@ -1177,7 +1161,12 @@ impl Runtime {
                 self.shared.mark_run_started(self.clock.now());
                 // The show took the swap, and its clocks: the update's rate edits and the
                 // commands held for it go now
-                self.clocks.commit(self.wall_now());
+                let generation = flight
+                    .update
+                    .as_ref()
+                    .and_then(|u| u.report.as_ref())
+                    .map_or(self.generation, |r| r.generation);
+                self.clocks.commit(self.wall_now(), generation);
                 self.apply_clock_commands();
                 self.retire(*retired).await;
                 if let Some(update) = flight.update.take() {
@@ -1194,16 +1183,39 @@ impl Runtime {
                 .await;
             }
             Ret::Reached => self.shared.stop.store(true, Ordering::SeqCst),
+            Ret::Settled(generation) => {
+                #[cfg(test)]
+                if flight.by_backstop {
+                    self.shared
+                        .settled_by_backstop
+                        .fetch_add(1, Ordering::SeqCst);
+                }
+                self.publish_settled(generation);
+            }
         }
     }
 
-    fn take_pending(&self) -> Option<(PlanUpdate, oneshot::Sender<Result<(), UpdateRefused>>)> {
-        let mut pending = self.shared.pending.lock().expect("pending lock");
-        let taken = pending.take();
-        if taken.is_some() {
-            self.shared.applying.store(true, Ordering::SeqCst);
+    /// Tell the [`Updater`] the show reported `generation` settled (never going back).
+    fn publish_settled(&self, generation: Generation) {
+        self.settled.send_if_modified(|last| {
+            let newer = generation > *last;
+            if newer {
+                *last = generation;
+            }
+            newer
+        });
+    }
+
+    /// Inline, or after the show thread stopped: pass on the settled reply the show has
+    /// ready, if any.
+    fn forward_settled(&mut self) {
+        if let Some(generation) = self.show.as_mut().and_then(|show| show.settle.take_reply()) {
+            self.publish_settled(generation);
         }
-        taken
+    }
+
+    fn take_pending(&self) -> Option<(PlanUpdate, oneshot::Sender<Answer>)> {
+        self.shared.pending.lock().expect("pending lock").take()
     }
 
     /// Swap in the waiting plan, inline. Runs between ticks, never during one.
@@ -1214,7 +1226,7 @@ impl Runtime {
         let mut flight = InFlight {
             done,
             started: std::time::Instant::now(),
-            summary: None,
+            report: None,
         };
         let checked = match crate::prepare::check(&self.plan, update) {
             Ok(checked) => checked,
@@ -1231,39 +1243,55 @@ impl Runtime {
                 Err(why)
             }
             PrepareOutcome::Ready(prepared) => {
-                let (swap, summary) = self.start_incoming(*prepared).await;
-                flight.summary = Some(summary);
+                let (swap, report) = self.start_incoming(*prepared).await;
+                let generation = report.generation;
+                flight.report = Some(report);
                 let retired = self.show_mut().swap(swap);
                 self.shared.mark_run_started(self.clock.now());
-                self.clocks.commit(self.wall_now());
+                self.clocks.commit(self.wall_now(), generation);
                 self.retire(retired).await;
                 Ok(())
             }
         };
         self.finish_update(flight, result);
+        // A plan with no rate driver settles at the swap
+        self.forward_settled();
     }
 
-    fn finish_update(&self, flight: InFlight, result: Result<(), UpdateRefused>) {
-        match (&result, flight.summary) {
-            (Err(e), _) => tracing::error!(error = %e, "plan_update_failed"),
-            (Ok(()), Some(s)) => tracing::info!(
-                added = ?s.added,
-                removed = ?s.removed,
-                restarted = ?s.restarted,
-                updated = ?s.updated,
-                rerouted = ?s.rerouted,
-                duration_ms = flight.started.elapsed().as_secs_f64() * 1000.0,
-                "plan_updated"
-            ),
-            (Ok(()), None) => {}
-        }
-        self.shared.applying.store(false, Ordering::SeqCst);
-        let _ = flight.done.send(result);
+    /// Answer the update in flight: applied (`Ok`: the show runs its generation now) or
+    /// refused.
+    fn finish_update(&mut self, flight: InFlight, result: Result<(), UpdateRefused>) {
+        let answer = match (result, flight.report) {
+            (Err(e), _) => {
+                tracing::error!(error = %e, "plan_update_failed");
+                Err(e)
+            }
+            (Ok(()), Some(report)) => {
+                let s = &report.summary;
+                tracing::info!(
+                    added = ?s.added,
+                    removed = ?s.removed,
+                    restarted = ?s.restarted,
+                    updated = ?s.updated_in_place,
+                    rerouted = ?s.rerouted,
+                    generation = report.generation.0,
+                    duration_ms = flight.started.elapsed().as_secs_f64() * 1000.0,
+                    "plan_updated"
+                );
+                self.generation = report.generation;
+                Ok(report)
+            }
+            (Ok(()), None) => {
+                debug_assert!(false, "an applied update has its report");
+                return;
+            }
+        };
+        let _ = flight.done.send(answer);
     }
 
     /// Step 3 of a plan update, while the old plan runs on: build and start the new nodes,
     /// and give the unstarted nodes their new settings.
-    async fn start_incoming(&mut self, prepared: Prepared) -> (Swap, Summary) {
+    async fn start_incoming(&mut self, prepared: Prepared) -> (Swap, UpdateReport) {
         let Prepared {
             mut update,
             commits,
@@ -1272,6 +1300,9 @@ impl Runtime {
             mut unstarted,
         } = prepared;
         let fades = Fades::new(update.transition, fades, self.fades_live, &update.plan);
+        // Updates are one at a time: the next number, which the show runs from the swap on
+        let generation = self.generation.next();
+        let mut clock_edits = false;
         // New show clocks are worked out now, from the clocks as commands have left them,
         // and published under a new generation that the show takes at the swap; kept clocks
         // change only once it has (their rate edits, and commands meanwhile, wait for the
@@ -1290,6 +1321,7 @@ impl Runtime {
                 update.transition,
                 at,
             );
+            clock_edits = next.edits_rates();
             self.clocks.install(next, &update.plan.clock_inputs)
         });
         let plan = Arc::new(std::mem::take(&mut update.plan));
@@ -1359,12 +1391,17 @@ impl Runtime {
         }
         self.unstarted = unstarted;
         self.plan = Arc::clone(&plan);
-        let summary = Summary {
+        let summary = UpdateSummary {
             added: update.added,
             removed: update.removed,
             restarted: update.restarted,
-            updated: update.updated.into_iter().map(|u| u.id).collect(),
+            updated_in_place: update.updated.into_iter().map(|u| u.id).collect(),
             rerouted: update.rerouted,
+            fade_seconds: update.transition,
+        };
+        let report = UpdateReport {
+            generation,
+            summary,
         };
         let swap = Swap {
             plan,
@@ -1380,8 +1417,10 @@ impl Runtime {
             new_slots: self.hub.take_new(),
             fades,
             clocks,
+            generation,
+            clock_edits,
         };
-        (swap, summary)
+        (swap, report)
     }
 
     /// After a swap: stop the nodes it took out, downstream first, and free them here.
@@ -1495,6 +1534,7 @@ impl Runtime {
             self.retry_starts().await;
         }
         self.show_mut().tick(tick, sinks);
+        self.forward_settled();
         self.wake_marked();
         self.publish_events_due();
     }
@@ -1510,23 +1550,12 @@ impl Runtime {
         show.tick_due(target, sinks, due);
     }
 
-    /// The control side's turn after a tick: wake the readers the tick marked and send the
-    /// node events due ([`Runtime::tick`] does both).
+    /// The control side's turn after a tick: pass on a settled reply, wake the readers the
+    /// tick marked and send the node events due ([`Runtime::tick`] does all three).
     pub fn control_turn(&mut self) {
+        self.forward_settled();
         self.wake_marked();
         self.publish_events_due();
-    }
-
-    /// Apply a plan update now, as the run loop does between ticks. For tests and tools
-    /// that drive ticks themselves ([`crate::Ticker`]).
-    ///
-    /// # Errors
-    /// If an earlier update is still waiting, or this one is refused.
-    pub async fn apply_update(&mut self, update: PlanUpdate) -> Result<(), UpdateError> {
-        let done = self.handle().request_update(update)?;
-        self.apply_pending_update().await;
-        done.await.expect("applied above")?;
-        Ok(())
     }
 
     /// Start a tick by hand: publish what pushed outputs produced since the last tick. For
@@ -1566,6 +1595,7 @@ impl Runtime {
     /// # Errors
     /// [`RuntimeError`] if a node declares a rate that is not a positive, finite number, or
     /// the plan and its node objects do not match.
+    /// Its updater is dropped: preview never reloads.
     pub fn headless(plan: RunPlan, nodes: Vec<crate::NamedNode>) -> Result<Runtime, RuntimeError> {
         let options = RuntimeOptions {
             max_consecutive_errors: None,
@@ -1575,6 +1605,20 @@ impl Runtime {
             // nothing here ever eases back.
             transition: 0.0,
         };
-        Runtime::new(plan, nodes, options)
+        Runtime::new(plan, nodes, options).map(|(runtime, _updater)| runtime)
+    }
+}
+
+/// Dropping the runtime closes its updater: the update waiting, if any, is answered
+/// `Stopped` (its sender dropped), and every later one at once.
+impl Drop for Runtime {
+    fn drop(&mut self) {
+        let mut pending = self
+            .shared
+            .pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.shared.closed.store(true, Ordering::SeqCst);
+        drop(pending.take());
     }
 }

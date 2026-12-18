@@ -347,7 +347,7 @@ mod tests {
         let report = assess(Snapshot {
             last_reload: Some(ReloadEnd {
                 at: UNIX_EPOCH + std::time::Duration::from_millis(1500),
-                problem: Some(std::sync::Arc::new(ReloadProblem::Busy)),
+                problem: Some(std::sync::Arc::new(ReloadProblem::RuntimeStopped)),
             }),
             ..ticking(&r)
         });
@@ -358,11 +358,7 @@ mod tests {
                 report.last_reload_error.as_deref(),
                 report.last_reload_at
             ),
-            (
-                Some(false),
-                Some("an earlier update is still being applied"),
-                Some(1.5)
-            )
+            (Some(false), Some("the runtime stopped"), Some(1.5))
         );
     }
 

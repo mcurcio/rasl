@@ -11,7 +11,7 @@ use rasl_graph::{
     CountSpec, Edge, InputPortSpec, Node, NodeContext, NodeError, OutputPortSpec, PortIo,
     PortSpecs, Pusher, TickContext, Wiring,
 };
-use rasl_runtime::{RunPlan, Runtime, RuntimeOptions, ShowMode, SimClock};
+use rasl_runtime::{RunPlan, Runtime, RuntimeOptions, ShowMode, SimClock, Updater};
 use rasl_signal::{Frame, MatrixPayload, MATRIX};
 
 /// What a probe saw, shared with the test.
@@ -386,7 +386,7 @@ pub fn plan(nodes: &[&str], edges: &[(&str, &str)]) -> RunPlan {
     plan
 }
 
-pub fn runtime(plan: RunPlan, nodes: Vec<(String, Box<dyn Node>)>) -> Runtime {
+pub fn runtime(plan: RunPlan, nodes: Vec<(String, Box<dyn Node>)>) -> (Runtime, Updater) {
     // Inline: the tests run on tokio's paused clock, which a show thread cannot see
     let options = RuntimeOptions {
         show: ShowMode::Inline,
@@ -400,7 +400,7 @@ pub fn sim_runtime(
     nodes: Vec<(String, Box<dyn Node>)>,
     clock: &SimClock,
     max_errors: Option<u32>,
-) -> Runtime {
+) -> (Runtime, Updater) {
     Runtime::new(
         plan,
         nodes,

@@ -272,7 +272,8 @@ async fn test_a_node_wired_both_ways_sends_at_its_own_rate_whatever_reads_its_ou
     let (plan, nodes) = rasl_runtime::RunPlan::from_execution_plan(plan);
     let mut runtime =
         rasl_runtime::Runtime::new(plan, nodes, rasl_runtime::RuntimeOptions::default())
-            .expect("a runtime");
+            .expect("a runtime")
+            .0;
     runtime.stop_after(0.5);
     runtime.run().await.unwrap_or_else(|e| panic!("{e}"));
     // the sender task's last packets

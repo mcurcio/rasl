@@ -147,6 +147,14 @@ pub struct NodeRuntime {
     /// [`bind_ports`] at install and at every swap (an update can renumber clocks, never
     /// move a kept node to another).
     pub(crate) show_clock: rasl_graph::ClockId,
+    /// The transition of its last in-place update, while Settle may still ask it whether
+    /// it is easing ([`crate::settle`]); 0 once it is done (or never updated).
+    pub(crate) ease_seconds: f64,
+    /// The wall time past which its ease no longer holds SETTLED: the first tick Settle saw
+    /// it fading after that update, plus `ease_seconds`. NaN until then.
+    pub(crate) ease_ends_by: f64,
+    /// The update that started its ease.
+    pub(crate) eased_by: crate::update::Generation,
     /// Its background tasks; aborted when it stops.
     background: Arc<Mutex<Vec<AbortHandle>>>,
     /// Set once the node is stopped, so stopping it again does nothing.
@@ -190,6 +198,9 @@ impl NodeRuntime {
             last_invoke_time: 0.0,
             last_show: f64::NAN,
             show_clock: rasl_graph::ClockId::SHOW,
+            ease_seconds: 0.0,
+            ease_ends_by: f64::NAN,
+            eased_by: crate::update::Generation::START,
             background: Arc::default(),
             stopped: false,
             cell: ledger.enter(id),

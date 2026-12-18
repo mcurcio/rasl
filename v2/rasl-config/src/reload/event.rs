@@ -5,7 +5,11 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use rasl_graph::GraphView;
-use rasl_runtime::{PlanUpdate, Rates, UpdateRefused};
+use rasl_runtime::{Generation, Rates, UpdateError, UpdateRefused};
+
+/// What an update changed, as the runtime applied it: the one home of these lists is
+/// rasl-runtime's report.
+pub use rasl_runtime::UpdateSummary;
 
 use crate::error::ConfigError;
 use crate::load::{FilesVersion, ReadError};
@@ -27,8 +31,12 @@ pub enum ChangeEvent {
     Reloaded {
         /// The version now running.
         running: FilesVersion,
-        /// What the update changed.
+        /// What the update changed, as the runtime applied it (empty when no update was
+        /// sent: nothing in the graph changed).
         update: Arc<UpdateSummary>,
+        /// The update generation the show runs: the report's, or, when no update was sent,
+        /// the one already running.
+        generation: Generation,
     },
     /// The files did not build, or the runtime refused the update; the show runs `running`.
     ReloadFailed {
@@ -53,7 +61,10 @@ pub enum ChangeEvent {
         /// `changed <block> <setting>`, as `settings::needs_restart` words them.
         changes: Arc<[String]>,
     },
-    /// Slice 3c. Every ease the latest update started has finished.
+    /// Every ease a plan update started has ended, and every running sink has shown the
+    /// result: the lights show `running` at rest, but for live input and live clock
+    /// commands. (Q1, option B; under option A it would read: "every ease the latest
+    /// update started has ended, and every running sink has shown it".)
     Settled {
         /// The version running, the newest the reload task sent.
         running: FilesVersion,
@@ -78,8 +89,10 @@ pub struct Status {
     pub restart_changes: Vec<String>,
     /// The graph running and its rate drivers, for the web views and `/health`.
     pub graph: Arc<RunningGraph>,
-    // 3c adds `settled` (with the settle reply that makes it true); unit 4 adds `overrides`:
-    // the clocks a live command holds, read from the runtime.
+    /// Whether the show has finished easing into `running`: false from its RELOADED, true
+    /// from its SETTLED. True at start. Written only by the reload task (`RunningWriter`).
+    pub settled: bool,
+    // Unit 4 adds `overrides`: the clocks a live command holds, read from the runtime.
 }
 
 /// How one reload attempt ended.
@@ -103,44 +116,18 @@ pub enum ReloadProblem {
     /// The runtime refused the update.
     #[error(transparent)]
     Refused(#[from] UpdateRefused),
-    /// 3a only (deleted in 3b, when the updater is the only sender): another update was
-    /// still being applied.
-    #[error("an earlier update is still being applied")]
-    Busy,
-    /// The run stopped before the update was applied.
+    /// The run ended, or the runtime was dropped, before the update was applied.
     #[error("the runtime stopped")]
     RuntimeStopped,
 }
 
-/// What an update changed, by node id (the system page's `UpdateSummary`).
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct UpdateSummary {
-    /// Nodes started new.
-    pub added: Vec<Arc<str>>,
-    /// Nodes stopped.
-    pub removed: Vec<Arc<str>>,
-    /// Nodes stopped and started new.
-    pub restarted: Vec<Arc<str>>,
-    /// Nodes that took new settings while running. 3a: every node whose settings changed;
-    /// 3b: only those the runtime's report says it updated in place (the rest are
-    /// `restarted`).
-    pub updated_in_place: Vec<Arc<str>>,
-    /// Nodes whose incoming connections alone changed.
-    pub rerouted: Vec<Arc<str>>,
-    /// The fade the update used, in seconds (`runtime { transition }`).
-    pub fade_seconds: f64,
-}
-
-impl UpdateSummary {
-    /// The summary of `update` as sent (3a). Replaced in 3b by the runtime's report.
-    pub fn of(update: &PlanUpdate) -> Self {
-        Self {
-            added: update.added.clone(),
-            removed: update.removed.clone(),
-            restarted: update.restarted.clone(),
-            updated_in_place: update.updated.iter().map(|u| Arc::clone(&u.id)).collect(),
-            rerouted: update.rerouted.clone(),
-            fade_seconds: update.transition,
+impl From<UpdateError> for ReloadProblem {
+    /// A refusal is `Refused`; a run that ended first, or a dropped runtime, is
+    /// `RuntimeStopped`.
+    fn from(error: UpdateError) -> Self {
+        match error {
+            UpdateError::Refused(refused) => Self::Refused(refused),
+            UpdateError::Stopped => Self::RuntimeStopped,
         }
     }
 }

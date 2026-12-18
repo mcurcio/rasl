@@ -11,7 +11,9 @@ use std::time::Duration;
 
 use knobly::written::WatchOptions;
 use rasl_graph::GraphView;
-use rasl_runtime::{find_rate_drivers, RunPlan, Runtime};
+use rasl_runtime::{
+    find_rate_drivers, RunPlan, Runtime, RuntimeOptions, ShowMode, SimClock, Updater,
+};
 
 use super::{feed_each, watch_files_with, ConfigWatch, Watching};
 use crate::load::{load_files, FilesVersion, Load, ReadError};
@@ -47,9 +49,9 @@ async fn next(stream: &mut ChangeStream) -> Option<ChangeEvent> {
         .expect("an event within 10 s")
 }
 
-/// What a config at `root` that loaded as `first` starts as, and a headless runtime's
-/// handle that takes updates and never applies them (the runtime is never run).
-fn started_of(first: Load, root: &str) -> (Started, FilesVersion, Runtime) {
+/// What a config at `root` that loaded as `first` starts as, and a never-run runtime with
+/// its updater: an update sent waits for a run that never comes.
+fn started_of(first: Load, root: &str) -> (Started, FilesVersion, Runtime, Updater) {
     let start = version(&first);
     let Load::Loaded { tree: Ok(tree), .. } = first else {
         panic!("the first config loads");
@@ -66,8 +68,13 @@ fn started_of(first: Load, root: &str) -> (Started, FilesVersion, Runtime) {
         ui,
         runtime,
     };
-    let show = Runtime::headless(plan, nodes).unwrap();
-    (started, start, show)
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(SimClock::new())),
+        show: ShowMode::Inline,
+        ..RuntimeOptions::default()
+    };
+    let (show, updater) = Runtime::new(plan, nodes, options).unwrap();
+    (started, start, show, updater)
 }
 
 /// A config file of its own in a temp folder, written with `text`; the folder goes on drop.
@@ -100,10 +107,10 @@ impl Drop for ConfigFile {
 
 /// knobly's watch on `file`: its first load as what the show started as (a headless
 /// runtime's), and Applying over it.
-fn watched(file: &ConfigFile) -> (Started, FilesVersion, Runtime, ConfigWatch) {
+fn watched(file: &ConfigFile) -> (Started, FilesVersion, Runtime, Updater, ConfigWatch) {
     let (first, watch) = watch_files_with(&file.path, options());
-    let (started, start, show) = started_of(first, &file.path.to_string_lossy());
-    (started, start, show, watch)
+    let (started, start, show, updater) = started_of(first, &file.path.to_string_lossy());
+    (started, start, show, updater, watch)
 }
 
 /// Save, then look now: the save is whole, so the watch loads it at once.
@@ -119,13 +126,13 @@ fn save(file: &ConfigFile, watching: &Watching, text: &str) -> FilesVersion {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_save_right_after_the_first_load_is_saved() {
     let file = ConfigFile::new("first-look", &text("1.0"));
-    let (started, start, show, watch) = watched(&file);
+    let (started, start, show, updater, watch) = watched(&file);
     // A plain load of the same files has the watch's version (K3)
     assert_eq!(version(&load_files(&file.path)), start);
     let edited = file.save(&text("2.0"));
     assert_ne!(edited, start);
 
-    let applying = applying(started, show.handle());
+    let applying = applying(started, updater);
     let mut stream = applying.changes.subscribe();
     assert!(matches!(next(&mut stream).await, Some(ChangeEvent::Status(s)) if s.running == start));
     let watching = watch.feed(applying.watch);
@@ -144,8 +151,8 @@ async fn a_save_right_after_the_first_load_is_saved() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unreadable_root_is_reported_then_its_fix_reloads() {
     let file = ConfigFile::new("unreadable", &text("1.0"));
-    let (started, start, show, watch) = watched(&file);
-    let applying = applying(started, show.handle());
+    let (started, start, show, updater, watch) = watched(&file);
+    let applying = applying(started, updater);
     let changes = applying.changes.clone();
     let mut stream = changes.subscribe();
     assert!(matches!(
@@ -183,6 +190,13 @@ async fn an_unreadable_root_is_reported_then_its_fix_reloads() {
         next(&mut stream).await,
         Some(ChangeEvent::Reloaded { running, .. }) if running == back
     ));
+    // Nothing to ease: SETTLED at once
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Settled {
+            running: back.clone()
+        })
+    );
     assert_eq!(changes.status().files, Some(back));
 
     drop(watching);
@@ -196,8 +210,8 @@ async fn an_unreadable_root_is_reported_then_its_fix_reloads() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_save_pushed_out_by_the_next_is_superseded() {
     let file = ConfigFile::new("superseded", &text("1.0"));
-    let (started, start, show, watch) = watched(&file);
-    let applying = applying(started, show.handle());
+    let (started, start, show, updater, watch) = watched(&file);
+    let applying = applying(started, updater);
     let mut stream = applying.changes.subscribe();
     assert!(matches!(
         next(&mut stream).await,
@@ -231,6 +245,10 @@ async fn a_save_pushed_out_by_the_next_is_superseded() {
         next(&mut stream).await,
         Some(ChangeEvent::Reloaded { running, .. }) if running == newer
     ));
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Settled { running: newer })
+    );
     drop(watching);
     reload.await.unwrap();
     assert_eq!(next(&mut stream).await, None);

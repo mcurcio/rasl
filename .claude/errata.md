@@ -485,3 +485,45 @@ from interfaces-draft.md (draft 3), each needing a word before the page is froze
   `tests/reload.rs` still watches with the default 0.5 s look.
 - **File notices are off.** knobly's optional `watch` feature (notify) is not enabled: the
   share the config lives on sends none, and knobly's 0.5 s look is the design's one timer.
+
+## E25. Editor API slices 3b and 3c (2026-12-18): where interfaces-3bc.md (draft 2) differs from what was built
+
+Q1 is built as option B; `HELD_EASES` in `rasl-runtime/src/settle.rs` is the one place it is
+chosen (`HeldEases::LatestUpdate` is option A; a probe switching it settled the B test's
+second update at 2.625 s instead of 11.125 s). Where the build differs from the page:
+
+- **The Waveform report test is in rasl-app** (`tests/reload.rs`), not
+  `rasl-runtime/tests/update.rs`: rasl-runtime cannot depend on rasl-nodes. The runtime test
+  uses probe node types for in place and restarted.
+- **A literal edit is reported `restarted`**, as the runtime applied it (3b's "as the runtime
+  applied it"); two 3a-era tests expected `updated_in_place` and now expect `restarted`.
+- **The page's no-spin test cannot fail.** "A second task on the same current-thread runtime
+  keeps making progress" holds even beside a reload task spinning on `settled() == None`:
+  tokio's cooperative budget makes the spinning `select!` yield (a probe removing the guard
+  passed it). Built instead: on a paused clock, an hour's sleep ends only while every task
+  waits (`once_the_runtime_is_dropped_the_reload_task_waits_idle`; the probe hangs it).
+  rasl-config's tokio dev-dependency gains `test-util`.
+- **The page's backstop test cannot pass.** A control side with nothing else to do wakes on
+  its 100 ms backstop by design, so "backstop wake-ups stay 0 between the swap and the reply"
+  fails with a correct reply path. Built: a test-only count of settled replies taken after a
+  backstop wait ran out (`Shared::settled_by_backstop`), with the control side's `select!`
+  biased so a reply in when the wait ends counts as waking it. A probe that dropped the reply's
+  mailbox mark made it 3.
+- **`Live::from_update` is not added.** `ShowClocks` keeps one scalar, `release_ends_at`,
+  raised only in `ShowClocks::swap` where an update's removal starts a release; `feed` never
+  touches it, so no flag is needed. It carries no generation: under option A it would need one.
+- **`Settle` has six scalars**: `last_wall` too, for `shown_until = now.max(last tick's wall
+  time)`, since a hand-ticked run's wall time need not be its clock's.
+- **Two time bases.** Fades and clock eases are judged in tick time (`TickContext::t`:
+  `FadeSet::holds_settle(t, judged)`, `UpdateEases::ends_at`); nodes and sinks in
+  `wall_time` (`last_invoke_time`, `ease_ends_by`), as the page's names suggest.
+- **`ClockControl::end_run(shown, now, generation)`** also takes the generation, since it may
+  commit.
+- **The control side publishes with `send_if_modified`**, never going back, not `send_replace`.
+- **`assert_fades` needs `seconds` a positive multiple of its 0.25 s step and `base` to set
+  the setting**; it panics naming either.
+- **Not staged deterministically:** the reload task ignoring a settled reply for an older
+  generation. The stale reply exists only when the show settles generation g while the task
+  is applying g+1, an interleaving a test cannot force without a hook. Covered by an
+  invariant test (each SETTLED names the RELOADED before it, once) over quick successive
+  saves against a running show.
