@@ -1,13 +1,16 @@
 //! HassLight and HassBinarySensor on the real runtime and a real broker (rumqttd, in
 //! process), end to end: Home Assistant (a second client here) turns the light off, the
 //! light's `on` output runs through the show thread into the sensor, and the sensor reports
-//! it. Ported from Python's `tests/devices/homeassistant/test_end_to_end.py` (mcurcio/rasl
-//! PR 26).
+//! it; a live reload then restarts the light, which stays off. Ported from Python's
+//! `tests/devices/homeassistant/test_end_to_end.py` (mcurcio/rasl PR 26).
+//!
+//! The broker connection comes from the environment (`MQTT_HOST` and the rest), set by the
+//! one test of this binary before anything reads it.
 
 use std::time::Duration;
 
 use rasl_graph::{get_node_type, GraphBuilder};
-use rasl_runtime::{RunPlan, Runtime, RuntimeOptions};
+use rasl_runtime::{NewSettings, PlanUpdate, RunPlan, Runtime, RuntimeOptions};
 use serde_json::{json, Value};
 
 // The node types register through `inventory`, which only links a crate that is named.
@@ -32,23 +35,16 @@ async fn retained_until(port: u16, topic: &str, wanted: impl Fn(Option<&[u8]>) -
     );
 }
 
-/// A light whose `on` output feeds a binary sensor, both on `port` as client `client_id`.
-fn plan(port: u16, client_id: &str) -> (RunPlan, Vec<rasl_runtime::NamedNode>) {
-    let broker = json!({"broker": "127.0.0.1", "port": port, "client_id": client_id});
-    let with = |extra: Value| {
-        let mut settings = broker.clone();
-        settings
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        settings
-    };
+/// The light's settings, named `name` in Home Assistant.
+fn light(name: &str) -> Value {
+    json!({"id": "living", "name": name, "effects": {"movie": true}})
+}
+
+/// A light (named `name`) whose `on` output feeds a binary sensor.
+fn plan(name: &str) -> (RunPlan, Vec<rasl_runtime::NamedNode>) {
     let configs = [
-        (
-            "HassLight",
-            with(json!({"id": "living", "name": "Living Room", "effects": {"movie": true}})),
-        ),
-        ("HassBinarySensor", with(json!({"id": "tv", "fps": "50hz"}))),
+        ("HassLight", light(name)),
+        ("HassBinarySensor", json!({"id": "tv", "fps": "50hz"})),
     ];
     let mut builder = GraphBuilder::new();
     for (ty, config) in &configs {
@@ -67,7 +63,7 @@ fn plan(port: u16, client_id: &str) -> (RunPlan, Vec<rasl_runtime::NamedNode>) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_home_assistant_turns_the_light_off_and_the_graph_reports_it() {
+async fn test_home_assistant_turns_the_light_off_the_graph_reports_it_and_a_reload_keeps_it() {
     let port = broker().plain;
     let client_id = unique("e2e");
     // The broker is down when the show starts: the graph runs, and the entities appear once
@@ -76,8 +72,12 @@ async fn test_home_assistant_turns_the_light_off_and_the_graph_reports_it() {
     relay
         .refusing
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let (run_plan, nodes) = plan(relay.port, &client_id);
-    let (mut rt, _updater) = Runtime::new(run_plan, nodes, RuntimeOptions::default()).unwrap();
+    // The one test of this binary: nothing has read the environment yet
+    std::env::set_var("MQTT_HOST", "127.0.0.1");
+    std::env::set_var("MQTT_PORT", relay.port.to_string());
+    std::env::set_var("MQTT_CLIENT_ID", &client_id);
+    let (run_plan, nodes) = plan("Living Room");
+    let (mut rt, mut updater) = Runtime::new(run_plan, nodes, RuntimeOptions::default()).unwrap();
     let baseline = rasl_runtime::testing::alive_tasks();
     let handle = rt.handle();
     let id = client_id.clone();
@@ -104,10 +104,38 @@ async fn test_home_assistant_turns_the_light_off_and_the_graph_reports_it() {
         )
         .await;
         retained_until(port, &sensor, |p| p == Some(b"OFF")).await;
-        retained_until(port, &format!("{id}/living/state"), |p| {
+        let light_off = |p: Option<&[u8]>| {
             p.is_some_and(|p| serde_json::from_slice::<Value>(p).unwrap()["state"] == "OFF")
+        };
+        retained_until(port, &format!("{id}/living/state"), light_off).await;
+
+        // A reload renames the light, which restarts it (make-before-break, on the same
+        // session): the new node takes the old one's state from the session, so it stays
+        // off and the sensor never reads ON again
+        let (new_plan, _) = plan("Lounge");
+        let mut update = PlanUpdate::new(new_plan);
+        update.updated = vec![NewSettings {
+            id: "living".into(),
+            node_type: get_node_type("HassLight").unwrap(),
+            config: light("Lounge"),
+        }];
+        let report = tokio::time::timeout(Duration::from_secs(5), updater.update(update))
+            .await
+            .expect("the update was applied in time")
+            .expect("the update was applied");
+        assert_eq!(report.summary.restarted, vec!["living".into()]);
+        retained_until(port, &discovery, |p| {
+            p.is_some_and(|p| serde_json::from_slice::<Value>(p).unwrap()["name"] == "Lounge")
         })
         .await;
+        for _ in 0..10 {
+            assert_eq!(
+                retained_on(port, &sensor).await.as_deref(),
+                Some(&b"OFF"[..])
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        retained_until(port, &format!("{id}/living/state"), light_off).await;
         handle.stop();
         relay
     });

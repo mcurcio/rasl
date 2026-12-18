@@ -13,7 +13,7 @@
 //! - [`govee`]: `GoveeLight`, one `colorwc` JSON datagram per pull over UDP (as mcurcio/rasl
 //!   PR 32 has it).
 //! - [`lifx`]: `LifxSink` and the LIFX LAN `LightSetColor` packet.
-//! - [`mqtt`]: one shared MQTT broker connection per broker setting (no nodes), and
+//! - [`mqtt`]: rasl's one shared MQTT broker connection, set by its environment (no nodes), and
 //!   [`homeassistant`]: `HassLight` and `HassBinarySensor`, entities in Home Assistant
 //!   through its MQTT discovery.
 //!

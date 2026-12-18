@@ -12,10 +12,15 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rasl_devices::mqtt::testing::FakeSession;
-use rasl_devices::mqtt::{BrokerConfig, MqttMessage, MqttSession, RumqttcSession, Subscription};
+use rasl_devices::mqtt::{
+    BrokerConfig, Login, MqttMessage, MqttSession, RumqttcSession, Subscription, Tls,
+};
 
 mod common;
-use common::broker::{broker, free_port, publish_on, retained_on, unique, Relay, PASSWORD, USER};
+use common::broker::{
+    broker, free_port, publish_on, retained_on, unique, HoldingRelay, Relay, PASSWORD, TLS_HOST,
+    USER,
+};
 
 // ---- the two harnesses ---------------------------------------------------------------
 
@@ -44,12 +49,21 @@ fn config(client_id: &str, port: u16) -> BrokerConfig {
     BrokerConfig {
         host: "127.0.0.1".into(),
         port,
-        tls: false,
-        tls_ca: None,
-        username: None,
-        password_env: None,
+        tls: None,
+        login: None,
         client_id: client_id.into(),
     }
+}
+
+/// The test broker's login, with `password`.
+fn login(password: &str) -> Option<Login> {
+    let vars = |name: &str| match name {
+        "MQTT_HOST" => Some("h".to_string()),
+        "MQTT_USERNAME" => Some(USER.to_string()),
+        "MQTT_PASSWORD" => Some(password.to_string()),
+        _ => None,
+    };
+    BrokerConfig::from_vars(vars).unwrap().login
 }
 
 struct Fake {
@@ -257,18 +271,50 @@ async fn subscriptions_get_the_retained_message_then_live_ones_until_closed(h: &
     h.close().await;
 }
 
-async fn a_handler_joining_a_subscribed_topic_gets_its_retained_message(h: &dyn Harness) {
+async fn it_remembers_each_topics_last_retained_message(h: &dyn Harness) {
     let session = h.session();
-    let topic = format!("{}/join/state", h.client_id());
+    let own = format!("{}/mine/state", h.client_id());
+    let theirs = format!("{}/theirs/state", h.client_id());
+    assert_eq!(session.last_retained(&own), None);
     h.up().await;
-    h.peer_publish(&topic, b"kept", true).await;
-    let (first, handler) = recorder();
-    let _a = session.subscribe(&topic, handler).unwrap();
-    eventually(|| has(&first, b"kept", true)).await;
-    let (second, handler) = recorder();
-    let _b = session.subscribe(&topic, handler).unwrap();
-    eventually(|| has(&second, b"kept", true)).await;
+    session.publish(&own, b"1", true).unwrap();
+    session.publish(&own, b"2", true).unwrap();
+    // Not retained: not remembered
+    session.publish(&own, b"live", false).unwrap();
+    assert_eq!(session.last_retained(&own).as_deref(), Some(&b"2"[..]));
+
+    // What the broker sends as retained on a subscription
+    h.peer_publish(&theirs, b"kept", true).await;
+    let (received, handler) = recorder();
+    let _subscription = session.subscribe(&theirs, handler).unwrap();
+    eventually(|| has(&received, b"kept", true)).await;
+    assert_eq!(
+        session.last_retained(&theirs).as_deref(),
+        Some(&b"kept"[..])
+    );
+
+    // Across a reconnect, and cleared by an empty retained message
+    h.outage().await;
+    eventually(|| !session.connected()).await;
+    assert_eq!(session.last_retained(&own).as_deref(), Some(&b"2"[..]));
+    h.restore().await;
+    eventually(|| session.connected()).await;
+    session.publish(&own, b"", true).unwrap();
+    assert_eq!(session.last_retained(&own), None);
     h.close().await;
+}
+
+async fn it_sets_its_status_online_again_when_an_offline_arrives(h: &dyn Harness) {
+    let session = h.session();
+    let status = format!("{}/status", h.client_id());
+    h.up().await;
+    retained_is(h, &status, Some(b"online")).await;
+    // A last will published late (a takeover), while this session is connected
+    h.peer_publish(&status, b"offline", true).await;
+    retained_is(h, &status, Some(b"online")).await;
+    assert!(session.connected());
+    h.close().await;
+    retained_is(h, &status, Some(b"offline")).await;
 }
 
 async fn after_an_outage_it_reconnects_and_subscribes_again(h: &dyn Harness) {
@@ -401,52 +447,110 @@ contract!(
     a_panicking_callback_reaches_neither_the_connection_nor_the_others,
     a_message_over_the_size_limit_is_dropped_before_any_handler,
     close_sends_what_was_published_before_offline,
+    it_remembers_each_topics_last_retained_message,
+    it_sets_its_status_online_again_when_an_offline_arrives,
 );
-
-// A handler joining a subscribed filter makes the session subscribe again, and MQTT 3.1.1
-// (section 3.8.4) has the broker resend the retained message then. rumqttd 0.20 does not (its
-// router's "TODO: ... forwarding retained messages on every subscribe"), so the case runs on
-// the fake only; a broker that keeps the standard (Mosquitto, EMQX) resends it.
-#[tokio::test]
-async fn fake_a_handler_joining_a_subscribed_topic_gets_its_retained_message() {
-    a_handler_joining_a_subscribed_topic_gets_its_retained_message(&Fake::new()).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "rumqttd 0.20 does not resend retained messages on a repeated SUBSCRIBE"]
-async fn adapter_a_handler_joining_a_subscribed_topic_gets_its_retained_message() {
-    a_handler_joining_a_subscribed_topic_gets_its_retained_message(&Real::new().await).await;
-}
 
 // ---- the adapter only ----------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_password_is_read_from_its_variable_and_signs_in() {
-    let variable = "RASL_TEST_MQTT_SESSION_PASSWORD";
+async fn a_login_signs_in_and_a_wrong_password_never_connects() {
     let mut c = config(&unique("auth"), broker().auth);
-    c.username = Some(USER.into());
-    c.password_env = Some(variable.into());
-    let e = RumqttcSession::open(&c).await.unwrap_err();
-    assert!(
-        e.0.contains(variable),
-        "an unset variable refuses to open: {e}"
-    );
-
-    std::env::set_var(variable, PASSWORD);
+    c.login = login(PASSWORD);
     let session = RumqttcSession::open(&c).await.unwrap();
-    std::env::remove_var(variable);
     let s = Arc::clone(&session);
     eventually(move || s.connected()).await;
     session.close().await;
 
     // A wrong password never connects, and never raises
-    let wrong = "RASL_TEST_MQTT_SESSION_WRONG";
-    std::env::set_var(wrong, "nope");
-    c.password_env = Some(wrong.into());
+    c.login = login("nope");
     let session = RumqttcSession::open(&c).await.unwrap();
-    std::env::remove_var(wrong);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!session.connected());
+    session.close().await;
+}
+
+/// The TLS listener with `ca` and the test login.
+fn over_tls(client_id: &str, ca: &std::path::Path) -> BrokerConfig {
+    BrokerConfig {
+        host: TLS_HOST.into(),
+        port: broker().tls,
+        tls: Some(Tls {
+            ca: Some(ca.to_string_lossy().into_owned()),
+        }),
+        login: login(PASSWORD),
+        client_id: client_id.into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn over_tls_with_a_private_ca_and_a_login_it_connects_and_publishes() {
+    let client_id = unique("tls");
+    let session = RumqttcSession::open(&over_tls(&client_id, &broker().ca))
+        .await
+        .unwrap();
+    let s = Arc::clone(&session);
+    eventually(move || s.connected()).await;
+    // What it publishes over TLS reaches the broker (read back on the plain listener)
+    let topic = format!("{client_id}/x/state");
+    session.publish(&topic, b"secure", true).unwrap();
+    for _ in 0..50 {
+        if retained_on(broker().plain, &topic).await.as_deref() == Some(b"secure") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(
+        retained_on(broker().plain, &topic).await.as_deref(),
+        Some(&b"secure"[..])
+    );
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn over_tls_a_broker_certificate_from_another_ca_is_refused() {
+    let client_id = unique("tls-wrong");
+    let session = RumqttcSession::open(&over_tls(&client_id, &broker().other_ca))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!session.connected());
+    // Nothing reached the broker: its status topic was never set
+    assert_eq!(
+        retained_on(broker().plain, &format!("{client_id}/status")).await,
+        None
+    );
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscription_made_while_the_broker_acknowledges_the_connect_is_made_too() {
+    let relay = HoldingRelay::to(broker().plain).await;
+    let client_id = unique("window");
+    let session = RumqttcSession::open(&config(&client_id, relay.port))
+        .await
+        .unwrap();
+    // Connected, and the status topic and subscriptions sent; their acknowledgements held
+    relay.spoke_after_connack.notified().await;
+    assert!(!session.connected());
+    let topic = format!("{client_id}/late/set");
+    let (received, handler) = recorder();
+    let _subscription = session.subscribe(&topic, handler).unwrap();
+    relay.release();
+    let s = Arc::clone(&session);
+    eventually(move || s.connected()).await;
+    // The broker may take the late SUBSCRIBE after the first of these
+    for _ in 0..20 {
+        publish_on(broker().plain, &topic, b"heard", false).await;
+        if has(&received, b"heard", false) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        has(&received, b"heard", false),
+        "the late subscription was never made"
+    );
     session.close().await;
 }
 

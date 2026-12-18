@@ -8,7 +8,7 @@ use crate::homeassistant::discovery::{
     binary_sensor_discovery, binary_state_payload, light_discovery,
 };
 use crate::homeassistant::entity::{entity_identity, Component, EntitySettings};
-use crate::mqtt::{BrokerConfig, MqttBrokerSettings};
+use crate::mqtt::BrokerConfig;
 
 fn effects() -> Vec<String> {
     vec!["movie".into(), "ambient".into()]
@@ -166,9 +166,8 @@ fn test_a_restored_effect_no_longer_listed_becomes_the_first() {
 }
 
 fn broker() -> BrokerConfig {
-    let settings: MqttBrokerSettings =
-        serde_json::from_value(json!({"broker": "mqtt.example.lan"})).unwrap();
-    settings.broker_config().unwrap()
+    BrokerConfig::from_vars(|name| (name == "MQTT_HOST").then(|| "mqtt.example.lan".into()))
+        .unwrap()
 }
 
 fn entity(value: serde_json::Value) -> EntitySettings {

@@ -198,11 +198,17 @@ import-linter does.
   talk to the broker through the `MqttSession` trait (`mqtt::session`: connected, publish,
   subscribe, watch). The one adapter, `RumqttcSession`, is the only code that names the MQTT
   library (`rumqttc`, pinned exactly; rustls with the public web roots, on its own tokio
-  task); nodes on one broker share one session through the resource registry, keyed by every
-  broker setting. The Home Assistant topics, discovery JSON and light state machine are pure
-  (`homeassistant::discovery`, `light_state`). `mqtt::testing::FakeSession` is the in-memory
-  broker the node tests use; `tests/mqtt_session.rs` runs one session contract against the
-  fake and against the adapter on an in-process `rumqttd` broker.
+  task). rasl has one broker connection, set by its environment (`MQTT_HOST`, `MQTT_PORT`,
+  `MQTT_TLS`, `MQTT_TLS_CA`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID`;
+  `mqtt::settings`), never by a node's settings; every MQTT node shares its session through
+  the resource registry, keyed by that config, so a live reload keeps it. The session
+  remembers each topic's last retained message (`MqttSession::last_retained`), which a
+  `HassLight` restarted by a reload restores from. The Home Assistant topics, discovery JSON
+  and light state machine are pure (`homeassistant::discovery`, `light_state`).
+  `mqtt::testing::FakeSession` is the in-memory broker the node tests use;
+  `tests/mqtt_session.rs` runs one session contract against the fake and against the adapter
+  on an in-process `rumqttd` broker (plain, with a login, and over TLS with a CA the test
+  makes with `rcgen`).
 - **Parity**: Python's behavior, recorded as golden traces under `parity/`, is the reference.
   Until cutover the reference is Python on x86_64 with glibc 2.39 and numpy on its baseline
   kernels only (`NPY_DISABLE_CPU_FEATURES`), and Rust calls the C library's maths; after
@@ -279,7 +285,8 @@ docker build -f Dockerfile.rust -t rasl:rust .
 
 Device output (DDP, sACN, Govee, LIFX) is checked against Python's bytes only; no real light
 has been driven by the Rust port yet. Home Assistant over MQTT is checked against an in-process
-broker (`rumqttd`) only, not yet against Mosquitto or a real Home Assistant.
+broker (`rumqttd`) only, not yet against the deployment's broker (Apache BifroMQ) or a real Home
+Assistant.
 
 ## Build and test
 

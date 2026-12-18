@@ -20,7 +20,8 @@ const STATE: &str = "rasl/tv/state";
 const DISCOVERY: &str = "homeassistant/binary_sensor/rasl/tv/config";
 
 fn sensor_settings() -> serde_json::Value {
-    json!({"id": "tv", "broker": "mqtt.example.lan", "name": "TV"})
+    crate::mqtt::settings::tests::test_env();
+    json!({"id": "tv", "name": "TV"})
 }
 
 fn bool_frame(value: bool) -> Frame {
@@ -164,27 +165,35 @@ impl PlanView for Plan {
 }
 
 #[test]
-fn test_the_same_object_id_twice_is_warned_on_the_later_node() {
+fn test_the_same_object_id_twice_is_warned_on_every_later_node() {
+    crate::mqtt::settings::tests::test_env();
     let plan = Plan(vec![
-        ("tv", "HassBinarySensor", json!({"id": "tv", "broker": "b"})),
+        ("tv", "HassBinarySensor", json!({"id": "tv"})),
         (
             "light",
             "HassLight",
-            json!({"id": "light", "broker": "b", "object_id": "tv"}),
+            json!({"id": "light", "object_id": "tv"}),
         ),
+        ("own", "HassLight", json!({"id": "own"})),
         (
             "other",
             "HassLight",
-            json!({"id": "other", "broker": "c", "object_id": "tv"}),
+            json!({"id": "other", "object_id": "tv"}),
         ),
         ("sacn", "SacnUniverse", json!({"id": "sacn", "universe": 1})),
     ]);
-    let warnings = entity_conflicts(&plan, &["tv", "light", "other"]);
+    let warnings = entity_conflicts(&plan, &["tv", "light", "own", "other"]);
     let found: Vec<(&str, &str)> = warnings
         .iter()
         .map(|w| (w.node_id.as_str(), w.code.as_str()))
         .collect();
-    assert_eq!(found, [("light", "rasl/ha-object-id")]);
+    assert_eq!(
+        found,
+        [
+            ("light", "rasl/ha-object-id"),
+            ("other", "rasl/ha-object-id")
+        ]
+    );
     assert!(
         warnings[0].message.contains("'light' and 'tv'"),
         "{}",
@@ -192,36 +201,6 @@ fn test_the_same_object_id_twice_is_warned_on_the_later_node() {
     );
     // Each type's check warns only its own nodes
     assert!(entity_conflicts(&plan, &["tv"]).is_empty());
-}
-
-#[test]
-fn test_client_id_and_cleartext_warnings_reach_every_entity_node() {
-    let plan = Plan(vec![
-        (
-            "tv",
-            "HassBinarySensorNode",
-            json!({"id": "tv", "broker": "b", "username": "u", "password_env": "P"}),
-        ),
-        (
-            "light",
-            "HassLightNode",
-            json!({"id": "light", "broker": "b"}),
-        ),
-    ]);
-    let warnings = entity_conflicts(&plan, &["tv", "light"]);
-    let mut found: Vec<(&str, &str)> = warnings
-        .iter()
-        .map(|w| (w.node_id.as_str(), w.code.as_str()))
-        .collect();
-    found.sort_unstable();
-    assert_eq!(
-        found,
-        [
-            ("light", "rasl/mqtt-client-id"),
-            ("tv", "rasl/mqtt-cleartext-password"),
-            ("tv", "rasl/mqtt-client-id"),
-        ]
-    );
 }
 
 #[test]

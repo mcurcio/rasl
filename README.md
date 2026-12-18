@@ -91,6 +91,12 @@ bridge network does not forward it; where the join fails, rasl logs a warning an
 | `UMASK` | `022` | The umask for files rasl and the seed create (`002` makes them group-writable). |
 | `TZ` | UTC | The time zone, e.g. `America/New_York`. |
 | `RASL_PORT` | `8080` | The web UI and API port of the default command and the health check. |
+| `MQTT_HOST` | unset | The Rust runtime only: the MQTT broker that `HassLight` and `HassBinarySensor` (Home Assistant) use ([docs](docs/nodes.md#home-assistant-over-mqtt)). A config with either fails to load while it is unset. |
+| `MQTT_PORT` | `8883` with TLS, else `1883` | The broker's TCP port. |
+| `MQTT_TLS` | `false` | `true` to connect over TLS, checking the broker's certificate against the public web roots. |
+| `MQTT_TLS_CA` | unset | A CA certificate file (PEM) to check the broker against instead, for a private CA. Needs `MQTT_TLS=true`. |
+| `MQTT_USERNAME`, `MQTT_PASSWORD` | unset | The broker login: both or neither. |
+| `MQTT_CLIENT_ID` | `rasl` | The MQTT client id and the first level of rasl's topics; one per rasl on a broker. |
 
 Started as another user instead (`docker run --user`, Kubernetes `runAsUser`), it runs as that user,
 ignores `PUID`/`PGID` and changes no owners; the volume must then be writable by that user. Started

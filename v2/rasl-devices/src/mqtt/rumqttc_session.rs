@@ -5,8 +5,9 @@
 //! from its own tokio task, so neither a tick nor a node's `start` waits on the network:
 //! each attempt makes a new rumqttc client and event loop, connects (DNS, TCP, TLS, MQTT),
 //! sets the status topic to `online`, subscribes again to every filter its handlers want,
-//! waits for the broker to acknowledge those, and only then tells its listeners; it then
-//! hands out what arrives. When the connection fails or drops it tells its listeners, waits
+//! waits for the broker to acknowledge those (at most [`ANNOUNCE_TIMEOUT`], else the attempt
+//! has failed), subscribes to any filter a handler added meanwhile, and only then tells its
+//! listeners; it then hands out what arrives. When the connection fails or drops it tells its listeners, waits
 //! [`reconnect_delay`]`(failures)` and tries again, for as long as it is open. `failures`
 //! counts attempts in a row that did not stay up [`STABLE`], so a broker that accepts and
 //! then drops at once is retried ever more slowly, like one that refuses.
@@ -27,9 +28,11 @@ use tokio::sync::Notify;
 use tokio::time::Instant;
 
 use super::callbacks::{lock, Callbacks};
+use super::retained::RetainedCache;
 use super::session::{
-    validate_filter, validate_topic, ConnectionListener, MessageHandler, MqttMessage, MqttSession,
-    Subscription, TopicError, MAX_PAYLOAD_BYTES, OFFLINE, ONLINE,
+    status_keeper, validate_filter, validate_topic, ConnectionListener, MessageHandler,
+    MqttMessage, MqttSession, PublishOutcome, Subscription, TopicError, MAX_PAYLOAD_BYTES, OFFLINE,
+    ONLINE,
 };
 use super::settings::{BrokerConfig, MqttConfigError};
 
@@ -38,6 +41,11 @@ pub const RECONNECT_FIRST: Duration = Duration::from_secs(1);
 
 /// The longest wait between reconnect attempts.
 pub const RECONNECT_MAX: Duration = Duration::from_secs(60);
+
+/// The longest a new connection waits for the broker to acknowledge the status topic and
+/// the subscriptions; past it the attempt counts as failed, and is made again after the
+/// reconnect delay.
+pub const ANNOUNCE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A connection that stays up this long resets the reconnect delay to its first step.
 pub const STABLE: Duration = Duration::from_secs(10);
@@ -74,7 +82,7 @@ pub fn reconnect_delay(failures: u32) -> Duration {
 struct Link {
     /// The client of the connection, while one is up and announced to listeners.
     client: Option<AsyncClient>,
-    /// Filters subscribed on that connection.
+    /// Filters subscribed on that connection (asked of the broker).
     subscribed: BTreeSet<String>,
     /// Publishes dropped since the last connect: while disconnected, and for a full queue.
     dropped: u64,
@@ -85,6 +93,7 @@ struct Inner {
     config: BrokerConfig,
     options: MqttOptions,
     callbacks: Arc<Callbacks>,
+    retained: RetainedCache,
     link: Mutex<Link>,
     closing: AtomicBool,
     stop: Notify,
@@ -94,6 +103,29 @@ struct Inner {
 pub struct RumqttcSession {
     inner: Arc<Inner>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The session's own handler on its status topic ([`status_keeper`]).
+    keeper: Mutex<Option<Subscription>>,
+}
+
+/// Ask the broker for `filter` on `client`; a request the client cannot queue is logged.
+/// Returns whether it was queued.
+fn subscribe_on(client: &AsyncClient, filter: &str, config: &BrokerConfig) -> bool {
+    match client.try_subscribe(filter, QOS) {
+        Ok(()) => true,
+        Err(e) => {
+            tracing::warn!(event = "mqtt_subscribe_failed", filter, error = %e,
+                broker = %config.describe());
+            false
+        }
+    }
+}
+
+/// Tell the broker `client` no longer wants `filter`; a request it cannot queue is logged.
+fn unsubscribe_on(client: &AsyncClient, filter: &str, config: &BrokerConfig) {
+    if let Err(e) = client.try_unsubscribe(filter) {
+        tracing::warn!(event = "mqtt_unsubscribe_failed", filter, error = %e,
+            broker = %config.describe());
+    }
 }
 
 impl std::fmt::Debug for RumqttcSession {
@@ -144,22 +176,23 @@ impl RumqttcSession {
     /// broker: the first connection is made by its task, like every reconnect.
     ///
     /// # Errors
-    /// [`MqttConfigError`] if the password's environment variable is not set, or `tls_ca`
-    /// cannot be read (read on a blocking thread, off the runtime's workers).
+    /// [`MqttConfigError`] if the TLS CA file cannot be read (read on a blocking thread, off
+    /// the runtime's workers), or the client id makes no status topic.
     pub async fn open(config: &BrokerConfig) -> Result<Arc<Self>, MqttConfigError> {
-        let password = config.password()?;
+        let status = config.status_topic();
+        validate_filter(&status).map_err(|e| MqttConfigError(e.0))?;
         let mut options = MqttOptions::new(&config.client_id, &config.host, config.port);
         options
             .set_keep_alive(KEEPALIVE)
             .set_clean_session(true)
             .set_max_packet_size(MAX_PACKET_BYTES, MAX_PACKET_BYTES)
             .set_last_will(LastWill::new(config.status_topic(), OFFLINE, QOS, true));
-        if let Some(user) = &config.username {
-            options.set_credentials(user, password.unwrap_or_default());
+        if let Some(login) = &config.login {
+            options.set_credentials(&login.username, login.password.expose());
         }
-        if config.tls {
-            let tls_ca = config.tls_ca.clone();
-            let tls = tokio::task::spawn_blocking(move || tls_config(tls_ca.as_deref()))
+        if let Some(tls) = &config.tls {
+            let ca = tls.ca.clone();
+            let tls = tokio::task::spawn_blocking(move || tls_config(ca.as_deref()))
                 .await
                 .map_err(|e| MqttConfigError(format!("TLS cannot be set up: {e}")))??;
             options.set_transport(Transport::tls_with_config(TlsConfiguration::Rustls(tls)));
@@ -168,16 +201,27 @@ impl RumqttcSession {
             config: config.clone(),
             options,
             callbacks: Callbacks::new(),
+            retained: RetainedCache::default(),
             link: Mutex::new(Link::default()),
             closing: AtomicBool::new(false),
             stop: Notify::new(),
         });
         let task = tokio::spawn(Arc::clone(&inner).run());
         tracing::info!(event = "mqtt_session_opened", broker = %config.describe());
-        Ok(Arc::new(Self {
+        let session = Arc::new(Self {
             inner,
             task: Mutex::new(Some(task)),
-        }))
+            keeper: Mutex::new(None),
+        });
+        let port: Arc<dyn MqttSession> = Arc::clone(&session) as _;
+        let keeper = session
+            .subscribe(
+                &status,
+                status_keeper(Arc::downgrade(&port), status.clone()),
+            )
+            .expect("the status topic was checked above");
+        *lock(&session.keeper) = Some(keeper);
+        Ok(session)
     }
 
     /// End the session: set the status topic to `offline`, disconnect cleanly (so the broker
@@ -220,7 +264,12 @@ impl MqttSession for RumqttcSession {
         self.inner.callbacks.connected()
     }
 
-    fn publish(&self, topic: &str, payload: &[u8], retain: bool) -> Result<(), TopicError> {
+    fn publish(
+        &self,
+        topic: &str,
+        payload: &[u8],
+        retain: bool,
+    ) -> Result<PublishOutcome, TopicError> {
         validate_topic(topic)?;
         let inner = &self.inner;
         let mut link = lock(&inner.link);
@@ -236,7 +285,7 @@ impl MqttSession for RumqttcSession {
                         broker = %inner.config.describe());
                 }
                 link.dropped += 1;
-                return Ok(());
+                return Ok(PublishOutcome::Dropped);
             }
         };
         if let Err(ClientError::TryRequest(_) | ClientError::Request(_)) =
@@ -247,38 +296,43 @@ impl MqttSession for RumqttcSession {
                     broker = %inner.config.describe());
             }
             link.overflowed += 1;
+            return Ok(PublishOutcome::Dropped);
         }
-        Ok(())
+        if retain {
+            inner.retained.published(topic, payload);
+        }
+        Ok(PublishOutcome::Queued)
     }
 
     fn subscribe(&self, topic: &str, handler: MessageHandler) -> Result<Subscription, TopicError> {
         validate_filter(topic)?;
         let weak = Arc::downgrade(&self.inner);
-        let (subscription, joined) =
-            self.inner
-                .callbacks
-                .subscribe(topic, handler, move |filter| {
-                    // The last handler of a filter closed: unsubscribe from it
-                    if let Some(inner) = weak.upgrade() {
-                        let mut link = lock(&inner.link);
-                        if link.subscribed.remove(&filter) {
-                            if let Some(client) = &link.client {
-                                let _ = client.try_unsubscribe(filter);
-                            }
+        let subscription = self
+            .inner
+            .callbacks
+            .subscribe(topic, handler, move |filter| {
+                // The last handler of a filter closed: unsubscribe from it
+                if let Some(inner) = weak.upgrade() {
+                    let mut link = lock(&inner.link);
+                    if link.subscribed.remove(&filter) {
+                        if let Some(client) = &link.client {
+                            unsubscribe_on(client, &filter, &inner.config);
                         }
                     }
-                });
+                }
+            });
+        // Before the connection is announced, `serve` subscribes to every filter wanted then
         let mut link = lock(&self.inner.link);
-        let fresh = !link.subscribed.contains(topic);
         if let Some(client) = &link.client {
-            // Again for a handler joining a subscribed filter, so the broker resends the
-            // retained message (to every handler on the filter)
-            if fresh || joined {
-                let _ = client.try_subscribe(topic, QOS);
+            if !link.subscribed.contains(topic) && subscribe_on(client, topic, &self.inner.config) {
+                link.subscribed.insert(topic.to_string());
             }
-            link.subscribed.insert(topic.to_string());
         }
         Ok(subscription)
+    }
+
+    fn last_retained(&self, topic: &str) -> Option<Vec<u8>> {
+        self.inner.retained.get(topic)
     }
 
     fn watch(&self, listener: ConnectionListener) -> Subscription {
@@ -363,29 +417,50 @@ impl Inner {
         let since = Instant::now();
 
         // Announce: online, and every wanted filter subscribed, before any listener hears
-        let awaiting = {
-            let mut link = lock(&self.link);
+        let (announced, awaiting) = {
+            let link = lock(&self.link);
             if self.closing.load(Ordering::SeqCst) {
                 drop(link);
                 return self.sign_off(&client, eventloop).await;
             }
-            let _ = client.try_publish(self.config.status_topic(), QOS, true, ONLINE);
-            let wanted = self.callbacks.filters();
-            for filter in &wanted {
-                let _ = client.try_subscribe(filter.clone(), QOS);
+            let online = client
+                .try_publish(self.config.status_topic(), QOS, true, ONLINE)
+                .is_ok();
+            if online {
+                self.retained.published(&self.config.status_topic(), ONLINE);
             }
-            let awaiting = 1 + wanted.len();
-            link.subscribed = wanted;
-            awaiting
+            let announced: BTreeSet<String> = self
+                .callbacks
+                .filters()
+                .into_iter()
+                .filter(|filter| subscribe_on(&client, filter, &self.config))
+                .collect();
+            let awaiting = usize::from(online) + announced.len();
+            (announced, awaiting)
         };
         let mut oversized: u64 = 0;
-        let mut acks = 0;
-        while acks < awaiting {
-            match eventloop.poll().await {
-                Ok(Event::Incoming(Incoming::PubAck(_) | Incoming::SubAck(_))) => acks += 1,
-                Ok(Event::Incoming(Incoming::Publish(p))) => self.receive(p, &mut oversized),
-                Ok(_) => {}
-                Err(e) => return lost(e.to_string(), Some(since)),
+        let acknowledged = tokio::time::timeout(ANNOUNCE_TIMEOUT, async {
+            let mut acks = 0;
+            while acks < awaiting {
+                match eventloop.poll().await {
+                    Ok(Event::Incoming(Incoming::PubAck(_) | Incoming::SubAck(_))) => acks += 1,
+                    Ok(Event::Incoming(Incoming::Publish(p))) => self.receive(p, &mut oversized),
+                    Ok(_) => {}
+                    Err(e) => return Err(e.to_string()),
+                }
+            }
+            Ok(())
+        })
+        .await;
+        match acknowledged {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return lost(error, Some(since)),
+            Err(_) => {
+                let error = format!(
+                    "the broker did not acknowledge the status topic and subscriptions within {} s",
+                    ANNOUNCE_TIMEOUT.as_secs()
+                );
+                return lost(error, None);
             }
         }
         {
@@ -394,10 +469,24 @@ impl Inner {
                 drop(link);
                 return self.sign_off(&client, eventloop).await;
             }
+            // Handlers added or closed while the broker acknowledged: until the client is
+            // published below, `subscribe` and the last close sent nothing for them
+            let wanted = self.callbacks.filters();
+            let mut subscribed: BTreeSet<String> =
+                announced.intersection(&wanted).cloned().collect();
+            for filter in wanted.difference(&announced) {
+                if subscribe_on(&client, filter, &self.config) {
+                    subscribed.insert(filter.clone());
+                }
+            }
+            for filter in announced.difference(&wanted) {
+                unsubscribe_on(&client, filter, &self.config);
+            }
             if link.dropped > 0 || link.overflowed > 0 {
                 tracing::info!(event = "mqtt_reconnected", dropped = link.dropped,
                     overflowed = link.overflowed, broker = %self.config.describe());
             }
+            link.subscribed = subscribed;
             link.dropped = 0;
             link.overflowed = 0;
             link.client = Some(client);
@@ -450,6 +539,7 @@ impl Inner {
             payload: publish.payload.to_vec(),
             retained: publish.retain,
         };
+        self.retained.received(&message);
         self.callbacks.dispatch(&message);
     }
 }

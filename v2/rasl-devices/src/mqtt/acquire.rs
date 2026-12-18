@@ -1,11 +1,12 @@
-//! Sharing sessions: nodes with one [`BrokerConfig`] share one session. A port of
-//! `rasl/devices/mqtt/acquire.py` (mcurcio/rasl PR 26).
+//! Sharing the session: every MQTT node shares the one session for rasl's [`BrokerConfig`].
+//! A port of `rasl/devices/mqtt/acquire.py` (mcurcio/rasl PR 26).
 //!
 //! A session is a shared resource ([`NodeContext::acquire`]): the first node to ask opens
 //! it, the last to release it closes it. A live reload is make-before-break (the new nodes
-//! start while the old ones still hold the session), so a reload that keeps the settings
-//! keeps the connection and the broker sees no reconnect. A changed setting is another key,
-//! so a reload that changes one opens a new session and closes the old one.
+//! start while the old ones still hold the session), and the key is the config the
+//! environment sets, which a reload never changes, so a reload keeps the connection (and
+//! what the session remembers, [`MqttSession::last_retained`]) and the broker sees no
+//! reconnect.
 //!
 //! Tests place a fake session under [`session_key`] with [`share_session`] before starting a
 //! node; the node then shares the fake (the opener's open and close apply).
@@ -22,8 +23,7 @@ use super::settings::BrokerConfig;
 pub const SESSION_KIND: &str = "mqtt.session";
 
 /// The key of the session for `config`: kind [`SESSION_KIND`], every field of the config as
-/// its params ([`BrokerConfig::key_params`]: the password's variable name, never the
-/// password).
+/// its params ([`BrokerConfig::key_params`]: never the password).
 pub fn session_key(config: &BrokerConfig) -> ResourceKey {
     ResourceKey {
         kind: SESSION_KIND.into(),
@@ -64,8 +64,8 @@ impl std::fmt::Debug for SessionLease {
 /// Returns without waiting for the broker.
 ///
 /// # Errors
-/// [`ResourceError`] with the [`super::MqttConfigError`]'s text if the password's environment
-/// variable is not set or the CA file cannot be read.
+/// [`ResourceError`] with the [`super::MqttConfigError`]'s text if the TLS CA file cannot
+/// be read.
 pub async fn acquire_session(
     ctx: &NodeContext,
     config: &BrokerConfig,

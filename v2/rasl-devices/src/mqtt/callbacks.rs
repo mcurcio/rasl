@@ -125,24 +125,22 @@ impl Callbacks {
     }
 
     /// Register `handler` on `filter`; `on_last_closed` runs with the filter when the last
-    /// handler on it is closed (the session unsubscribes then). Returns the subscription and
-    /// whether the filter already had a handler.
+    /// handler on it is closed (the session unsubscribes then).
     pub fn subscribe(
         self: &Arc<Self>,
         filter: &str,
         handler: MessageHandler,
         on_last_closed: impl FnOnce(String) + Send + 'static,
-    ) -> (Subscription, bool) {
-        let (id, joined) = {
+    ) -> Subscription {
+        let id = {
             let mut registry = lock(&self.registry);
             registry.next_id += 1;
             let id = registry.next_id;
-            let joined = registry.handlers.iter().any(|(_, f, _)| f == filter);
             registry.handlers.push((id, filter.to_string(), handler));
-            (id, joined)
+            id
         };
         let weak: Weak<Self> = Arc::downgrade(self);
-        let subscription = Subscription::new(move || {
+        Subscription::new(move || {
             let Some(callbacks) = weak.upgrade() else {
                 return;
             };
@@ -161,8 +159,7 @@ impl Callbacks {
             if let Some(filter) = emptied {
                 on_last_closed(filter);
             }
-        });
-        (subscription, joined)
+        })
     }
 
     /// Forget every handler and listener (the session is closing): none is called again

@@ -25,7 +25,7 @@ fn default_fps() -> Frequency {
     Frequency::from_hz(10.0).expect("10 Hz is a frequency")
 }
 
-/// `HassBinarySensor`'s own settings, beside the base, broker and entity settings
+/// `HassBinarySensor`'s own settings, beside the base and entity settings
 /// ([`parse_entity_node`]).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -43,7 +43,7 @@ pub struct HassBinarySensorConfig {
 struct Values {
     /// The value last read; `None` before the first frame.
     value: Option<bool>,
-    /// The value last published.
+    /// The value last queued for the broker (a dropped publish does not count).
     published: Option<bool>,
 }
 
@@ -51,8 +51,9 @@ impl Values {
     /// Publish the value last read, if there is one (on a connect, and on a change).
     fn publish(&mut self, publisher: &StatePublisher) {
         if let Some(value) = self.value {
-            publisher.publish_state(binary_state_payload(value));
-            self.published = Some(value);
+            if publisher.publish_state(binary_state_payload(value)) {
+                self.published = Some(value);
+            }
         }
     }
 }

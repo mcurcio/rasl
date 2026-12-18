@@ -2,7 +2,7 @@
 //! keeps the session contract (`rasl-devices/tests/mqtt_session.rs` runs one suite against it
 //! and the rumqttc adapter) and records what nodes publish and subscribe, with no network.
 //!
-//! Place it under a node's broker settings with [`super::share_session`] before starting the
+//! Place it under the broker config with [`super::share_session`] before starting the
 //! node. Messages reach handlers as the broker would send them: a subscription gets the
 //! topic's retained message (`retained` true), a publish on a subscribed topic comes back to
 //! its subscribers (`retained` false). They are handed out on the thread that caused them,
@@ -14,9 +14,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::callbacks::{lock, Callbacks};
+use super::retained::RetainedCache;
 use super::session::{
-    topic_matches, validate_filter, validate_topic, ConnectionListener, MessageHandler,
-    MqttMessage, MqttSession, Subscription, TopicError, MAX_PAYLOAD_BYTES, OFFLINE, ONLINE,
+    status_keeper, topic_matches, validate_filter, validate_topic, ConnectionListener,
+    MessageHandler, MqttMessage, MqttSession, PublishOutcome, Subscription, TopicError,
+    MAX_PAYLOAD_BYTES, OFFLINE, ONLINE,
 };
 use super::settings::BrokerConfig;
 
@@ -49,6 +51,8 @@ struct Broker {
 pub struct FakeSession {
     status_topic: String,
     callbacks: Arc<Callbacks>,
+    retained: RetainedCache,
+    keeper: Mutex<Option<Subscription>>,
     broker: Arc<Mutex<Broker>>,
     inbox: Mutex<VecDeque<MqttMessage>>,
     delivering: AtomicBool,
@@ -66,14 +70,26 @@ impl std::fmt::Debug for FakeSession {
 impl FakeSession {
     /// A disconnected session for `config` (whose client id names the status topic).
     pub fn new(config: &BrokerConfig) -> Arc<Self> {
-        Arc::new(Self {
+        let fake = Arc::new(Self {
             status_topic: config.status_topic(),
             callbacks: Callbacks::new(),
+            retained: RetainedCache::default(),
+            keeper: Mutex::new(None),
             broker: Arc::new(Mutex::new(Broker::default())),
             inbox: Mutex::new(VecDeque::new()),
             delivering: AtomicBool::new(false),
             closed: AtomicBool::new(false),
-        })
+        });
+        let port: Arc<dyn MqttSession> = Arc::clone(&fake) as _;
+        let status = config.status_topic();
+        let keeper = fake
+            .subscribe(
+                &status,
+                status_keeper(Arc::downgrade(&port), status.clone()),
+            )
+            .expect("a status topic is a filter");
+        *lock(&fake.keeper) = Some(keeper);
+        fake
     }
 
     /// The broker accepts the connection: the status topic reads `online`, every filter a
@@ -86,7 +102,7 @@ impl FakeSession {
         {
             let mut broker = lock(&self.broker);
             let status = self.status_topic.clone();
-            Self::record(&mut broker, &status, ONLINE, true);
+            self.record(&mut broker, &status, ONLINE, true);
             let wanted = self.callbacks.filters();
             for filter in &wanted {
                 broker.subscribes.push(filter.clone());
@@ -155,7 +171,7 @@ impl FakeSession {
         if self.callbacks.connected() {
             let mut broker = lock(&self.broker);
             let status = self.status_topic.clone();
-            Self::record(&mut broker, &status, OFFLINE, true);
+            self.record(&mut broker, &status, OFFLINE, true);
             broker.subscribed.clear();
         }
         self.callbacks.set_connected(false);
@@ -191,7 +207,7 @@ impl FakeSession {
         lock(&self.broker).retained.get(topic).cloned()
     }
 
-    /// Filters with a handler now.
+    /// Filters with a handler now, the session's own status topic among them.
     pub fn filters(&self) -> BTreeSet<String> {
         self.callbacks.filters()
     }
@@ -215,7 +231,7 @@ impl FakeSession {
         }
     }
 
-    fn record(broker: &mut Broker, topic: &str, payload: &[u8], retain: bool) {
+    fn record(&self, broker: &mut Broker, topic: &str, payload: &[u8], retain: bool) {
         broker.published.push(Published {
             topic: topic.into(),
             payload: payload.to_vec(),
@@ -223,6 +239,7 @@ impl FakeSession {
         });
         if retain {
             Self::retain(broker, topic, payload);
+            self.retained.published(topic, payload);
         }
     }
 
@@ -266,7 +283,10 @@ impl FakeSession {
             loop {
                 let next = lock(&self.inbox).pop_front();
                 match next {
-                    Some(message) => self.callbacks.dispatch(&message),
+                    Some(message) => {
+                        self.retained.received(&message);
+                        self.callbacks.dispatch(&message);
+                    }
                     None => break,
                 }
             }
@@ -283,39 +303,46 @@ impl MqttSession for FakeSession {
         self.callbacks.connected()
     }
 
-    fn publish(&self, topic: &str, payload: &[u8], retain: bool) -> Result<(), TopicError> {
+    fn publish(
+        &self,
+        topic: &str,
+        payload: &[u8],
+        retain: bool,
+    ) -> Result<PublishOutcome, TopicError> {
         validate_topic(topic)?;
         {
             let mut broker = lock(&self.broker);
             if !self.callbacks.connected() || self.closed.load(Ordering::SeqCst) {
                 broker.dropped += 1;
-                return Ok(());
+                return Ok(PublishOutcome::Dropped);
             }
-            Self::record(&mut broker, topic, payload, retain);
+            self.record(&mut broker, topic, payload, retain);
             self.forward(&broker, topic, payload, false);
         }
         self.drain();
-        Ok(())
+        Ok(PublishOutcome::Queued)
     }
 
     fn subscribe(&self, topic: &str, handler: MessageHandler) -> Result<Subscription, TopicError> {
         validate_filter(topic)?;
         let broker = Arc::clone(&self.broker);
-        let (subscription, joined) = self.callbacks.subscribe(topic, handler, move |filter| {
+        let subscription = self.callbacks.subscribe(topic, handler, move |filter| {
             lock(&broker).subscribed.remove(&filter);
         });
         {
             let mut broker = lock(&self.broker);
-            if self.callbacks.connected() {
-                if joined || !broker.subscribed.contains(topic) {
-                    broker.subscribes.push(topic.into());
-                    self.queue_retained(&broker, topic);
-                }
+            if self.callbacks.connected() && !broker.subscribed.contains(topic) {
+                broker.subscribes.push(topic.into());
+                self.queue_retained(&broker, topic);
                 broker.subscribed.insert(topic.into());
             }
         }
         self.drain();
         Ok(subscription)
+    }
+
+    fn last_retained(&self, topic: &str) -> Option<Vec<u8>> {
+        self.retained.get(topic)
     }
 
     fn watch(&self, listener: ConnectionListener) -> Subscription {

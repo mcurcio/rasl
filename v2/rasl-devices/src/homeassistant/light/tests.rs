@@ -20,9 +20,9 @@ const STATE: &str = "rasl/living/state";
 const COMMAND: &str = "rasl/living/set";
 
 pub(crate) fn light_settings() -> serde_json::Value {
+    crate::mqtt::settings::tests::test_env();
     json!({
         "id": "living",
-        "broker": "mqtt.example.lan",
         "name": "Living Room",
         "effects": {"movie": true, "ambient": true},
     })
@@ -46,7 +46,7 @@ pub(crate) fn context(
     )
 }
 
-/// A fake session shared under `config`'s broker settings on `registry`, and the test's hold.
+/// A fake session shared under `config`'s broker on `registry`, and the test's hold.
 pub(crate) async fn share_fake(
     registry: &Arc<ResourceRegistry>,
     config: &EntityConfig,
@@ -147,7 +147,7 @@ async fn test_light_outputs_start_on_full_in_the_first_effect() {
     // One batch: published together at the next tick start
     assert_eq!(s.pushes.batches().len(), 1);
     let filters: Vec<String> = s.fake.filters().into_iter().collect();
-    assert_eq!(filters, [COMMAND, STATE]);
+    assert_eq!(filters, [COMMAND, STATE, "rasl/status"]);
     assert!(
         s.fake.published().is_empty(),
         "not connected: nothing waited for, nothing sent"
@@ -292,6 +292,51 @@ async fn test_an_unreadable_retained_state_is_refused_and_a_readable_one_still_t
 }
 
 #[tokio::test]
+async fn test_a_reload_restores_the_last_setting_from_the_session_at_once() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let old = started(&registry).await;
+    old.fake.connect();
+    old.fake.peer_publish(
+        COMMAND,
+        br#"{"state": "ON", "brightness": 51, "effect": "ambient"}"#,
+        false,
+    );
+    let subscribes = old.fake.subscribes().len();
+
+    // Make-before-break: the new node starts while the old one still runs, on the same
+    // session, and the broker sends it nothing (no second subscription)
+    let mut node = HassLightNode::new(HassLightNode::parse(&light_settings()).unwrap());
+    let pushes = Pushes::new();
+    let ctx = context(&registry, "living", &pushes);
+    node.start(&ctx).await.expect("starts");
+    assert_eq!(old.fake.subscribes().len(), subscribes);
+    let restored = values(&[
+        ("on", 1.0),
+        ("brightness", 0.2),
+        ("movie", 0.0),
+        ("ambient", 1.0),
+    ]);
+    assert_eq!(outputs(&pushes), restored);
+    // Its first frames are the restored state: the initial state never reaches the outputs
+    assert_eq!(pushes.batches().len(), 1);
+
+    // The old node goes; the new one is the light now
+    let Started {
+        node: mut old_node,
+        fake,
+        lease,
+        ctx: old_ctx,
+        ..
+    } = old;
+    old_node.stop(&old_ctx).await.unwrap();
+    fake.peer_publish(COMMAND, br#"{"state": "OFF"}"#, false);
+    assert_eq!(outputs(&pushes)["on"], 0.0);
+    assert_eq!(outputs(&pushes)["ambient"], 1.0);
+    node.stop(&ctx).await.unwrap();
+    lease.release().await;
+}
+
+#[tokio::test]
 async fn test_a_restart_restores_the_last_setting() {
     let registry = Arc::new(ResourceRegistry::new());
     let s = started(&registry).await;
@@ -353,19 +398,6 @@ async fn test_stopping_the_last_node_closes_the_session() {
     assert!(fake.filters().is_empty());
 }
 
-#[tokio::test]
-async fn test_an_unset_password_variable_fails_start() {
-    let registry = Arc::new(ResourceRegistry::new());
-    let mut settings = light_settings();
-    settings["username"] = json!("rasl");
-    settings["password_env"] = json!("RASL_TEST_HASS_LIGHT_UNSET");
-    let mut node = HassLightNode::new(HassLightNode::parse(&settings).unwrap());
-    let ctx = context(&registry, "living", &Pushes::new());
-    let e = node.start(&ctx).await.unwrap_err();
-    assert!(e.message.contains("RASL_TEST_HASS_LIGHT_UNSET"), "{e}");
-    assert!(registry.leases().is_empty(), "a failed start holds nothing");
-}
-
 #[test]
 fn test_effects_may_not_shadow_outputs_or_repeat_and_are_port_names() {
     for effects in [
@@ -412,13 +444,6 @@ fn test_unknown_settings_are_refused_and_the_schema_lists_every_setting() {
         "metadata",
         "effects",
         "fps",
-        "broker",
-        "port",
-        "tls",
-        "tls_ca",
-        "username",
-        "password_env",
-        "client_id",
         "discovery_prefix",
         "object_id",
         "name",
@@ -428,8 +453,25 @@ fn test_unknown_settings_are_refused_and_the_schema_lists_every_setting() {
             "{name}: {properties:?}"
         );
     }
+    // The broker is rasl's, from its environment: no node names one
+    for name in [
+        "broker",
+        "port",
+        "tls",
+        "tls_ca",
+        "username",
+        "password_env",
+        "client_id",
+    ] {
+        assert!(!properties.iter().any(|p| *p == name), "{name}");
+        let mut settings = light_settings();
+        settings[name] = json!("x");
+        let e = HassLightNode::parse(&settings).unwrap_err();
+        assert_eq!(e.field.as_deref(), Some(name), "{e}");
+    }
     assert!(schema["required"]
         .as_array()
         .unwrap()
-        .contains(&json!("broker")));
+        .iter()
+        .all(|r| r == "id"));
 }

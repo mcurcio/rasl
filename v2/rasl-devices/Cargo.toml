@@ -39,3 +39,4 @@ tokio = { workspace = true, features = ["test-util"] }
 approx.workspace = true
 rasl-runtime.workspace = true
 rumqttd.workspace = true
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }

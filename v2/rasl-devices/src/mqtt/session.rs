@@ -30,10 +30,13 @@
 //! - The session's status topic ([`BrokerConfig::status_topic`](super::BrokerConfig::status_topic))
 //!   reads `online` (retained) while it is connected. The broker sets `offline` (retained,
 //!   the last will) when the connection drops, and the session sets it itself when it
-//!   closes.
+//!   closes. The session watches the topic, and sets `online` again when an `offline`
+//!   arrives while it is connected (a last will published late, after a takeover).
+//! - The session remembers each topic's last retained message
+//!   ([`MqttSession::last_retained`]) for as long as it is open.
 
 use std::fmt;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 /// Received messages larger than this are dropped before any handler sees them (counted and
 /// logged once per connection): what rasl reads is a few hundred bytes of JSON.
@@ -63,6 +66,15 @@ pub type MessageHandler = Arc<dyn Fn(&MqttMessage) + Send + Sync>;
 
 /// Called with `true` when the session connects, `false` when it loses the connection.
 pub type ConnectionListener = Arc<dyn Fn(bool) + Send + Sync>;
+
+/// What became of a publish MQTT can carry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PublishOutcome {
+    /// Queued on the connection, to be sent.
+    Queued,
+    /// Dropped: the session is not connected, or its send queue is full.
+    Dropped,
+}
 
 /// A topic or filter MQTT cannot carry, refused in the caller.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -113,32 +125,70 @@ pub trait MqttSession: Send + Sync {
     /// Whether the session is connected to the broker now.
     fn connected(&self) -> bool;
 
-    /// Queue `payload` for `topic` and return at once. Sent in the order queued, at QoS 1;
-    /// `retain` asks the broker to keep it as the topic's retained message. Dropped while
-    /// disconnected (see the module).
+    /// Queue `payload` for `topic` and return at once, saying whether it was queued. Sent in
+    /// the order queued, at QoS 1; `retain` asks the broker to keep it as the topic's
+    /// retained message. Dropped while disconnected, or when the send queue is full (see the
+    /// module).
     ///
     /// # Errors
     /// [`TopicError`] if `topic` is not a topic name ([`validate_topic`]).
-    fn publish(&self, topic: &str, payload: &[u8], retain: bool) -> Result<(), TopicError>;
+    fn publish(
+        &self,
+        topic: &str,
+        payload: &[u8],
+        retain: bool,
+    ) -> Result<PublishOutcome, TopicError>;
 
     /// Call `handler` with every message on `topic` (a name or a filter, `+` and `#`
     /// allowed), from now until the subscription is closed.
     ///
-    /// The session subscribes at once when connected and again after every reconnect, so
-    /// the broker sends the topic's retained message ([`MqttMessage::retained`]) each time.
-    /// Several handlers may share one topic; each gets every message. A handler added to a
-    /// topic already subscribed makes the session subscribe to it again, so it gets the
-    /// retained message too (and so do the topic's other handlers).
+    /// The session subscribes when it first has a handler on the filter (at once when
+    /// connected) and again after every reconnect, so the broker sends the filter's retained
+    /// messages ([`MqttMessage::retained`]) each time. Several handlers may share one
+    /// filter; each gets every message. A handler added to a filter already subscribed gets
+    /// what arrives from then on, and no retained message: the session does not subscribe
+    /// again (a node that needs a topic's last retained message reads
+    /// [`MqttSession::last_retained`]).
     ///
     /// # Errors
     /// [`TopicError`] if `topic` is not a filter ([`validate_filter`]).
     fn subscribe(&self, topic: &str, handler: MessageHandler) -> Result<Subscription, TopicError>;
+
+    /// The retained message this session last knew on `topic`: the last one it queued there
+    /// with `retain`, or received there as retained, whichever came later; `None` if neither,
+    /// or if that was empty (which clears a retained message). Kept from the session's open
+    /// to its close, across reconnects; reads no network. A node that a live reload restarts
+    /// restores its state from here, since the session outlives the reload.
+    fn last_retained(&self, topic: &str) -> Option<Vec<u8>>;
 
     /// Call `listener` with the connection state: once at once, from inside this call, then
     /// at every change. On a connect, listeners are called after the status topic reads
     /// `online` and every subscription is made again, so what a listener publishes follows
     /// them.
     fn watch(&self, listener: ConnectionListener) -> Subscription;
+}
+
+/// The handler that keeps `session`'s status topic `online`: when an `offline` arrives on
+/// it while the session is connected (a last will the broker published late, after the
+/// connection it was for was taken over), it publishes `online` again, retained. Every
+/// session subscribes it to its own status topic.
+pub(crate) fn status_keeper(
+    session: Weak<dyn MqttSession>,
+    status_topic: String,
+) -> MessageHandler {
+    Arc::new(move |message: &MqttMessage| {
+        if message.payload != OFFLINE {
+            return;
+        }
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        if session.connected() {
+            tracing::warn!(event = "mqtt_status_restored", topic = %status_topic);
+            // The topic is the session's own, checked when it opened
+            let _ = session.publish(&status_topic, ONLINE, true);
+        }
+    })
 }
 
 /// Most bytes a topic may take in UTF-8 (MQTT's string length is 16 bits).

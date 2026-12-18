@@ -13,7 +13,7 @@
 //! - [`entity`]: the entity settings, topic layout and broker link both share.
 //! - [`discovery`] and [`light_state`]: the discovery configs and the light's messages (pure).
 //!
-//! Both use Home Assistant's MQTT discovery and share one broker session per connection
+//! Both use Home Assistant's MQTT discovery and share rasl's one broker session
 //! ([`crate::mqtt`]); neither waits on the network in `start` or `pull`.
 
 pub mod binary_sensor;

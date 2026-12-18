@@ -1,7 +1,7 @@
 //! One Home Assistant entity on MQTT: its settings, its topics, and its link to the broker.
 //! A port of `rasl/devices/homeassistant/entity.py` (mcurcio/rasl PR 26).
 //!
-//! Every rasl entity follows one topic layout (`<client_id>` is the broker setting,
+//! Every rasl entity follows one topic layout (`<client_id>` is rasl's, `MQTT_CLIENT_ID`;
 //! `<object_id>` the node's, by default its id):
 //!
 //! - `<discovery_prefix>/<component>/<client_id>/<object_id>/config`: the discovery config,
@@ -27,8 +27,8 @@ use serde::Deserialize;
 
 use crate::mqtt::settings::{is_topic_segment, TOPIC_SEGMENT_PATTERN};
 use crate::mqtt::{
-    acquire_session, broker_warnings, BrokerConfig, MessageHandler, MqttBrokerSettings,
-    MqttSession, SessionLease, Subscription,
+    acquire_session, cleartext_password_warning, BrokerConfig, MessageHandler, MqttSession,
+    PublishOutcome, SessionLease, Subscription,
 };
 
 /// The Home Assistant MQTT platforms rasl publishes, one per node type.
@@ -71,8 +71,8 @@ fn default_discovery_prefix() -> String {
     "homeassistant".into()
 }
 
-/// The entity's own settings, read beside the broker's (Python's `HassEntitySettings` less
-/// `MqttBrokerSettings`). The schema's descriptions are Python's.
+/// The entity's own settings (Python's `HassEntitySettings` less `MqttBrokerSettings`: the
+/// broker is rasl's, from its environment). The schema's descriptions are Python's.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EntitySettings {
@@ -117,7 +117,7 @@ pub struct EntityTopics {
 pub struct EntityIdentity {
     /// Its platform.
     pub component: Component,
-    /// The broker setting; names the device and starts every topic.
+    /// rasl's client id; names the device and starts every topic.
     pub client_id: String,
     /// Its id within this rasl.
     pub object_id: String,
@@ -165,10 +165,10 @@ pub fn entity_identity(
     }
 }
 
-/// What a Home Assistant node's settings give: its connection and its identity.
+/// What a Home Assistant node's settings give: rasl's connection and the node's identity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityConfig {
-    /// The connection.
+    /// The connection, from rasl's environment ([`BrokerConfig::from_env`]).
     pub broker: BrokerConfig,
     /// The entity.
     pub identity: EntityIdentity,
@@ -196,13 +196,14 @@ fn take<T: DeserializeOwned + schemars::JsonSchema>(
     parse_config(&ConfigValue::Object(own))
 }
 
-/// Read a Home Assistant node's settings: the base settings, the broker's
-/// ([`MqttBrokerSettings`]), the entity's ([`EntitySettings`]) and the node's own `T` (which
-/// refuses any setting none of these name), checked.
+/// Read a Home Assistant node's settings: the base settings, the entity's
+/// ([`EntitySettings`]) and the node's own `T` (which refuses any setting neither names),
+/// checked; and rasl's broker connection, from its environment ([`BrokerConfig::from_env`]).
 ///
 /// # Errors
 /// [`NodeConfigError`] naming the setting; with `object_id` unset, a node id that is not one
-/// topic level (a quoted or nested id may hold `/`, which would change the entity's topics).
+/// topic level (a quoted or nested id may hold `/`, which would change the entity's topics);
+/// or, on the node, the environment variable that is missing or wrong (`MQTT_HOST` unset).
 pub fn parse_entity_node<T: DeserializeOwned>(
     component: Component,
     value: &ConfigValue,
@@ -211,10 +212,8 @@ pub fn parse_entity_node<T: DeserializeOwned>(
         .as_object()
         .cloned()
         .ok_or_else(|| NodeConfigError::node("a node's settings are a map"))?;
-    let broker: MqttBrokerSettings = take(&mut map)?;
     let entity: EntitySettings = take(&mut map)?;
     let (base, own): (BaseNodeConfig, T) = parse_node_config(&ConfigValue::Object(map))?;
-    let broker = broker.broker_config()?;
     let segment = format!("String should match pattern '{TOPIC_SEGMENT_PATTERN}'");
     if entity
         .object_id
@@ -241,6 +240,7 @@ pub fn parse_entity_node<T: DeserializeOwned>(
             base.id
         )));
     }
+    let broker = BrokerConfig::from_env().map_err(|e| NodeConfigError::node(e.0))?;
     let identity = entity_identity(component, &broker, &entity, &base.id);
     Ok((base, EntityConfig { broker, identity }, own))
 }
@@ -250,45 +250,28 @@ fn is_discovery_prefix(s: &str) -> bool {
     s.split('/').all(is_topic_segment)
 }
 
-/// The JSON Schema of a Home Assistant node type's settings: the base, broker and entity
-/// settings, and `T`'s.
+/// The JSON Schema of a Home Assistant node type's settings: the base and entity settings,
+/// and `T`'s.
 pub fn entity_node_schema<T: schemars::JsonSchema>() -> serde_json::Value {
     let mut schema = node_config_schema::<T>();
-    for part in [
-        serde_json::to_value(schemars::schema_for!(MqttBrokerSettings)).expect("JSON"),
-        serde_json::to_value(schemars::schema_for!(EntitySettings)).expect("JSON"),
-    ] {
-        if let (Some(properties), Some(theirs)) = (
-            schema["properties"].as_object_mut(),
-            part["properties"].as_object(),
-        ) {
-            for (name, property) in theirs {
-                properties.insert(name.clone(), property.clone());
-            }
-        }
-        if let (Some(required), Some(theirs)) = (
-            schema["required"].as_array_mut(),
-            part["required"].as_array(),
-        ) {
-            for name in theirs {
-                if !required.contains(name) {
-                    required.push(name.clone());
-                }
-            }
+    let entity = serde_json::to_value(schemars::schema_for!(EntitySettings)).expect("JSON");
+    if let (Some(properties), Some(theirs)) = (
+        schema["properties"].as_object_mut(),
+        entity["properties"].as_object(),
+    ) {
+        for (name, property) in theirs {
+            properties.insert(name.clone(), property.clone());
         }
     }
     schema
 }
 
-/// Where an entity's topics are: the broker's host and port, the client id, the object id.
-type EntityPlace<'a> = (&'a str, u16, &'a str, &'a str);
-
 /// Every load-time warning about Home Assistant nodes, for a node type's plan check.
 ///
-/// - [`broker_warnings`]: client id conflicts and a password sent without TLS.
-/// - `rasl/ha-object-id`: two entity nodes on one broker (host, port) with one `client_id`
-///   and one `object_id` share topics, so each overwrites the other's state; every one after
-///   the first is warned.
+/// - `rasl/mqtt-cleartext-password` ([`cleartext_password_warning`]): rasl's connection
+///   sends a password without TLS; warned once, on the plan's first Home Assistant node.
+/// - `rasl/ha-object-id`: two entity nodes with one `object_id` share topics, so each
+///   overwrites the other's state; every one after the first is warned.
 ///
 /// Every Home Assistant node of the plan is compared, whatever its type; warnings are made
 /// only on `node_ids`.
@@ -304,24 +287,20 @@ pub fn entity_conflicts(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<PlanWarni
             Some((id, config))
         })
         .collect();
-    let brokers: Vec<(&str, BrokerConfig)> = entities
-        .iter()
-        .map(|(id, c)| (*id, c.broker.clone()))
+    let mut warnings: Vec<PlanWarning> = entities
+        .first()
+        .filter(|(id, _)| node_ids.contains(id))
+        .and_then(|(id, config)| cleartext_password_warning(&config.broker, id))
+        .into_iter()
         .collect();
-    let mut warnings = broker_warnings(&brokers, node_ids);
-    let mut first: Vec<(EntityPlace<'_>, &str)> = Vec::new();
+    let mut first: Vec<(&str, &str)> = Vec::new();
     for (node_id, config) in &entities {
-        let (broker, identity) = (&config.broker, &config.identity);
-        let key = (
-            broker.host.as_str(),
-            broker.port,
-            identity.client_id.as_str(),
-            identity.object_id.as_str(),
-        );
-        let holder = match first.iter().find(|(k, _)| *k == key) {
+        let identity = &config.identity;
+        let object_id = identity.object_id.as_str();
+        let holder = match first.iter().find(|(o, _)| *o == object_id) {
             Some((_, holder)) => *holder,
             None => {
-                first.push((key, node_id));
+                first.push((object_id, node_id));
                 continue;
             }
         };
@@ -330,8 +309,8 @@ pub fn entity_conflicts(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<PlanWarni
                 node_id: (*node_id).to_string(),
                 code: "rasl/ha-object-id".into(),
                 message: format!(
-                    "'{node_id}' and '{holder}' are both entity '{}' of client id '{}' on {}:{}, so they overwrite each other's state; give one its own object_id",
-                    identity.object_id, identity.client_id, broker.host, broker.port
+                    "'{node_id}' and '{holder}' are both entity '{object_id}' of client id '{}', so they overwrite each other's state; give one its own object_id",
+                    identity.client_id
                 ),
             });
         }
@@ -352,15 +331,27 @@ impl StatePublisher {
         self.session.connected()
     }
 
-    /// Publish `payload` to the state topic, retained. Dropped while disconnected (the
-    /// entity's `on_connected` publishes again).
-    pub fn publish_state(&self, payload: &[u8]) {
-        if self.session.connected() {
-            // The topic was built from checked settings; a refusal is a bug, logged
-            if let Err(e) = self.session.publish(&self.topic, payload, true) {
+    /// Publish `payload` to the state topic, retained; returns whether it was queued for
+    /// the broker. Dropped while disconnected or when the session's queue is full (the
+    /// entity's `on_connected` publishes again on the next connect).
+    pub fn publish_state(&self, payload: &[u8]) -> bool {
+        if !self.session.connected() {
+            return false;
+        }
+        // The topic was built from checked settings; a refusal is a bug, logged
+        match self.session.publish(&self.topic, payload, true) {
+            Ok(outcome) => outcome == PublishOutcome::Queued,
+            Err(e) => {
                 tracing::error!(event = "hass_state_refused", topic = %self.topic, error = %e);
+                false
             }
         }
+    }
+
+    /// The state this rasl last retained on the topic, as the session remembers it
+    /// ([`MqttSession::last_retained`]): what the node a live reload replaced last published.
+    pub fn last_state(&self) -> Option<Vec<u8>> {
+        self.session.last_retained(&self.topic)
     }
 }
 
@@ -418,8 +409,8 @@ impl HassEntity {
     /// node keeps running on what it has.
     ///
     /// # Errors
-    /// [`NodeError`] if the session cannot be opened: the password's environment variable is
-    /// not set, or `tls_ca` cannot be read.
+    /// [`NodeError`] if the session cannot be opened: the TLS CA file (`MQTT_TLS_CA`) cannot
+    /// be read.
     pub async fn open(
         &mut self,
         ctx: &NodeContext,
@@ -506,9 +497,8 @@ mod tests {
     use super::*;
 
     fn broker() -> BrokerConfig {
-        let settings: MqttBrokerSettings =
-            serde_json::from_value(serde_json::json!({"broker": "mqtt.example.lan"})).unwrap();
-        settings.broker_config().unwrap()
+        BrokerConfig::from_vars(|name| (name == "MQTT_HOST").then(|| "mqtt.example.lan".into()))
+            .unwrap()
     }
 
     #[test]
@@ -541,18 +531,20 @@ mod tests {
 
     #[test]
     fn test_a_node_id_that_is_not_a_topic_level_needs_an_object_id() {
+        crate::mqtt::settings::tests::test_env();
         for id in ["a/b", "a+b", "a b", "left/light"] {
-            let value = serde_json::json!({"id": id, "broker": "b"});
+            let value = serde_json::json!({"id": id});
             let e =
                 parse_entity_node::<serde::de::IgnoredAny>(Component::Light, &value).unwrap_err();
             assert!(e.message.contains("set object_id"), "{id}: {e}");
-            let value = serde_json::json!({"id": id, "broker": "b", "object_id": "ok"});
+            let value = serde_json::json!({"id": id, "object_id": "ok"});
             assert!(parse_entity_node::<serde::de::IgnoredAny>(Component::Light, &value).is_ok());
         }
     }
 
     #[test]
     fn test_entity_settings_are_checked() {
+        crate::mqtt::settings::tests::test_env();
         for (value, field) in [
             (serde_json::json!({"object_id": "a/b"}), "object_id"),
             (
@@ -567,7 +559,6 @@ mod tests {
         ] {
             let mut map = value.as_object().unwrap().clone();
             map.insert("id".into(), "n".into());
-            map.insert("broker".into(), "b".into());
             let e = parse_entity_node::<serde::de::IgnoredAny>(
                 Component::Light,
                 &ConfigValue::Object(map),

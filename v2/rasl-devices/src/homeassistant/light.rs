@@ -26,8 +26,7 @@ use crate::mqtt::{MessageHandler, MqttMessage};
 /// Output names an effect may not take.
 pub const RESERVED_PORTS: [&str; 2] = ["on", "brightness"];
 
-/// `HassLight`'s own settings, beside the base, broker and entity settings
-/// ([`parse_entity_node`]). The schema's descriptions are Python's.
+/// `HassLight`'s own settings, beside the base and entity settings ([`parse_entity_node`]). The schema's descriptions are Python's.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "Config")]
@@ -172,29 +171,36 @@ impl Core {
     /// Take the first retained state message, before any command, as the state to restore;
     /// ignore every other one (the node's own echoes).
     fn on_state(&self, message: &MqttMessage, publisher: &StatePublisher) {
-        if !self.active.load(Ordering::SeqCst) || !message.retained {
-            return;
+        if self.active.load(Ordering::SeqCst) && message.retained {
+            self.restore(&message.payload, "broker", publisher);
         }
+    }
+
+    /// Take `retained` (a state message, from `source`) as the light's state, write it to the
+    /// outputs and publish it, unless the state is already the node's own or the message
+    /// cannot be read. Returns whether it was taken.
+    fn restore(&self, retained: &[u8], source: &str, publisher: &StatePublisher) -> bool {
         let mut guard = self.state.lock().expect("light state");
         if guard.1 {
-            return;
+            return false;
         }
-        match decode_light_state(&message.payload, &self.effects) {
+        match decode_light_state(retained, &self.effects) {
             Ok(state) => {
-                tracing::info!(parent: &self.span, event = "hass_light_restored", on = state.on,
-                    brightness = state.brightness, effect = ?state.effect);
+                tracing::info!(parent: &self.span, event = "hass_light_restored", source,
+                    on = state.on, brightness = state.brightness, effect = ?state.effect);
                 self.write(&state);
                 *guard = (state, true);
             }
             Err(e) => {
                 tracing::warn!(parent: &self.span, event = "hass_light_restore_refused",
-                    error = %e, entity = %self.id);
-                return;
+                    source, error = %e, entity = %self.id);
+                return false;
             }
         }
         drop(guard);
         // What was restored may differ from what was retained (an effect since removed)
         self.publish_own(publisher);
+        true
     }
 }
 
@@ -211,12 +217,14 @@ impl Core {
 ///   `Crossfade` selector or mask a `Math`.
 ///
 /// It echoes every change back to Home Assistant on its state topic, retained. At start it
-/// writes the initial state (on, full, first effect) and then takes the first retained state
-/// message the broker sends, if one arrives before any command, as its state: its last
-/// setting, from before a restart or reload. After that its own state is the truth,
-/// republished on every reconnect. It publishes no state of its own until it has restored one
-/// or taken a command, so a first run never overwrites a retained setting. A broker outage
-/// leaves the outputs as they are.
+/// takes its last setting as its state: after a live reload, the state the node it replaces
+/// last published, which the shared session remembers ([`StatePublisher::last_state`]);
+/// after a restart of rasl, the first retained state message the broker sends, if one
+/// arrives before any command, with the initial state (on, full, first effect) on the
+/// outputs until then. After that its own state is the truth, republished on every
+/// reconnect. It publishes no state of its own until it has restored one or taken a command,
+/// so a first run never overwrites a retained setting. A broker outage leaves the outputs as
+/// they are.
 pub struct HassLightNode {
     base: NodeBase,
     entity: HassEntity,
@@ -292,6 +300,8 @@ impl HassLightNode {
         entity_node_schema::<HassLightConfig>()
     }
 
+    /// Open the entity, take the state to start from (the session's memory of it, else the
+    /// initial state), write it, then subscribe to the command and state topics.
     async fn open(&mut self, ctx: &NodeContext, core: &Arc<Core>) -> Result<(), NodeError> {
         let on_connected = Arc::clone(core);
         self.entity
@@ -305,6 +315,12 @@ impl HassLightNode {
             .publisher()
             .cloned()
             .ok_or_else(|| NodeError::new("the entity closed while opening"))?;
+        let restored = publisher
+            .last_state()
+            .is_some_and(|last| core.restore(&last, "session", &publisher));
+        if !restored {
+            core.write(&LightState::initial(&self.effects));
+        }
         let topics = self.entity.config().identity.topics.clone();
         let command = topics
             .command
@@ -343,8 +359,9 @@ impl Node for HassLightNode {
         rasl_graph::TimeModel::External
     }
 
-    /// Write the initial state to the outputs, subscribe to the command and state topics and
-    /// open the entity, without waiting for the broker. A start that fails partway gives back
+    /// Open the entity, write the state it starts from to the outputs (restored from the
+    /// session after a live reload, else the initial state) and subscribe to the command and
+    /// state topics, without waiting for the broker. A start that fails partway gives back
     /// what it took.
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         let id = self.base.id().to_string();
@@ -360,11 +377,10 @@ impl Node for HassLightNode {
             },
             id,
             effects: self.effects.clone(),
-            state: Mutex::new((initial.clone(), false)),
+            state: Mutex::new((initial, false)),
             active: AtomicBool::new(true),
             span: ctx.span.clone(),
         });
-        core.write(&initial);
         self.core = Some(Arc::clone(&core));
         if let Err(e) = self.open(ctx, &core).await {
             self.stop(ctx).await?;

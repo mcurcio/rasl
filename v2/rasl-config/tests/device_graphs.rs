@@ -463,6 +463,40 @@ fn docs_example(heading: &str) -> String {
     example.split_once("```").expect("closed").0.to_string()
 }
 
+/// Held while a test sets the broker's environment (`MQTT_HOST` and the rest), which the
+/// Home Assistant nodes read when they load: the environment is process-wide.
+static MQTT_ENV: Mutex<()> = Mutex::new(());
+
+/// Run `f` with exactly `vars` of the broker's variables set, the others unset.
+fn with_mqtt_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
+    let _held = MQTT_ENV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for name in [
+        "MQTT_HOST",
+        "MQTT_PORT",
+        "MQTT_TLS",
+        "MQTT_TLS_CA",
+        "MQTT_USERNAME",
+        "MQTT_PASSWORD",
+        "MQTT_CLIENT_ID",
+    ] {
+        std::env::remove_var(name);
+    }
+    for (name, value) in vars {
+        std::env::set_var(name, value);
+    }
+    f()
+}
+
+/// The deployment's broker, as the docs' examples assume it.
+const BROKER: &[(&str, &str)] = &[
+    ("MQTT_HOST", "mqtt.example.lan"),
+    ("MQTT_TLS", "true"),
+    ("MQTT_USERNAME", "rasl"),
+    ("MQTT_PASSWORD", "test-password"),
+];
+
 /// The config warnings logged while `config` loads.
 fn load_warnings(config: &str) -> Vec<String> {
     capture_logs(|| {
@@ -476,22 +510,24 @@ fn load_warnings(config: &str) -> Vec<String> {
 
 #[test]
 fn test_the_home_assistant_examples_load_with_no_warning() {
-    for heading in [
-        "### HassBinarySensor",
-        "### Example: Home Assistant controls the lights and sees the TV",
-    ] {
-        let config = docs_example(heading);
-        assert_eq!(load_warnings(&config), Vec::<String>::new(), "{heading}");
-    }
-    let light = docs_example("### HassLight");
-    let config = format!("graph {{\n    {}\n}}\n", light.trim());
-    assert_eq!(load_warnings(&config), Vec::<String>::new());
+    with_mqtt_env(BROKER, || {
+        for heading in [
+            "### HassBinarySensor",
+            "### Example: Home Assistant controls the lights and sees the TV",
+        ] {
+            let config = docs_example(heading);
+            assert_eq!(load_warnings(&config), Vec::<String>::new(), "{heading}");
+        }
+        let light = docs_example("### HassLight");
+        let config = format!("graph {{\n    {}\n}}\n", light.trim());
+        assert_eq!(load_warnings(&config), Vec::<String>::new());
+    });
 }
 
 #[test]
 fn test_the_example_light_drives_the_look_and_the_sensor_reads_the_threshold() {
     let config = docs_example("### Example: Home Assistant controls the lights and sees the TV");
-    let plan = parse_config(&config).expect("loads");
+    let plan = with_mqtt_env(BROKER, || parse_config(&config)).expect("loads");
     let ids = plan.node_ids();
     for id in ["living_room", "tv", "look", "dimmed"] {
         assert!(ids.contains(&id), "{id} in {ids:?}");
@@ -500,14 +536,40 @@ fn test_the_example_light_drives_the_look_and_the_sensor_reads_the_threshold() {
     assert_eq!(plan.node_type("tv"), Some("HassBinarySensorNode"));
 }
 
+const TWO_ENTITIES: &str =
+    "graph {\n    node HassBinarySensor tv { name TV; }\n    node HassLight living { }\n}\n";
+
 #[test]
-fn test_a_password_without_tls_loads_with_a_cleartext_warning() {
-    let config = "graph {\n    node HassBinarySensor tv { broker mqtt.example.lan; username rasl; password_env RASL_MQTT_PASSWORD; }\n}\n";
-    let warnings = load_warnings(config);
-    assert!(
-        warnings
-            .iter()
-            .any(|w| w.contains("rasl/mqtt-cleartext-password")),
-        "{warnings:?}"
+fn test_a_password_without_tls_loads_with_one_cleartext_warning() {
+    let plain = [
+        ("MQTT_HOST", "mqtt.example.lan"),
+        ("MQTT_USERNAME", "rasl"),
+        ("MQTT_PASSWORD", "test-password"),
+    ];
+    let warnings = with_mqtt_env(&plain, || load_warnings(TWO_ENTITIES));
+    let cleartext: Vec<&String> = warnings
+        .iter()
+        .filter(|w| w.contains("rasl/mqtt-cleartext-password"))
+        .collect();
+    assert_eq!(cleartext.len(), 1, "{warnings:?}");
+    assert!(!cleartext[0].contains("test-password"));
+    assert_eq!(
+        with_mqtt_env(BROKER, || load_warnings(TWO_ENTITIES)),
+        Vec::<String>::new()
     );
+}
+
+#[test]
+fn test_a_home_assistant_node_without_mqtt_host_or_with_a_broker_setting_is_refused() {
+    let e = with_mqtt_env(&[], || parse_config(TWO_ENTITIES)).unwrap_err();
+    assert!(e.to_string().contains("MQTT_HOST is not set"), "{e}");
+    let e = with_mqtt_env(&[("MQTT_HOST", "h"), ("MQTT_TLS", "yes")], || {
+        parse_config(TWO_ENTITIES)
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("MQTT_TLS is 'yes'"), "{e}");
+    // The broker is rasl's, never a node's
+    let config = "graph {\n    node HassLight living { broker mqtt.example.lan; }\n}\n";
+    let e = with_mqtt_env(BROKER, || parse_config(config)).unwrap_err();
+    assert!(e.to_string().contains("broker"), "{e}");
 }

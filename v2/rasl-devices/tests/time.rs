@@ -9,14 +9,13 @@ use rasl_devices as _;
 
 #[test]
 fn every_device_node_type_is_external() {
+    // The Home Assistant nodes' broker; the one test of this binary
+    std::env::set_var("MQTT_HOST", "192.0.2.1");
     let cases = [
         ("DdpSinkNode", json!({"id": "n", "target": "192.0.2.1"})),
         ("GoveeLightNode", json!({"id": "n", "host": "192.0.2.1"})),
-        (
-            "HassBinarySensorNode",
-            json!({"id": "n", "broker": "192.0.2.1"}),
-        ),
-        ("HassLightNode", json!({"id": "n", "broker": "192.0.2.1"})),
+        ("HassBinarySensorNode", json!({"id": "n"})),
+        ("HassLightNode", json!({"id": "n"})),
         ("LifxSinkNode", json!({"id": "n", "target": "192.0.2.1"})),
         ("SacnUniverseNode", json!({"id": "n", "universe": 1})),
     ];
