@@ -3,12 +3,16 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use rasl_config::edit::Edit;
 use rasl_graph::PortKey;
 
 /// The most outputs one request may ask for.
 pub const MAX_OUTPUTS: usize = 16;
 /// The most sample times one request may ask for.
 pub const MAX_SAMPLES: usize = 600;
+/// The most payload bytes a preview's frames may hold, over every output: a job past it
+/// stops with [`crate::PreviewError::TooLarge`]. A placeholder (8 MiB), to measure.
+pub const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 /// A span of root show time, in seconds from a fresh start (every clock at 0 at the
 /// files' rates). Finite, `0 <= from <= to`.
@@ -40,12 +44,16 @@ pub struct PreviewRequest {
     /// Strictly increasing, worked out once by `new`: every tick a job makes is accepted
     /// (`rasl_runtime::Ticker::tick` refuses one that is not after the last).
     times: Vec<f64>,
+    /// An unsaved edit batch on the running graph, applied in memory; empty: the files as
+    /// saved.
+    edits: Vec<Edit>,
 }
 
 impl PreviewRequest {
     /// Frames of `outputs` (no repeats) at `samples` times spread evenly over `span`, both
     /// ends included (one sample: at `span`'s start), from the saved files if their version
-    /// is still `base` (the version the client last saw, as it sent it).
+    /// is still `base` (the version the client last saw, as it sent it); with
+    /// [`Self::with_edits`], from those files with an unsaved batch applied.
     ///
     /// # Errors
     /// [`RequestError`]: no outputs, more than [`MAX_OUTPUTS`], a repeated output, samples
@@ -102,7 +110,16 @@ impl PreviewRequest {
             base,
             outputs,
             times,
+            edits: Vec::new(),
         })
+    }
+
+    /// The same request, previewing the files at its base with `edits` (an unsaved batch on
+    /// the running graph) applied in memory. Nothing is written.
+    #[must_use]
+    pub fn with_edits(mut self, edits: Vec<Edit>) -> Self {
+        self.edits = edits;
+        self
     }
 
     /// The sample times in root show seconds, strictly increasing.
@@ -113,6 +130,11 @@ impl PreviewRequest {
     /// The files version the client last saw, as it sent it.
     pub(crate) fn base(&self) -> &str {
         &self.base
+    }
+
+    /// The unsaved edit batch; empty for the files as saved.
+    pub(crate) fn edits(&self) -> &[Edit] {
+        &self.edits
     }
 
     /// The outputs asked for, in order, none twice.

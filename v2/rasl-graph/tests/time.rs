@@ -130,6 +130,81 @@ fn test_an_external_node_reached_only_over_a_back_edge_still_makes_the_cycle_liv
     }
 }
 
+/// A node with two inputs, `l` and `r`, and one output, `out`.
+fn two_in(id: &str, model: TimeModel) -> Mock {
+    Mock::new(
+        id,
+        vec![
+            ("l", InputPortSpec::new(&MATRIX)),
+            ("r", InputPortSpec::new(&MATRIX)),
+        ],
+        vec![("out", OutputPortSpec::new(&MATRIX).count(fixed(2)))],
+    )
+    .time(model)
+}
+
+#[test]
+fn test_a_diamond_carries_its_stateful_arm_to_the_join_and_spares_the_other_arm() {
+    // a -> b (stateful) -> d, a -> c -> d
+    let mut b = builder(vec![
+        node("a", Pure),
+        node("b", Stateful),
+        node("c", Pure),
+        two_in("d", Pure),
+    ]);
+    connect(&mut b, "a", "out", "b", "in").unwrap();
+    connect(&mut b, "a", "out", "c", "in").unwrap();
+    connect(&mut b, "b", "out", "d", "l").unwrap();
+    connect(&mut b, "c", "out", "d", "r").unwrap();
+    let plan = b.build(false).unwrap();
+    assert_eq!(level(&plan, "a", "out"), Seekable);
+    assert_eq!(level(&plan, "b", "out"), ForwardOnly);
+    assert_eq!(level(&plan, "c", "out"), Seekable);
+    assert_eq!(level(&plan, "d", "out"), ForwardOnly);
+}
+
+#[test]
+fn test_a_fan_in_takes_the_least_seekable_of_its_sources_whichever_port_it_enters() {
+    for (live_port, pure_port) in [("l", "r"), ("r", "l")] {
+        let mut b = builder(vec![
+            node("x", External),
+            node("y", Pure),
+            node("w", Stateful),
+            two_in("z", Pure),
+            two_in("v", Pure),
+        ]);
+        connect(&mut b, "x", "out", "z", live_port).unwrap();
+        connect(&mut b, "y", "out", "z", pure_port).unwrap();
+        connect(&mut b, "w", "out", "v", live_port).unwrap();
+        connect(&mut b, "y", "out", "v", pure_port).unwrap();
+        let plan = b.build(false).unwrap();
+        assert_eq!(level(&plan, "y", "out"), Seekable, "{live_port}");
+        assert_eq!(level(&plan, "z", "out"), Live, "{live_port}");
+        assert_eq!(level(&plan, "v", "out"), ForwardOnly, "{live_port}");
+    }
+}
+
+#[test]
+fn test_what_feeds_a_cycle_keeps_its_own_level_and_what_the_cycle_feeds_takes_the_cycle_s() {
+    // u -> a <-> b -> c
+    let mut b = builder(vec![
+        node("u", Pure),
+        two_in("a", Pure),
+        node("b", Pure),
+        node("c", Pure),
+    ]);
+    connect(&mut b, "u", "out", "a", "l").unwrap();
+    connect(&mut b, "a", "out", "b", "in").unwrap();
+    connect(&mut b, "b", "out", "a", "r").unwrap();
+    connect(&mut b, "b", "out", "c", "in").unwrap();
+    let plan = b.build(true).unwrap();
+    assert_eq!(plan.back_edges.len(), 1);
+    assert_eq!(level(&plan, "u", "out"), Seekable);
+    for id in ["a", "b", "c"] {
+        assert_eq!(level(&plan, id, "out"), ForwardOnly, "{id}");
+    }
+}
+
 #[test]
 fn test_describe_shows_each_node_s_model_and_each_output_s_seekability() {
     let plan = chain([Pure, Stateful, External]);
@@ -178,6 +253,9 @@ enum Rule {
     Counts,
     /// `sin(t)` on its first pull, then holds it: not pure.
     Holds,
+    /// `input * sin(its input's timestamp)`: reads a header, which each pass stamps
+    /// differently; not pure.
+    ReadsInputHeader,
 }
 
 struct Probe {
@@ -244,6 +322,7 @@ impl Node for Probe {
                 self.sum as f32
             }
             Rule::Holds => *self.held.get_or_insert(tick.show.t.sin() as f32),
+            Rule::ReadsInputHeader => x * input.timestamp().sin() as f32,
         };
         io.write(
             "out",
@@ -301,6 +380,12 @@ fn test_assert_pure_catches_a_node_that_holds_its_first_value() {
 #[should_panic(expected = "is not pure")]
 fn test_assert_pure_catches_a_node_that_reads_the_wall_clock_not_its_show_clock() {
     assert_pure(|| Probe::make(Rule::ReadsWall, Pure), input, &TIMES);
+}
+
+#[test]
+#[should_panic(expected = "is not pure")]
+fn test_assert_pure_catches_a_node_that_reads_its_input_s_header() {
+    assert_pure(|| Probe::make(Rule::ReadsInputHeader, Pure), input, &TIMES);
 }
 
 #[test]

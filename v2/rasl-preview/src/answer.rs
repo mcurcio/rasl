@@ -46,7 +46,8 @@ pub enum PreviewError {
     /// A newer request took this one's place while it waited.
     #[error("a newer preview replaced this one")]
     Superseded,
-    /// Slice 6b. The frames passed the byte limit; ask for fewer outputs or samples.
+    /// The frames passed the byte limit ([`crate::MAX_FRAME_BYTES`]); ask for fewer
+    /// outputs or samples.
     #[error("the preview passed {limit_bytes} bytes of frames: ask for fewer outputs or samples")]
     TooLarge {
         /// The limit.

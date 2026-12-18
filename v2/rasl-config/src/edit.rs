@@ -34,12 +34,13 @@ use regex::Regex;
 use crate::document::{children, include_chain, print_directive};
 use crate::error::ConfigError;
 use crate::frames::frame_id;
+use crate::load::FilesVersion;
 use crate::py::repr;
 use crate::structure::{
     built_in_type, node_id_of, parse_port_ref, read_graph_lines, GraphLines, GraphType, NodeLine,
     PortRef, ROUTING_KEYWORDS, WRITTEN_ID,
 };
-use crate::tree::Directive;
+use crate::tree::{Directive, Rendered};
 use crate::written::{
     config_text, outermost_use, statement_lock, FileChange, Resolution, Resolved, SaveRefused,
     Snapshot, Statement, StatementKind, StatementView, UseStep, Variable, VariableView,
@@ -262,6 +263,26 @@ impl EditResult {
     }
 }
 
+/// What [`ConfigEditor::edited`] made.
+// Made once per preview and taken apart at once: never stored, so its size costs nothing
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum Edited {
+    /// The files were at the base version: the config with the batch applied, or the
+    /// problem it loads with.
+    Ready {
+        /// The files' version (the base).
+        version: FilesVersion,
+        /// The edited config, rendered.
+        tree: Result<Rendered, ConfigError>,
+    },
+    /// The files are no longer at the base version.
+    Changed {
+        /// Their version now.
+        now: FilesVersion,
+    },
+}
+
 /// Applies edit batches to the config files at one path. Holds no state but the path: every
 /// call loads the files again. Blocking file I/O.
 #[derive(Debug, Clone)]
@@ -310,6 +331,32 @@ impl ConfigEditor {
             saved: Vec::new(),
             nodes_of_type,
         })
+    }
+
+    /// The config the running graph's `edits` would make of the files at `base_version`,
+    /// rendered in memory, for the editor's preview; writes nothing and builds nothing. An
+    /// empty batch gives the files as saved. Files no longer at `base_version` are
+    /// [`Edited::Changed`], with their version now, whatever the batch; files that load with
+    /// a problem are `Edited::Ready` with that problem, before any edit is tried.
+    ///
+    /// # Errors
+    /// [`EditError::Refused`] when an edit cannot be made; [`EditError::Read`] when the root
+    /// file cannot be read.
+    pub fn edited(&self, edits: &[Edit], base_version: &str) -> Result<Edited, EditError> {
+        let written = WrittenConfig::load(&self.path)?;
+        let version = written.version();
+        if version.as_str() != base_version {
+            return Ok(Edited::Changed { now: version });
+        }
+        if let Err(problem) = written.snapshot() {
+            return Ok(Edited::Ready {
+                version,
+                tree: Err(problem),
+            });
+        }
+        apply_edits(&written, edits, None)?;
+        let tree = written.snapshot().map(|s| s.tree().clone());
+        Ok(Edited::Ready { version, tree })
     }
 
     /// Apply `edits`, check the result, and save the files when it builds; nothing is
@@ -464,6 +511,27 @@ fn apply_batch(
     edits: &[Edit],
     graph_type: Option<&str>,
 ) -> Result<Applied, EditError> {
+    let nodes_of_type = apply_edits(written, edits, graph_type)?;
+    let changes = written.changes();
+    let nodes_of_type = if changes.is_empty() {
+        Vec::new()
+    } else {
+        nodes_of_type
+    };
+    let error = written
+        .snapshot()
+        .and_then(|s| crate::build::build_plan(s.tree()).map(|_| ()))
+        .err();
+    Ok((changes, error, nodes_of_type))
+}
+
+/// Apply `edits`, in order, to `written` in memory. Returns, for a batch on a graph type's
+/// graph, the running graph's ids of the nodes of that type.
+fn apply_edits(
+    written: &WrittenConfig,
+    edits: &[Edit],
+    graph_type: Option<&str>,
+) -> Result<Vec<String>, EditError> {
     if let Some(removal) = edits.iter().position(|e| *e == Edit::RemoveGraphType) {
         if edits.len() != 1 {
             return Err(refused(
@@ -497,15 +565,7 @@ fn apply_batch(
             scope = Some(new_name.clone());
         }
     }
-    let changes = written.changes();
-    if changes.is_empty() {
-        nodes_of_type.clear();
-    }
-    let error = written
-        .snapshot()
-        .and_then(|s| crate::build::build_plan(s.tree()).map(|_| ()))
-        .err();
-    Ok((changes, error, nodes_of_type))
+    Ok(nodes_of_type)
 }
 
 fn refused(index: usize, message: &str) -> EditError {

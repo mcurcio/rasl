@@ -73,6 +73,19 @@ impl TestIo {
         self
     }
 
+    /// Give every input frame waiting `timestamp`, payload, topic and metadata kept
+    /// (`assert_pure` varies headers per pass).
+    fn stamp_inputs(&mut self, timestamp: f64) {
+        for frame in self.inputs.values_mut().flatten() {
+            *frame = Frame::with_all(
+                Arc::clone(frame.topic_arc()),
+                timestamp,
+                frame.payload().clone(),
+                Arc::clone(frame.metadata_arc()),
+            );
+        }
+    }
+
     /// Mark an input as having no frame (connected, nothing this tick).
     pub fn clear(&mut self, port: &str) -> &mut Self {
         self.inputs.insert(port.to_string(), None);
@@ -460,9 +473,10 @@ fn on_show_clock(tick: u64, wall: f64, show: f64, dt: f64, wall_time: f64) -> Ti
 ///
 /// and asserts that every pull published, on every output, the same payload as the
 /// reference at its `t` (bit for bit), or nothing where the reference published nothing.
-/// Headers are not compared: each pass stamps a different `wall_time` (a different base
-/// plus `t`), and `tick` and `dt` follow the pass's own order, so a node that reads them
-/// for its payloads fails.
+/// Headers are not compared, and they vary: each pass stamps a different `wall_time` (a
+/// different base plus `t`) on the tick and as every input frame's timestamp, and `tick`
+/// and `dt` follow the pass's own order, so a node that reads any of them for its payloads
+/// fails.
 ///
 /// # Panics
 /// If a node does not declare `Pure`, a start or a pull fails, or a payload differs; the
@@ -514,6 +528,7 @@ pub fn assert_pure_unwired(
     let mut pull_at =
         |node: &mut dyn Node, io: &mut TestIo, tick: TickContext, pass: &str| -> Published {
             inputs(tick.show.t, io);
+            io.stamp_inputs(tick.wall_time);
             let before: BTreeMap<String, usize> = node
                 .outputs()
                 .names()
