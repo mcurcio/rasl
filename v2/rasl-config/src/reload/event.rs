@@ -64,7 +64,8 @@ pub enum ChangeEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Status {
     /// The root file the reload task follows; `None` when rasl runs with `--no-watch`
-    /// (then a subscription yields nothing: [`crate::reload::Changes::fixed`]).
+    /// (then a subscription yields nothing: [`crate::reload::Changes::fixed`]), or once the
+    /// config's watch stopped on a fault (written then by the watch side, `FilesWriter`).
     pub watching: Option<PathBuf>,
     /// The files version last loaded; `None` when the root file could not be read. Written
     /// only by the watch side (`FilesWriter`).

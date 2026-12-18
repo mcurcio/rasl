@@ -1,6 +1,7 @@
 //! Applying without files or a timer: loads made in memory ([`Load::of_texts`]) handed to
 //! the watch step, the reload task building them and sending each update to a real runtime
-//! running inline on a simulated clock, and the change events a subscriber sees.
+//! running inline on a simulated clock, and the change events a subscriber sees. knobly's
+//! watch on files feeding the watch step is tested in `src/reload/watch/tests.rs`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

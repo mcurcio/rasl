@@ -1,6 +1,7 @@
 //! Containing a node's panic. Python catches any exception a node raises and treats it as
 //! that node failing; a panic in Rust is the same kind of failure, and must not unwind out
-//! of the run loop and take every other node with it.
+//! of the run loop and take every other node with it. [`catch`] is public for the config
+//! watch's thread (rasl-config), which contains a panic per event the same way.
 
 use std::any::Any;
 use std::future::Future;
@@ -19,7 +20,7 @@ pub(crate) fn panic_message(panic: &(dyn Any + Send)) -> String {
 }
 
 /// Run `f`; a panic becomes `Err` with its message.
-pub(crate) fn catch<T>(f: impl FnOnce() -> T) -> Result<T, String> {
+pub fn catch<T>(f: impl FnOnce() -> T) -> Result<T, String> {
     catch_unwind(AssertUnwindSafe(f)).map_err(|p| panic_message(&*p))
 }
 

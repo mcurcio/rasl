@@ -12,7 +12,7 @@
 // - `previewEdits` and `applyEdits` answer an outcome with `refused` (index 0, [`NOT_YET`]);
 // - `configChanged` yields nothing without a watched config, as Python's; with one it yields
 //   the last reload's outcome at once and again each time a reload ends, with `version` the
-//   files version (Python's sha-256 of the files), "" when the root file cannot be read;
+//   files version (knobly's sha-256 of what the load read), "" when the root cannot be read;
 // - `previewNode` answers a node whose `error` is [`NOT_YET`].
 //
 // `nodeTypes` and `payloadTypes` are answered from the registries the config layer builds

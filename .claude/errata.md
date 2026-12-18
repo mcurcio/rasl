@@ -440,3 +440,48 @@ Fix-up after the PR 52 review (2026-12-18; review 6405293243). Each changes what
   running then). Cost on the show thread: `mark`'s store is now `SeqCst` and it adds one
   `SeqCst` load (still wait-free, no system call).
 - **The relay close-race wake is tested** through a private hook (`BellRelay::run_with`).
+
+## E24. Editor API slice 3e (2026-12-18): knobly's watch replaces the file check
+
+knobly main 6d243f9 (PR 27) meets K1 to K4: the first event is the first load; `WatchHandle`
+(`Send + Sync`) has `check()`, which loads a changed answer at once without the second look;
+`WatchEvent` and `DocumentGraph` are `Send + Sync`, and a watch's version equals a plain
+load's (tested); without notices a change loads once two looks agree. E23's first-look gap
+is closed (a test that a probe showed timing out under the file check). Where 3e differs
+from interfaces-draft.md (draft 3), each needing a word before the page is frozen:
+
+- **Not knobly's callback form.** The page says "the knobly callback calls `hand_over`".
+  `watch_each` hands its listener every event, the first too, but the composition root needs
+  the first before Applying exists (`Started` is built from it). rasl-config takes the first
+  with `Watch::next` (`watch_files`) and runs the rest on a thread of its own
+  (`ConfigWatch::feed`, a loop like `watch_each`'s). At exit `Watching::close` closes the
+  watch without joining that thread; dropping `Watching` (the tests) closes and joins it.
+- **`FilesVersion` is knobly's `graph.version`**, as the page planned: the sha-256 of every
+  question the load asked its source and the answer (each read's path and text, each
+  include's resolved paths), no longer Python's sha-256 of path and text. Same form (64 hex
+  digits), different value from Python's for the same files; it now changes exactly when the
+  watch sends a new load. `sha2` is gone.
+- **`Load` lost `paths`, `Engine` lost `documents`**: only the file check read them.
+  `Engine::of_load(path, load)` is new (the page has only `Engine::load`).
+- **The watch adapter names knobly** in `rasl-config/src/reload/watch.rs`, beside `load.rs`;
+  `Load::of_files` is the one place a load of files on disk becomes a `Load` (plain or
+  watched), and it classifies a root that does not exist as `NotFound`.
+- **Cost: a thread blocked on a hung share is left behind at exit.** knobly reads the files
+  at each look, so the watch thread can block in a read on a hung network share; exit
+  closes the watch and does not wait for it (`Watching::close`), and the process ends
+  with it still blocked. Its load, if it ever finishes, is not handed over.
+- **A fault on the watch thread.** A panic while handling one event is logged at error
+  (`config_watch_event_failed`) and the next event is fed. A panic in knobly's watch ends
+  it: logged at error (`config_watch_stopped`), and STATUS `watching` becomes `None` and
+  is sent (`FilesWriter::stopped`, a second writer of that field, the watch side's); the
+  editor's `configGraph` then answers null, as for `--no-watch`.
+- **A first event of a kind rasl does not know** (knobly's `WatchEvent` is
+  `#[non_exhaustive]`) is an unreadable config naming the kind, so startup fails rather
+  than waits; a later one is skipped with a warning. Untested: no such kind can be built
+  outside knobly.
+- **Look-now (K2) is tested in rasl-config's own tests** (`src/reload/watch/tests.rs`),
+  through a crate-private `watch_files_with` and a look once an hour, so only `look_now`
+  makes a save seen (a probe that made `look_now` do nothing failed all three). rasl-app's
+  `tests/reload.rs` still watches with the default 0.5 s look.
+- **File notices are off.** knobly's optional `watch` feature (notify) is not enabled: the
+  share the config lives on sends none, and knobly's 0.5 s look is the design's one timer.

@@ -416,12 +416,13 @@ async fn a_command_for_a_graph_a_reload_removed_is_refused_and_logged() {
     runtime.stop_nodes().await;
 }
 
-/// Applying end to end, fed by the file check: a save in a temp folder reaches a subscriber
+/// Applying end to end, fed by knobly's watch: a save in a temp folder reaches a subscriber
 /// as SAVED with the new files version, then RELOADED once the running show took the update,
-/// and STATUS then names the new version as both the files and the running one.
+/// and STATUS then names the new version as both the files and the running one. The show
+/// starts from the watch's first load, so a save made right after it is seen.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_saved_file_is_seen_as_saved_then_reloaded_with_both_versions() {
-    use rasl_config::reload::{applying, file_check, ChangeEvent, ChangeStream};
+    use rasl_config::reload::{applying, watch_files, ChangeEvent, ChangeStream};
     use std::time::Duration;
 
     async fn next(stream: &mut ChangeStream) -> ChangeEvent {
@@ -441,11 +442,18 @@ async fn a_saved_file_is_seen_as_saved_then_reloaded_with_both_versions() {
         )
     };
     std::fs::write(&path, text("1.0")).unwrap();
-    let engine = Engine::load(&path).unwrap();
+    let (first, watch) = watch_files(&path);
+    let engine = Engine::of_load(&path, first).unwrap();
     let before = engine.version.clone();
+    // A plain load of the same files has the watch's version
+    assert_eq!(version(&path), before);
+    // Saved right after the first load, before anything feeds the watch step (the file
+    // check this replaced took its first look as its baseline and missed it)
+    std::fs::write(&path, text("0.25")).unwrap();
+    let after = version(&path);
+    assert_ne!(after, before);
     let graph = Arc::new(engine.running().unwrap());
     let started = engine.started(graph);
-    let documents = engine.documents.clone();
     let mut runtime = engine.into_runtime(None, ShowMode::default()).unwrap();
     let handle = runtime.handle();
     let applying = applying(started, runtime.handle());
@@ -460,7 +468,7 @@ async fn a_saved_file_is_seen_as_saved_then_reloaded_with_both_versions() {
     });
     let mut stream = applying.changes.subscribe();
     let reload = tokio::spawn(applying.reload);
-    let check = tokio::spawn(file_check(path.clone(), documents, applying.watch));
+    let watching = watch.feed(applying.watch);
 
     let ChangeEvent::Status(status) = next(&mut stream).await else {
         panic!("STATUS first");
@@ -470,16 +478,8 @@ async fn a_saved_file_is_seen_as_saved_then_reloaded_with_both_versions() {
         (Some(&before), &before)
     );
 
-    // The file check's first look gives no event (from 3e knobly's watch starts from the
-    // load, K1): a save before that look would be its baseline, so wait one interval
-    tokio::time::sleep(rasl_config::reload::INTERVAL).await;
-    // A different size, so the file check sees the save whatever the clock's resolution
-    std::fs::write(&path, text("0.25")).unwrap();
-    let after = match rasl_config::load_files(&path) {
-        rasl_config::Load::Loaded { version, .. } => version,
-        rasl_config::Load::Unreadable { error, .. } => panic!("{error}"),
-    };
-    assert_ne!(after, before);
+    // Look now rather than at knobly's next look: the save is whole
+    watching.look_now();
     assert_eq!(
         next(&mut stream).await,
         ChangeEvent::Saved {
@@ -501,12 +501,23 @@ async fn a_saved_file_is_seen_as_saved_then_reloaded_with_both_versions() {
         .as_ref()
         .is_some_and(|r| r.problem.is_none()));
 
-    check.abort();
-    reload.abort();
+    // Closing the watch ends its thread, which drops the watch step: the reload task ends
+    drop(watching);
+    tokio::time::timeout(Duration::from_secs(10), reload)
+        .await
+        .expect("the reload task ends with the watch")
+        .unwrap();
     handle.stop();
     tokio::task::spawn_blocking(move || run.join())
         .await
         .unwrap()
         .expect("the run ends");
     std::fs::remove_dir_all(&dir).unwrap();
+
+    fn version(path: &std::path::Path) -> rasl_config::FilesVersion {
+        match rasl_config::load_files(path) {
+            rasl_config::Load::Loaded { version, .. } => version,
+            rasl_config::Load::Unreadable { error } => panic!("{error}"),
+        }
+    }
 }

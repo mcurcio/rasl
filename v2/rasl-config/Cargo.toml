@@ -23,9 +23,7 @@ regex.workspace = true
 knobly.workspace = true
 # Applying (`reload`): the reload task sends plan updates to the runtime, on tokio.
 rasl-runtime.workspace = true
-tokio = { workspace = true, features = ["sync", "time", "rt"] }
-# The files version until knobly's own (editor slice 3e).
-sha2.workspace = true
+tokio = { workspace = true, features = ["sync", "rt"] }
 
 [dev-dependencies]
 # Linked for the shipped-config plan check (tests/shipped_plans.rs), whose node types they register.

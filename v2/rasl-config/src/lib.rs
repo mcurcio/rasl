@@ -2,8 +2,8 @@
 //! without the editor (`edit.py`, `view.py`).
 //!
 //! - [`tree`]: a rendered config (directives, values, where each is written, diagnostics).
-//! - [`load`]: config files loaded through knobly (the one module that names knobly), and the
-//!   graph files shipped with rasl.
+//! - [`load`]: config files loaded through knobly (with `reload`'s watch adapter, the only
+//!   modules that name knobly), and the graph files shipped with rasl.
 //! - [`error`]: [`ConfigError`], placed on a directive, a value or the whole config, and
 //!   printed as knobly prints a diagnostic.
 //! - [`document`]: values as rasl reads them (`arg_text`, `scalar`) and a directive's origin.
@@ -14,8 +14,8 @@
 //! - [`build`]: a rendered config as an execution plan.
 //! - [`settings`]: the `ui` and `runtime` blocks.
 //! - [`frames`]: the included files an editor draws around their nodes.
-//! - [`reload`]: Applying: a change to the files taken to the running show, reported as
-//!   change events and STATUS.
+//! - [`reload`]: Applying: a change to the files, seen by knobly's watch, taken to the
+//!   running show, reported as change events and STATUS.
 
 pub mod build;
 pub mod connect;
