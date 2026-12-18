@@ -12,6 +12,11 @@ fn every_device_node_type_is_external() {
     let cases = [
         ("DdpSinkNode", json!({"id": "n", "target": "192.0.2.1"})),
         ("GoveeLightNode", json!({"id": "n", "host": "192.0.2.1"})),
+        (
+            "HassBinarySensorNode",
+            json!({"id": "n", "broker": "192.0.2.1"}),
+        ),
+        ("HassLightNode", json!({"id": "n", "broker": "192.0.2.1"})),
         ("LifxSinkNode", json!({"id": "n", "target": "192.0.2.1"})),
         ("SacnUniverseNode", json!({"id": "n", "universe": 1})),
     ];

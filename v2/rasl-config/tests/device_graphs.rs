@@ -16,6 +16,7 @@ use rasl_config::parse_config;
 use rasl_devices::ddp::{DDP_HEADER_LEN, DDP_PORT};
 use rasl_devices::net::{self, Offline, PacketTap};
 use rasl_devices::sacn::protocol;
+use rasl_graph::PlanView;
 use rasl_runtime::Ticker;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -383,7 +384,8 @@ mod broken_hooks {
     );
 }
 
-/// The events logged while `f` runs: (target, message) pairs.
+/// The events logged while `f` runs: (target, message) pairs, a warning's `detail` after its
+/// message.
 fn capture_logs(f: impl FnOnce()) -> Vec<(String, String)> {
     #[derive(Default, Clone)]
     struct Capture(Arc<Mutex<Vec<(String, String)>>>);
@@ -392,8 +394,10 @@ fn capture_logs(f: impl FnOnce()) -> Vec<(String, String)> {
 
     impl Visit for Message<'_> {
         fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" {
-                *self.0 = format!("{value:?}");
+            match field.name() {
+                "message" => *self.0 = format!("{value:?}{}", self.0),
+                "detail" => self.0.push_str(&format!(" {value:?}")),
+                _ => {}
             }
         }
     }
@@ -444,4 +448,66 @@ fn test_a_broken_plan_warnings_hook_is_logged_and_the_config_still_loads() {
             "{broken}: {logs:?}"
         );
     }
+}
+
+// --- Home Assistant over MQTT ----------------------------------------------------------------
+
+/// The first `nginx` example after `heading` in docs/nodes.md.
+fn docs_example(heading: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/nodes.md");
+    let docs = std::fs::read_to_string(path).expect("docs/nodes.md");
+    let (_, section) = docs
+        .split_once(&format!("\n{heading}\n"))
+        .unwrap_or_else(|| panic!("no {heading}"));
+    let (_, example) = section.split_once("```nginx").expect("an example");
+    example.split_once("```").expect("closed").0.to_string()
+}
+
+/// The config warnings logged while `config` loads.
+fn load_warnings(config: &str) -> Vec<String> {
+    capture_logs(|| {
+        parse_config(config).unwrap_or_else(|e| panic!("{e}\n{config}"));
+    })
+    .into_iter()
+    .filter(|(target, _)| target == "config.warning")
+    .map(|(_, message)| message)
+    .collect()
+}
+
+#[test]
+fn test_the_home_assistant_examples_load_with_no_warning() {
+    for heading in [
+        "### HassBinarySensor",
+        "### Example: Home Assistant controls the lights and sees the TV",
+    ] {
+        let config = docs_example(heading);
+        assert_eq!(load_warnings(&config), Vec::<String>::new(), "{heading}");
+    }
+    let light = docs_example("### HassLight");
+    let config = format!("graph {{\n    {}\n}}\n", light.trim());
+    assert_eq!(load_warnings(&config), Vec::<String>::new());
+}
+
+#[test]
+fn test_the_example_light_drives_the_look_and_the_sensor_reads_the_threshold() {
+    let config = docs_example("### Example: Home Assistant controls the lights and sees the TV");
+    let plan = parse_config(&config).expect("loads");
+    let ids = plan.node_ids();
+    for id in ["living_room", "tv", "look", "dimmed"] {
+        assert!(ids.contains(&id), "{id} in {ids:?}");
+    }
+    assert_eq!(plan.node_type("living_room"), Some("HassLightNode"));
+    assert_eq!(plan.node_type("tv"), Some("HassBinarySensorNode"));
+}
+
+#[test]
+fn test_a_password_without_tls_loads_with_a_cleartext_warning() {
+    let config = "graph {\n    node HassBinarySensor tv { broker mqtt.example.lan; username rasl; password_env RASL_MQTT_PASSWORD; }\n}\n";
+    let warnings = load_warnings(config);
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("rasl/mqtt-cleartext-password")),
+        "{warnings:?}"
+    );
 }

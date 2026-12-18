@@ -34,7 +34,7 @@ pub struct ComposeConfig {
     pub base: BaseNodeConfig,
     /// Input port names in interleave order; a `ports { a; b; }` block gives them as a map
     /// whose keys are taken in order.
-    #[serde(deserialize_with = "read_ports")]
+    #[serde(deserialize_with = "rasl_graph::ports::names::names_of_block")]
     #[schemars(description = "Input port names in interleave order", length(min = 1))]
     pub ports: Vec<String>,
     /// Constant values for unconnected ports: a map, one `fill <port> <value>` pair, or
@@ -61,14 +61,6 @@ crate::support::with_base!(ComposeConfig);
 
 fn default_output_type() -> String {
     "array".to_string()
-}
-
-/// `ports` as a list, or the keys of a map in order (Python's `normalize_ports`).
-fn read_ports<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    match ConfigValue::deserialize(d)? {
-        ConfigValue::Object(map) => Ok(map.keys().cloned().collect()),
-        other => Vec::<String>::deserialize(other).map_err(serde::de::Error::custom),
-    }
 }
 
 /// A number as Python's `float()` reads it.

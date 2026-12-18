@@ -5,4 +5,5 @@
 //! through [`crate::PortIo`], which the runtime implements.
 
 pub mod group;
+pub mod names;
 pub mod spec;

@@ -72,6 +72,13 @@ async-graphql-axum = "7.2.1"
 tower-http = { version = "0.7.1", features = ["fs"] }
 futures-util = "0.3.34"
 tokio-tungstenite = "0.30.0"
+# MQTT (rasl-devices `mqtt`, the Home Assistant nodes): the one client library, pinned exactly,
+# over rustls with the ring provider (no cmake needed) and the public web roots.
+rumqttc = { version = "=0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1"
+# An in-process MQTT broker for rasl-devices' session tests (dev only).
+rumqttd = { version = "=0.20.0", default-features = false }
 # knobly's Rust binding: a commit on mcurcio/knobly main, pinned by full SHA.
 # Only rasl-config depends on it. Its build script runs python3.
 knobly = { git = "https://github.com/mcurcio/knobly", rev = "6d243f9266c5d6e59c44a8939aeec9d2983670e4" }

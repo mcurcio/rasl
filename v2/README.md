@@ -193,6 +193,16 @@ import-linter does.
   RELOAD_FAILED. The publisher keeps STATUS (files and running version, last reload, the
   running graph and its rates) and the event stream (`Changes::subscribe`: STATUS first).
   Not ported yet: locks and the editor (edit, view).
+- **MQTT** (`rasl-devices`, Rust only until PR 26 lands in Python; bead rasl-5fe): Home
+  Assistant entities (`HassLight`, `HassBinarySensor`, [docs](../docs/nodes.md#home-assistant-over-mqtt))
+  talk to the broker through the `MqttSession` trait (`mqtt::session`: connected, publish,
+  subscribe, watch). The one adapter, `RumqttcSession`, is the only code that names the MQTT
+  library (`rumqttc`, pinned exactly; rustls with the public web roots, on its own tokio
+  task); nodes on one broker share one session through the resource registry, keyed by every
+  broker setting. The Home Assistant topics, discovery JSON and light state machine are pure
+  (`homeassistant::discovery`, `light_state`). `mqtt::testing::FakeSession` is the in-memory
+  broker the node tests use; `tests/mqtt_session.rs` runs one session contract against the
+  fake and against the adapter on an in-process `rumqttd` broker.
 - **Parity**: Python's behavior, recorded as golden traces under `parity/`, is the reference.
   Until cutover the reference is Python on x86_64 with glibc 2.39 and numpy on its baseline
   kernels only (`NPY_DISABLE_CPU_FEATURES`), and Rust calls the C library's maths; after
@@ -268,7 +278,8 @@ docker build -f Dockerfile.rust -t rasl:rust .
 ```
 
 Device output (DDP, sACN, Govee, LIFX) is checked against Python's bytes only; no real light
-has been driven by the Rust port yet.
+has been driven by the Rust port yet. Home Assistant over MQTT is checked against an in-process
+broker (`rumqttd`) only, not yet against Mosquitto or a real Home Assistant.
 
 ## Build and test
 
