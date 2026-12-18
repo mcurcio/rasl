@@ -1,6 +1,6 @@
 //! The `rasl` binary itself: `--validate` prints what Python prints for the shipped configs,
-//! a run stops cleanly on SIGTERM, and a run that asks for the web server is refused unless
-//! `--headless` says to run without it.
+//! a run stops cleanly on SIGTERM, and `--api-port` starts the web server (a port it cannot
+//! listen on ends the run).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -51,17 +51,70 @@ fn test_a_missing_config_fails() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("Config file not found"));
 }
 
+/// A port nothing listens on now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .expect("a free port")
+}
+
 #[test]
-fn test_a_run_that_asks_for_the_web_server_is_refused_without_headless() {
-    // family_room.conf has a ui block
-    let out = rasl().arg("family_room.conf").output().expect("rasl runs");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--headless"));
+fn test_a_web_server_that_cannot_listen_ends_the_run() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = taken.local_addr().unwrap().port().to_string();
     let out = rasl()
-        .args(["virtual.conf", "--api-port", "8089"])
+        .args(["virtual.conf", "--api-port", &port])
         .output()
         .expect("rasl runs");
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot listen"));
+}
+
+/// `GET /health` on `port`: the status line and body, once the server answers (within 10 s).
+#[cfg(unix)]
+fn health(port: u16) -> String {
+    use std::io::{Read, Write};
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            stream
+                .write_all(b"GET /health HTTP/1.1\r\nHost: rasl\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            return response;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no web server on {port} within 10 s"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_api_port_serves_health_until_sigterm() {
+    let port = free_port();
+    let child = rasl()
+        .args(["virtual.conf", "--api-port", &port.to_string()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("rasl starts");
+    let response = health(port);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("\"status\":\"ok\""), "{response}");
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success());
+    let out = child.wait_with_output().expect("rasl stops");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout)
+        .contains(&format!("Dashboard: http://127.0.0.1:{port}/")));
 }
 
 #[cfg(unix)]
@@ -100,7 +153,7 @@ fn run_then_sigterm(args: &[&str]) -> Option<i32> {
 fn test_a_run_stops_cleanly_on_sigterm() {
     assert_eq!(run_then_sigterm(&["virtual.conf"]), Some(0));
     assert_eq!(
-        run_then_sigterm(&["virtual.conf", "--api-port", "8089", "--headless"]),
+        run_then_sigterm(&["virtual.conf", "--api-port", &free_port().to_string()]),
         Some(0)
     );
 }

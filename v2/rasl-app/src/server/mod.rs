@@ -1,0 +1,159 @@
+//! The web server: `GET /health`, the GraphQL API at `/graphql` and the built web UI. A port
+//! of `rasl/app/server/` (`app.py`).
+//!
+//! - `GET /health`: the health report as JSON ([`health`]); 503 when the graph has stalled.
+//! - `/graphql`: queries and mutations by `POST` (or `GET`), and subscriptions over a
+//!   WebSocket that speaks `graphql-transport-ws` only; a client that does not offer it is
+//!   closed with code 4406. No GraphiQL page.
+//! - Everything else: the built web UI's files, from [`default_ui_dir`] when it exists (as
+//!   Python serves `rasl/app/ui` when it is there).
+//!
+//! The server runs on the control side's tokio tasks, never on the show thread, and reads
+//! only what the runtime publishes ([`AppState`]). The editor's part of the schema answers as
+//! Python's does without a watched config: viewing and editing the config files is not ported
+//! yet.
+
+pub mod health;
+pub mod state;
+
+mod editor;
+mod schema;
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+
+use async_graphql_axum::{
+    rejection, GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket,
+};
+use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
+use axum::extract::{FromRequest, FromRequestParts, Request, State};
+use axum::http::header::{CONTENT_TYPE, SEC_WEBSOCKET_PROTOCOL};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::Router;
+
+pub use state::AppState;
+
+use schema::RaslSchema;
+
+/// The one WebSocket subprotocol `/graphql` speaks.
+pub const SUBPROTOCOL: &str = "graphql-transport-ws";
+
+/// The close code for a client that offers no subprotocol the server speaks.
+const SUBPROTOCOL_NOT_ACCEPTABLE: u16 = 4406;
+
+/// The schema `/graphql` serves, in GraphQL's schema language (SDL).
+pub fn sdl() -> String {
+    schema::sdl()
+}
+
+/// Where the built web UI is: `src/rasl/app/ui` in the repository this binary was built
+/// from, which `pnpm build` in `js/` writes.
+pub fn default_ui_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src/rasl/app/ui")
+}
+
+/// The server's routes over `state`, with the web UI's files from `ui_dir` when it is a
+/// directory.
+pub fn router(state: AppState, ui_dir: Option<&Path>) -> Router {
+    let served = Served {
+        schema: schema::schema(state.clone()),
+        state,
+    };
+    let routes = Router::new()
+        .route("/health", get(health_route))
+        .route("/graphql", get(graphql_get).post(graphql_post))
+        .with_state(served);
+    match ui_dir.filter(|dir| dir.is_dir()) {
+        Some(dir) => routes.fallback_service(tower_http::services::ServeDir::new(dir)),
+        None => routes,
+    }
+}
+
+/// Serve `router` on `listener` until `shutdown` completes.
+///
+/// # Errors
+/// If accepting connections fails.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown)
+        .await
+}
+
+/// What every route reads.
+#[derive(Clone)]
+struct Served {
+    schema: RaslSchema,
+    state: AppState,
+}
+
+async fn health_route(State(served): State<Served>) -> Response {
+    let (code, body) = health::health_response(&served.state.health());
+    (code, [(CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+async fn graphql_post(State(served): State<Served>, request: GraphQLRequest) -> GraphQLResponse {
+    served.schema.execute(request.into_inner()).await.into()
+}
+
+/// A `GET`: a WebSocket upgrade for subscriptions, else a query in the URL.
+async fn graphql_get(State(Served { schema, .. }): State<Served>, request: Request) -> Response {
+    let (mut parts, body) = request.into_parts();
+    let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &()).await;
+    match upgrade {
+        Ok(ws) => subscribe(schema, ws, offers_subprotocol(&parts.headers)).await,
+        Err(_) => match GraphQLRequest::<rejection::GraphQLRejection>::from_request(
+            Request::from_parts(parts, body),
+            &(),
+        )
+        .await
+        {
+            Ok(request) => {
+                GraphQLResponse::from(schema.execute(request.into_inner()).await).into_response()
+            }
+            Err(rejection) => rejection.into_response(),
+        },
+    }
+}
+
+fn offers_subprotocol(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get_all(SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|p| p.trim() == SUBPROTOCOL)
+}
+
+/// `graphql-transport-ws`, as `async-graphql`'s extractor names it.
+async fn transport_ws() -> Option<GraphQLProtocol> {
+    let (mut parts, ()) = axum::http::Request::builder()
+        .header(SEC_WEBSOCKET_PROTOCOL, SUBPROTOCOL)
+        .body(())
+        .ok()?
+        .into_parts();
+    GraphQLProtocol::from_request_parts(&mut parts, &())
+        .await
+        .ok()
+}
+
+async fn subscribe(schema: RaslSchema, ws: WebSocketUpgrade, offered: bool) -> Response {
+    let protocol = if offered { transport_ws().await } else { None };
+    let ws = ws.protocols([SUBPROTOCOL]);
+    match protocol {
+        Some(protocol) => {
+            ws.on_upgrade(move |socket| GraphQLWebSocket::new(socket, schema, protocol).serve())
+        }
+        None => ws.on_upgrade(|mut socket| async move {
+            let close = CloseFrame {
+                code: SUBPROTOCOL_NOT_ACCEPTABLE,
+                reason: "Subprotocol not acceptable".into(),
+            };
+            let _ = socket.send(Message::Close(Some(close))).await;
+        }),
+    }
+}

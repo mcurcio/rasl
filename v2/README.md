@@ -184,9 +184,20 @@ import-linter does.
 - **App** (`rasl-app`): `engine::Engine` loads a config and builds the runtime that runs it;
   it is the one place the crates are put together, and it links `rasl-nodes` and
   `rasl-devices` so their node types are registered. The `rasl` binary ports `rasl.app.cli`
-  and runs the show on its own thread (`ShowMode::Thread`). Not ported yet: the web server
-  (`/health`, the GraphQL APIs, the static UI), reload on change and profiling; asking for
-  the web server without `--headless` is refused, the others are accepted and say so.
+  and runs the show on its own thread (`ShowMode::Thread`); it reloads the config when its
+  files change (`reload`). Its web server (`server`, axum and async-graphql on the control
+  side's tokio tasks) serves what Python's does (`--api-port`/`--api-host` or the `ui`
+  block; [docs/web-api.md](../docs/web-api.md)): `GET /health`, `/graphql` (queries and
+  mutations by POST or GET, subscriptions over `graphql-transport-ws` only, no GraphiQL
+  page) and the built web UI from `src/rasl/app/ui` of the checkout it was built from. Its
+  schema is Python's (`parity/schema.graphql`, checked by `rasl-app/tests/server.rs`). It
+  reads only what the runtime publishes: the statistics (ticks run, the last pull of a rate
+  driver, per-node metrics), the node ledger (disabled and unstarted nodes) and when ticks
+  became due (`RuntimeHandle::run_started_at`). Not ported yet: the editor's part of the
+  API, which answers as Python's does without a watched config (`configGraph` null, edits
+  `refused`, `configChanged` empty, `previewNode` with an `error`; `nodeTypes` and
+  `payloadTypes` come from the registries, with empty summaries), and profiling
+  (`--profile` is accepted and says so).
 
 ## Run
 

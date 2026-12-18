@@ -9,10 +9,12 @@ use std::sync::Arc;
 
 use rasl_config::settings::{runtime_settings, ui_settings, RuntimeSettings, UiSettings};
 use rasl_config::LoadError;
+
+use crate::session::{GraphView, Running};
 use rasl_graph::Node;
 use rasl_runtime::{
-    find_rate_drivers, find_undriven, Clock, NamedNode, NodeSet, RateError, RunPlan, Runtime,
-    RuntimeError, RuntimeOptions, ShowMode,
+    find_rate_drivers, find_undriven, Clock, NamedNode, NodeSet, RateError, Rates, RunPlan,
+    Runtime, RuntimeError, RuntimeOptions, ShowMode,
 };
 
 // The node crates register their types through `inventory`, which only links a crate that is
@@ -34,6 +36,8 @@ pub struct Engine {
     pub runtime: RuntimeSettings,
     /// The graph as `--describe` prints it (Python's `ExecutionPlan.describe()`).
     pub description: serde_json::Value,
+    /// The same graph's nodes, edges and order, as the web server reports them.
+    pub graph: GraphView,
     /// Every file the config was read from, in load order (a shipped file's `rasl:` name
     /// too, which no file on disk has).
     pub documents: Vec<PathBuf>,
@@ -67,6 +71,7 @@ impl Engine {
             .map(|d| PathBuf::from(&d.path))
             .collect();
         let description = plan.describe();
+        let graph = GraphView::of(&plan);
         let (plan, nodes) = RunPlan::from_execution_plan(plan);
         Ok(Self {
             path: path.to_path_buf(),
@@ -75,6 +80,7 @@ impl Engine {
             ui,
             runtime,
             description,
+            graph,
             documents,
         })
     }
@@ -97,6 +103,28 @@ impl Engine {
         let nodes = Nodes(&self.nodes);
         let drivers = find_rate_drivers(&self.plan, &nodes)?;
         Ok(find_undriven(&self.plan, &nodes, &drivers))
+    }
+
+    /// The nodes that drive ticks and each one's rate in Hz, in plan order, as the runtime
+    /// works them out (Python's `Runtime.rate_drivers`), without building a runtime. Call it
+    /// before the node objects are taken.
+    ///
+    /// # Errors
+    /// If a node declares a rate that is not a positive, finite number.
+    pub fn rate_drivers(&self) -> Result<Rates, RateError> {
+        find_rate_drivers(&self.plan, &Nodes(&self.nodes))
+    }
+
+    /// What the web server reports of this config's graph while it runs: its structure and
+    /// its rate drivers. Call it before the node objects are taken.
+    ///
+    /// # Errors
+    /// If a node declares a rate that is not a positive, finite number.
+    pub fn running(&self) -> Result<Running, RateError> {
+        Ok(Running {
+            graph: self.graph.clone(),
+            rates: self.rate_drivers()?,
+        })
     }
 
     /// A runtime for this config, on `clock` (the system's when `None`), its show run as
