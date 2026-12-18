@@ -108,7 +108,7 @@ import-linter does.
     written flat, and twice the graphs cost at most 2.5 times as much to reload, and to load.
     CI holds it by counting instructions (`tools/cost_check.py`): nesting adds at most 2% to
     a tick (1.6 to 1.8% today, longer node ids and the clock table), and a chain of graph
-    types twice as deep loads in at most 4 times as many (about 2.3: every plan id spells its
+    types twice as deep loads in at most 2.7 times as many (about 2.3: every plan id spells its
     path, so a deep chain's work grows with the length of its ids).
   - **Parity**: on a clock whose chain inherits to the root, `tick.show.t` and `tick.show.dt`
     are `tick.t` and `tick.dt` bit for bit. `describe` lists the clocks under `clocks` (path,
@@ -240,8 +240,8 @@ cargo test --release -p rasl-app --test reload_cost -- --ignored --nocapture    
 cargo test --release -p rasl-app --test load_cost -- --ignored --nocapture      # load cost is linear in the graphs
 ```
 
-CI counts instructions instead, under Valgrind (needs `valgrind`; about a minute):
+CI counts instructions instead, under Valgrind (needs `valgrind`; about three minutes):
 
 ```bash
-python3 tools/cost_check.py   # nesting adds at most 2% to a tick; twice as deep loads in at most 4x
+python3 tools/cost_check.py   # nesting adds at most 2% to a tick; twice as deep loads in at most 2.7x
 ```

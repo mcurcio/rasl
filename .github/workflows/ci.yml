@@ -96,7 +96,7 @@ jobs:
     rust-cost:
         # What nesting graphs costs, in instructions counted by Valgrind (timing is too noisy
         # on shared runners): nesting adds at most 2% to a tick, and a chain of graph types
-        # twice as deep loads in at most 4x (v2/tools/cost_check.py).
+        # twice as deep loads in at most 2.7x (v2/tools/cost_check.py).
         name: Rust nesting cost
         runs-on: ubuntu-24.04
         defaults:

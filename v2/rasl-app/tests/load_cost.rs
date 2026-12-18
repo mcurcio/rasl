@@ -17,8 +17,8 @@
 //!
 //! CI counts instructions instead (`tools/cost_check.py`, under Valgrind's callgrind): the
 //! ignored test `counted` loads a chain [`DEEP`] levels deep in [`load_deep`] and one twice
-//! as deep in [`load_deeper`], and the check holds the deeper to at most 4 times the
-//! instructions: the square of the depth is 4, walking the chain per level was 5.1 (alpha before rasl-5u93).
+//! as deep in [`load_deeper`], and the check holds the deeper to at most 2.7 times the
+//! instructions (2.3 today; 5.0 and 3.1 with the two walks per level rasl-5u93 removed).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
