@@ -80,10 +80,12 @@ impl WatchThread {
 pub struct ReloadTask {
     /// The plan the show runs, as last sent.
     plan: RunPlan,
-    /// The start-time settings each load is compared with (the last load that ran, so each
-    /// such change is reported once, and a failed load reports none).
+    /// The start-time settings rasl started with: each load that runs is compared with them.
     ui: UiSettings,
     runtime: RuntimeSettings,
+    /// The restart set as last published: the changes against `ui` and `runtime` of the
+    /// last load that ran.
+    restart: Vec<String>,
     /// The runtime's one sender of plan updates.
     updater: Updater,
     events: RunningWriter,
@@ -104,6 +106,7 @@ impl ReloadTask {
             plan: started.plan,
             ui: started.ui,
             runtime: started.runtime,
+            restart: Vec::new(),
             updater,
             events,
             sent: Generation::START,
@@ -248,10 +251,9 @@ impl ReloadTask {
         self.runtime_gone
     }
 
-    /// The show runs `version` now: report it, then each start-time setting it changes
-    /// (3d: NEEDS_RESTART), against the last load that ran, which this one becomes. Only a
-    /// load that ran moves that baseline: after a failed one, the next is still compared
-    /// with what runs.
+    /// The show runs `version` now: report it, then NEEDS_RESTART when the restart set (its
+    /// start-time settings against those rasl started with) differs from the last load that
+    /// ran, so a revert empties it again. A failed load moves neither.
     fn reloaded(
         &mut self,
         version: FilesVersion,
@@ -261,15 +263,18 @@ impl ReloadTask {
     ) {
         self.events
             .reloaded(version.clone(), summary, self.sent, graph);
+        let restart = needs_restart((&self.ui, &self.runtime), (&ui, &runtime));
+        if restart != self.restart {
+            for change in restart.iter().filter(|c| !self.restart.contains(c)) {
+                tracing::warn!(change, "config_change_needs_restart");
+            }
+            self.restart.clone_from(&restart);
+            self.events.needs_restart(version.clone(), restart);
+        }
         self.unsettled = Some(version);
         if !self.runtime_gone && self.updater.last_settled() >= self.sent {
             self.settled(self.sent);
         }
-        for change in needs_restart((&self.ui, &self.runtime), (&ui, &runtime)) {
-            tracing::warn!(change, "config_change_needs_restart");
-        }
-        self.ui = ui;
-        self.runtime = runtime;
     }
 
     /// The load of `files` changed nothing: log it, print it, report it.
