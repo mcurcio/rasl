@@ -1363,3 +1363,38 @@ mod test_outputs_carry_the_plans_types {
         );
     }
 }
+
+mod test_published_run_start {
+    use super::*;
+
+    /// Rust only: the handle says when ticks became due (the web server's stall check counts
+    /// from it), from the run's start and again from each swap.
+    #[tokio::test(start_paused = true)]
+    async fn the_run_start_is_published_and_moves_with_a_swap() {
+        let mut rt = runtime(plan(&["out"], &[]), vec![Probe::sink("out", 50.0).boxed()]);
+        let handle = rt.handle();
+        assert_eq!(handle.run_started_at(), 0.0, "not before the run");
+        let watcher = handle.clone();
+        let checks = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let first = watcher.run_started_at();
+            assert!(first > 0.0 && first <= watcher.now(), "{first}");
+            let mut update = PlanUpdate::new(plan(&["extra", "out"], &[]));
+            update.nodes = vec![("extra".into(), Probe::new("extra").boxed().1)];
+            update.added = vec!["extra".into()];
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            watcher
+                .request_update(update)
+                .unwrap()
+                .await
+                .unwrap()
+                .unwrap();
+            let second = watcher.run_started_at();
+            assert!(second > first, "{second} after {first}");
+            watcher.stop();
+        });
+        rt.run().await.unwrap();
+        checks.await.unwrap();
+        rasl_runtime::testing::assert_released(&rt).await;
+    }
+}
