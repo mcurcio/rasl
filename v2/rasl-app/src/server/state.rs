@@ -10,6 +10,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
+use rasl_config::edit::Authoring;
 use rasl_config::reload::{Changes, RunningGraph};
 use rasl_runtime::{NodeState, RuntimeHandle, Stats};
 
@@ -20,6 +21,7 @@ use super::health::{assess, HealthReport, Snapshot};
 pub struct AppState {
     handle: RuntimeHandle,
     changes: Changes,
+    authoring: Option<Authoring>,
     started: Instant,
 }
 
@@ -30,8 +32,22 @@ impl AppState {
         Self {
             handle,
             changes,
+            authoring: None,
             started: Instant::now(),
         }
+    }
+
+    /// The same state, editing the watched config through `authoring` (the editor's
+    /// mutations save through it); without it, nothing is editable (`--no-watch`).
+    #[must_use]
+    pub fn with_authoring(mut self, authoring: Authoring) -> Self {
+        self.authoring = Some(authoring);
+        self
+    }
+
+    /// The edits of the watched config, or `None` when the config is not watched.
+    pub fn authoring(&self) -> Option<&Authoring> {
+        self.authoring.as_ref()
     }
 
     /// The graph running now (a config reload replaces it): STATUS's.

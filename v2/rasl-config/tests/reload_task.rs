@@ -324,8 +324,94 @@ async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
     );
     assert_eq!(
         next(&mut stream).await,
+        Some(ChangeEvent::NeedsRestart {
+            files: v_runs.clone(),
+            // A `ui` block turns the UI on, and sets its port
+            changes: vec!["changed ui".to_owned(), "changed ui port".to_owned()].into(),
+        })
+    );
+    assert_eq!(
+        next(&mut stream).await,
         Some(ChangeEvent::Settled { running: v_runs })
     );
+    drop(applying.watch);
+    reload.await.unwrap();
+    assert_eq!(next(&mut stream).await, None);
+}
+
+/// The restart set is against the settings rasl started with: a `ui` edit gives
+/// NEEDS_RESTART after its RELOADED, a later load with the same set sends none (though a
+/// changed port is still logged), and a revert gives NEEDS_RESTART with the set empty
+/// again. STATUS follows each.
+#[tokio::test]
+async fn a_start_time_edit_needs_a_restart_until_it_is_reverted() {
+    let start = text("1.0");
+    // The runtime is kept but never run: none of these loads changes a node
+    let (started, _, _show, updater) = started(&start);
+    let applying = applying(started, updater);
+    let mut stream = applying.changes.subscribe();
+    // A subscriber of its own, for the log lines this test checks
+    let warned = Warned::default();
+    let _logs = tracing::subscriber::set_default(warned.clone());
+    let reload = tokio::spawn(applying.reload);
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Status(s)) if s.restart_changes.is_empty()
+    ));
+    // A `ui` block turns the UI on, and sets its port
+    let port = vec!["changed ui".to_owned(), "changed ui port".to_owned()];
+    let steps: [(String, Option<&[String]>); 4] = [
+        (format!("ui {{ port 9000; }}\n{start}"), Some(&port)),
+        // A different file (a comment) with the same set: no NEEDS_RESTART
+        (format!("# same\nui {{ port 9000; }}\n{start}"), None),
+        (format!("ui {{ port 9001; }}\n{start}"), None),
+        // Back to what rasl started with: the set is empty again
+        (start.clone(), Some(&[])),
+    ];
+    for (text, restart) in steps {
+        let edited = load(&text);
+        let files = version(&edited);
+        applying.watch.hand_over(edited);
+        assert_eq!(
+            next(&mut stream).await,
+            Some(ChangeEvent::Saved {
+                files: files.clone()
+            })
+        );
+        assert!(matches!(
+            next(&mut stream).await,
+            Some(ChangeEvent::Reloaded { running, .. }) if running == files
+        ));
+        if let Some(changes) = restart {
+            assert_eq!(
+                next(&mut stream).await,
+                Some(ChangeEvent::NeedsRestart {
+                    files: files.clone(),
+                    changes: changes.into(),
+                }),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            next(&mut stream).await,
+            Some(ChangeEvent::Settled { running: files }),
+            "{text}"
+        );
+        // Each change against the last load that ran is logged, as Python's reload logs it
+        let logged: &[&str] = match text.lines().next() {
+            Some("ui { port 9000; }") => &["changed ui", "changed ui port"],
+            Some("ui { port 9001; }") => &["changed ui port"],
+            Some("graph {") => &["changed ui", "changed ui port"],
+            _ => &[],
+        };
+        assert_eq!(warned.take(), logged, "{text}");
+        let expected = restart.map_or(port.clone(), <[String]>::to_vec);
+        assert_eq!(
+            applying.changes.status().restart_changes,
+            expected,
+            "{text}"
+        );
+    }
     drop(applying.watch);
     reload.await.unwrap();
     assert_eq!(next(&mut stream).await, None);

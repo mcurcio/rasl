@@ -3,7 +3,7 @@
 //!
 //! Python's `Threshold` (requires `level`; `measure` and `below_for` optional) is `TestNeeds`
 //! here, `Waveform` is `TestWave`, `Color` (requires its model, written after the id) is
-//! `TestModel`. Not ported: `TestTheView` (the editor's view, not the config stream).
+//! `TestModel`. `TestTheView` (the editor's view) is in `tests/view.rs`.
 //! `TestDeepNesting` checks the result only: Python counts calls through a monkeypatch.
 
 mod common;

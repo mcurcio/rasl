@@ -190,10 +190,19 @@ import-linter does.
   each load to the watch step (`WatchThread`: SAVED) and into a latest-wins handoff slot
   (`rasl_graph::handoff`); the reload task builds it (`build`), diffs it against the running
   plan (`plan_update`, pure) and sends the update to the runtime, then publishes RELOADED or
-  RELOAD_FAILED. The publisher keeps STATUS (files and running version, last reload, the
-  running graph and its rates) and the event stream (`Changes::subscribe`: STATUS first).
-  Not ported yet: locks and the editor (edit, view).
-- **MQTT** (`rasl-devices`, Rust only until PR 26 lands in Python; bead rasl-5fe): Home
+  RELOAD_FAILED, then NEEDS_RESTART when the restart set changed (the `ui` and `runtime`
+  settings that apply only at a start, against those rasl started with: a revert empties it
+  again). The publisher keeps STATUS (files and running version, last reload, the running
+  graph and its rates, the restart set) and the event stream (`Changes::subscribe`: STATUS
+  first).
+  The editor (`edit`, `view`, `written`; Python's `edit.py`, `view.py`, `locks.py`):
+  `view::describe_config` is the config as written (nodes, edges, graph types, frames, each
+  line's lock), and `edit::ConfigEditor` applies a batch of edits to the files through knobly
+  (comments and layout kept), builds the result as a dry run, and saves it only when it
+  builds; a batch made against a files version (`graph.version`) that is no longer on disk is
+  a conflict. `edit::Authoring` (from `Watching::authoring`) is the one writer of a watched
+  config: after a save it has the watch look at once, so the reload starts without waiting.
+- **MQTT** (`rasl-devices`, Rust only; bead rasl-5fe): Home
   Assistant entities (`HassLight`, `HassBinarySensor`, [docs](../docs/nodes.md#home-assistant-over-mqtt))
   talk to the broker through the `MqttSession` trait (`mqtt::session`: connected, publish,
   subscribe, watch). The one adapter, `RumqttcSession`, is the only code that names the MQTT
@@ -221,9 +230,13 @@ import-linter does.
   priority (`set_idle_priority`, `SCHED_IDLE`) takes one job at a time from a one-slot
   handoff (`rasl_graph::handoff`: one atomic swap, lock-free by a compile-time assertion), so
   a newer request pushes out the waiting one (`Superseded`). It loads the draft over the saved
-  files (`SavedFiles`), cuts the plan to the outputs' upstream nodes (`rasl_graph::seek`, which
-  refuses a forward-only output such as `Smooth`), and ticks a headless runtime
-  (`Runtime::headless`: its own sim clock, inline, no device node) at the asked times.
+  files (`SavedFiles`), or those files with an unsaved edit batch applied in memory
+  (`PreviewRequest::with_edits`, through `rasl_config`'s editor; nothing is written), cuts
+  the plan to the outputs' upstream nodes (`rasl_graph::seek`, which refuses a forward-only
+  output such as `Smooth`), and ticks a headless runtime (`Runtime::headless`: its own sim
+  clock, inline, no device node) at the asked times. A job whose caller dropped its
+  `PreviewJob` stops before its next tick; one whose frames pass `MAX_FRAME_BYTES` (8 MiB,
+  a placeholder) stops as `TooLarge`.
 
 - **App** (`rasl-app`): `engine::Engine` loads a config and builds the runtime that runs it;
   it is the one place the crates are put together, and it links `rasl-nodes` and
@@ -235,20 +248,24 @@ import-linter does.
   side's tokio tasks) serves what Python's does (`--api-port`/`--api-host` or the `ui`
   block; [docs/web-api.md](../docs/web-api.md)): `GET /health`, `/graphql` (queries and
   mutations by POST or GET, subscriptions over `graphql-transport-ws` only, no GraphiQL
-  page) and the built web UI from `RASL_UI_DIR`, else from `src/rasl/app/ui` of the
+  page; unlike Python's, the socket runs subscriptions only and refuses an upgrade from
+  another origin) and the built web UI from `RASL_UI_DIR`, else from `src/rasl/app/ui` of the
   checkout it was built from. Its
   schema is Python's (`parity/schema.graphql`, checked by `rasl-app/tests/server.rs`). It
   reads only what the runtime publishes: the statistics (ticks run, the last pull of a rate
   driver, per-node metrics), the node ledger (disabled and unstarted nodes) and when ticks
   became due (`RuntimeHandle::run_started_at`), and the config reload's STATUS (the running
   graph, the last reload, which `/health` reports). A subscriber that sends no
-  `connection_init` within 60 s is closed with 4408, as Python's. Not ported yet: viewing
-  and editing the config as written. Without a watched config the editor's part of the API
-  answers as Python's does (`configGraph` null, `configChanged` empty); with one,
-  `configGraph` is an error naming the file to edit, and `configChanged` reports each
-  reload's outcome as it ends, with `version` the files version ("" when the root file
-  cannot be read). Edits are `refused` and `previewNode` has
-  an `error`; `nodeTypes` and `payloadTypes` come from the registries, with empty
+  `connection_init` within 60 s is closed with 4408, as Python's. A mutation by GET, or a
+  POST whose body is not JSON (a form, multipart, plain text), is refused with 400, as
+  Python's, so no page on another site can change the config. The editor's part of the API
+  is Python's: with a watched config, `configGraph` is the config as written,
+  `previewEdits` and `applyEdits` check and save a batch through `rasl_config`'s Authoring
+  (on blocking threads of the server's runtime, never the show's), and `configChanged`
+  reports each reload's outcome as it ends, with `version` the files version ("" when the
+  root file cannot be read); without one (`--no-watch`), `configGraph` is null, edits are
+  `refused` and `configChanged` yields nothing. `nodeTypes` and `payloadTypes` come from the
+  registries, with empty
   summaries. Profiling is not ported either (`--profile` is accepted and says so).
   `--version` prints the release version the binary was built with (`RASL_VERSION` at
   build time), else the crate's. Log lines carry colours only on a terminal without

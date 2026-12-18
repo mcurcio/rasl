@@ -1349,7 +1349,7 @@ dependencies = [
 [[package]]
 name = "knobly"
 version = "0.1.0"
-source = "git+https://github.com/mcurcio/knobly?rev=6d243f9266c5d6e59c44a8939aeec9d2983670e4#6d243f9266c5d6e59c44a8939aeec9d2983670e4"
+source = "git+https://github.com/mcurcio/knobly?rev=4afbd912417d548be590938803099cc2a67a3c72#4afbd912417d548be590938803099cc2a67a3c72"
 
 [[package]]
 name = "lazy_static"

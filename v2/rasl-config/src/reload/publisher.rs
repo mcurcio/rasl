@@ -177,7 +177,7 @@ impl State {
 }
 
 /// The reload task's writer: the running version, the running graph, the last reload,
-/// settled and (from 3d) the restart set. Never writes the files version. Not `Clone`.
+/// settled and the restart set. Never writes the files version. Not `Clone`.
 pub struct RunningWriter {
     inner: Arc<Inner>,
 }
@@ -239,7 +239,19 @@ impl RunningWriter {
             ChangeEvent::Settled { running },
         );
     }
-    // 3d: pub fn needs_restart(&self, files: FilesVersion, changes: Vec<String>)
+
+    /// The load of `files` changed the restart set (the settings changed since rasl started
+    /// that apply only at the next start) to `changes`: STATUS `restart_changes` becomes it;
+    /// sends NEEDS_RESTART. The reload task calls it only when the set changed, after that
+    /// load's RELOADED.
+    pub fn needs_restart(&self, files: FilesVersion, changes: Vec<String>) {
+        let event = ChangeEvent::NeedsRestart {
+            files,
+            changes: changes.clone().into(),
+        };
+        self.inner
+            .publish(|status| status.restart_changes = changes, event);
+    }
 }
 
 impl Drop for RunningWriter {

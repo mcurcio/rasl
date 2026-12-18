@@ -21,5 +21,7 @@ mod service;
 pub use answer::{OutputAnswer, PreviewAnswer, PreviewError};
 pub use capture::{capture, CaptureSink, Captured};
 pub use draft::{Draft, DraftError, DraftSource, SavedFiles};
-pub use request::{parse_output, PreviewRequest, RequestError, ShowSpan, MAX_OUTPUTS, MAX_SAMPLES};
+pub use request::{
+    parse_output, PreviewRequest, RequestError, ShowSpan, MAX_FRAME_BYTES, MAX_OUTPUTS, MAX_SAMPLES,
+};
 pub use service::{PreviewJob, PreviewService};

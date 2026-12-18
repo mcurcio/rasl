@@ -2,29 +2,22 @@
 // the config as written, and edits to it.
 //
 // The types are the recorded schema's (`v2/parity/schema.graphql`), so the web UI's queries
-// stay valid against this server. Viewing and editing the config files is not ported yet
-// (Python's `configGraph` is the config as written, `rasl.config.view`, and its version is
-// the editor's), so the server says why where Python would answer with them:
+// stay valid against this server. The editor reads and writes the config files, never the
+// running graph (`rasl_config::view`, `rasl_config::edit`): a saved batch reaches the show
+// by the config's reload, as an edit in a text editor does, and `configChanged` reports it.
+// After a save, Authoring has the watch look at once, so the reload starts without waiting
+// for the watch's next look. Every file read and write runs on a blocking thread of the
+// server's runtime, never on the show's thread.
 //
-// - `configGraph` is null without a watched config, as Python's; with one it is an error
-//   ([`not_shown`]) naming the file to edit, not a null the web UI would read as "no
-//   watched config";
-// - `previewEdits` and `applyEdits` answer an outcome with `refused` (index 0, [`NOT_YET`]);
-// - `configChanged` yields nothing without a watched config, as Python's; with one it yields
-//   the last reload's outcome at once and again each time a reload ends, with `version` the
-//   files version (knobly's sha-256 of what the load read), "" when the root cannot be read;
-// - `previewNode` answers a node whose `error` is [`NOT_YET`].
+// Editing needs a watched config: without one (`--no-watch`) `configGraph` is null, the
+// mutations answer `refused` (index 0) and nothing is written, as Python's. A refused edit,
+// a conflict and a config that does not build are answers, not GraphQL errors.
 //
 // `nodeTypes` and `payloadTypes` are answered from the registries the config layer builds
 // from. A node type's `summary` is empty: Rust node types carry no docstring.
 //
 // GraphQL descriptions come from doc comments, and Python's schema has none, so this file
 // uses plain comments.
-#![allow(
-    dead_code,
-    reason = "the editor's types are the schema's shape; most are filled only once the config \
-              view and edit port lands"
-)]
 
 use std::collections::BTreeMap;
 
@@ -35,23 +28,17 @@ use async_graphql::{
 };
 use futures_util::Stream;
 
+use rasl_config::edit::{Authoring, Edit, EditError, EditResult};
 use rasl_config::reload::ChangeEvent;
-use rasl_config::FilesVersion;
+use rasl_config::view::{
+    self, ConfigView, EdgeView, GraphTypeView, InnerView, NodeView, PortView, SettingView,
+};
+use rasl_config::{ConfigError, FilesVersion};
 use rasl_graph::{node_registry, NodeType as Registered};
 use rasl_signal::{payload_registry, PayloadType as Payload};
 
-// Why the editor's queries and mutations answer as they do.
-pub(crate) const NOT_YET: &str = "Editing is not available in the Rust server yet: it cannot \
-                                  read or write the config files";
-
-// Why `configGraph` has no graph while the config is watched: the file to edit instead.
-fn not_shown(watched: &std::path::Path) -> String {
-    format!(
-        "The Rust server cannot show or edit the config here yet. It runs {} and reloads it \
-         when the file changes: edit the file, and this page reports each reload.",
-        watched.display()
-    )
-}
+// Why the mutations refuse without a watched config (Python's words).
+const NOT_WATCHED: &str = "Editing needs a watched config: rasl runs with --no-watch";
 
 // A JSON value (a node type's settings schema).
 pub(crate) struct Json(serde_json::Value);
@@ -505,19 +492,397 @@ pub(crate) fn payload_types() -> Vec<PayloadType> {
         .collect()
 }
 
-fn not_done(base_version: String) -> EditOutcome {
+// -- conversions -----------------------------------------------------------------------
+
+// A count or line in GraphQL's Int (saturating; no config holds 2^31 of anything).
+fn int(n: usize) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
+fn edit_of(input: EditInput) -> Edit {
+    match input {
+        EditInput::AddNode(a) => Edit::AddNode {
+            type_name: a.type_name,
+            id: a.id,
+            values: a.values,
+            settings: a.settings.into_iter().map(|s| (s.key, s.values)).collect(),
+            frame: a.frame,
+        },
+        EditInput::RemoveNode(r) => Edit::RemoveNode { id: r.id },
+        EditInput::RenameNode(r) => Edit::RenameNode {
+            id: r.id,
+            new_id: r.new_id,
+        },
+        EditInput::Connect(c) => Edit::Connect {
+            source: c.source,
+            target: c.target,
+            port: c.port,
+            repeat: c.repeat.map(i64::from),
+            repeat_until: c.repeat_until.map(i64::from),
+        },
+        EditInput::Disconnect(d) => Edit::Disconnect {
+            source: d.source,
+            target: d.target,
+            port: d.port,
+        },
+        EditInput::SetSetting(s) => Edit::SetSetting {
+            node: s.node,
+            key: s.key,
+            values: s.values,
+            index: i64::from(s.index),
+            scope: s.scope,
+        },
+        EditInput::RemoveSetting(r) => Edit::RemoveSetting {
+            node: r.node,
+            key: r.key,
+            index: i64::from(r.index),
+        },
+        EditInput::SetNodeValues(v) => Edit::SetNodeValues {
+            node: v.node,
+            values: v.values,
+        },
+        EditInput::Detach(d) => Edit::Detach { node: d.id },
+        EditInput::AddPort(p) => Edit::AddPort {
+            kind: match p.kind {
+                PortKind::Input => "input",
+                PortKind::Output => "output",
+            }
+            .to_owned(),
+            name: p.name,
+            source: p.source,
+        },
+        EditInput::RemovePort(p) => Edit::RemovePort { name: p.name },
+        EditInput::RenamePort(p) => Edit::RenamePort {
+            name: p.name,
+            new_name: p.new_name,
+        },
+        EditInput::SetParam(p) => Edit::SetParam {
+            name: p.name,
+            node: p.node,
+            key: p.key,
+        },
+        EditInput::RemoveParam(p) => Edit::RemoveParam { name: p.name },
+        EditInput::RenameGraphType(r) => Edit::RenameGraphType {
+            new_name: r.new_name,
+        },
+        EditInput::RemoveGraphType(_) => Edit::RemoveGraphType,
+    }
+}
+
+// The batch, or the refusal of its first `removeGraphType: false` (Python's words).
+fn edits_of(inputs: Vec<EditInput>) -> Result<Vec<Edit>, Refusal> {
+    inputs
+        .into_iter()
+        .enumerate()
+        .map(|(index, input)| match input {
+            EditInput::RemoveGraphType(false) => Err(Refusal {
+                index: int(index),
+                message: "removeGraphType takes true".to_owned(),
+            }),
+            input => Ok(edit_of(input)),
+        })
+        .collect()
+}
+
+fn endpoint(end: &rasl_graph::Endpoint) -> Endpoint {
+    let slice = end.slice.as_ref();
+    Endpoint {
+        node: end.node.clone(),
+        port: end.port.clone(),
+        slice_start: slice.map(|s| int(s.start)),
+        slice_end: slice.and_then(|s| s.end).map(int),
+    }
+}
+
+fn connection_problem(problem: rasl_graph::ConnectProblem) -> ConnectionProblem {
+    use rasl_graph::ConnectProblem as P;
+    match problem {
+        P::UnknownNode => ConnectionProblem::UnknownNode,
+        P::UnknownPort => ConnectionProblem::UnknownPort,
+        P::BadReference => ConnectionProblem::BadReference,
+        P::UnregisteredType => ConnectionProblem::UnregisteredType,
+        P::SliceRange => ConnectionProblem::SliceRange,
+        P::Type => ConnectionProblem::Type,
+        P::Count => ConnectionProblem::Count,
+        P::Duplicate => ConnectionProblem::Duplicate,
+        P::Overlap => ConnectionProblem::Overlap,
+        P::Components => ConnectionProblem::Components,
+        P::NotSliceable => ConnectionProblem::NotSliceable,
+        P::Multiple => ConnectionProblem::Multiple,
+    }
+}
+
+fn number(n: i64) -> i32 {
+    i32::try_from(n).unwrap_or(if n < 0 { i32::MIN } else { i32::MAX })
+}
+
+fn problem(error: &ConfigError) -> ConfigProblem {
+    ConfigProblem {
+        message: error.message.clone(),
+        formatted: error.to_string(),
+        path: error
+            .diagnostics
+            .first()
+            .and_then(|d| d.place.path())
+            .map(str::to_owned),
+        line: int(error.line),
+        column: error.column.map(int),
+        connection: error.connection.as_ref().map(|caught| Connection {
+            problem: connection_problem(caught.problem),
+            source: endpoint(&caught.source),
+            target: endpoint(&caught.target),
+            other: caught.other.as_ref().map(endpoint),
+            supplied: caught.supplied.map(number),
+            takes: caught.takes.map(number),
+        }),
+    }
+}
+
+fn place(place: &view::Place) -> SourcePlace {
+    SourcePlace {
+        path: place.path.clone(),
+        line: int(place.line),
+    }
+}
+
+fn port(port: &PortView) -> Port {
+    Port {
+        name: port.name.clone(),
+        types: port.types.clone(),
+        min_count: Some(int(port.min_count)),
+        max_count: port.max_count.map(int),
+        components: port.components.map(int),
+        default: port.default,
+        refuses: port.refuses.clone(),
+        required_components: port.required_components.map(int),
+    }
+}
+
+fn setting(setting: &SettingView) -> Setting {
+    Setting {
+        key: setting.key.clone(),
+        index: int(setting.index),
+        values: setting.values.clone(),
+        written: setting.written.clone(),
+        locked: setting.locked.clone(),
+        definition: setting.definition.as_ref().map(|d| Definition {
+            kind: d.kind.clone(),
+            name: d.name.clone(),
+            values: d.values.clone(),
+            uses: int(d.uses),
+            locked: d.locked.clone(),
+        }),
+        has_block: setting.has_block,
+    }
+}
+
+fn node(node: &NodeView) -> ConfigNode {
+    ConfigNode {
+        id: node.id.clone(),
+        type_name: node.type_name.clone(),
+        place: place(&node.place),
+        locked: node.locked.clone(),
+        values: node.values.clone(),
+        uses: node.uses.clone(),
+        settings: node.settings.iter().map(setting).collect(),
+        inputs: node.inputs.iter().map(port).collect(),
+        outputs: node.outputs.iter().map(port).collect(),
+        error: node.error.clone(),
+        plan_nodes: node.plan_nodes.clone(),
+        frame: node.frame.clone(),
+        within: node.within.clone(),
+        inner: node
+            .inner
+            .as_deref()
+            .map(|inner| Box::new(inner_graph(inner))),
+    }
+}
+
+fn inner_graph(inner: &InnerView) -> InnerGraph {
+    InnerGraph {
+        nodes: inner.nodes.iter().map(node).collect(),
+        edges: inner.edges.iter().map(edge).collect(),
+        ports: inner
+            .ports
+            .iter()
+            .map(|p| InnerPort {
+                within: p.within.clone(),
+                kind: match p.kind {
+                    view::PortKind::Input => PortKind::Input,
+                    view::PortKind::Output => PortKind::Output,
+                },
+                name: p.name.clone(),
+                node: p.node.clone(),
+                port: p.port.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn edge(e: &EdgeView) -> ConfigEdge {
+    ConfigEdge {
+        target: e.target.clone(),
+        source: e.source.clone(),
+        port: e.port.clone(),
+        source_node: e.source_node.clone(),
+        source_port: e.source_port.clone(),
+        target_port: e.target_port.clone(),
+        repeat: e.repeat.map(int),
+        repeat_until: e.repeat_until.map(int),
+        place: place(&e.place),
+        locked: e.locked.clone(),
+    }
+}
+
+fn graph_type(t: &GraphTypeView) -> GraphType {
+    GraphType {
+        name: t.name.clone(),
+        place: place(&t.place),
+        locked: t.locked.clone(),
+        params: t
+            .params
+            .iter()
+            .map(|p| GraphParam {
+                name: p.name.clone(),
+                targets: p
+                    .targets
+                    .iter()
+                    .map(|target| GraphParamTarget {
+                        node: target.node.clone(),
+                        key: target.key.clone(),
+                    })
+                    .collect(),
+                place: place(&p.place),
+                locked: p.locked.clone(),
+                required: p.required,
+            })
+            .collect(),
+        inputs: t.inputs.iter().map(port).collect(),
+        outputs: t.outputs.iter().map(port).collect(),
+        nodes: t.nodes.iter().map(node).collect(),
+        edges: t.edges.iter().map(edge).collect(),
+        used_by: t.used_by.clone(),
+        error: t.error.clone(),
+    }
+}
+
+fn graph(view: &ConfigView) -> ConfigGraph {
+    ConfigGraph {
+        path: view.path.clone(),
+        version: view.version.to_string(),
+        editable: true,
+        nodes: view.nodes.iter().map(node).collect(),
+        edges: view.edges.iter().map(edge).collect(),
+        error: view.error.as_ref().map(problem),
+        graph_types: view.graph_types.iter().map(graph_type).collect(),
+        frames: view
+            .frames
+            .iter()
+            .map(|f| Frame {
+                id: f.id.clone(),
+                label: f.label.clone(),
+                path: f.path.clone(),
+                parent: f.parent.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn outcome(result: EditResult) -> EditOutcome {
+    EditOutcome {
+        ok: result.ok,
+        changes: result
+            .changes
+            .iter()
+            .map(|c| FileChange {
+                path: c.path.clone(),
+                before: c.before.clone(),
+                after: c.after.clone(),
+                diff: c.diff(),
+            })
+            .collect(),
+        error: result.error.as_ref().map(problem),
+        version: result.version,
+        saved: result.saved,
+        refused: None,
+        conflict: None,
+        nodes_of_type: result.nodes_of_type,
+    }
+}
+
+fn not_done(
+    base_version: String,
+    refused: Option<Refusal>,
+    conflict: Option<String>,
+) -> EditOutcome {
     EditOutcome {
         ok: false,
         version: base_version,
         changes: Vec::new(),
         saved: Vec::new(),
         error: None,
-        refused: Some(Refusal {
-            index: 0,
-            message: NOT_YET.to_owned(),
-        }),
-        conflict: None,
+        refused,
+        conflict,
         nodes_of_type: Vec::new(),
+    }
+}
+
+// Run a batch on a blocking thread of the server's runtime: preview it, or apply it and
+// save. Python's `_run_edits`.
+async fn run_edits(
+    ctx: &Context<'_>,
+    base_version: String,
+    edits: Vec<EditInput>,
+    save: bool,
+    graph_type: Option<String>,
+) -> async_graphql::Result<EditOutcome> {
+    let Some(authoring) = super::schema::state(ctx).authoring().cloned() else {
+        let refusal = Refusal {
+            index: 0,
+            message: NOT_WATCHED.to_owned(),
+        };
+        return Ok(not_done(base_version, Some(refusal), None));
+    };
+    let batch = match edits_of(edits) {
+        Ok(batch) => batch,
+        Err(refusal) => return Ok(not_done(base_version, Some(refusal), None)),
+    };
+    let version = base_version.clone();
+    let done = tokio::task::spawn_blocking(move || {
+        run_batch(&authoring, &batch, &version, graph_type.as_deref(), save)
+    })
+    .await?;
+    Ok(match done {
+        Ok(result) => outcome(result),
+        Err(EditError::Refused { index, message }) => not_done(
+            base_version,
+            Some(Refusal {
+                index: int(index),
+                message,
+            }),
+            None,
+        ),
+        Err(EditError::Conflict(conflict)) => not_done(base_version, None, Some(conflict)),
+        // The root file cannot be read: Python's ConfigError answer, a problem with no place
+        Err(EditError::Read(error)) => EditOutcome {
+            error: Some(problem(&ConfigError::new(error.to_string(), 0, None))),
+            ..not_done(base_version, None, None)
+        },
+        Err(EditError::Save(error)) => return Err(async_graphql::Error::new(error.to_string())),
+    })
+}
+
+fn run_batch(
+    authoring: &Authoring,
+    batch: &[Edit],
+    base_version: &str,
+    graph_type: Option<&str>,
+    save: bool,
+) -> Result<EditResult, EditError> {
+    if save {
+        authoring.apply(batch, base_version, graph_type)
+    } else {
+        authoring.preview(batch, base_version, graph_type)
     }
 }
 
@@ -528,13 +893,15 @@ pub(crate) struct EditorQuery;
 
 #[Object]
 impl EditorQuery {
-    // The graph as the config files write it: null without a watched config, as Python's;
-    // with one, an error saying what to do instead (not ported yet).
+    // The graph as the config files write it; null when the server has no config file to
+    // read (it was started without a watched config).
     async fn config_graph(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<ConfigGraph>> {
-        match &super::schema::state(ctx).changes().status().watching {
-            None => Ok(None),
-            Some(watched) => Err(async_graphql::Error::new(not_shown(watched))),
-        }
+        let Some(authoring) = super::schema::state(ctx).authoring() else {
+            return Ok(None);
+        };
+        let path = authoring.path().to_path_buf();
+        let view = tokio::task::spawn_blocking(move || view::describe_config(&path)).await??;
+        Ok(Some(graph(&view)))
     }
 
     async fn node_types(&self) -> Vec<NodeType> {
@@ -545,34 +912,45 @@ impl EditorQuery {
         payload_types()
     }
 
-    // A node not in the config yet, built on its own: not available yet, so its `error`
-    // says so (the shape Python answers for a node that does not build).
+    // A node not in the config yet, built on its own (never started) to show its ports,
+    // which can depend on its settings. `error` says why it does not build.
     async fn preview_node(
         &self,
         #[graphql(name = "type")] type_name: String,
         #[graphql(default)] values: String,
         #[graphql(default)] settings: Option<Vec<SettingInput>>,
-    ) -> ConfigNode {
-        let _ = settings;
-        ConfigNode {
-            id: "preview".to_owned(),
-            type_name,
-            place: SourcePlace {
-                path: String::new(),
-                line: 0,
+    ) -> async_graphql::Result<ConfigNode> {
+        let pairs: Vec<(String, String)> = settings
+            .unwrap_or_default()
+            .into_iter()
+            .map(|s| (s.key, s.values))
+            .collect();
+        let (name, written) = (type_name.clone(), values.clone());
+        let built =
+            tokio::task::spawn_blocking(move || view::preview_node(&name, &written, &pairs))
+                .await?;
+        Ok(match built {
+            Ok(view) => node(&view),
+            Err(error) => ConfigNode {
+                id: "preview".to_owned(),
+                type_name,
+                place: SourcePlace {
+                    path: String::new(),
+                    line: 0,
+                },
+                locked: None,
+                values,
+                uses: None,
+                settings: Vec::new(),
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                error: Some(error.message.clone()),
+                plan_nodes: vec!["preview".to_owned()],
+                frame: None,
+                within: None,
+                inner: None,
             },
-            locked: None,
-            values,
-            uses: None,
-            settings: Vec::new(),
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            error: Some(NOT_YET.to_owned()),
-            plan_nodes: vec!["preview".to_owned()],
-            frame: None,
-            within: None,
-            inner: None,
-        }
+        })
     }
 }
 
@@ -581,24 +959,29 @@ pub(crate) struct EditorMutation;
 
 #[Object(name = "Mutation")]
 impl EditorMutation {
+    // What `edits` would change, and whether the result builds; writes nothing.
+    // `graphType` names the graph the batch edits: null for the running graph, else that
+    // graph type's graph (node ids are its local ids; the type's own edits need it).
     async fn preview_edits(
         &self,
+        ctx: &Context<'_>,
         base_version: String,
         edits: Vec<EditInput>,
         #[graphql(default)] graph_type: Option<String>,
-    ) -> EditOutcome {
-        let _ = (edits, graph_type);
-        not_done(base_version)
+    ) -> async_graphql::Result<EditOutcome> {
+        run_edits(ctx, base_version, edits, false, graph_type).await
     }
 
+    // Apply `edits` and save the files when the result builds; the watch then looks at
+    // once and reloads them, and `configChanged` reports how that went.
     async fn apply_edits(
         &self,
+        ctx: &Context<'_>,
         base_version: String,
         edits: Vec<EditInput>,
         #[graphql(default)] graph_type: Option<String>,
-    ) -> EditOutcome {
-        let _ = (edits, graph_type);
-        not_done(base_version)
+    ) -> async_graphql::Result<EditOutcome> {
+        run_edits(ctx, base_version, edits, true, graph_type).await
     }
 }
 

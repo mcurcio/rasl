@@ -26,7 +26,8 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rasl_config::reload::{applying, watch_files, Applying, Changes, Status};
+use rasl_config::edit::Authoring;
+use rasl_config::reload::{applying, watch_files, Applying, Changes, Status, Watching};
 
 use crate::engine::Engine;
 
@@ -346,8 +347,11 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
             return 1;
         }
     };
+    let authoring = watching.as_ref().map(Watching::authoring);
     let ui = ui_dir(std::env::var_os(UI_DIR_ENV));
-    let code = rt.block_on(run_until_signal(runtime, reload, changes, api, ui));
+    let code = rt.block_on(run_until_signal(
+        runtime, reload, changes, authoring, api, ui,
+    ));
     // Closes knobly's watch without waiting for its thread, which may be blocked reading a
     // hung network share
     if let Some(watching) = watching {
@@ -369,12 +373,14 @@ type Reload = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 's
 
 /// Run until SIGINT or SIGTERM, then stop every node (at a tick boundary) and close every
 /// resource. With `reload`, apply each load the config's watch hands over; with `api`,
-/// serve the web server on that host and port, reading `changes` and serving the web UI's
-/// files from `ui`; one that cannot listen there ends the run before it starts (exit code 1).
+/// serve the web server on that host and port, reading `changes`, editing the config
+/// through `authoring` (a watched config's) and serving the web UI's files from `ui`; one
+/// that cannot listen there ends the run before it starts (exit code 1).
 async fn run_until_signal(
     mut runtime: rasl_runtime::Runtime,
     reload: Option<Reload>,
     changes: Changes,
+    authoring: Option<Authoring>,
     api: Option<(String, u16)>,
     ui: PathBuf,
 ) -> i32 {
@@ -382,7 +388,10 @@ async fn run_until_signal(
     let server = match api {
         Some((host, port)) => match tokio::net::TcpListener::bind((host.as_str(), port)).await {
             Ok(listener) => {
-                let state = crate::server::AppState::new(runtime.handle(), changes);
+                let mut state = crate::server::AppState::new(runtime.handle(), changes);
+                if let Some(authoring) = authoring {
+                    state = state.with_authoring(authoring);
+                }
                 let router = crate::server::router(state, Some(&ui));
                 tracing::info!(host, port, "starting_api_server");
                 println!("Dashboard: http://{host}:{port}/");

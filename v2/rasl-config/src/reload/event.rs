@@ -54,7 +54,7 @@ pub enum ChangeEvent {
         /// The version never applied.
         files: FilesVersion,
     },
-    /// Slice 3d. The restart set changed (empty again after a revert).
+    /// The restart set changed (empty again after a revert).
     NeedsRestart {
         /// The files whose load changed it.
         files: FilesVersion,
@@ -85,7 +85,7 @@ pub struct Status {
     pub running: FilesVersion,
     /// How the last reload ended; `None` until one is attempted.
     pub last_reload: Option<ReloadEnd>,
-    /// The restart set: start-time settings changed since rasl started (3d fills it).
+    /// The restart set: start-time settings changed since rasl started (the reload task keeps it).
     pub restart_changes: Vec<String>,
     /// The graph running and its rate drivers, for the web views and `/health`.
     pub graph: Arc<RunningGraph>,

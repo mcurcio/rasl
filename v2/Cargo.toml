@@ -81,7 +81,7 @@ webpki-roots = "1"
 rumqttd = { version = "=0.20.0", default-features = false, features = ["use-rustls"] }
 # knobly's Rust binding: a commit on mcurcio/knobly main, pinned by full SHA.
 # Only rasl-config depends on it. Its build script runs python3.
-knobly = { git = "https://github.com/mcurcio/knobly", rev = "6d243f9266c5d6e59c44a8939aeec9d2983670e4" }
+knobly = { git = "https://github.com/mcurcio/knobly", rev = "4afbd912417d548be590938803099cc2a67a3c72" }
 
 [workspace.lints.rust]
 # deny, not forbid: ndarray's s! macro allows unsafe_code locally, which forbid refuses.

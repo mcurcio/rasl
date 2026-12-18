@@ -52,7 +52,9 @@ The server has no authentication and no access control. Anyone who can reach the
 names, types and ports), the metrics, and the last config error, which quotes lines of the config file. When the
 config is watched, they can also **change the config files** through the graph editor's mutations
 ([Graph editor](#graph-editor)); the deployment puts the server behind the cluster's Keycloak sign-in for that
-(`rasl-6sr.8`). It binds `127.0.0.1` by default. Bind another address only on a trusted network, or put the server behind
+(`rasl-6sr.8`). Mutations are taken only by `POST` with a JSON body: a mutation by `GET`, and a `POST` of a form,
+multipart or plain text, are refused with 400, so a page on another site cannot change the config. It binds
+`127.0.0.1` by default. Bind another address only on a trusted network, or put the server behind
 a proxy that checks who is signing in. [SECURITY.md](../SECURITY.md) says more.
 
 ## Routes
@@ -165,7 +167,9 @@ Its only writes are the editor's mutations, which change the config files ([Grap
 names are camelCase.
 
 - **Queries** go as `POST` with a JSON body `{"query": "...", "variables": {...}}`, or as `GET` with the query
-  in the `query` parameter.
+  in the `query` parameter. **Mutations** go as `POST` with a JSON body only: a mutation by `GET` is refused with
+  400 (`mutations are not allowed when using GET`), and so is a `POST` whose `content-type` is not JSON (a form,
+  multipart or plain text: `Unsupported content type`), so no page on another site can change the config.
 - **GraphiQL**: open `/graphql` in a browser for an editor with the schema and its documentation.
 - **Errors** come back with HTTP 200 and an `errors` array.
 
@@ -569,6 +573,13 @@ The subscription runs over a WebSocket at `ws://<host>:<port>/graphql` using the
 [graphql-transport-ws](https://github.com/enisdenjo/graphql-ws/blob/master/PROTOCOL.md) protocol. The client must
 ask for the `graphql-transport-ws` subprotocol; it is the only one the server accepts. Client libraries such as
 `graphql-ws` (the one the dashboard uses) speak it.
+
+The socket runs subscriptions only. A query or mutation sent as `subscribe` gets one `error` message, `only
+subscriptions are served over the WebSocket; send queries and mutations by POST`, and runs nothing. A browser lets
+any page open a WebSocket to any server, so an upgrade whose `Origin` header names another host or port than the
+`Host` header is refused with 403 (an `Origin` of `null` too). The comparison ignores case and the scheme's default
+port; `X-Forwarded-Host` is not read, so a reverse proxy in front of rasl must pass `Host` on unchanged. A client
+that is not a browser, such as the script below, sends no `Origin` and is served.
 
 The exchange, as JSON text messages:
 
