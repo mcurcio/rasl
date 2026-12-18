@@ -366,3 +366,159 @@ async fn a_nested_graph_with_a_live_rate_input_follows_it_from_the_next_tick() {
         assert!((got - want).abs() < 1e-5, "tick {n}: {got} vs {want}");
     }
 }
+
+/// A nested graph `b` whose type holds nested graphs, its clock following a live fader at
+/// 2, with `leaf_clock` written on its inner graph's node and `own_clock` on `b`'s.
+fn live_tree(name: &str, own_clock: &str, leaf_clock: &str, extra: &str) -> String {
+    format!(
+        "runtime {{ transition 1s; }}
+graph Leaf {{ node ShowProbe probe; }}
+graph Branch {{
+    node ShowProbe own;
+    node Leaf leaf {{ {leaf_clock} }}
+    {extra}
+}}
+graph {{
+    node literal fader matrix [[2.0]];
+    node Branch {name} {{ {own_clock} }}
+}}
+"
+    )
+}
+
+/// `text` loaded from a file of its own.
+fn load(name: &str, text: &str) -> Engine {
+    let dir = std::env::temp_dir().join(format!("rasl-clocks-{}-{name}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("clocks.conf");
+    std::fs::write(&path, text).unwrap();
+    let engine = Engine::load(&path);
+    std::fs::remove_dir_all(&dir).unwrap();
+    engine.unwrap()
+}
+
+/// Every consecutive pair of `node`'s probed show times moved as a clock running between
+/// their rates does over a 0.1 s tick (no jump, no stall), from the second pull on.
+fn assert_continuous(node: &str, probed: &[(f64, ShowTime)]) {
+    for pair in probed.windows(2).skip(1) {
+        let ((_, a), (t, b)) = (pair[0], pair[1]);
+        let step = b.t - a.t;
+        let (low, high) = (a.rate.min(b.rate) * 0.1, a.rate.max(b.rate) * 0.1);
+        assert!(
+            step >= low * (1.0 - 1e-6) - 1e-9 && step <= high * (1.0 + 1e-6) + 1e-9,
+            "{node} at {t}: moved {step} from {a:?} to {b:?}, rates allow {low}..{high}"
+        );
+    }
+}
+
+/// Rule 2: a nested graph whose type holds nested graphs follows a live rate; a `SetRate`
+/// and a `Stop` on the inner graph, and a reload's rate edit on it, keep its show time
+/// continuous.
+#[tokio::test]
+async fn a_live_rate_reaches_graphs_inside_and_commands_on_them_keep_time_continuous() {
+    let text = |leaf: &str| live_tree("lv", "clock { connect fader; }", leaf, "");
+    let old = load("tree-old", &text(""));
+    let running = old.plan.clone();
+    let (mut runtime, clock, _) = started("tree", &text("")).await;
+    let sinks = ["lv/own", "lv/leaf/probe"];
+    for n in 0..60u32 {
+        clock.set(f64::from(n) * 0.1);
+        match n {
+            10 => runtime
+                .clock_command(
+                    "lv/leaf",
+                    ClockCommand::SetRate {
+                        rate: 0.25,
+                        seconds: 0.0,
+                    },
+                )
+                .unwrap(),
+            20 => runtime
+                .clock_command("lv/leaf", ClockCommand::Stop { seconds: 0.5 })
+                .unwrap(),
+            30 => runtime
+                .clock_command("lv/leaf", ClockCommand::Start { seconds: 0.0 })
+                .unwrap(),
+            40 => {
+                let mut edited = load("tree-edit", &text("clock { rate 3; }"));
+                let update = rasl_app::reload::plan_update(&running, &mut edited).unwrap();
+                runtime.apply_update(update).await.unwrap();
+            }
+            _ => {}
+        }
+        tick(&mut runtime, &clock, n, &sinks).await;
+    }
+    runtime.stop_nodes().await;
+    let mut probed = PROBED.lock().unwrap();
+    let (own, leaf) = (
+        probed.remove("lv/own").unwrap(),
+        probed.remove("lv/leaf/probe").unwrap(),
+    );
+    drop(probed);
+    assert_eq!((own.len(), leaf.len()), (60, 60));
+    assert_continuous("lv/own", &own);
+    assert_continuous("lv/leaf/probe", &leaf);
+    // The live rate reached the graph inside: twice the wall clock, then each command
+    assert!((own[59].1.rate - 2.0).abs() < 1e-12, "{:?}", own[59].1);
+    assert!((leaf[15].1.rate - 0.5).abs() < 1e-12, "{:?}", leaf[15].1);
+    assert_eq!(leaf[29].1.rate, 0.0);
+    // Start returns to the last rate set, 0.25 of the live 2
+    assert!((leaf[35].1.rate - 0.5).abs() < 1e-12, "{:?}", leaf[35].1);
+    assert!((leaf[59].1.rate - 6.0).abs() < 1e-12, "{:?}", leaf[59].1);
+    // Integrated, so forward-only: no closed form to seek
+    let set = runtime.clock_set();
+    assert_eq!(set.at(ClockId(3), 5.9), None);
+}
+
+/// Rule 3: a reload that removes the `connect` keeps the subtree integrating continuously,
+/// and a graph it adds under the integrated clock starts at that clock's integrated time.
+#[tokio::test]
+async fn a_reload_removing_the_live_input_keeps_the_subtree_integrating() {
+    let old = live_tree("rm", "clock { connect fader; }", "", "");
+    let running = load("rm-old", &old).plan;
+    let (mut runtime, clock, _) = started("rm", &old).await;
+    let sinks = ["rm/own", "rm/leaf/probe", "rm/extra/probe"];
+    for n in 0..40u32 {
+        clock.set(f64::from(n) * 0.1);
+        if n == 20 {
+            // The input goes, its rate is edited, and a graph is added inside at half rate
+            let mut edited = load(
+                "rm-edit",
+                &live_tree(
+                    "rm",
+                    "clock { rate 0.5; }",
+                    "",
+                    "node Leaf extra { clock { rate 0.5; } }",
+                ),
+            );
+            let update = rasl_app::reload::plan_update(&running, &mut edited).unwrap();
+            runtime.apply_update(update).await.unwrap();
+        }
+        tick(&mut runtime, &clock, n, &sinks).await;
+    }
+    runtime.stop_nodes().await;
+    let mut probed = PROBED.lock().unwrap();
+    let (own, leaf, extra) = (
+        probed.remove("rm/own").unwrap(),
+        probed.remove("rm/leaf/probe").unwrap(),
+        probed.remove("rm/extra/probe").unwrap(),
+    );
+    drop(probed);
+    assert_continuous("rm/own", &own);
+    assert_continuous("rm/leaf/probe", &leaf);
+    // Before the reload, twice the wall clock from the second tick: well past the 1.9 its
+    // config rate alone would show
+    assert!((own[19].1.t - 3.75).abs() < 1e-9, "{:?}", own[19].1);
+    // The added graph starts at its outer graph's integrated time at the swap (the last
+    // tick's), then runs at half its rate
+    assert_eq!(extra.len(), 20);
+    let want = own[19].1.t + 0.5 * (own[20].1.t - own[19].1.t);
+    assert!(
+        (extra[0].1.t - want).abs() < 1e-9,
+        "{:?} vs {want}",
+        extra[0].1
+    );
+    assert_continuous("rm/extra/probe", &extra);
+    assert!((own[39].1.rate - 0.5).abs() < 1e-12, "{:?}", own[39].1);
+    assert!((extra[19].1.rate - 0.25).abs() < 1e-12, "{:?}", extra[19].1);
+}

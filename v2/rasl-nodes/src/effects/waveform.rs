@@ -294,16 +294,6 @@ impl Node for WaveformNode {
         self.duty.retarget(c.duty, seconds);
     }
 
-    /// Yes: its phase is anchored in show time ([`Phase::rebase`]).
-    fn rebases_show_time(&self) -> bool {
-        true
-    }
-
-    /// Shift the phase's anchors so it carries on without a jump on the new clock.
-    fn rebase_show_time(&mut self, from: f64, to: f64) {
-        self.phase.rebase(from, to);
-    }
-
     /// Pure in show time while its phase is `frequency_hz · show.t` (no reload has moved
     /// it) and `speed` is not connected, or whenever `cycle` is connected (then a function of
     /// this tick's inputs); Stateful otherwise: a speed it integrates, or a re-anchored phase.

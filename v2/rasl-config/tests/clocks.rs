@@ -411,13 +411,29 @@ graph {
 }
 
 #[test]
-fn a_live_clock_may_not_hold_nested_graphs_yet() {
-    let codes = build_codes(
+fn a_live_clock_may_hold_nested_graphs_and_every_node_below_it_is_forward_only() {
+    let plan = build(
         "graph Leaf { node TestWave w; }
-         graph Branch { node Leaf leaf; }
-         graph { node TestWave f; node Branch b { clock { connect f; } } }",
+         graph Branch { node TestWave own; node Leaf leaf; }
+         graph { node TestWave f; node Branch b { clock { connect f; } } node Leaf free; }",
     );
-    assert_eq!(codes, ["rasl/clock-input"]);
+    assert_eq!(plan.clock_inputs[0].clock, clock_of(&plan, "b/own"));
+    let level = |node: &str| plan.seekability()[&(Arc::from(node), Arc::from("output"))];
+    for node in ["b/own", "b/leaf/w"] {
+        assert_eq!(level(node), rasl_graph::Seekability::ForwardOnly, "{node}");
+    }
+    assert_eq!(level("free/w"), level("f"));
+    // `--describe` lists one clock per graph, seekable only outside the live one
+    let clocks = &plan.describe()["clocks"];
+    assert_eq!(
+        *clocks,
+        serde_json::json!([
+            {"path": "", "parent": null, "rate": 1.0, "live": false, "seekable": true},
+            {"path": "b", "parent": "", "rate": 1.0, "live": true, "seekable": false},
+            {"path": "b/leaf", "parent": "b", "rate": 1.0, "live": false, "seekable": false},
+            {"path": "free", "parent": "", "rate": 1.0, "live": false, "seekable": true},
+        ])
+    );
 }
 
 #[test]

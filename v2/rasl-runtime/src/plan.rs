@@ -140,21 +140,7 @@ impl RunPlan {
                 )
             })
             .collect();
-        let node_time = nodes
-            .iter()
-            .filter_map(|(id, _)| {
-                let shape = plan.shape(id)?;
-                Some((
-                    Arc::clone(id),
-                    NodeTime {
-                        model: shape.time_model,
-                        rebases: shape.rebases_show_time,
-                    },
-                ))
-            })
-            .collect();
         let run = Self {
-            node_time,
             nodes: nodes.iter().map(|(id, _)| Arc::clone(id)).collect(),
             topological_order: std::mem::take(&mut plan.topological_order),
             adjacency: std::mem::take(&mut plan.adjacency),
@@ -206,21 +192,6 @@ pub struct RunPlan {
     pub node_clocks: BTreeMap<Arc<str>, rasl_graph::ClockId>,
     /// The clocks whose rate follows a node's output live (time model T7).
     pub clock_inputs: Vec<rasl_graph::ClockInput>,
-    /// How each node depends on time, as a node built fresh from its settings says (not
-    /// the running object, whose phase a rebase may have moved): what a plan update that
-    /// moves it to another show clock does with it. A node not listed is Stateful and is
-    /// rebuilt.
-    pub node_time: BTreeMap<Arc<str>, NodeTime>,
-}
-
-/// How a node depends on show time, for a plan update that moves it to another clock.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NodeTime {
-    /// Its time model ([`rasl_graph::Node::time_model`]).
-    pub model: rasl_graph::TimeModel,
-    /// Whether it rebases its show time in place
-    /// ([`rasl_graph::Node::rebases_show_time`]).
-    pub rebases: bool,
 }
 
 impl Default for RunPlan {
@@ -236,7 +207,6 @@ impl Default for RunPlan {
             clocks: vec![crate::clocks::ClockSpec::show(1.0)],
             node_clocks: BTreeMap::new(),
             clock_inputs: Vec::new(),
-            node_time: BTreeMap::new(),
         }
     }
 }

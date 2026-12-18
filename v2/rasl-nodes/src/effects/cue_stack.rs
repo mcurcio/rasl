@@ -582,13 +582,6 @@ impl CueStackNode {
 
 #[async_trait::async_trait]
 impl Node for CueStackNode {
-    /// Yes, and there is nothing to shift: it reads only the wall clock (`tick.t`, `dt`),
-    /// never show time, so a move to another show clock leaves it as it is (Matt,
-    /// 2026-12-17: keep it running rather than restart it).
-    fn rebases_show_time(&self) -> bool {
-        true
-    }
-
     node_accessors!();
 
     fn validate_connections(&self, incoming: &[Edge]) -> Result<(), String> {

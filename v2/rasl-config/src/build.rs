@@ -9,7 +9,7 @@
 //!   the nodes declare ([`crate::connect`]). An input that no outside line fills leaves the
 //!   inner lines that read it unconnected.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -181,9 +181,7 @@ pub fn build_plan(tree: &Rendered) -> Result<ExecutionPlan, ConfigError> {
 /// show's. Linear in the graphs and nodes.
 ///
 /// # Errors
-/// `rasl/clock-input` for a live rate input that names no node or no output of it, and (until
-/// clocks under a live clock are anchored on the show) for a live input on a graph that
-/// holds nested graphs.
+/// `rasl/clock-input` for a live rate input that names no node or no output of it.
 fn set_clocks(
     plan: &mut ExecutionPlan,
     expansion: &Expansion<'_>,
@@ -192,7 +190,6 @@ fn set_clocks(
     use rasl_graph::{ClockId, ClockSpec};
 
     let mut ids: HashMap<&str, ClockId> = HashMap::with_capacity(expansion.clocks.len());
-    let mut holds_graphs: HashSet<&str> = HashSet::new();
     for clock in &expansion.clocks {
         let Some(parent) = &clock.parent else {
             // The show's: the plan's first clock
@@ -200,7 +197,6 @@ fn set_clocks(
             ids.insert(&clock.path_id, ClockId::SHOW);
             continue;
         };
-        holds_graphs.insert(parent);
         plan.clocks.push(ClockSpec {
             name: Arc::from(clock.path_id.as_str()),
             parent: ids[parent.as_str()],
@@ -219,12 +215,6 @@ fn set_clocks(
             _ => line,
         };
         let fail = |message: String| config_error(place, &message, "rasl/clock-input", tree);
-        if holds_graphs.contains(clock.path_id.as_str()) {
-            return Err(fail(format!(
-                "clock {}: a graph that follows a live rate input cannot hold nested graphs yet",
-                clock.path_id
-            )));
-        }
         let (node_id, port) = match expansion.of_type(node) {
             Some(of_type) => {
                 let target = match port {
@@ -282,13 +272,13 @@ fn set_clocks(
                 .insert(Arc::from(node.path_id.as_str()), clock);
         }
     }
-    // A node on a clock that follows a live input runs only forward
-    let live: HashSet<ClockId> = plan.clock_inputs.iter().map(|i| i.clock).collect();
-    if !live.is_empty() {
+    // A node on a clock at or below one that follows a live input runs only forward
+    if !plan.clock_inputs.is_empty() {
+        let forward_clocks = plan.forward_only_clocks();
         let forward: Vec<Arc<str>> = plan
             .node_clocks
             .iter()
-            .filter(|(_, clock)| live.contains(clock))
+            .filter(|(_, clock)| forward_clocks[clock.index()])
             .map(|(node, _)| Arc::clone(node))
             .collect();
         plan.set_forward_only(forward.iter().map(|n| &**n));

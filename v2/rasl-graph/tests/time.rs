@@ -149,14 +149,17 @@ fn test_describe_shows_each_node_s_model_and_each_output_s_seekability() {
 }
 
 #[test]
-fn test_python_comparable_removes_only_describe_time() {
+fn test_python_comparable_removes_only_describe_time_and_clocks() {
     let plan = chain([Pure, Pure, Pure]);
     let dump = plan.plan_dump("x.conf");
     let comparable = rasl_graph::python_comparable(&dump);
     assert!(dump["describe"]["time"].is_object());
+    assert!(dump["describe"]["clocks"].is_array());
     assert!(comparable["describe"].get("time").is_none());
+    assert!(comparable["describe"].get("clocks").is_none());
     let mut back = comparable.clone();
     back["describe"]["time"] = dump["describe"]["time"].clone();
+    back["describe"]["clocks"] = dump["describe"]["clocks"].clone();
     assert_eq!(back, dump);
 }
 

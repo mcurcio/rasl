@@ -30,9 +30,6 @@ pub struct NodeShape {
     /// How its payloads depend on time ([`Node::time_model`](crate::Node::time_model)), as
     /// it said at build.
     pub time_model: TimeModel,
-    /// Whether it follows a move to another show clock in place
-    /// ([`Node::rebases_show_time`](crate::Node::rebases_show_time)), as it said at build.
-    pub rebases_show_time: bool,
 }
 
 /// The compiled graph: nodes, edges, the order to run them in, and how each input port's
@@ -111,7 +108,6 @@ impl ExecutionPlan {
                     inputs: node.inputs().clone(),
                     outputs: node.outputs().clone(),
                     time_model: node.time_model(wirings.get(id).unwrap_or(&unwired)),
-                    rebases_show_time: node.rebases_show_time(),
                 };
                 (Arc::clone(id), shape)
             })
@@ -156,8 +152,9 @@ impl ExecutionPlan {
         &self.seekability
     }
 
-    /// Make `nodes` [`TimeModel::Stateful`] at best (a node on a clock that follows a live
-    /// input runs only forward), and work every output's seekability out again.
+    /// Make `nodes` [`TimeModel::Stateful`] at best (a node on a clock at or below one that
+    /// follows a live input runs only forward, [`Self::forward_only_clocks`]), and work every
+    /// output's seekability out again.
     pub fn set_forward_only<'a>(&mut self, nodes: impl IntoIterator<Item = &'a str>) {
         for id in nodes {
             if let Some(shape) = self.shapes.get_mut(id) {
@@ -167,6 +164,31 @@ impl ExecutionPlan {
             }
         }
         self.seekability = seekability(&self.shapes, &self.adjacency, &self.back_edges);
+    }
+
+    /// Per clock, by [`crate::ClockId`] index (0 is the root): whether it is at or below a
+    /// clock that follows a live rate input. Such a clock's time is integrated on the show,
+    /// so it and every node on it run only forward. Linear in the clocks.
+    pub fn forward_only_clocks(&self) -> Vec<bool> {
+        let mut forward = self.live_clocks();
+        // Parents come before the clocks they hold
+        for (i, clock) in self.clocks.iter().enumerate() {
+            let parent = forward.get(clock.parent.index()).copied().unwrap_or(false);
+            forward[i + 1] |= parent;
+        }
+        forward
+    }
+
+    /// Per clock, by [`crate::ClockId`] index (0 is the root): whether it follows a live
+    /// rate input.
+    fn live_clocks(&self) -> Vec<bool> {
+        let mut live = vec![false; self.clocks.len() + 1];
+        for input in &self.clock_inputs {
+            if let Some(slot) = live.get_mut(input.clock.index()) {
+                *slot = true;
+            }
+        }
+        live
     }
 
     /// Hand the nodes to the runtime, in insertion order. Everything else the plan answers
@@ -260,7 +282,36 @@ impl ExecutionPlan {
             "edges": edges,
             "topological_order": self.topological_order.iter().map(|id| &**id).collect::<Vec<_>>(),
             "time": self.describe_time(),
+            "clocks": self.describe_clocks(),
         })
+    }
+
+    /// `describe`'s `clocks`: one per graph, the show's first, each with its path, its
+    /// parent's path (`null` for the show's), its config rate, whether it follows a live
+    /// rate input, and whether it is seekable (not at or below a live input),
+    /// `[{"path": "", "parent": null, "rate": 1.0, "live": false, "seekable": true}, ...]`.
+    /// Rust only, like `time`.
+    fn describe_clocks(&self) -> serde_json::Value {
+        let (live, forward) = (self.live_clocks(), self.forward_only_clocks());
+        let path = |id: crate::ClockId| {
+            id.index()
+                .checked_sub(1)
+                .and_then(|i| self.clocks.get(i))
+                .map(|c| &*c.name)
+        };
+        self.clocks
+            .iter()
+            .enumerate()
+            .map(|(i, clock)| {
+                serde_json::json!({
+                    "path": &*clock.name,
+                    "parent": path(clock.parent),
+                    "rate": clock.rate,
+                    "live": live[i + 1],
+                    "seekable": !forward[i + 1],
+                })
+            })
+            .collect()
     }
 
     /// `describe`'s `time`: each node's time model and each of its outputs' seekability,

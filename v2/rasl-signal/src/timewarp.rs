@@ -146,6 +146,17 @@ impl RateCurve {
         }
     }
 
+    /// Its own rate at wall time `w`, and the wall time that state began (the segment's
+    /// start, or for the hold after an ease, the ease's end): what the show re-anchors an
+    /// integrated clock on ([`ClockSchedule::step`]).
+    fn own_piece(&self, w: f64) -> (OwnRate, f64) {
+        match self.segments[self.segment_index(w)] {
+            RateSegment::Hold { from, rate } => (OwnRate::Held(rate), from),
+            RateSegment::Ease(ease) if w >= ease.end() => (OwnRate::Held(ease.to_rate), ease.end()),
+            RateSegment::Ease(ease) => (OwnRate::Easing(ease), ease.from),
+        }
+    }
+
     /// The rate at wall time `w`.
     pub fn rate_at(&self, w: f64) -> f64 {
         match self.own_at(w).0 {
@@ -625,23 +636,55 @@ impl ClockSchedule {
     /// On the show, at a tick at wall time `w` with its parent's time then: the clock's
     /// time. A closed-form kind gives [`ClockSchedule::at`]'s value and leaves `anchor` at
     /// it; [`ClockSchedule::OnShow`] goes on from `anchor` (the clock's and its parent's
-    /// time at its last tick): a held own rate `k` adds `k` times the parent's advance,
-    /// exactly, re-anchored at the first tick of each new segment; an easing one adds the
-    /// trapezoid of its own rate over the parent's advance. Never moves back. Allocates
-    /// nothing.
+    /// time at its last tick): a held own rate `k` adds `k` times the parent's advance since
+    /// the segment's anchor, exactly, re-anchored at the first tick of each new segment (or
+    /// of a new rate on the same start); an easing one adds the trapezoid of its own rate
+    /// over the parent's advance since the last tick. Never moves back. Allocates nothing.
     pub fn step(&self, w: f64, parent: ClockTime, anchor: &mut Anchor) -> ClockTime {
-        let _ = (w, parent, anchor);
-        todo!("graph-owned clocks S2")
+        let Self::OnShow(curve) = self else {
+            let time = self.at(w, parent).expect("a closed-form schedule");
+            let rel = if parent.rate > 0.0 {
+                time.rate / parent.rate
+            } else {
+                anchor.rel
+            };
+            *anchor = Anchor::new(time.s, parent.s, rel);
+            return time;
+        };
+        match curve.own_piece(w) {
+            (OwnRate::Held(k), start) => {
+                // `!=` also re-anchors a fresh anchor (NaN)
+                if anchor.segment != start || anchor.rel != k {
+                    anchor.segment = start;
+                    anchor.s0 = anchor.s;
+                    anchor.parent_s0 = anchor.parent_s;
+                }
+                let s = (anchor.s0 + k * (parent.s - anchor.parent_s0).max(0.0)).max(anchor.s);
+                anchor.s = s;
+                anchor.parent_s = parent.s;
+                anchor.rel = k;
+                ClockTime {
+                    s,
+                    rate: k * parent.rate,
+                }
+            }
+            (OwnRate::Easing(ease), _) => anchor.trapezoid(ease.rate_at(w), parent),
+        }
     }
 }
 
 /// What the show keeps per clock to step a [`ClockSchedule::OnShow`] clock: its time, its
-/// parent's and its own rate at its last tick, and the start of the segment it was
-/// anchored for. Lives in the show's table; never allocated on the show.
+/// parent's and its own rate at its last tick, and the anchor of the held segment it is on.
+/// Lives in the show's table; never allocated on the show.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Anchor {
-    /// Wall start of the own-rate segment it was anchored for; NaN before its first tick.
+    /// Wall start of the held own-rate segment it was anchored for; NaN when it is on none
+    /// (before its first tick, while easing, or while following a live input).
     segment: f64,
+    /// Its show time where that segment was anchored.
+    s0: f64,
+    /// Its parent's show time where that segment was anchored.
+    parent_s0: f64,
     /// Its show time at its last tick.
     s: f64,
     /// Its parent's show time at its last tick.
@@ -657,6 +700,8 @@ impl Anchor {
     pub const fn new(s: f64, parent_s: f64, rel: f64) -> Self {
         Self {
             segment: f64::NAN,
+            s0: s,
+            parent_s0: parent_s,
             s,
             parent_s,
             rel,
@@ -666,6 +711,35 @@ impl Anchor {
     /// Its show time at its last tick.
     pub const fn time(&self) -> f64 {
         self.s
+    }
+
+    /// Its own rate (relative to its parent) at its last tick.
+    pub const fn own_rate(&self) -> f64 {
+        self.rel
+    }
+
+    /// On the show, at a tick of a clock that follows a live rate input reading `rel` (its
+    /// own rate, 0 or more; a non-finite value holds the last one): its time, by the
+    /// trapezoid rule over its parent's advance since the last tick, as the C++ TWarp did.
+    /// Never moves back. Allocates nothing.
+    pub fn follow(&mut self, rel: f64, parent: ClockTime) -> ClockTime {
+        let rel = if rel.is_finite() {
+            rel.max(0.0)
+        } else {
+            self.rel
+        };
+        self.trapezoid(rel, parent)
+    }
+
+    /// Add the trapezoid of the own rate, from the last tick's to `rel`, over the parent's
+    /// advance since then; leaves it on no held segment.
+    fn trapezoid(&mut self, rel: f64, parent: ClockTime) -> ClockTime {
+        let s = self.s + 0.5 * (self.rel + rel) * (parent.s - self.parent_s).max(0.0);
+        *self = Self::new(s, parent.s, rel);
+        ClockTime {
+            s,
+            rate: rel * parent.rate,
+        }
     }
 }
 
@@ -1046,6 +1120,97 @@ mod tests {
             schedule.at(5.0, ClockTime { s: 9.0, rate: 2.0 }).unwrap(),
             ClockTime { s: 7.0, rate: 0.0 }
         );
+    }
+
+    #[test]
+    fn test_step_on_a_closed_form_kind_gives_its_value_and_anchors_there() {
+        let scaled = ClockSchedule::Pieces(Box::new([ClockPiece::Scaled {
+            w0: 0.0,
+            s0: 0.0,
+            parent_s0: 0.0,
+            k: 0.5,
+        }]));
+        let parent = ClockTime { s: 8.0, rate: 2.0 };
+        let mut anchor = Anchor::new(0.0, 0.0, 1.0);
+        let time = scaled.step(4.0, parent, &mut anchor);
+        assert_eq!(Some(time), scaled.at(4.0, parent));
+        assert_eq!(
+            (anchor.time(), anchor.parent_s, anchor.own_rate()),
+            (4.0, 8.0, 0.5)
+        );
+        assert_eq!(
+            ClockSchedule::Inherits.step(4.0, parent, &mut anchor),
+            parent
+        );
+        assert_eq!(
+            (anchor.time(), anchor.parent_s, anchor.own_rate()),
+            (8.0, 8.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn test_an_integrated_held_rate_is_exact_and_re_anchors_at_each_new_segment() {
+        let mut curve = RateCurve::hold(0.0, 0.5);
+        let mut anchor = Anchor::new(10.0, 4.0, 0.5);
+        // A parent running at an uneven rate: k times its advance, exactly
+        let parent = |w: f64| ClockTime {
+            s: 4.0 + w * w,
+            rate: 2.0 * w,
+        };
+        for w in [1.0, 2.0, 3.0] {
+            let time = ClockSchedule::OnShow(curve.clone()).step(w, parent(w), &mut anchor);
+            assert_eq!(time.s, 10.0 + 0.5 * w * w);
+            assert_eq!(time.rate, 0.5 * parent(w).rate);
+        }
+        // A new segment from 3.5: re-anchored at the first tick in it, so no jump
+        curve.ease_to(3.5, 2.0, 0.0);
+        let at3 = anchor.time();
+        let time = ClockSchedule::OnShow(curve.clone()).step(4.0, parent(4.0), &mut anchor);
+        assert_eq!(time.s, at3 + 2.0 * (16.0 - 9.0));
+        // A second command with the same start but another rate re-anchors too
+        curve.ease_to(3.5, 1.0, 0.0);
+        let at4 = anchor.time();
+        let time = ClockSchedule::OnShow(curve.clone()).step(5.0, parent(5.0), &mut anchor);
+        assert_eq!(time.s, at4 + (25.0 - 16.0));
+    }
+
+    #[test]
+    fn test_an_integrated_ease_takes_the_trapezoid_and_never_moves_back() {
+        let mut curve = RateCurve::hold(0.0, 1.0);
+        curve.ease_to(1.0, 0.0, 1.0);
+        let schedule = ClockSchedule::OnShow(curve.clone());
+        let mut anchor = Anchor::new(0.0, 0.0, 1.0);
+        let mut last = 0.0;
+        let steps = 1000;
+        for i in 1..=3 * steps {
+            let w = 3.0 * f64::from(i) / f64::from(3 * steps);
+            let time = schedule.step(w, ClockTime::root(w), &mut anchor);
+            assert!(time.s >= last, "moved back at {w}");
+            last = time.s;
+        }
+        // 1 s at 1, then half the ease's second (the quintic is symmetric), then held at 0
+        assert!((last - 1.5).abs() < 1e-6, "{last}");
+        // A parent that goes back is not followed back
+        let back = schedule.step(3.5, ClockTime { s: 1.0, rate: 1.0 }, &mut anchor);
+        assert_eq!(back.s, last);
+    }
+
+    #[test]
+    fn test_follow_integrates_a_live_rate_and_holds_bad_values() {
+        let mut anchor = Anchor::new(1.0, 1.0, 1.0);
+        assert_eq!(anchor.follow(3.0, ClockTime::root(2.0)).s, 3.0);
+        assert_eq!(anchor.own_rate(), 3.0);
+        let held = anchor.follow(f64::NAN, ClockTime::root(3.0));
+        assert_eq!((held.s, held.rate), (6.0, 3.0));
+        let clamped = anchor.follow(-1.0, ClockTime::root(4.0));
+        assert_eq!((clamped.s, clamped.rate), (7.5, 0.0));
+        // Then its own curve again, from where it was
+        let time = ClockSchedule::OnShow(RateCurve::hold(0.0, 2.0)).step(
+            5.0,
+            ClockTime::root(5.0),
+            &mut anchor,
+        );
+        assert_eq!(time.s, 9.5);
     }
 
     /// A parent frozen at one time and rate.

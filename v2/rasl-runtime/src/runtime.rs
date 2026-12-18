@@ -1244,11 +1244,6 @@ impl Runtime {
                     at,
                     now,
                 );
-                for clock in &next.live_dropped {
-                    // It no longer follows a live input and now holds clocks: back to its
-                    // schedule's time
-                    tracing::warn!(clock = %clock, "clock_live_time_dropped");
-                }
                 self.clocks.install(next, &update.plan.clock_inputs)
             });
         let plan = Arc::new(std::mem::take(&mut update.plan));

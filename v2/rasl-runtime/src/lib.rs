@@ -54,7 +54,7 @@ pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{
     edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, NewSettings, NodeObjectsError,
-    NodeSettings, NodeTime, PlanUpdate, PortKey, RunPlan, SimpleInput, MAX_TRANSITION_S,
+    NodeSettings, PlanUpdate, PortKey, RunPlan, SimpleInput, MAX_TRANSITION_S,
 };
 pub use resources::ResourceRegistry;
 pub use runtime::{

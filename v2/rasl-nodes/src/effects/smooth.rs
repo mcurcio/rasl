@@ -318,13 +318,6 @@ fn clip(d: f32, limit: f32) -> f32 {
 
 #[async_trait::async_trait]
 impl Node for SmoothNode {
-    /// Yes, and there is nothing to shift: it reads only the wall clock (`tick.t`, `dt`),
-    /// never show time, so a move to another show clock leaves it as it is (Matt,
-    /// 2026-12-17: keep it running rather than restart it).
-    fn rebases_show_time(&self) -> bool {
-        true
-    }
-
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {

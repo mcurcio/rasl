@@ -14,9 +14,6 @@
 //!
 //! - a node only in the new plan is **added**, one only in the old is **removed**;
 //! - a node whose type changed is **restarted** (a new object is started);
-//! - a node moved to another show clock is left to the runtime, which keeps it running if
-//!   both clocks show the same time at the swap and restarts it otherwise (time model
-//!   decision 2);
 //! - a node whose type restarts when its wiring changes (`restart_on_wiring_change`) is
 //!   **restarted** when the ports it has connected changed, inputs or outputs, whoever's
 //!   `connect` line changed them (as Python);
@@ -25,8 +22,12 @@
 //! - a node whose incoming connections alone changed is **rerouted**;
 //! - every other node keeps running untouched.
 //!
-//! A change to the show clocks (a `clock` block added, removed, moved, or its rate or live
-//! input changed) goes to the runtime with the update, which applies the time model's
+//! A node's clock is its graph's, named by the graph's path, so a node keeps its clock for
+//! as long as it keeps its id: moving a node into or out of a nested graph renames it, and
+//! it is removed and added. Working the update out is linear in the nodes and edges.
+//!
+//! A change to the show clocks (a nested graph added or removed, a `clock` block's rate or
+//! live input changed) goes to the runtime with the update, which applies the time model's
 //! reload rules (`rasl_runtime::clocks`): a new clock starts at its parent's time, a kept
 //! clock keeps its time, and a config rate edit eases over the transition and ends any
 //! clock command's hold on that clock. A change outside the graphs that only applies at the next start (the `ui` block, `runtime`'s
@@ -37,7 +38,7 @@
 //! positional values are settings here, so changing one updates the node (in place when it
 //! can) where Python restarts it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -125,64 +126,39 @@ pub fn needs_restart(
 
 /// The update that turns `running` into `engine`'s plan, with `engine`'s transition, or
 /// `None` when neither a node nor a show clock changes. Takes the node objects the update
-/// starts out of `engine`.
+/// starts out of `engine`. Linear in the nodes, edges and clocks of the two plans.
 pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate> {
     let new = &engine.plan;
     let clocks_changed = new.clocks != running.clocks || new.clock_inputs != running.clock_inputs;
-    let incoming = |plan: &RunPlan, id: &str| -> Vec<Edge> {
-        let mut edges: Vec<Edge> = plan.edges().filter(|e| &*e.target == id).cloned().collect();
-        edges.sort_by(|a, b| {
-            (&a.target_port, &a.source, &a.source_port).cmp(&(
-                &b.target_port,
-                &b.source,
-                &b.source_port,
-            ))
-        });
-        edges
-    };
+    let (old_edges, new_edges) = (Edges::of(running), Edges::of(new));
+    let old_nodes: HashSet<&str> = running.node_order().iter().map(|id| &**id).collect();
+    let new_nodes: HashSet<&str> = new.node_order().iter().map(|id| &**id).collect();
+    let restarts_on_wiring: HashSet<&str> = engine
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.restart_on_wiring_change())
+        .map(|(id, _)| &**id)
+        .collect();
     let mut added = Vec::new();
     let mut restarted = Vec::new();
     let mut updated = Vec::new();
     let mut rerouted = Vec::new();
-    let mut moved = Vec::new();
     for id in new.node_order() {
-        if !running.contains(id) {
+        if !old_nodes.contains(&**id) {
             added.push(Arc::clone(id));
             continue;
         }
         let (old_settings, new_settings) = (running.settings.get(id), new.settings.get(id));
-        let same_type = match (old_settings, new_settings) {
-            (Some(a), Some(b)) => std::ptr::eq(a.node_type, b.node_type),
-            _ => false,
+        let (Some(old_s), Some(new_s)) = (old_settings, new_settings) else {
+            restarted.push(Arc::clone(id));
+            continue;
         };
-        if !same_type {
+        if !std::ptr::eq(old_s.node_type, new_s.node_type) {
             restarted.push(Arc::clone(id));
             continue;
         }
-        // A node moved to another show clock: the runtime keeps or restarts it (decision 2)
-        let to = new.clock_name(id);
-        if running.clock_name(id) != to {
-            moved.push(format!(
-                "moved node \"{id}\" to {}",
-                if to.is_empty() {
-                    "the show's clock".to_owned()
-                } else {
-                    format!("clock {to}")
-                }
-            ));
-        }
-        let (old_s, new_s) = (
-            old_settings.expect("same type"),
-            new_settings.expect("same type"),
-        );
-        let rewired = incoming(running, id) != incoming(new, id);
-        let restarts_on_wiring = engine
-            .nodes
-            .iter()
-            .find(|(n, _)| n == id)
-            .is_some_and(|(_, node)| node.restart_on_wiring_change());
         // Its inputs or outputs, whoever's connect line changed them (Python's reload)
-        if restarts_on_wiring && running.wiring(id) != new.wiring(id) {
+        if restarts_on_wiring.contains(&**id) && old_edges.wiring(id) != new_edges.wiring(id) {
             restarted.push(Arc::clone(id));
         } else if old_s.config != new_s.config {
             updated.push(NewSettings {
@@ -190,18 +166,17 @@ pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate>
                 node_type: new_s.node_type,
                 config: new_s.config.clone(),
             });
-        } else if rewired {
+        } else if old_edges.incoming(id) != new_edges.incoming(id) {
             rerouted.push(Arc::clone(id));
         }
     }
     let removed: Vec<Arc<str>> = running
         .node_order()
         .iter()
-        .filter(|id| !new.contains(id))
+        .filter(|id| !new_nodes.contains(&***id))
         .cloned()
         .collect();
     if !clocks_changed
-        && moved.is_empty()
         && added.is_empty()
         && removed.is_empty()
         && restarted.is_empty()
@@ -210,10 +185,10 @@ pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate>
     {
         return None;
     }
-    let fresh: Vec<Arc<str>> = added.iter().chain(&restarted).cloned().collect();
+    let fresh: HashSet<&str> = added.iter().chain(&restarted).map(|id| &**id).collect();
     let nodes = std::mem::take(&mut engine.nodes)
         .into_iter()
-        .filter(|(id, _)| fresh.iter().any(|f| f == id))
+        .filter(|(id, _)| fresh.contains(&**id))
         .collect();
     let mut changes = Vec::new();
     for (kind, ids) in [
@@ -227,7 +202,6 @@ pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate>
     if clocks_changed {
         changes.extend(clock_changes(running, new));
     }
-    changes.extend(moved);
     // The runtime decides whether a node takes them in place or is rebuilt
     changes.extend(
         updated
@@ -248,33 +222,90 @@ pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate>
     })
 }
 
-/// What changed between two plans' show clocks, each as `clock <name> <what>`.
+/// A plan's edges indexed once by node: each node's incoming edges in a fixed order, and the
+/// ports each node has connected.
+struct Edges<'p> {
+    incoming: HashMap<&'p str, Vec<&'p Edge>>,
+    /// Each node's connected (input, output) port names, a back edge included.
+    wiring: HashMap<&'p str, (Vec<&'p str>, Vec<&'p str>)>,
+}
+
+impl<'p> Edges<'p> {
+    fn of(plan: &'p RunPlan) -> Self {
+        let mut incoming: HashMap<&str, Vec<&Edge>> = HashMap::new();
+        let mut wiring: HashMap<&str, (Vec<&str>, Vec<&str>)> = HashMap::new();
+        for edge in plan.edges() {
+            incoming.entry(&edge.target).or_default().push(edge);
+            wiring
+                .entry(&edge.target)
+                .or_default()
+                .0
+                .push(&edge.target_port);
+            wiring
+                .entry(&edge.source)
+                .or_default()
+                .1
+                .push(&edge.source_port);
+        }
+        for edges in incoming.values_mut() {
+            edges.sort_by(|a, b| {
+                (&a.target_port, &a.source, &a.source_port).cmp(&(
+                    &b.target_port,
+                    &b.source,
+                    &b.source_port,
+                ))
+            });
+        }
+        for (inputs, outputs) in wiring.values_mut() {
+            for ports in [inputs, outputs] {
+                ports.sort_unstable();
+                ports.dedup();
+            }
+        }
+        Self { incoming, wiring }
+    }
+
+    /// `id`'s incoming edges, sorted by port, then source.
+    fn incoming(&self, id: &str) -> &[&'p Edge] {
+        self.incoming.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    /// `id`'s connected input and output ports.
+    fn wiring(&self, id: &str) -> Option<&(Vec<&'p str>, Vec<&'p str>)> {
+        self.wiring.get(id)
+    }
+}
+
+/// What changed between two plans' show clocks, each as `clock <name> <what>`. Linear in
+/// the clocks.
 fn clock_changes(running: &RunPlan, new: &RunPlan) -> Vec<String> {
+    let before: HashMap<&str, &rasl_graph::ClockSpec> =
+        running.clocks.iter().map(|c| (&*c.name, c)).collect();
+    let after: HashMap<&str, &rasl_graph::ClockSpec> =
+        new.clocks.iter().map(|c| (&*c.name, c)).collect();
     let mut changes = Vec::new();
+    let mut removed = false;
     for clock in &running.clocks {
-        match new.clocks.iter().find(|c| c.name == clock.name) {
-            None => changes.push(format!("clock {} removed", clock.name)),
+        match after.get(&*clock.name) {
+            None => {
+                removed = true;
+                changes.push(format!("clock {} removed", clock.name));
+            }
             Some(c) if c.rate != clock.rate => changes.push(format!(
                 "clock {} rate {} to {}",
                 clock.name, clock.rate, c.rate
             )),
-            Some(c) if c != clock => changes.push(format!("clock {} moved", clock.name)),
+            Some(c) if *c != clock => changes.push(format!("clock {} moved", clock.name)),
             Some(_) => {}
         }
     }
+    let mut added = false;
     for clock in &new.clocks {
-        if !running.clocks.iter().any(|c| c.name == clock.name) {
+        if !before.contains_key(&*clock.name) {
+            added = true;
             changes.push(format!("clock {} added", clock.name));
         }
     }
-    let removed = running
-        .clocks
-        .iter()
-        .any(|c| !new.clocks.iter().any(|n| n.name == c.name));
-    let added = new
-        .clocks
-        .iter()
-        .any(|c| !running.clocks.iter().any(|r| r.name == c.name));
     if removed && added {
         // Clocks are matched by name, so a rename reads as both
         changes.push(
