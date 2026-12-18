@@ -16,7 +16,7 @@ use crate::reload::publisher::{FilesWriter, RunningWriter};
 use crate::settings::{needs_restart, RuntimeSettings, UiSettings};
 
 /// What the running config started as. Built by the composition root from the load it
-/// started from (knobly's first watch event, K1, from 3e on).
+/// started from (knobly's first watch event, [`crate::reload::watch_files`]).
 #[derive(Clone)]
 pub struct Started {
     /// The root file.
@@ -33,8 +33,8 @@ pub struct Started {
     pub runtime: RuntimeSettings,
 }
 
-/// What the watch thread does with each load: the one place that rule lives, whatever
-/// feeds it (the file check in 3a, knobly's watch callback in 3e). Not `Clone`.
+/// What the watch thread does with each load: the one place that rule lives
+/// ([`crate::reload::ConfigWatch::feed`] calls it with each of knobly's events). Not `Clone`.
 pub struct WatchThread {
     files: FilesWriter,
     slot: HandoffWriter<Load>,
@@ -51,7 +51,7 @@ impl WatchThread {
     /// event: SAVED when it has a version (`FilesWriter::saved`), STATUS with `files`
     /// cleared when it is unreadable (`FilesWriter::unreadable`). All under the publisher's
     /// lock, so the reload task reports nothing of `load` before them. Synchronous and
-    /// quick, never waits (knobly calls it on its own thread). Once the reload task has
+    /// quick, never waits (the watch thread calls it between knobly's looks). Once the reload task has
     /// ended, the slot gives `load` straight back, and it is SUPERSEDED too: never applied.
     pub fn hand_over(&self, load: Load) {
         let files = match &load {

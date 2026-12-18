@@ -1,15 +1,17 @@
-//! Applying without files or a timer: loads made in memory ([`Load::of_texts`]) handed to
-//! the watch step, the reload task building them and sending each update to a real runtime
-//! running inline on a simulated clock, and the change events a subscriber sees.
+//! Applying: loads made in memory ([`Load::of_texts`]) handed to the watch step by hand, and
+//! files in a temp folder fed to it by knobly's watch ([`watch_files`]); the reload task
+//! building them and sending each update to a real runtime, and the change events a
+//! subscriber sees. No test waits on a timer: a save is followed by [`Watching::look_now`].
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rasl_config::reload::{
-    applying, plan_update, ChangeEvent, ChangeStream, NextPlan, ReloadProblem, RunningGraph,
-    Started,
+    applying, plan_update, watch_files, ChangeEvent, ChangeStream, ConfigWatch, NextPlan,
+    ReloadProblem, RunningGraph, Started, Watching,
 };
-use rasl_config::{build, Built, FilesVersion, Load};
+use rasl_config::{build, load_files, Built, FilesVersion, Load, ReadError};
 use rasl_graph::GraphView;
 use rasl_runtime::{find_rate_drivers, RunPlan, Runtime, RuntimeOptions, ShowMode, SimClock};
 
@@ -159,7 +161,11 @@ async fn each_load_is_saved_then_reloaded_or_failed_in_order() {
 /// What the config `text` starts as, and a headless runtime's handle that takes updates
 /// and never applies them (the runtime is never run).
 fn started(text: &str) -> (Started, FilesVersion, Runtime) {
-    let first = load(text);
+    started_of(load(text), "c.conf")
+}
+
+/// [`started`] for a config at `root` that loaded as `first`.
+fn started_of(first: Load, root: &str) -> (Started, FilesVersion, Runtime) {
     let start = version(&first);
     let Load::Loaded { tree: Ok(tree), .. } = first else {
         panic!("the first config loads");
@@ -169,7 +175,7 @@ fn started(text: &str) -> (Started, FilesVersion, Runtime) {
     let (plan, nodes) = RunPlan::from_execution_plan(plan);
     let rates = find_rate_drivers(&plan, &nodes).unwrap();
     let started = Started {
-        root: "c.conf".into(),
+        root: root.into(),
         version: start.clone(),
         plan: plan.clone(),
         graph: Arc::new(RunningGraph { graph: view, rates }),
@@ -364,4 +370,171 @@ impl tracing::Subscriber for Warned {
     }
     fn enter(&self, _: &tracing::span::Id) {}
     fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// A config file of its own in a temp folder, written with `text`; the folder goes on drop.
+struct ConfigFile {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl ConfigFile {
+    fn new(name: &str, text: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("rasl-watch-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.conf");
+        std::fs::write(&path, text).unwrap();
+        Self { dir, path }
+    }
+
+    /// Save `text`, and the version a plain load of it has.
+    fn save(&self, text: &str) -> FilesVersion {
+        std::fs::write(&self.path, text).unwrap();
+        version(&load_files(&self.path))
+    }
+}
+
+impl Drop for ConfigFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// knobly's watch on `file`: its first load as what the show started as (a headless
+/// runtime's), and Applying over it.
+fn watched(file: &ConfigFile) -> (Started, FilesVersion, Runtime, ConfigWatch) {
+    let (first, watch) = watch_files(&file.path);
+    let (started, start, show) = started_of(first, &file.path.to_string_lossy());
+    (started, start, show, watch)
+}
+
+/// Save, then look now: the save is whole, so the watch loads it at once.
+fn save(file: &ConfigFile, watching: &Watching, text: &str) -> FilesVersion {
+    let saved = file.save(text);
+    watching.look_now();
+    saved
+}
+
+/// knobly's first event is the load the show starts from (K1): a save right after it, before
+/// anything feeds the watch step, is SAVED. The file check this replaced took its first look
+/// as its baseline, so the same save made before that look was never seen (erratum E23).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_right_after_the_first_load_is_saved() {
+    let file = ConfigFile::new("first-look", &text("1.0"));
+    let (started, start, show, watch) = watched(&file);
+    // A plain load of the same files has the watch's version (K3)
+    assert_eq!(version(&load_files(&file.path)), start);
+    let edited = file.save(&text("2.0"));
+    assert_ne!(edited, start);
+
+    let applying = applying(started, show.handle());
+    let mut stream = applying.changes.subscribe();
+    assert!(matches!(next(&mut stream).await, Some(ChangeEvent::Status(s)) if s.running == start));
+    let watching = watch.feed(applying.watch);
+    watching.look_now();
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Saved { files: edited })
+    );
+    drop(watching);
+    drop(show);
+}
+
+/// An unreadable root through the watch: STATUS without a files version, then RELOAD_FAILED
+/// (the root not found); written back, SAVED and RELOADED. Closing the watch ends its thread,
+/// and with it the reload task and every stream.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_root_is_reported_then_its_fix_reloads() {
+    let file = ConfigFile::new("unreadable", &text("1.0"));
+    let (started, start, show, watch) = watched(&file);
+    let applying = applying(started, show.handle());
+    let changes = applying.changes.clone();
+    let mut stream = changes.subscribe();
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Status(_))
+    ));
+    let reload = tokio::spawn(applying.reload);
+    let watching = watch.feed(applying.watch);
+
+    std::fs::remove_file(&file.path).unwrap();
+    watching.look_now();
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Status(s)) if s.files.is_none() && s.running == start
+    ));
+    let Some(ChangeEvent::ReloadFailed { files, problem, .. }) = next(&mut stream).await else {
+        panic!("RELOAD_FAILED for the unreadable root");
+    };
+    assert_eq!(files, None);
+    assert!(
+        matches!(&*problem, ReloadProblem::Unreadable(ReadError::NotFound(_))),
+        "{problem}"
+    );
+
+    // Written back as it started: the plan the show runs, so no update to send
+    let back = save(&file, &watching, &text("1.0"));
+    assert_eq!(back, start);
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Saved {
+            files: back.clone()
+        })
+    );
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Reloaded { running, .. }) if running == back
+    ));
+    assert_eq!(changes.status().files, Some(back));
+
+    drop(watching);
+    reload.await.unwrap();
+    assert_eq!(next(&mut stream).await, None);
+    drop(show);
+}
+
+/// Two saves through the watch before the reload task takes the first: the first is
+/// SUPERSEDED, and the reload task takes only the second.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_pushed_out_by_the_next_is_superseded() {
+    let file = ConfigFile::new("superseded", &text("1.0"));
+    let (started, start, show, watch) = watched(&file);
+    let applying = applying(started, show.handle());
+    let mut stream = applying.changes.subscribe();
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Status(_))
+    ));
+    let watching = watch.feed(applying.watch);
+
+    // The reload task is not running yet: the second save pushes the first out
+    let pushed = save(&file, &watching, &text("2.0"));
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Saved {
+            files: pushed.clone()
+        })
+    );
+    let newer = save(&file, &watching, &text("1.0"));
+    assert_eq!(newer, start);
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Superseded { files: pushed })
+    );
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Saved {
+            files: newer.clone()
+        })
+    );
+    // The last load is the one the reload task takes (the plan the show runs: no update)
+    let reload = tokio::spawn(applying.reload);
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Reloaded { running, .. }) if running == newer
+    ));
+    drop(watching);
+    reload.await.unwrap();
+    assert_eq!(next(&mut stream).await, None);
+    drop(show);
 }

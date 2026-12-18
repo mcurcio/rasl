@@ -39,9 +39,6 @@ pub struct Engine {
     pub description: serde_json::Value,
     /// The same graph's nodes, edges and order, as the web server reports them.
     pub graph: GraphView,
-    /// Every file the config was read from, in load order (a shipped file's `rasl:` name
-    /// too, which no file on disk has).
-    pub documents: Vec<PathBuf>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -63,13 +60,18 @@ impl Engine {
     /// [`LoadError`] if the file does not exist, does not load, or is invalid.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, LoadError> {
         let path = path.as_ref();
-        let (version, tree, documents) = match rasl_config::load_files(path) {
-            Load::Loaded {
-                version,
-                tree,
-                paths,
-            } => (version, tree?, paths),
-            Load::Unreadable { error, .. } => return Err(error.into()),
+        Self::of_load(path, rasl_config::load_files(path))
+    }
+
+    /// The config at `path` from `load`, one load of its files (a watched config's first,
+    /// [`rasl_config::reload::watch_files`]): build its graph and read its settings.
+    ///
+    /// # Errors
+    /// [`LoadError`] if the file could not be read, or does not load, or is invalid.
+    pub fn of_load(path: &Path, load: Load) -> Result<Self, LoadError> {
+        let (version, tree) = match load {
+            Load::Loaded { version, tree } => (version, tree?),
+            Load::Unreadable { error } => return Err(error.into()),
         };
         let rasl_config::Built { plan, ui, runtime } = rasl_config::build(&tree)?;
         let description = plan.describe();
@@ -84,7 +86,6 @@ impl Engine {
             runtime,
             description,
             graph,
-            documents,
         })
     }
 
