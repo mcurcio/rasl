@@ -49,13 +49,71 @@ import-linter does.
   `rasl-graph/tests/contract.rs` is a worked example.
 - **Time** (`rasl-graph`, Rust only; node contract v2.3, owner 2026-12-17): `Node::time_model`
   says how a node's payloads depend on time: `Stateful` (the default), `Pure` (a function of
-  `tick.t`, its settings and this tick's inputs, the same for a fresh node and in any order of
-  `t`) or `External` (the outside world). The builder reads it once and works out each
+  its show time `tick.show.t`, its settings and this tick's inputs, the same for a fresh node
+  and in any order of `t`) or `External` (the outside world). The builder reads it once and works out each
   output's `Seekability` (`ExecutionPlan::seekability`): `Seekable`, `ForwardOnly` (something
   stateful upstream, or a back edge) or `Live` (something external upstream, or a pushed
   output); `describe` shows both under `time`, which `python_comparable` drops for the parity
   plan dumps. A node that declares `Pure` proves it with `rasl_graph::testing::assert_pure`;
   `rasl-nodes/tests/time.rs` classifies every node type and holds the proofs.
+- **Show clocks** (`rasl-config`, `rasl-runtime`; Rust only): every graph owns one show clock,
+  and a node runs on the clock of the graph it is written in, so slowing, pausing or easing a
+  graph moves everything inside it in step. The show's clock (the running graph's, path `""`)
+  sits in the hidden root clock, which is the wall clock; a nested graph's (a node of a graph
+  type, path `left` or `left/inner`) sits in its outer graph's. A graph input's plan node runs
+  on the outer graph's clock.
+  - **Config**: an optional settings block, `clock { rate <r>; connect <node>[.<port>]; }`,
+    that never holds nodes. On a running graph block it sets the show's rate (one block across
+    all running graph blocks, included files too); in a graph type's body, the default rate of
+    every node of the type; on a nested graph's node, that graph's rate and, only there, a
+    live rate input (one `connect`, no slice, naming a node of the graph the node line is
+    written in). `rate` is show seconds per second of the outer graph's clock, a finite number
+    0 or more (0 starts it paused). A nested graph's rate is its node's `rate`, else its
+    type's, else 1; the show's is its block's, else 1. With no `clock` block anywhere, every
+    graph runs at wall time. A type may not name a `param` `clock`.
+  - **Show time and wall time**: a node reads its clock as `tick.show` (`t`, `dt`, `rate`);
+    `tick.t` stays the wall clock. Waveform, Twinkle, Bands and Cycle run on show time;
+    transitions, eases, smoothing and cue fades run on the wall clock, so a paused graph's
+    generators freeze while a crossfade still finishes.
+  - **Live rate input**: the output's first value, read each tick, is the rate relative to
+    the parent from the next tick; a negative value counts as 0, a non-finite one holds the
+    rate, and with no value (node disabled, failed, not yet published) the clock runs at its
+    own configured or commanded rate. A clock with a live input, one that has had one, and
+    every clock inside either are integrated on the show thread and forward-only (not
+    seekable) until that graph is removed or the show restarts.
+  - **Commands**: `RuntimeHandle::clock(path, ClockCommand)`, with `SetRate { rate, seconds }`,
+    `Start { seconds }` and `Stop { seconds }`, each eased over wall seconds, on any graph's
+    clock, the show's (`""`) included; every graph inside follows. An unknown path is
+    `ClockError::NoSuchClock`, logged (the call does not fail). A command holds until a
+    reload changes that clock's config rate.
+  - **Reloads**: clocks match by path. A kept clock keeps its time, a new one starts at its
+    outer graph's time, a removed graph's clock goes with its nodes, and a config rate edit
+    eases over the update's transition. Moving nodes into or out of a nested graph changes
+    their ids, so they restart. The runtime refuses an update in which a kept node changes
+    clock (`UpdateRefused::ClockMoved`) or a kept clock changes parent
+    (`UpdateRefused::ClockReparented`); config never makes one.
+  - **Cost**: no limit on nesting depth or on the number of graphs (`ClockId` is a `u32`;
+    the show's table is sized at install). A clock nobody has slowed (rate 1, never
+    commanded, no live input) copies its outer graph's time each tick; a held rate is one
+    multiply-add; only an easing rate is integrated. Two timed tests hold this (see "Build and
+    test"): 1000 unchanged nested graphs add at most 1% to a tick over the same nodes written
+    flat, and twice the graphs cost at most 2.5 times as much to reload.
+  - **Parity**: on a clock whose chain inherits to the root, `tick.show.t` and `tick.show.dt`
+    are `tick.t` and `tick.dt` bit for bit. `describe` lists the clocks under `clocks` (path,
+    parent, rate, live, seekable); `python_comparable` drops them.
+  - **Python** refuses a `clock` block wherever it is written (`rasl/clock-unsupported`).
+
+  | Code | When |
+  |---|---|
+  | `rasl/clock-syntax` | a `clock` line with values or no block, or `rate` given twice |
+  | `rasl/clock-rate` | a `rate` that is not one finite number, 0 or more |
+  | `rasl/clock-input` | a `connect` outside a nested graph's node, a second one, a slice, or a node or output that does not exist |
+  | `rasl/duplicate-clock` | two `clock` blocks for one graph, naming both places |
+  | `rasl/clock-place` | a `clock` block on a node of a registered node type |
+  | `rasl/unknown-directive` | a line other than `rate` or `connect` in a `clock` block |
+  | `rasl/graph-type-line` | a type's `param` named `clock` |
+  | `rasl/graph-type-scope` | a type's clock `connect` naming a node outside the type |
+  | `rasl/clock-unsupported` | (Python) any `clock` block |
 - **Real time** (owner, 2026-12-17): `pull` and end-of-tick hooks run on the show thread
   and, in the steady state, never block, lock, make a system call, or allocate or free.
   - Outputs are double-buffered as Python's `OutputPort` (`PortIo::acquire`, `commit`,
@@ -145,4 +203,12 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo test --release -p rasl-parity --test rust_parity -- --ignored   # every golden trace, end to end
+```
+
+Two timed tests are `#[ignore]`d, because timing is too noisy for CI; run them locally in a
+release build:
+
+```bash
+cargo test --release -p rasl-app --test nesting_cost -- --ignored --nocapture   # nesting adds at most 1% to a tick
+cargo test --release -p rasl-app --test reload_cost -- --ignored --nocapture    # reload cost is linear in the graphs
 ```
