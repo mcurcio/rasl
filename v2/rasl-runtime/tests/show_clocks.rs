@@ -96,13 +96,15 @@ async fn test_a_command_through_the_handle_is_applied_by_the_control_side() {
     let (plan, _) = two_sinks();
     let (slow, _) = run(plan, 21, |n, rt| {
         if n == 10 {
-            rt.handle().clock(
-                "half",
-                ClockCommand::SetRate {
-                    rate: 1.0,
-                    seconds: 0.0,
-                },
-            );
+            rt.handle()
+                .clock(
+                    "half",
+                    ClockCommand::SetRate {
+                        rate: 1.0,
+                        seconds: 0.0,
+                    },
+                )
+                .unwrap();
             rt.apply_clock_commands();
         }
     })

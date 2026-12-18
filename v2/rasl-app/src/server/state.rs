@@ -1,5 +1,6 @@
-//! What the web server reads: the runtime's published statistics and node states (through
-//! its [`RuntimeHandle`]) and the config reload's STATUS and events ([`Changes`]). A port of
+//! What the web server reads: the runtime's published statistics, node states, node events
+//! and clocks (through its [`RuntimeHandle`], which also takes clock commands) and the config
+//! reload's STATUS and events ([`Changes`]). A port of
 //! `rasl/app/server/state.py`.
 //!
 //! Every read is of a copy the runtime has published (the statistics' triple buffer, the
@@ -58,6 +59,12 @@ impl AppState {
     /// The config reload's STATUS and events.
     pub fn changes(&self) -> &Changes {
         &self.changes
+    }
+
+    /// The runtime: its clocks, clock commands and node events, which the server passes on
+    /// as they are.
+    pub fn runtime(&self) -> &RuntimeHandle {
+        &self.handle
     }
 
     /// The statistics the show last published.

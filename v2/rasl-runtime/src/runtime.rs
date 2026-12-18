@@ -18,7 +18,7 @@ use rasl_graph::{commit_update, Node, NodeError, TickContext};
 use tokio::sync::{oneshot, Notify};
 
 use crate::clock::{Clock, SystemClock};
-use crate::clocks::{check_clocks, ClockCommand, ClockControl, ClockError};
+use crate::clocks::{check_clocks, ClockCommand, ClockControl, ClockError, ClockHub, ClockReads};
 use crate::diagnostics::TimingStats;
 use crate::events::event_rings;
 use crate::executor::{panicked, Executor};
@@ -234,6 +234,7 @@ pub struct RuntimeHandle {
     stats: Arc<Mutex<MailboxReader<Stats>>>,
     ledger: Arc<Ledger>,
     clock: Arc<dyn Clock>,
+    clocks: Arc<ClockHub>,
 }
 
 impl std::fmt::Debug for RuntimeHandle {
@@ -251,19 +252,47 @@ impl RuntimeHandle {
     /// stays continuous unless the control side is late by more than that lead: then a
     /// stepped `SetRate` or `Stop` jumps show time by the rate change times the lateness
     /// (eased commands start at the rate showing, so their error is tiny). A command holds
-    /// until a plan update edits that clock's config rate (decision 9).
+    /// until a plan update edits that clock's config rate (decision 9). On a clock that
+    /// follows a live rate input it is accepted and takes effect once the input goes absent.
     ///
-    /// This call does not fail: the command is checked when it is applied, and refused
-    /// with a logged `clock_command_refused` when the running plan declares no such clock
-    /// ([`ClockError::NoSuchClock`]) or its rate or seconds is not a finite number
-    /// ([`ClockError::Command`]).
-    pub fn clock(&self, clock: &str, command: ClockCommand) {
+    /// # Errors
+    /// Checked at once against the clocks the control side holds now:
+    /// [`ClockError::NoSuchClock`] when there is no clock at path `clock` (while a plan update
+    /// is in flight, its clocks); [`ClockError::Command`] when the rate or seconds is not a
+    /// finite number. An accepted command can still be dropped, and logged
+    /// (`clock_command_refused`, `clock_command_dropped`), when an update in flight removes
+    /// the clock or is rolled back.
+    pub fn clock(&self, clock: &str, command: ClockCommand) -> Result<(), ClockError> {
+        self.clocks.check(clock, &command)?;
         self.shared
             .clock_commands
             .lock()
             .expect("clock commands lock")
             .push((clock.to_owned(), command));
         self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    /// Every clock of the running plan, as the show last published them (at most
+    /// [`Show::STATS_INTERVAL`] seconds old while ticks run, and fresh after a plan update
+    /// that changes the clocks), joined with the names, rates and commands the control side
+    /// keeps for those clocks. The show never waits for a reader.
+    pub fn clocks(&self) -> ClockReads {
+        self.clocks.reads()
+    }
+
+    /// A watch that changes whenever [`RuntimeHandle::clocks`] has news: a command applied
+    /// or held, an update's clocks taken or dropped, and every table the show publishes
+    /// while a clock eases (up to the first table after the ease ends) or follows a live
+    /// rate input. Its value is a counter; only that it changed means anything.
+    pub fn clock_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.clocks.subscribe()
+    }
+
+    /// What this handle reads the clocks through.
+    #[cfg(test)]
+    pub(crate) fn clock_hub(&self) -> &Arc<ClockHub> {
+        &self.clocks
     }
 
     /// Stop the run at the next tick boundary: every node is stopped and every resource closed.
@@ -565,6 +594,7 @@ impl Runtime {
             stats: Arc::clone(&self.stats),
             ledger: Arc::clone(&self.ledger),
             clock: Arc::clone(&self.clock),
+            clocks: Arc::clone(self.clocks.hub()),
         }
     }
 
@@ -585,9 +615,11 @@ impl Runtime {
         self.ledger.drain()
     }
 
-    /// Send the nodes' latest events if [`Runtime::EVENT_INTERVAL`] has passed.
+    /// Send the nodes' latest events if [`Runtime::EVENT_INTERVAL`] has passed, and take the
+    /// clock watch's turn.
     fn publish_events_due(&mut self) {
         self.apply_clock_commands();
+        self.clocks.watch_due();
         if self.clock.now() - self.events_at >= Self::EVENT_INTERVAL {
             self.publish_events();
         }

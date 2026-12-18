@@ -61,13 +61,26 @@
 //!   under an integrated clock starts at that clock's integrated time, taken by the show at
 //!   the swap.
 //!
+//! - **Reads** ([`ClockReads`], [`crate::RuntimeHandle::clocks`]): at the statistics interval
+//!   (and at a swap) the show copies its table (each clock's show time, its rate against the
+//!   wall clock and its own rate) into a triple buffer the control side sized for the plan's
+//!   clocks and handed over in the swap ([`ClockSwap`]), tagged with the clock epoch: one
+//!   fixed-size write, no lock, no allocation. A reader joins it with the names, the running
+//!   plan's rates, the live inputs and which clocks a command has set ("commanded"), which
+//!   the control side keeps for the same clock epoch. A clock's own rate is read from its
+//!   schedule or its anchor, never derived from its parent's: under a paused parent it is
+//!   still the rate it would run at. The control side bumps a watch
+//!   ([`crate::RuntimeHandle::clock_changes`]) on a command, on an update's clocks taken or
+//!   dropped, and, while a clock eases (until the first table after the ease ends) or
+//!   follows a live input, for each table the show publishes.
+//!
 //! A command takes effect from a wall time a little ahead of now ([`ClockControl::lead`]),
 //! so the show normally holds the new schedule before it starts and show time stays
 //! continuous; a show that takes it late (past the lead) jumps by the rate difference over
 //! the lateness. Inline (one task) the lead is 0.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rasl_graph::mailbox::{mailbox, Bell, Mailbox, MailboxReader};
 use rasl_graph::{followed_clocks, integrated_clocks, ClockId, ClockInput};
@@ -428,6 +441,8 @@ pub(crate) struct Reconfigured {
     transition: f64,
     /// Per new clock (by id), its kept clock's edit end.
     edit_ends: Vec<(f64, Generation)>,
+    /// Per new clock (by id), whether a command holds its kept clock.
+    commanded: Vec<bool>,
     pub(crate) set: Arc<ClockSet>,
 }
 
@@ -452,6 +467,8 @@ struct Saved {
     release: f64,
     /// The edit ends before the update.
     edit_ends: Vec<(f64, Generation)>,
+    /// Which clocks a command held before the update.
+    commanded: Vec<bool>,
 }
 
 /// One clock's entry in the show's table at a tick.
@@ -482,7 +499,6 @@ impl TableEntry {
 /// The show's tables for a plan update's clocks, made on the control side and swapped in
 /// by the show ([`ShowClocks::swap`]); after the swap it holds the old tables, carried back
 /// to the control side to be freed.
-#[derive(Debug)]
 pub(crate) struct ClockSwap {
     clock_epoch: u64,
     parents: Vec<ClockId>,
@@ -494,6 +510,224 @@ pub(crate) struct ClockSwap {
     pub(crate) inputs: Vec<ClockInput>,
     /// The update's transition: what a clock's release lasts from the swap on.
     release: f64,
+    /// Where the show publishes its table for these clocks ([`ClockTable`]), sized for them;
+    /// after the swap, the old one, to be freed on the control side.
+    out: Mailbox<ClockTable>,
+}
+
+impl std::fmt::Debug for ClockSwap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClockSwap")
+            .field("clock_epoch", &self.clock_epoch)
+            .field("table", &self.table)
+            .finish_non_exhaustive()
+    }
+}
+
+/// One clock as the show last published it ([`ShowClocks::publish`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct ClockSample {
+    /// Its show time.
+    s: f64,
+    /// Its show seconds per wall second.
+    wall_rate: f64,
+    /// Its own rate, against its parent.
+    rate: f64,
+}
+
+/// The show's clock table as it publishes it: one sample per clock by id (the root's
+/// first), sized by the control side, so filling it never allocates.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ClockTable {
+    /// The clock epoch of the clocks it holds.
+    clock_epoch: u64,
+    /// The tick's wall time ([`rasl_graph::TickContext::wall_time`]: the runtime's clock).
+    at: f64,
+    /// The tick's time (`tick.t`), what the control side's rate curves count in.
+    t: f64,
+    clocks: Vec<ClockSample>,
+}
+
+impl ClockTable {
+    /// The table of `specs` before any tick: every clock at show time 0, at its config rate.
+    fn of(clock_epoch: u64, specs: &[ClockSpec]) -> Self {
+        let mut clocks = vec![
+            ClockSample {
+                s: 0.0,
+                wall_rate: 1.0,
+                rate: 1.0,
+            };
+            specs.len() + 1
+        ];
+        for (i, spec) in specs.iter().enumerate() {
+            let parent = clocks[spec.parent.index()].wall_rate;
+            clocks[i + 1] = ClockSample {
+                s: 0.0,
+                wall_rate: spec.rate * parent,
+                rate: spec.rate,
+            };
+        }
+        Self {
+            clock_epoch,
+            at: 0.0,
+            t: 0.0,
+            clocks,
+        }
+    }
+}
+
+/// Every clock of the running plan, as the show last published them
+/// ([`crate::RuntimeHandle::clocks`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClockReads {
+    /// The wall time of the tick they were read at, on the runtime's clock (the clock node
+    /// events are stamped on); 0 before the first tick.
+    pub at: f64,
+    /// Every clock, the show's first, then each nested graph's, parents first.
+    pub clocks: Vec<ClockRead>,
+}
+
+/// One clock at the tick [`ClockReads::at`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClockRead {
+    /// Its graph's path: `""` for the show's, a nested graph's path id (`left/inner`).
+    pub name: Arc<str>,
+    /// The clock it sits inside; `None` for the show's.
+    pub parent: Option<Arc<str>>,
+    /// Its own rate then, against its parent (as config writes a rate), whatever the parent
+    /// runs at.
+    pub rate: f64,
+    /// Its show seconds per wall second then: its own rate times every parent's.
+    pub wall_rate: f64,
+    /// Its show time then; between reads it advances at `wall_rate`.
+    pub show_time: f64,
+    /// The running plan's rate for it, against its parent.
+    pub plan_rate: f64,
+    /// A command (`SetRate` or `Stop`) set a rate the plan does not say. Ends with a `Start`
+    /// or `SetRate` back to the plan's rate, a plan update that edits this clock's rate, or
+    /// the clock's removal; a command an update in flight dropped never sets it.
+    pub commanded: bool,
+    /// It follows a live rate input: a command on it waits until the input goes absent.
+    pub live: bool,
+}
+
+/// The plan's clocks as the reads name them, for one clock epoch.
+#[derive(Debug)]
+struct ClockNames {
+    clock_epoch: u64,
+    specs: Vec<ClockSpec>,
+    /// Per clock by id: whether it follows a live rate input.
+    live: Vec<bool>,
+}
+
+/// The clocks the show runs, as the reads see them: its table's reader and what the control
+/// side knows of those clocks.
+struct Shown {
+    reader: MailboxReader<ClockTable>,
+    names: Arc<ClockNames>,
+    /// Per clock by id: whether a command holds a rate the plan does not say.
+    commanded: Vec<bool>,
+}
+
+/// What the control side shares with every [`crate::RuntimeHandle`] about the clocks. The
+/// show never touches it.
+pub(crate) struct ClockHub {
+    state: Mutex<HubState>,
+    changes: tokio::sync::watch::Sender<u64>,
+}
+
+struct HubState {
+    shown: Shown,
+    /// The clocks a command may name now: the control side's (an installed update's, from
+    /// its install on).
+    accepts: HashSet<Arc<str>>,
+}
+
+impl std::fmt::Debug for ClockHub {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClockHub").finish_non_exhaustive()
+    }
+}
+
+impl ClockHub {
+    fn state(&self) -> std::sync::MutexGuard<'_, HubState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Check a command for the clock named `name` now: the same checks the control side
+    /// applies it with.
+    pub(crate) fn check(&self, name: &str, command: &ClockCommand) -> Result<(), ClockError> {
+        if !self.state().accepts.contains(name) {
+            return Err(ClockError::NoSuchClock(name.to_owned()));
+        }
+        if !command.is_valid() {
+            return Err(ClockError::Command(name.to_owned()));
+        }
+        Ok(())
+    }
+
+    /// The newest table the show published, joined with the names of its clock epoch.
+    pub(crate) fn reads(&self) -> ClockReads {
+        let mut state = self.state();
+        let shown = &mut state.shown;
+        let (table, _) = shown.reader.latest();
+        let names = &shown.names;
+        if table.clock_epoch != names.clock_epoch || table.clocks.len() != names.specs.len() + 1 {
+            // The reader is the table of its own clock epoch: never seen
+            debug_assert!(false, "a clock table read with another epoch's names");
+            tracing::error!(
+                table = table.clock_epoch,
+                names = names.clock_epoch,
+                "clock_table_mismatch"
+            );
+            return ClockReads {
+                at: table.at,
+                clocks: Vec::new(),
+            };
+        }
+        let clocks = names
+            .specs
+            .iter()
+            .enumerate()
+            .map(|(i, spec)| {
+                let sample = table.clocks[i + 1];
+                ClockRead {
+                    name: Arc::clone(&spec.name),
+                    parent: (spec.parent != ClockId::ROOT)
+                        .then(|| names.specs.get(spec.parent.index() - 1))
+                        .flatten()
+                        .map(|p| Arc::clone(&p.name)),
+                    rate: sample.rate,
+                    wall_rate: sample.wall_rate,
+                    show_time: sample.s,
+                    plan_rate: spec.rate,
+                    commanded: shown.commanded.get(i + 1).copied().unwrap_or(false),
+                    live: names.live.get(i + 1).copied().unwrap_or(false),
+                }
+            })
+            .collect();
+        ClockReads {
+            at: table.at,
+            clocks,
+        }
+    }
+
+    /// Hold the readers' lock (the show must never need it).
+    #[cfg(test)]
+    pub(crate) fn hold(&self) -> std::sync::MutexGuard<'_, impl Sized> {
+        self.state()
+    }
+
+    /// A receiver of the clock watch.
+    pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn bump(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+    }
 }
 
 /// A rate command for one clock.
@@ -556,6 +790,16 @@ pub(crate) struct ClockControl {
     /// Wall seconds a clock's release lasts on the show ([`ShowClocks`]): the config's
     /// `transition`, as the runtime started or the last update installed it.
     release: f64,
+    /// Per clock by id: whether a command holds a rate its config does not say.
+    commanded: Vec<bool>,
+    /// What the handles read: the clocks the show runs.
+    hub: Arc<ClockHub>,
+    /// An installed update's table reader and names, until the show takes them.
+    pending: Option<Shown>,
+    /// The latest wall time (as `tick.t`) a change applied eases until.
+    moves_until: f64,
+    /// The clock epoch and tick time of the last table the watch saw.
+    seen: (u64, f64),
 }
 
 impl std::fmt::Debug for ClockControl {
@@ -635,8 +879,26 @@ impl ClockControl {
                 ..TableEntry::root(0.0)
             }))
             .collect();
+        let (out, table_reader) = mailbox(ClockTable::of(0, specs), &Bell::immediate());
+        let index = index_of(specs);
+        let commanded = vec![false; parents.len()];
+        let hub = Arc::new(ClockHub {
+            state: Mutex::new(HubState {
+                shown: Shown {
+                    reader: table_reader,
+                    names: Arc::new(ClockNames {
+                        clock_epoch: 0,
+                        specs: specs.to_vec(),
+                        live: followed.clone(),
+                    }),
+                    commanded: commanded.clone(),
+                },
+                accepts: index.keys().cloned().collect(),
+            }),
+            changes: tokio::sync::watch::Sender::new(0),
+        });
         let control = Self {
-            index: index_of(specs),
+            index,
             specs: specs.to_vec(),
             curves,
             current: Arc::clone(&set),
@@ -658,6 +920,11 @@ impl ClockControl {
             committed: Generation::START,
             parents: parents.clone(),
             release,
+            commanded,
+            hub,
+            pending: None,
+            moves_until: f64::NEG_INFINITY,
+            seen: (0, f64::NEG_INFINITY),
         };
         let show = ShowClocks {
             reader,
@@ -669,8 +936,16 @@ impl ClockControl {
             live: Live::of(&followed, &[]),
             release,
             release_ends_at: f64::NEG_INFINITY,
+            out,
+            wall: 0.0,
+            published_at: f64::NEG_INFINITY,
         };
         (control, show)
+    }
+
+    /// What the handles read and check commands against.
+    pub(crate) fn hub(&self) -> &Arc<ClockHub> {
+        &self.hub
     }
 
     /// The id of the clock named `name` (`""` the show's).
@@ -722,10 +997,11 @@ impl ClockControl {
         }
         if let Some(saved) = &mut self.saved {
             saved.held.push((clock, command));
-            return;
+        } else {
+            self.cut_edit(id, now);
+            self.apply(&[Change::Command { id, command }], now);
         }
-        self.cut_edit(id, now);
-        self.apply(&[Change::Command { id, command }], now);
+        self.hub.bump();
     }
 
     /// Apply `changes`, in order, to the clocks' own rate curves from wall time
@@ -752,6 +1028,13 @@ impl ClockControl {
                 // A config rate edit ends a command's hold too (decision 9)
                 self.running[id] = rate;
             }
+            self.commanded[id] = match change {
+                Change::Edit { .. } => false,
+                Change::Command { .. } => {
+                    self.specs.get(id - 1).is_some_and(|spec| rate != spec.rate)
+                }
+            };
+            self.moves_until = self.moves_until.max(at + seconds.max(0.0));
             self.curves[id].ease_to(at, rate, seconds.max(0.0));
             self.curves[id].compact(now);
             touched[id] = true;
@@ -793,6 +1076,43 @@ impl ClockControl {
             eases: eases_of(&self.edit_ends, self.committed),
         };
         self.publish(Arc::new(set));
+        self.share_commanded();
+    }
+
+    /// Show the handles which clocks a command holds, while they read the clocks this side
+    /// applies changes to (no update waits for the show).
+    fn share_commanded(&self) {
+        if self.saved.is_none() {
+            self.hub.state().shown.commanded.clone_from(&self.commanded);
+        }
+    }
+
+    /// Let the handles check commands against the clocks this side holds now.
+    fn share_names(&self) {
+        self.hub.state().accepts = self.index.keys().cloned().collect();
+    }
+
+    /// The clock watch's turn, on the control side: when the show has published a table
+    /// since the last turn, bump the watch if a clock follows a live input, or the previous
+    /// table was not past the end of the last change applied (so the first table after an
+    /// ease ends bumps it too).
+    pub(crate) fn watch_due(&mut self) {
+        let (seen, live) = {
+            let mut state = self.hub.state();
+            let shown = &mut state.shown;
+            let (table, _) = shown.reader.latest();
+            let live = shown.names.live.iter().any(|&l| l);
+            ((table.clock_epoch, table.t), live)
+        };
+        if seen == self.seen {
+            return;
+        }
+        // The first table after an ease's end is the one whose predecessor was at or
+        // before it
+        let before = std::mem::replace(&mut self.seen, seen).1;
+        if live || before <= self.moves_until {
+            self.hub.bump();
+        }
     }
 
     /// The clocks `specs` (checked by [`check_clocks`]), with the live rate inputs `inputs`
@@ -826,6 +1146,7 @@ impl ClockControl {
         let mut curves = vec![RateCurve::hold(0.0, 1.0)];
         let mut running = vec![1.0];
         let mut carried = vec![Some(0)];
+        let mut commanded = vec![false];
         let mut edits = Vec::new();
         let mut schedules = vec![Arc::new(ClockSchedule::Inherits)];
         let mut times = Times::default();
@@ -857,6 +1178,7 @@ impl ClockControl {
             curves.push(curve);
             running.push(run);
             carried.push(kept[i]);
+            commanded.push(kept[i].is_some_and(|j| self.commanded[j]));
         }
         let edit_ends: Vec<(f64, Generation)> = carried
             .iter()
@@ -881,6 +1203,7 @@ impl ClockControl {
             edits,
             transition: release_seconds(transition),
             edit_ends,
+            commanded,
         }
     }
 
@@ -903,6 +1226,7 @@ impl ClockControl {
             edits,
             transition,
             edit_ends,
+            commanded,
             set,
         } = reconfigured;
         let release = std::mem::replace(&mut self.release, transition);
@@ -916,6 +1240,16 @@ impl ClockControl {
             .map(|(&i, &f)| i && !f)
             .collect();
         let live = Live::of(&followed, &released);
+        let (out, reader) = mailbox(ClockTable::of(set.clock_epoch, &specs), &Bell::immediate());
+        self.pending = Some(Shown {
+            reader,
+            names: Arc::new(ClockNames {
+                clock_epoch: set.clock_epoch,
+                specs: specs.clone(),
+                live: followed.clone(),
+            }),
+            commanded: commanded.clone(),
+        });
         let saved = Saved {
             specs: std::mem::replace(&mut self.specs, specs),
             curves: std::mem::replace(&mut self.curves, curves),
@@ -929,8 +1263,10 @@ impl ClockControl {
             held: Vec::new(),
             release,
             edit_ends: std::mem::replace(&mut self.edit_ends, edit_ends),
+            commanded: std::mem::replace(&mut self.commanded, commanded),
         };
         self.index = index_of(&self.specs);
+        self.share_names();
         // Updates are serialized: each install is committed or rolled back before the next
         debug_assert!(self.saved.is_none(), "an install waits for the last swap");
         self.saved = Some(saved);
@@ -946,6 +1282,7 @@ impl ClockControl {
             carried,
             inputs: swap_inputs,
             release: self.release,
+            out,
         }
     }
 
@@ -958,8 +1295,14 @@ impl ClockControl {
         let Some(saved) = self.saved.take() else {
             return;
         };
+        // The show runs these clocks, and publishes their table, from the swap on
+        if let Some(shown) = self.pending.take() {
+            self.hub.state().shown = shown;
+        }
         self.committed = generation;
         let at = now + self.lead;
+        // A release the update started, by removing a live input, eases this long
+        self.moves_until = self.moves_until.max(at + saved.transition);
         for &(id, _) in &saved.edits {
             self.edit_ends[id] = (at + saved.transition, generation);
         }
@@ -982,6 +1325,7 @@ impl ClockControl {
         if !changes.is_empty() {
             self.apply(&changes, now);
         }
+        self.hub.bump();
     }
 
     /// At the end of a run at wall time `now`, with the clock epoch of the clocks the show
@@ -1025,9 +1369,13 @@ impl ClockControl {
         self.parents = saved.parents;
         self.release = saved.release;
         self.edit_ends = saved.edit_ends;
+        self.commanded = saved.commanded;
         self.index = index_of(&self.specs);
         self.clock_epoch = saved.clock_epoch;
         self.publish(saved.set);
+        self.pending = None;
+        self.share_names();
+        self.hub.bump();
     }
 
     fn publish(&mut self, set: Arc<ClockSet>) {
@@ -1077,6 +1425,12 @@ pub(crate) struct ShowClocks {
     /// The latest end (tick time) of a release a plan update started, by removing a clock's
     /// live input ([`ShowClocks::swap`]); a release because an input went absent is not one.
     release_ends_at: f64,
+    /// Where the table is published for the control side, sized by it.
+    out: Mailbox<ClockTable>,
+    /// The wall time of this tick ([`rasl_graph::TickContext::wall_time`]).
+    wall: f64,
+    /// The wall time the table was last published.
+    published_at: f64,
 }
 
 /// A clock's live rate input (T7), as the show last read it.
@@ -1214,6 +1568,7 @@ impl ShowClocks {
         std::mem::swap(&mut self.parents, &mut swap.parents);
         std::mem::swap(&mut self.live, &mut swap.live);
         std::mem::swap(&mut self.table, &mut swap.table);
+        std::mem::swap(&mut self.out, &mut swap.out);
         self.clock_epoch = swap.clock_epoch;
         self.release = swap.release;
         let (latest, _) = self.reader.latest();
@@ -1297,6 +1652,45 @@ impl ShowClocks {
                 }
             }
         }
+        // The new clocks' table goes out at once: a read right after the update sees them
+        self.publish();
+    }
+
+    /// After this tick's clocks are worked out ([`ShowClocks::begin_tick`]), at its wall
+    /// time `wall`: publish the table if [`crate::show::Show::STATS_INTERVAL`] has passed since it
+    /// last was. Allocates and frees nothing.
+    pub(crate) fn publish_due(&mut self, wall: f64) {
+        self.wall = wall;
+        if wall - self.published_at >= crate::show::Show::STATS_INTERVAL {
+            self.publish();
+        }
+    }
+
+    /// Copy every clock's time, its rate against the wall clock and its own rate into the
+    /// table the control side reads: one triple-buffer write into a slot it sized. An
+    /// inheriting clock's own rate is 1; another's is its anchor's, which each tick sets
+    /// from its schedule or its live input, never from its parent's rate. No lock, no
+    /// allocation.
+    fn publish(&mut self) {
+        self.published_at = self.wall;
+        let (clock_epoch, at, t) = (self.clock_epoch, self.wall, self.t);
+        let (table, schedules) = (&self.table, &self.current.schedules);
+        self.out.put(|slot| {
+            slot.clock_epoch = clock_epoch;
+            slot.at = at;
+            slot.t = t;
+            for ((sample, entry), schedule) in slot.clocks.iter_mut().zip(table).zip(schedules) {
+                *sample = ClockSample {
+                    s: entry.time.s,
+                    wall_rate: entry.time.rate,
+                    rate: if schedule.inherits() {
+                        1.0
+                    } else {
+                        entry.anchor.own_rate()
+                    },
+                };
+            }
+        });
     }
 
     /// The clock epoch of the clocks this show runs.
@@ -1484,6 +1878,86 @@ mod tests {
                 Some(ClockTime::root(t))
             );
         }
+    }
+
+    /// `name`'s read in `hub`'s reads.
+    fn commanded(hub: &ClockHub, name: &str) -> (bool, f64) {
+        let reads = hub.reads();
+        let read = reads.clocks.iter().find(|c| &*c.name == name).unwrap();
+        (read.commanded, read.plan_rate)
+    }
+
+    /// A command that comes while an update waits for the show is held for its clocks: the
+    /// commit applies it, a rollback drops it, and neither shows it before.
+    #[test]
+    fn test_a_command_held_for_an_update_shows_once_committed_and_never_once_rolled_back() {
+        let stop = ClockCommand::Stop { seconds: 0.0 };
+        for commit in [true, false] {
+            let (mut control, _show) =
+                ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[], 0.0);
+            let hub = Arc::clone(control.hub());
+            let mut changes = hub.subscribe();
+            let next = control.reconfigure(&with_show(&[spec("a", 1, 0.5)]), &[], 0.0, 0.0);
+            let _swap = control.install(next, &[]);
+            let a = control.id("a").unwrap();
+            control.command(a, stop, 0.0);
+            assert_eq!(commanded(&hub, "a"), (false, 1.0), "held, not applied");
+            changes.borrow_and_update();
+            if commit {
+                control.commit(0.0, Generation::START.next());
+                assert_eq!(commanded(&hub, "a"), (true, 0.5));
+            } else {
+                control.rollback();
+                assert_eq!(commanded(&hub, "a"), (false, 1.0));
+                assert_eq!(control.curves[a.index()].final_rate(), 1.0, "dropped");
+            }
+            assert!(changes.has_changed().unwrap(), "commit {commit}");
+        }
+    }
+
+    /// A command before an update is kept by a rollback, which goes back to the clocks the
+    /// show runs, and ended by a commit that edits the clock's rate.
+    #[test]
+    fn test_a_command_before_an_update_survives_its_rollback_and_ends_at_its_rate_edit() {
+        for commit in [true, false] {
+            let (mut control, _show) =
+                ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[], 0.0);
+            let hub = Arc::clone(control.hub());
+            let a = control.id("a").unwrap();
+            control.command(a, ClockCommand::Stop { seconds: 0.0 }, 0.0);
+            assert_eq!(commanded(&hub, "a"), (true, 1.0));
+            let next = control.reconfigure(&with_show(&[spec("a", 1, 0.5)]), &[], 0.0, 0.0);
+            let _swap = control.install(next, &[]);
+            if commit {
+                control.commit(0.0, Generation::START.next());
+                assert_eq!(commanded(&hub, "a"), (false, 0.5));
+            } else {
+                control.rollback();
+                assert_eq!(commanded(&hub, "a"), (true, 1.0));
+            }
+        }
+    }
+
+    /// A rollback of an update that removed a clock gives each kept clock its own flag back,
+    /// by the clocks the show runs.
+    #[test]
+    fn test_a_rollback_of_an_update_that_removed_a_clock_keeps_each_clock_its_flag() {
+        let both = with_show(&[spec("a", 1, 1.0), spec("b", 1, 1.0)]);
+        let (mut control, _show) = ClockControl::new(&both, &[], 0.0);
+        let hub = Arc::clone(control.hub());
+        let (a, b) = (control.id("a").unwrap(), control.id("b").unwrap());
+        control.command(b, ClockCommand::Stop { seconds: 0.0 }, 0.0);
+        let next = control.reconfigure(&with_show(&[spec("b", 1, 1.0)]), &[], 0.0, 0.0);
+        let _swap = control.install(next, &[]);
+        control.rollback();
+        // A command at the plan's rate: shares the flags again, sets none
+        let plan = ClockCommand::SetRate {
+            rate: 1.0,
+            seconds: 0.0,
+        };
+        control.command(a, plan, 0.0);
+        assert_eq!(commanded(&hub, "a"), (false, 1.0));
+        assert_eq!(commanded(&hub, "b"), (true, 1.0));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! The web server (Python's `tests/app/server/test_app.py` and `test_graphql_api.py`): its
-//! schema is the one Python serves (`v2/parity/schema.graphql`), and a server on an ephemeral
+//! schema serves all of Python's (`v2/parity/schema.graphql`) and adds the live parts, and a
+//! server on an ephemeral
 //! port over a running graph answers `/health`, GraphQL queries and a `graphql-transport-ws`
 //! subscription.
 
@@ -15,7 +16,8 @@ use std::time::{Duration, Instant};
 use async_graphql::parser::types::{
     InputValueDefinition, ServiceDocument, TypeKind, TypeSystemDefinition,
 };
-use futures_util::{SinkExt, StreamExt};
+use common::{connect, receive, send};
+use futures_util::StreamExt;
 use rasl_app::engine::Engine;
 use rasl_app::server::{self, AppState};
 use rasl_config::reload::{publisher, Changes, FilesWriter, ReloadProblem, RunningWriter, Status};
@@ -39,14 +41,17 @@ fn input_value(v: &InputValueDefinition) -> String {
     format!("{}: {}{default}", v.name.node, v.ty.node)
 }
 
-/// A schema as one line per type and directive, keyed by name: every field with its
-/// arguments and type in written order, every enum value, input field and default, the
-/// directives on each type, and the descriptions. The printer's choices are left out: the
-/// order types are printed in, whitespace, the `schema { ... }` block when its roots are named
-/// `Query`, `Mutation` and `Subscription`, and the definitions of the directives every
-/// GraphQL schema has (`@skip`, `@include`, `@deprecated`, `@specifiedBy`); a directive
-/// definition's description is left out too.
-fn canonical(sdl: &str) -> BTreeMap<String, String> {
+/// A type or directive of a schema: its kind with its directives and description, and its
+/// members (fields with their arguments and type, input fields with their defaults, enum
+/// values; each with its description), in written order.
+type Definition = (String, Vec<String>);
+
+/// A schema as one [`Definition`] per type and directive, keyed by name. The printer's
+/// choices are left out: the order types are printed in, whitespace, the `schema { ... }`
+/// block when its roots are named `Query`, `Mutation` and `Subscription`, and the definitions
+/// of the directives every GraphQL schema has (`@skip`, `@include`, `@deprecated`,
+/// `@specifiedBy`); a directive definition's description is left out too.
+fn canonical(sdl: &str) -> BTreeMap<String, Definition> {
     let doc: ServiceDocument = async_graphql::parser::parse_schema(sdl).expect("SDL parses");
     let mut out = BTreeMap::new();
     for def in doc.definitions {
@@ -77,7 +82,10 @@ fn canonical(sdl: &str) -> BTreeMap<String, String> {
                     .collect();
                 out.insert(
                     format!("@{}", d.name.node),
-                    format!("({}) on {}", args.join(", "), locations.join(" | ")),
+                    (
+                        format!("({}) on {}", args.join(", "), locations.join(" | ")),
+                        Vec::new(),
+                    ),
                 );
             }
             TypeSystemDefinition::Type(t) => {
@@ -96,11 +104,11 @@ fn canonical(sdl: &str) -> BTreeMap<String, String> {
                         format!("@{}({})", d.node.name.node, args.join(", "))
                     })
                     .collect();
-                let body = match t.kind {
-                    TypeKind::Scalar => "scalar".to_owned(),
-                    TypeKind::Object(o) => {
-                        let fields: Vec<String> = o
-                            .fields
+                let (kind, members): (&str, Vec<String>) = match t.kind {
+                    TypeKind::Scalar => ("scalar", Vec::new()),
+                    TypeKind::Object(o) => (
+                        "type",
+                        o.fields
                             .iter()
                             .map(|f| {
                                 let f = &f.node;
@@ -114,27 +122,31 @@ fn canonical(sdl: &str) -> BTreeMap<String, String> {
                                     f.ty.node
                                 )
                             })
-                            .collect();
-                        format!("type {{ {} }}", fields.join("; "))
-                    }
-                    TypeKind::InputObject(i) => {
-                        let fields: Vec<String> =
-                            i.fields.iter().map(|f| input_value(&f.node)).collect();
-                        format!("input {{ {} }}", fields.join("; "))
-                    }
-                    TypeKind::Enum(e) => {
-                        let values: Vec<String> = e
-                            .values
+                            .collect(),
+                    ),
+                    TypeKind::InputObject(i) => (
+                        "input",
+                        i.fields.iter().map(|f| input_value(&f.node)).collect(),
+                    ),
+                    TypeKind::Enum(e) => (
+                        "enum",
+                        e.values
                             .iter()
                             .map(|v| v.node.value.node.to_string())
-                            .collect();
-                        format!("enum {{ {} }}", values.join(" "))
-                    }
-                    TypeKind::Interface(_) | TypeKind::Union(_) => format!("{:?}", t.kind),
+                            .collect(),
+                    ),
+                    TypeKind::Interface(_) => ("interface", Vec::new()),
+                    TypeKind::Union(u) => (
+                        "union",
+                        u.members.iter().map(|m| m.node.to_string()).collect(),
+                    ),
                 };
                 out.insert(
                     t.name.node.to_string(),
-                    format!("{body} {} {description:?}", directives.join(" ")),
+                    (
+                        format!("{kind} {} {description:?}", directives.join(" ")),
+                        members,
+                    ),
                 );
             }
         }
@@ -142,24 +154,76 @@ fn canonical(sdl: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// What the Rust server serves beyond Python's schema: the live clocks, clock commands and
+/// node events, and where the files write each clock's rate (with its edits).
+const ADDED: &[&str] = &[
+    "Clock",
+    "ClockCommandInput",
+    "ClockRefusal",
+    "ClockReply",
+    "ClockSource",
+    "ConfigGraph.clockSources",
+    "Counter",
+    "EaseInput",
+    "EditInput.removeClockInput",
+    "EditInput.removeClockRate",
+    "EditInput.setClockInput",
+    "EditInput.setClockRate",
+    "Mutation.clock",
+    "NodeCounts",
+    "NodeEvent",
+    "NodeEventKind",
+    "NodeState",
+    "RateHome",
+    "RemoveClockInputInput",
+    "RemoveClockRateInput",
+    "SetClockInputInput",
+    "SetClockRateInput",
+    "SetRateInput",
+    "Subscription.clocks",
+    "Subscription.nodeEvents",
+];
+
+/// Everything Python's server serves, the Rust server serves the same, so the web UI's
+/// queries stay valid against either; what it adds is [`ADDED`], and nothing else.
 #[test]
-fn test_the_schema_is_the_one_python_serves() {
+fn test_the_schema_serves_all_of_pythons_and_adds_only_the_live_parts() {
     let recorded_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/schema.graphql");
     let recorded = std::fs::read_to_string(&recorded_path).expect("the recorded schema");
     let (want, got) = (canonical(&recorded), canonical(&server::sdl()));
-    let names: std::collections::BTreeSet<&String> = want.keys().chain(got.keys()).collect();
-    let differences: Vec<String> = names
-        .into_iter()
-        .filter(|name| want.get(*name) != got.get(*name))
-        .map(|name| {
-            format!(
-                "{name}\n  recorded: {:?}\n  served:   {:?}",
-                want.get(name),
-                got.get(name)
-            )
-        })
-        .collect();
+    let mut differences = Vec::new();
+    let mut added = Vec::new();
+    for (name, (head, members)) in &got {
+        let Some((want_head, want_members)) = want.get(name) else {
+            added.push(name.clone());
+            continue;
+        };
+        if head != want_head {
+            differences.push(format!(
+                "{name}\n  recorded: {want_head}\n  served:   {head}"
+            ));
+        }
+        for member in members {
+            if !want_members.contains(member) {
+                let field = member.split(['(', ':']).next().unwrap_or(member);
+                added.push(format!("{name}.{field}"));
+            }
+        }
+    }
+    for (name, (_, members)) in &want {
+        match got.get(name) {
+            None => differences.push(format!("{name} is not served")),
+            Some((_, served)) => differences.extend(
+                members
+                    .iter()
+                    .filter(|m| !served.contains(m))
+                    .map(|m| format!("{name}: {m} is not served as recorded")),
+            ),
+        }
+    }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+    added.sort();
+    assert_eq!(added, ADDED);
 }
 
 // -- a server over a running graph -----------------------------------------------------
@@ -636,42 +700,6 @@ async fn test_fastapis_generated_api_pages_are_off() {
 
 // -- the subscription ------------------------------------------------------------------
 
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-async fn connect(addr: SocketAddr, protocol: Option<&str>) -> Socket {
-    let mut request = format!("ws://{addr}/graphql")
-        .into_client_request()
-        .unwrap();
-    if let Some(protocol) = protocol {
-        request
-            .headers_mut()
-            .insert("Sec-WebSocket-Protocol", protocol.parse().unwrap());
-    }
-    tokio_tungstenite::connect_async(request).await.unwrap().0
-}
-
-async fn send(socket: &mut Socket, message: Value) {
-    socket
-        .send(Message::Text(message.to_string().into()))
-        .await
-        .unwrap();
-}
-
-/// The next text message, as JSON (pings skipped), within 10 s.
-async fn receive(socket: &mut Socket) -> Value {
-    loop {
-        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
-            .await
-            .expect("a message within 10 s")
-            .expect("the socket is open")
-            .expect("a message");
-        if let Message::Text(text) = message {
-            return serde_json::from_str(&text).unwrap();
-        }
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn test_the_metrics_stream_emits_a_snapshot_at_once() {
     let served = Served::start("stream").await;
@@ -883,5 +911,82 @@ async fn test_a_subscriber_that_never_initialises_is_closed() {
         }
         other => panic!("{other:?}"),
     }
+    served.stop().await;
+}
+
+/// The next `clocks` list sent on `socket` for subscription `id`.
+async fn next_clocks(socket: &mut common::Socket, id: &str) -> Value {
+    let next = receive(socket).await;
+    assert_eq!(
+        (&next["type"], &next["id"]),
+        (&json!("next"), &json!(id)),
+        "{next}"
+    );
+    next["payload"]["data"]["clocks"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_clock_command_reaches_every_clocks_subscriber() {
+    let served = Served::start("clocks").await;
+    served.ticked(2).await;
+    let mut sockets = Vec::new();
+    for _ in 0..2 {
+        let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
+        send(&mut socket, json!({ "type": "connection_init" })).await;
+        assert_eq!(receive(&mut socket).await["type"], "connection_ack");
+        send(
+            &mut socket,
+            json!({ "id": "1", "type": "subscribe", "payload": {
+                "query": "subscription { clocks { graph parent rate planRate commanded live } }"
+            }}),
+        )
+        .await;
+        let first = next_clocks(&mut socket, "1").await;
+        assert_eq!(
+            first,
+            json!([{ "graph": "", "parent": null, "rate": 1.0, "planRate": 1.0,
+                     "commanded": false, "live": false }]),
+            "the full list at once"
+        );
+        sockets.push(socket);
+    }
+
+    let reply = served
+        .query(r#"mutation { clock(graph: "", command: { setRate: { rate: 0.5, seconds: 0 } }) { accepted refusal } }"#)
+        .await;
+    assert_eq!(reply["clock"], json!({ "accepted": true, "refusal": null }));
+    for socket in &mut sockets {
+        // The list is sent again on the command, then until the show has moved to it
+        let clocks = next_clocks(socket, "1").await;
+        assert_eq!(clocks[0]["commanded"], true, "{clocks}");
+        loop {
+            let clocks = next_clocks(socket, "1").await;
+            assert_eq!(clocks[0]["commanded"], true, "{clocks}");
+            if clocks[0]["rate"] == 0.5 {
+                assert_eq!(clocks[0]["planRate"], 1.0, "{clocks}");
+                break;
+            }
+        }
+    }
+    for mut socket in sockets {
+        socket.close(None).await.unwrap();
+    }
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_command_for_a_clock_the_show_does_not_have_is_refused() {
+    let served = Served::start("no-clock").await;
+    let reply = served
+        .query(r#"mutation { clock(graph: "nope", command: { stop: { seconds: 0 } }) { accepted refusal } }"#)
+        .await;
+    assert_eq!(
+        reply["clock"],
+        json!({ "accepted": false, "refusal": "NO_SUCH_CLOCK" })
+    );
+    assert!(
+        served.handle.clocks().clocks.iter().all(|c| !c.commanded),
+        "nothing was commanded"
+    );
     served.stop().await;
 }

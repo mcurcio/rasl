@@ -26,6 +26,7 @@ pub mod health;
 pub mod state;
 
 mod editor;
+mod live;
 mod schema;
 
 use std::future::Future;
