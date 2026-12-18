@@ -180,15 +180,15 @@ impl SmoothNode {
         node_ids
             .iter()
             .filter(|id| {
-                let rate = plan
-                    .edges()
-                    .iter()
-                    .any(|e| &*e.target == **id && &*e.target_port == "rate");
+                // The settings first: only a node with smoothing off scans the edges
                 let off = plan
                     .node_config(id)
                     .and_then(|c| serde_json::from_value::<Period>(c.clone()).ok())
                     .is_some_and(|p| p.smooth_period.seconds() <= 0.0);
-                rate && off
+                off && plan
+                    .edges()
+                    .iter()
+                    .any(|e| &*e.target == **id && &*e.target_port == "rate")
             })
             .map(|id| PlanWarning {
                 node_id: (*id).to_string(),
@@ -318,13 +318,6 @@ fn clip(d: f32, limit: f32) -> f32 {
 
 #[async_trait::async_trait]
 impl Node for SmoothNode {
-    /// Yes, and there is nothing to shift: it reads only the wall clock (`tick.t`, `dt`),
-    /// never show time, so a move to another show clock leaves it as it is (Matt,
-    /// 2026-12-17: keep it running rather than restart it).
-    fn rebases_show_time(&self) -> bool {
-        true
-    }
-
     node_accessors!();
 
     fn apply_update(&mut self, update: Box<dyn std::any::Any + Send>) {

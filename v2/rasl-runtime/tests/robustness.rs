@@ -17,7 +17,8 @@ use rasl_signal::Frame;
 
 fn refused(error: UpdateError) -> String {
     match error {
-        UpdateError::Refused(e) => e.0,
+        UpdateError::Refused(rasl_runtime::UpdateRefused::Invalid(why)) => why,
+        UpdateError::Refused(e) => panic!("expected an invalid update, got {e}"),
         UpdateError::Pending(_) => panic!("expected a refusal, got pending"),
     }
 }

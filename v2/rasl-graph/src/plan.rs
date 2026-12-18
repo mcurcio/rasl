@@ -30,9 +30,6 @@ pub struct NodeShape {
     /// How its payloads depend on time ([`Node::time_model`](crate::Node::time_model)), as
     /// it said at build.
     pub time_model: TimeModel,
-    /// Whether it follows a move to another show clock in place
-    /// ([`Node::rebases_show_time`](crate::Node::rebases_show_time)), as it said at build.
-    pub rebases_show_time: bool,
 }
 
 /// The compiled graph: nodes, edges, the order to run them in, and how each input port's
@@ -58,16 +55,20 @@ pub struct ExecutionPlan {
     pub output_types: BTreeMap<PortKey, &'static PayloadType>,
     /// The cycle warning (Python's `CycleWarning`), if the graph has cycles.
     pub cycle_warning: Option<String>,
-    /// The show clocks the plan declares, parents first; empty when every node runs on the
-    /// root clock. The `n`-th (from 0) is `ClockId(n + 1)`.
+    /// Every graph's show clock, parents before the clocks they hold: the show's first
+    /// (named `""`, in the root clock), then each nested graph's (named by its path id).
+    /// The `n`-th (from 0) is `ClockId(n + 1)`.
     pub clocks: Vec<crate::ClockSpec>,
-    /// The clock of each node not on the root clock.
+    /// The clock of each node not on the show's clock ([`crate::ClockId::SHOW`]).
     pub node_clocks: BTreeMap<Arc<str>, crate::ClockId>,
     /// The clocks whose rate follows a node's output live.
     pub clock_inputs: Vec<crate::ClockInput>,
     node_info: BTreeMap<Arc<str>, (String, ConfigValue)>,
     shapes: BTreeMap<Arc<str>, NodeShape>,
     seekability: BTreeMap<PortKey, Seekability>,
+    /// Each node's connected ports, worked out once from the edges; a node with none is
+    /// absent.
+    wirings: BTreeMap<Arc<str>, Wiring>,
     all_edges: Vec<Edge>,
 }
 
@@ -110,7 +111,6 @@ impl ExecutionPlan {
                     inputs: node.inputs().clone(),
                     outputs: node.outputs().clone(),
                     time_model: node.time_model(wirings.get(id).unwrap_or(&unwired)),
-                    rebases_show_time: node.rebases_show_time(),
                 };
                 (Arc::clone(id), shape)
             })
@@ -118,6 +118,7 @@ impl ExecutionPlan {
         let seekability = seekability(&shapes, &adjacency, &back_edges);
         Self {
             seekability,
+            wirings,
             shapes,
             all_edges,
             nodes,
@@ -129,7 +130,7 @@ impl ExecutionPlan {
             output_counts,
             output_types,
             cycle_warning,
-            clocks: Vec::new(),
+            clocks: vec![crate::ClockSpec::show(crate::ClockSpec::DEFAULT_RATE)],
             node_clocks: BTreeMap::new(),
             clock_inputs: Vec::new(),
             node_info: BTreeMap::new(),
@@ -151,12 +152,15 @@ impl ExecutionPlan {
     /// [`TimeModel`] and the edges: an output is as little seekable as its node's own model
     /// allows, as anything that feeds its node over any edge, and [`Seekability::ForwardOnly`]
     /// at best when its node reads a back edge; a pushed output is [`Seekability::Live`].
+    /// For a show that starts with this plan: a running show keeps a clock that has had a
+    /// live input forward-only after an update removes it ([`Self::forward_only_clocks`]).
     pub fn seekability(&self) -> &BTreeMap<PortKey, Seekability> {
         &self.seekability
     }
 
-    /// Make `nodes` [`TimeModel::Stateful`] at best (a node on a clock that follows a live
-    /// input runs only forward), and work every output's seekability out again.
+    /// Make `nodes` [`TimeModel::Stateful`] at best (a node on a clock at or below one that
+    /// follows a live input runs only forward, [`Self::forward_only_clocks`]), and work every
+    /// output's seekability out again.
     pub fn set_forward_only<'a>(&mut self, nodes: impl IntoIterator<Item = &'a str>) {
         for id in nodes {
             if let Some(shape) = self.shapes.get_mut(id) {
@@ -166,6 +170,16 @@ impl ExecutionPlan {
             }
         }
         self.seekability = seekability(&self.shapes, &self.adjacency, &self.back_edges);
+    }
+
+    /// Per clock, by [`crate::ClockId`] index (0 is the root): whether it is at or below a
+    /// clock that follows a live rate input ([`crate::integrated_clocks`]), for a show that
+    /// starts with this plan. Such a clock's time is integrated on the show, so it and every
+    /// node on it run only forward. A running show that has had a live input keeps that
+    /// clock integrated after an update removes the input; the runtime's clocks answer for
+    /// it (`rasl_runtime::ClockSet::is_seekable`). Linear in the clocks.
+    pub fn forward_only_clocks(&self) -> Vec<bool> {
+        crate::integrated_clocks(&self.clocks, &self.clock_inputs, |_| false)
     }
 
     /// Hand the nodes to the runtime, in insertion order. Everything else the plan answers
@@ -203,23 +217,12 @@ impl ExecutionPlan {
     }
 
     /// Which of a node's ports have an edge in this plan; `None` if the plan has no such
-    /// node (Python's `KeyError`).
+    /// node (Python's `KeyError`). A lookup: the plan indexed every node's ports once.
     pub fn wiring(&self, node_id: &str) -> Option<Wiring> {
-        if !self.adjacency.iter().any(|(id, _)| &**id == node_id) {
+        if !self.shapes.contains_key(node_id) {
             return None;
         }
-        let mut wiring = Wiring::default();
-        for (source, edges) in &self.adjacency {
-            for edge in edges {
-                if &*edge.target == node_id {
-                    wiring.inputs.insert(Arc::clone(&edge.target_port));
-                }
-                if &**source == node_id {
-                    wiring.outputs.insert(Arc::clone(&edge.source_port));
-                }
-            }
-        }
-        Some(wiring)
+        Some(self.wirings.get(node_id).cloned().unwrap_or_default())
     }
 
     /// Record a node's registered type name and settings, for [`PlanView`] (the config
@@ -259,7 +262,37 @@ impl ExecutionPlan {
             "edges": edges,
             "topological_order": self.topological_order.iter().map(|id| &**id).collect::<Vec<_>>(),
             "time": self.describe_time(),
+            "clocks": self.describe_clocks(),
         })
+    }
+
+    /// `describe`'s `clocks`: one per graph, the show's first, each with its path, its
+    /// parent's path (`null` for the show's), its config rate, whether it follows a live
+    /// rate input, and whether it is seekable (not at or below a live input),
+    /// `[{"path": "", "parent": null, "rate": 1.0, "live": false, "seekable": true}, ...]`.
+    /// Rust only, like `time`.
+    fn describe_clocks(&self) -> serde_json::Value {
+        let live = crate::followed_clocks(self.clocks.len(), &self.clock_inputs);
+        let forward = self.forward_only_clocks();
+        let path = |id: crate::ClockId| {
+            id.index()
+                .checked_sub(1)
+                .and_then(|i| self.clocks.get(i))
+                .map(|c| &*c.name)
+        };
+        self.clocks
+            .iter()
+            .enumerate()
+            .map(|(i, clock)| {
+                serde_json::json!({
+                    "path": &*clock.name,
+                    "parent": path(clock.parent),
+                    "rate": clock.rate,
+                    "live": live[i + 1],
+                    "seekable": !forward[i + 1],
+                })
+            })
+            .collect()
     }
 
     /// `describe`'s `time`: each node's time model and each of its outputs' seekability,

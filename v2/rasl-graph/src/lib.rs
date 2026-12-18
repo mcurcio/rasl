@@ -66,7 +66,9 @@ pub use node::{
         get_node_type, list_node_types, node_registry, restart_on_update, NodeKind, NodeType,
         PlanView, PlanWarningsFn, PositionalFn, UpdateFn,
     },
-    tick::{ClockId, ClockInput, ClockSpec, ShowTime, TickContext},
+    tick::{
+        followed_clocks, integrated_clocks, ClockId, ClockInput, ClockSpec, ShowTime, TickContext,
+    },
     time::{Seekability, TimeModel},
     wiring::Wiring,
     InputCountError, InputSize, Node, OutputSize, PlanWarning, UpdatePlan,

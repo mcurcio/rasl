@@ -168,16 +168,15 @@ fn a_node_that_restarts_on_wiring_change_restarts_when_another_node_connects_to_
     assert_eq!(ids(&update.restarted), ["u"]);
 }
 
-fn clocked(rate_one: &str, wave_clock: &str) -> String {
-    let wave = "node Waveform w; node Smooth s { connect w input; }";
-    let (a, b, root) = match wave_clock {
-        "one" => (wave, "", ""),
-        "two" => ("", wave, ""),
-        _ => ("", "", wave),
-    };
+/// A show holding the nested graph `one` (a Drift: a Waveform and a Smooth) at `rate_one`,
+/// with `extra` written after it, and a sink reading it.
+fn clocked(rate_one: &str, extra: &str) -> String {
     format!(
-        "runtime {{ transition 1s; }}\ngraph {{\n    clock one {{ rate {rate_one}; {a} }}\n    \
-         clock two {{ rate 0.5; {b} }}\n    {root}\n    node ConsoleSink out {{ fps 10; connect s; }}\n}}\n"
+        "runtime {{ transition 1s; }}\n\
+         graph Drift {{\n    node Waveform w;\n    node Smooth s {{ connect w input; }}\n    \
+         output out s;\n}}\n\
+         graph {{\n    node Drift one {{ clock {{ rate {rate_one}; }} }}\n    {extra}\n    \
+         node ConsoleSink out {{ fps 10; connect one; }}\n}}\n"
     )
 }
 
@@ -203,69 +202,25 @@ async fn tick(runtime: &mut rasl_runtime::Runtime, clock: &SimClock, n: u32) {
         .await;
 }
 
-/// How many times node `id` has been pulled by the object now running it.
-fn pulls(runtime: &rasl_runtime::Runtime, id: &str) -> u64 {
-    runtime
-        .monitor()
-        .get_stats(id)
-        .map_or(0, |s| s.success_count)
-}
-
-/// Decision 2 as Matt narrowed it (option C, and 2a for wall-clock state): wherever a moved
-/// node's clock shows another time, a Waveform keeps running rebased on its new clock (its
-/// phase carries on), and a Smooth, whose state follows only the wall clock, keeps running
-/// as it is. The restart of other Stateful nodes is tested in rasl-runtime.
-#[tokio::test]
-async fn a_moved_waveform_and_smooth_keep_running_on_their_new_clock() {
-    for (from, to) in [
-        ("one", "two"),
-        ("root", "one"),
-        ("one", "root"),
-        ("two", "root"),
-    ] {
-        let old = load(&format!("move-{from}-{to}-old"), &clocked("1", from));
-        let running = old.plan.clone();
-        let (mut runtime, clock) = started(old).await;
-        for n in 0..5 {
-            tick(&mut runtime, &clock, n).await;
-        }
-        let mut new = load(&format!("move-{from}-{to}-new"), &clocked("1", to));
-        let update = plan_update(&running, &mut new).unwrap();
-        // The reload leaves it to the runtime, which knows the clocks' times
-        assert!(update.restarted.is_empty(), "{from} to {to}");
-        runtime.apply_update(update).await.unwrap();
-        tick(&mut runtime, &clock, 5).await;
-        assert_eq!(
-            pulls(&runtime, "w"),
-            6,
-            "{from} to {to}: the Waveform keeps running"
-        );
-        assert_eq!(
-            pulls(&runtime, "s"),
-            6,
-            "{from} to {to}: the Smooth keeps running"
-        );
-        runtime.stop_nodes().await;
-    }
-}
-
-/// Decisions 2 and 9: a config rate edit eases the kept clock over the transition from the
-/// time it shows (no jump); a new clock starts at its parent's time.
+/// Decisions 2 and 9: a config rate edit eases the kept graph's clock over the transition
+/// from the time it shows (no jump); a new graph's clock at rate 1 inherits its outer
+/// graph's time from the moment it is added.
 #[tokio::test]
 async fn a_clock_rate_edit_eases_from_the_time_shown_and_a_new_clock_starts_at_its_parent() {
-    let old = load("rate-old", &clocked("1", "one"));
+    let old = load("rate-old", &clocked("1", ""));
     let running = old.plan.clone();
     let (mut runtime, clock) = started(old).await;
     for n in 0..10 {
         tick(&mut runtime, &clock, n).await;
     }
     let before = runtime.clock_set();
-    let one = rasl_graph::ClockId(1);
-    let (s_before, rate_before) = before.at(one, 0.9);
-    assert_eq!(rate_before, 1.0);
+    // The show's clock is the first, `one`'s the next
+    let one = rasl_graph::ClockId(2);
+    let shown_before = before.at(one, 0.9).unwrap();
+    assert_eq!(shown_before, rasl_signal::timewarp::ClockTime::root(0.9));
     let mut new = load(
         "rate-new",
-        &clocked("2", "one").replace("clock two", "clock three { rate 1; }\n    clock two"),
+        &clocked("2", "node Drift three { clock { rate 1; } }"),
     );
     let update = plan_update(&running, &mut new).unwrap();
     assert!(
@@ -279,52 +234,46 @@ async fn a_clock_rate_edit_eases_from_the_time_shown_and_a_new_clock_starts_at_i
     }
     let after = runtime.clock_set();
     // Unchanged up to the edit, then eased (continuous rate) to 2 within the second
-    let (s_at, _) = after.at(one, 0.9);
-    assert!((s_at - s_before).abs() < 1e-9);
-    let (_, rate_mid) = after.at(one, 1.4);
+    assert!((after.at(one, 0.9).unwrap().s - shown_before.s).abs() < 1e-9);
+    let rate_mid = after.at(one, 1.4).unwrap().rate;
     assert!(rate_mid > 1.0 && rate_mid < 2.0, "{rate_mid}");
-    assert!((after.at(one, 3.0).1 - 2.0).abs() < 1e-12);
-    // The new clock (declared second) started at the root's time, at rate 1
-    let three = rasl_graph::ClockId(2);
-    let (s3, r3) = after.at(three, 3.0);
-    assert!((s3 - 3.0).abs() < 1e-9 && r3 == 1.0, "{s3} {r3}");
+    assert!((after.at(one, 3.0).unwrap().rate - 2.0).abs() < 1e-12);
+    // The new graph's clock (the third) shows the show's time, at rate 1, bit for bit
+    let three = rasl_graph::ClockId(3);
+    let shown = after.at(three, 3.0).unwrap();
+    assert_eq!(shown, rasl_signal::timewarp::ClockTime::root(3.0));
     runtime.stop_nodes().await;
 }
 
-/// Decision 9: a clock command holds over a reload that leaves that clock's config rate
+/// Decision 9: a clock command holds over a reload that leaves that graph's config rate
 /// alone, and a reload that changes it ends the hold.
 #[tokio::test]
 async fn a_clock_command_holds_until_a_reload_changes_that_clocks_rate() {
-    let old = load("hold-old", &clocked("1", "one"));
+    let old = load("hold-old", &clocked("1", ""));
     let running = old.plan.clone();
     let (mut runtime, clock) = started(old).await;
     tick(&mut runtime, &clock, 0).await;
     runtime
         .clock_command("one", rasl_runtime::ClockCommand::Stop { seconds: 0.0 })
         .unwrap();
-    let one = rasl_graph::ClockId(1);
+    let one = rasl_graph::ClockId(2);
     // An unrelated edit: the sink's rate
-    let mut edit = load(
-        "hold-edit",
-        &clocked("1", "one").replace("fps 10", "fps 20"),
-    );
+    let mut edit = load("hold-edit", &clocked("1", "").replace("fps 10", "fps 20"));
     let update = plan_update(&running, &mut edit).unwrap();
     let running = edit.plan.clone();
     runtime.apply_update(update).await.unwrap();
     for n in 1..5 {
         tick(&mut runtime, &clock, n).await;
     }
-    assert_eq!(runtime.clock_set().at(one, 0.4).1, 0.0, "still stopped");
-    let mut rate = load(
-        "hold-rate",
-        &clocked("3", "one").replace("fps 10", "fps 20"),
-    );
+    let stopped = runtime.clock_set().at(one, 0.4).unwrap();
+    assert_eq!(stopped.rate, 0.0, "still stopped");
+    let mut rate = load("hold-rate", &clocked("3", "").replace("fps 10", "fps 20"));
     let update = plan_update(&running, &mut rate).unwrap();
     runtime.apply_update(update).await.unwrap();
     for n in 5..30 {
         tick(&mut runtime, &clock, n).await;
     }
-    assert!((runtime.clock_set().at(one, 2.9).1 - 3.0).abs() < 1e-12);
+    assert!((runtime.clock_set().at(one, 2.9).unwrap().rate - 3.0).abs() < 1e-12);
     runtime.stop_nodes().await;
 }
 
@@ -391,53 +340,77 @@ async fn a_stepped_setting_taken_in_place_crossfades_the_sink_below() {
     assert!(between >= 5, "{seen:?}");
 }
 
-/// Records the first value Waveform `w` publishes, per pull.
-struct WaveValues(Arc<Mutex<Vec<f32>>>);
-
-impl rasl_runtime::TickObserver for WaveValues {
-    fn published(&mut self, node: &str, port: &str, frame: &rasl_signal::Frame) {
-        if node == "w" && port == "out" {
-            let m = frame.payload().as_matrix().unwrap();
-            self.0.lock().unwrap().push(m.data()[[0, 0]]);
-        }
-    }
-    fn input(&mut self, _: &str, _: &str, _: &rasl_signal::Frame) {}
-    fn failed(&mut self, _: &str, _: &rasl_graph::NodeError) {}
-}
-
-/// Option C through a reload: a Waveform moved from a clock at rate 1 to one at 0.5 carries
-/// its phase on (no jump back to the new clock's `f · s`), then runs at the new clock's rate.
-#[tokio::test]
-async fn a_waveform_moved_to_a_slower_clock_carries_its_phase_on() {
-    let conf = |on: &str| {
-        let wave = "node Waveform w { shape sawtooth; frequency_hz 0.1; }";
-        let (one, two) = if on == "one" { (wave, "") } else { ("", wave) };
+/// An update that adds a graph before another renumbers the clocks after it: a clock is
+/// matched by name and its parent by name, so a kept nested clock is not reported moved.
+#[test]
+fn a_clock_renumbered_by_an_added_graph_is_not_reported_moved() {
+    let show = |extra: &str| {
         format!(
-            "graph {{\n    clock one {{ rate 1; {one} }}\n    clock two {{ rate 0.5; {two} }}\n    \
-             node ConsoleSink out {{ fps 10; connect w; }}\n}}\n"
+            "graph Inner {{ node Waveform w; output out w; }}\n\
+             graph Outer {{ node Inner i; output out i; }}\n\
+             graph {{\n    {extra}\n    node Outer one;\n    \
+             node ConsoleSink out {{ fps 10; connect one; }}\n}}\n"
         )
     };
-    let old = load("wave-carry-old", &conf("one"));
+    let old = load("renumber-old", &show(""));
+    let mut new = load("renumber-new", &show("node Outer zero;"));
+    let update = plan_update(&old.plan, &mut new).unwrap();
+    let clocks: Vec<&str> = update
+        .changes
+        .iter()
+        .filter(|c| c.starts_with("clock "))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(clocks, ["clock zero added", "clock zero/i added"]);
+}
+
+/// What the tracing subscriber of [`a_command_for_a_graph_a_reload_removed_is_refused_and_logged`]
+/// writes.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A command for a graph a reload removed is refused: at once when applied directly, and
+/// logged when it came through the handle.
+#[tokio::test]
+async fn a_command_for_a_graph_a_reload_removed_is_refused_and_logged() {
+    let old = load("gone-old", &clocked("1", "node Drift two;"));
     let running = old.plan.clone();
     let (mut runtime, clock) = started(old).await;
-    let values = Arc::new(Mutex::new(Vec::new()));
-    runtime.executor_mut().observer = Some(Box::new(WaveValues(Arc::clone(&values))));
-    for n in 0..5 {
-        tick(&mut runtime, &clock, n).await;
-    }
-    let mut new = load("wave-carry-new", &conf("two"));
+    tick(&mut runtime, &clock, 0).await;
+    let stop = rasl_runtime::ClockCommand::Stop { seconds: 0.0 };
+    assert_eq!(runtime.clock_command("two", stop), Ok(()));
+    let mut new = load("gone-new", &clocked("1", ""));
     let update = plan_update(&running, &mut new).unwrap();
     runtime.apply_update(update).await.unwrap();
-    for n in 5..8 {
-        tick(&mut runtime, &clock, n).await;
-    }
+    assert_eq!(
+        runtime.clock_command("two", stop),
+        Err(rasl_runtime::ClockError::NoSuchClock("two".into()))
+    );
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    runtime.handle().clock("two", stop);
+    tick(&mut runtime, &clock, 1).await;
+    drop(guard);
+    let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        logged.contains("clock_command_refused") && logged.contains("no clock named 'two'"),
+        "{logged}"
+    );
     runtime.stop_nodes().await;
-    let values = values.lock().unwrap();
-    // 0.1 Hz on clock one: 0.1 · t. Swapped after the tick at 0.4 s, where one showed 0.4
-    // and two 0.2: from there it adds 0.1 · (two's time − 0.2), half as fast
-    let expected = [0.0, 0.01, 0.02, 0.03, 0.04, 0.045, 0.05, 0.055];
-    assert_eq!(values.len(), expected.len(), "{values:?}");
-    for (got, want) in values.iter().zip(expected) {
-        assert!((f64::from(*got) - want).abs() < 1e-6, "{values:?}");
-    }
 }

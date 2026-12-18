@@ -167,6 +167,17 @@ impl Subscriber for ShowSubscriber {
 }
 
 impl EventDrain {
+    /// The texts of the events logged since the last call, taken off the ring: for tests
+    /// that check what was logged.
+    #[cfg(test)]
+    pub(crate) fn texts(&mut self) -> Vec<String> {
+        let mut texts = Vec::new();
+        while let Ok(event) = self.full.pop() {
+            texts.push(event.text);
+        }
+        texts
+    }
+
     /// Emit every event the show thread logged since the last call through the
     /// application's subscriber, and say how many were dropped meanwhile.
     pub(crate) fn drain(&mut self) {

@@ -164,24 +164,6 @@ impl Phase {
         self.last_s = s;
     }
 
-    /// The node moved to another show clock: the show time it would have read as `from`
-    /// reads `to` from now on. Every anchor and the last pull's time shift by `to - from`,
-    /// so the phase carries on from where it was instead of jumping to the new clock's
-    /// `f · s` (a phase not started yet starts from the new clock, as a fresh one would).
-    /// The phase is no longer at its start afterwards unless the clocks agreed, and it keeps
-    /// the offset it brought: an identical node built fresh on the new clock runs out of
-    /// step with it by that offset (continuity over alignment, Matt 2026-12-17).
-    pub fn rebase(&mut self, from: f64, to: f64) {
-        let shift = to - from;
-        if !self.started || shift == 0.0 || !shift.is_finite() {
-            return;
-        }
-        for anchor in &mut self.anchors {
-            anchor.s += shift;
-        }
-        self.last_s += shift;
-    }
-
     /// Channel `i`'s cycles at show time `s`, unreduced (take the fraction for the phase).
     /// `speed` is this pull's speed multiplier for the channel: the anchored one unless it is
     /// non-finite, which [`Phase::advance`] does not anchor.
@@ -294,25 +276,5 @@ mod tests {
         let mut phase = Phase::new(0.5, 2);
         let got = run(&mut phase, 100.0, &[4.0, 0.25]);
         assert_eq!(got, [(0.5 * 100.0) * 4.0, (0.5 * 100.0) * 0.25]);
-    }
-
-    #[test]
-    fn test_a_rebase_carries_the_phase_on_from_where_it_was() {
-        let mut phase = Phase::new(0.5, 2);
-        let speeds = [1.0, 2.0];
-        run(&mut phase, 10.0, &speeds);
-        let before = run(&mut phase, 10.5, &speeds);
-        // The node moves to a clock that shows 3.0 where the old one showed 10.5
-        phase.rebase(10.5, 3.0);
-        assert_eq!(run(&mut phase, 3.0, &speeds), before);
-        let after = run(&mut phase, 3.5, &speeds);
-        for (i, v) in speeds.iter().enumerate() {
-            assert!((after[i] - (before[i] + 0.5 * 0.5 * v)).abs() < 1e-12);
-        }
-        assert!(!phase.at_start());
-        // Not started yet: a fresh phase starts from the new clock, as a new node would
-        let mut fresh = Phase::new(0.5, 1);
-        fresh.rebase(10.0, 3.0);
-        assert_eq!(run(&mut fresh, 3.0, &[1.0]), [1.5]);
     }
 }

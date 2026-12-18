@@ -143,7 +143,9 @@ pub struct NodeRuntime {
     pub last_invoke_time: f64,
     /// The show time it last ran at, on [`NodeRuntime::show_clock`]; NaN before its first.
     pub(crate) last_show: f64,
-    /// The clock it last ran on.
+    /// The clock it runs on: its graph's, the plan's [`RunPlan::clock_of`], set by
+    /// [`bind_ports`] at install and at every swap (an update can renumber clocks, never
+    /// move a kept node to another).
     pub(crate) show_clock: rasl_graph::ClockId,
     /// Its background tasks; aborted when it stops.
     background: Arc<Mutex<Vec<AbortHandle>>>,
@@ -187,7 +189,7 @@ impl NodeRuntime {
             ctx: None,
             last_invoke_time: 0.0,
             last_show: f64::NAN,
-            show_clock: rasl_graph::ClockId::ROOT,
+            show_clock: rasl_graph::ClockId::SHOW,
             background: Arc::default(),
             stopped: false,
             cell: ledger.enter(id),
@@ -242,9 +244,10 @@ impl NodeSet for NodeMap {
     }
 }
 
-/// Tell every node's ports how the plan connects them, and which type each output carries.
-/// Run at start and after every plan update: a node that keeps running may have gained or
-/// lost connections. A port that lost its last connection stops handing out its frame.
+/// Tell every node's ports how the plan connects them, and which type each output carries,
+/// and every node which clock slot it reads. Run at start and after every plan update: a
+/// node that keeps running may have gained or lost connections, and its clock's slot may
+/// have moved. A port that lost its last connection stops handing out its frame.
 pub(crate) fn bind_ports(plan: &RunPlan, nodes: &mut NodeMap) {
     let mut wired: HashMap<&str, Vec<&str>> = HashMap::new();
     for edge in plan.edges() {
@@ -257,6 +260,7 @@ pub(crate) fn bind_ports(plan: &RunPlan, nodes: &mut NodeMap) {
         let Some(runtime) = nodes.get_mut(id) else {
             continue;
         };
+        runtime.show_clock = plan.clock_of(id);
         let ports = wired.get(&**id);
         for input in &mut runtime.ports.inputs {
             let connected = ports.is_some_and(|p| p.contains(&&*input.name));

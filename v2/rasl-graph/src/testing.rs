@@ -430,7 +430,7 @@ fn same_payload(a: &rasl_signal::Payload, b: &rasl_signal::Payload) -> bool {
     }
 }
 
-/// A tick at wall-clock time `wall` for a node on a show clock (not the root) that reads
+/// A tick at wall-clock time `wall` for a node on a nested graph's show clock that reads
 /// `show` seconds: what [`assert_pure`] pulls with, so a node that reads `tick.t` where it
 /// should read `tick.show.t` fails.
 fn on_show_clock(tick: u64, wall: f64, show: f64, dt: f64, wall_time: f64) -> TickContext {
@@ -440,13 +440,13 @@ fn on_show_clock(tick: u64, wall: f64, show: f64, dt: f64, wall_time: f64) -> Ti
             t: show,
             dt,
             rate: 1.0,
-            clock: crate::ClockId(1),
+            clock: crate::ClockId(2),
         },
     )
 }
 
 /// Check that a node keeps the [`TimeModel::Pure`](crate::TimeModel::Pure) promise: that
-/// its payloads at show time `t` (`tick.show.t`, on a clock that is not the root, while
+/// its payloads at show time `t` (`tick.show.t`, on a nested graph's clock, while
 /// `tick.t` runs elsewhere) depend only on `t`, its settings and that tick's inputs.
 ///
 /// `make` builds a node and the ports to pull it on (as [`TestIo::for_node`], with any

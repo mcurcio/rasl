@@ -45,9 +45,7 @@ pub mod timing;
 mod trash;
 
 pub use clock::{Clock, SimClock, SystemClock};
-pub use clocks::{
-    check_clock_inputs, check_clocks, ClockCommand, ClockError, ClockSet, ClockSpec, MAX_CLOCKS,
-};
+pub use clocks::{check_clock_inputs, check_clocks, ClockCommand, ClockError, ClockSet, ClockSpec};
 pub use diagnostics::{TickTrace, TimingStats};
 pub use executor::{Executor, TickObserver};
 pub use histogram::LatencyHistogram;
@@ -56,7 +54,7 @@ pub use lifecycle::NodeRuntime;
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{
     edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, NewSettings, NodeObjectsError,
-    NodeSettings, NodeTime, PlanUpdate, PortKey, RunPlan, SimpleInput, MAX_TRANSITION_S,
+    NodeSettings, PlanUpdate, PortKey, RunPlan, SimpleInput, MAX_TRANSITION_S,
 };
 pub use resources::ResourceRegistry;
 pub use runtime::{

@@ -8,20 +8,23 @@
 //! and the inner lines read. A node of a graph type inside a type's graph expands the same way,
 //! one level deeper. A plain node runs as itself, under its written id.
 //!
+//! Every graph owns one show clock ([`ExpandedClock`]), named by its path: `""` for the show,
+//! a nested graph's path id for each node of a graph type. A node runs on the clock of the
+//! graph it is written in; a graph input's plan node on the outer graph's.
+//!
 //! Pure: it reads graph lines and never builds a node or a plan. Connections are resolved by
 //! [`crate::connect`] through each node line's scope ([`ConnectScope`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::document::children;
 use crate::error::{config_error, ConfigError};
 use rasl_graph::errors::{ConnectError, ConnectProblem, ErrorClass};
 
 use crate::connect::{end, no_end, node_end};
 use crate::py::repr_list;
 use crate::structure::{
-    find_type, required_settings, ClockLine, GraphLines, GraphType, NodeLine, ParamValue, PortRef,
-    PATH_SEPARATOR, ROUTING_KEYWORDS,
+    setting_lines, ClockSettings, GraphLines, GraphType, NodeLine, ParamValue, PortRef,
+    RequiredSettings, TypeIndex, PATH_SEPARATOR,
 };
 use crate::tree::Directive;
 
@@ -62,29 +65,49 @@ pub struct ExpandedNode<'t> {
     pub kind: PlanNodeKind,
     /// Settings fed by a `param` line though nothing gives them a value here; never missing.
     pub supplied: BTreeSet<String>,
-    /// The plan id of the show clock it runs on; `None` for the root clock.
-    pub clock: Option<String>,
+    /// The path of its graph's clock (the [`ExpandedClock::path_id`] it runs on): `""` for
+    /// the show's.
+    pub clock: String,
 }
 
-/// One show clock the plan runs: a clock block of the running graph, or of the type's graph
-/// of a node of a graph type.
+/// One graph's show clock: the show's, or a nested graph's (a node of a graph type).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExpandedClock<'t> {
-    /// Its plan id: the written id in the running graph, `<owner>/<local id>` inside a node
-    /// of a graph type.
+    /// Its graph's path: `""` for the show, the node's path id for a nested graph.
     pub path_id: String,
-    /// The plan id of the clock it runs in; `None` for the root clock.
+    /// The path of the outer graph's clock it runs in; `None` only for the show's (in the
+    /// root clock).
     pub parent: Option<String>,
-    /// Its configured rate.
+    /// Its config rate: a nested graph's node's `clock` block, else its type's body's, else
+    /// 1; the show's from the running graph's `clock` block, else 1.
     pub rate: f64,
-    /// Its live rate input: the plan id it names (a plain node or a node of a graph type),
-    /// the output port as written, and the `connect` line.
+    /// Its live rate input: the plan id it names in the outer graph (a plain node or a node
+    /// of a graph type), the output port as written, and the `connect` line.
     pub input: Option<(String, Option<String>, Directive<'t>)>,
-    /// Its `clock` line.
-    pub directive: Directive<'t>,
-    /// Where errors about it go: its own line in the running graph, else the running
-    /// graph's node line it belongs to.
-    pub place: Directive<'t>,
+    /// The `clock` block that set its rate or input; `None` when none did.
+    pub directive: Option<Directive<'t>>,
+    /// Where a problem with its live rate input is reported in place of its `connect`
+    /// line: the running graph's node line the nested graph belongs to, for a graph
+    /// written inside a graph type's body; `None` for the show's clock and for a graph
+    /// written in the running graph (its own `connect` line is there).
+    pub place: Option<Directive<'t>>,
+}
+
+impl<'t> ExpandedClock<'t> {
+    /// A graph's clock from its own `clock` block (the running graph's, or a type's body
+    /// when the type is expanded on its own): at path `path_id` in the root clock.
+    fn of_graph(path_id: &str, settings: Option<&ClockSettings<'t>>) -> Self {
+        Self {
+            path_id: path_id.to_owned(),
+            parent: None,
+            rate: settings
+                .and_then(|c| c.rate)
+                .unwrap_or(rasl_graph::ClockSpec::DEFAULT_RATE),
+            input: None,
+            directive: settings.map(|c| c.directive),
+            place: None,
+        }
+    }
 }
 
 /// What an output port of a node of a graph type reads.
@@ -297,9 +320,14 @@ pub struct Expansion<'t> {
     pub of_type: Vec<NodeOfType<'t>>,
     /// Every node line, with the scope its `connect` lines resolve in.
     pub connect_blocks: Vec<ConnectBlock<'t>>,
-    /// Every show clock, parents before the clocks they hold.
+    /// Every graph's clock: the show's first, then each nested graph's as it expands
+    /// (pre-order, so parents before the clocks they hold).
     pub clocks: Vec<ExpandedClock<'t>>,
     names: Vec<Names>,
+    /// Each plan id's index in `nodes` (its first, should one repeat).
+    node_at: HashMap<String, usize>,
+    /// Each path id's index in `of_type` (its first, should one repeat).
+    of_type_at: HashMap<String, usize>,
 }
 
 impl<'t> Expansion<'t> {
@@ -314,12 +342,12 @@ impl<'t> Expansion<'t> {
 
     /// The plan node with id `plan_id`.
     pub fn node(&self, plan_id: &str) -> Option<&ExpandedNode<'t>> {
-        self.nodes.iter().find(|n| n.path_id == plan_id)
+        self.node_at.get(plan_id).map(|&at| &self.nodes[at])
     }
 
     /// The node of a graph type at path id `id`.
     pub fn of_type(&self, id: &str) -> Option<&NodeOfType<'t>> {
-        self.of_type.iter().find(|n| n.id == id)
+        self.of_type_at.get(id).map(|&at| &self.of_type[at])
     }
 
     /// The scope a connect block's lines resolve in.
@@ -333,6 +361,10 @@ impl<'t> Expansion<'t> {
 
 struct Expander<'l, 't> {
     lines: &'l GraphLines<'t>,
+    /// The graph types by name.
+    types: TypeIndex<'l, 't>,
+    /// The settings each graph type requires, worked out once per type.
+    required: RequiredSettings<'l, 't>,
     problems: Vec<ConfigError>,
     /// Indexes into `problems` of the required settings nodes of graph types miss.
     missing: Vec<usize>,
@@ -341,6 +373,42 @@ struct Expander<'l, 't> {
     blocks: Vec<ConnectBlock<'t>>,
     clocks: Vec<ExpandedClock<'t>>,
     names: Vec<Names>,
+    /// Each path id's index in `of_type` (its first, should one repeat).
+    of_type_at: HashMap<String, usize>,
+}
+
+/// One graph being expanded (the running graph, a type's graph, or a nested graph): its node
+/// lines and how far the walk has read them.
+struct GraphFrame<'g, 't> {
+    /// Its node lines.
+    lines: &'g [NodeLine<'t>],
+    /// The next of `lines` to expand.
+    next: usize,
+    /// The path of its clock.
+    clock: String,
+    /// Its path (`None`: the outermost graph, whose ids are as written).
+    prefix: Option<String>,
+    /// The running graph's node line it belongs to (`None`: the outermost graph).
+    top: Option<&'g NodeLine<'t>>,
+    /// The values its node of a graph type gives its inner nodes, by inner id.
+    given: Settings<'t>,
+    /// The settings fed to its inner nodes though not given here, by inner id.
+    supplied: Supplied,
+    /// The index of its names.
+    names: usize,
+    /// The node of a graph type it is the graph of (`None`: the outermost graph).
+    of_type: Option<OpenNodeOfType<'g, 't>>,
+}
+
+/// A node of a graph type whose graph is being expanded: what its record needs once it is.
+struct OpenNodeOfType<'g, 't> {
+    line: &'g NodeLine<'t>,
+    node_id: String,
+    graph_type: &'g GraphType<'t>,
+    /// Where its plan nodes start in the expansion's.
+    start: usize,
+    inputs: Vec<(String, String)>,
+    missing: Vec<ConfigError>,
 }
 
 type Settings<'t> = BTreeMap<String, Vec<ParamValue<'t>>>;
@@ -350,6 +418,8 @@ impl<'l, 't> Expander<'l, 't> {
     fn new(lines: &'l GraphLines<'t>) -> Self {
         Self {
             lines,
+            types: TypeIndex::new(&lines.types),
+            required: RequiredSettings::new(&lines.types),
             problems: Vec::new(),
             missing: Vec::new(),
             nodes: Vec::new(),
@@ -357,6 +427,7 @@ impl<'l, 't> Expander<'l, 't> {
             blocks: Vec::new(),
             clocks: Vec::new(),
             names: Vec::new(),
+            of_type_at: HashMap::new(),
         }
     }
 
@@ -389,13 +460,7 @@ impl<'l, 't> Expander<'l, 't> {
         let overridden: BTreeSet<&str> = given.iter().map(|v| v.key.as_str()).collect();
         let mut written: BTreeSet<String> = overridden.iter().map(|s| s.to_string()).collect();
         let mut settings: Settings<'t> = BTreeMap::new();
-        for child in children(&directive, None) {
-            if ROUTING_KEYWORDS.contains(&child.name()) {
-                continue;
-            }
-            if child.name() == "type" && directive.values().len() == 1 {
-                continue;
-            }
+        for child in setting_lines(&directive) {
             let Some(param) = graph_type.params.iter().find(|p| p.name == child.name()) else {
                 let names: Vec<&str> = graph_type.params.iter().map(|p| p.name.as_str()).collect();
                 let names = if names.is_empty() {
@@ -441,9 +506,12 @@ impl<'l, 't> Expander<'l, 't> {
                 }
             }
         }
-        let missing: BTreeSet<String> = required_settings(&graph_type.name, &self.lines.types)
-            .into_iter()
-            .filter(|name| !written.contains(name) && !supplied.contains(name))
+        let missing: BTreeSet<String> = self
+            .required
+            .of(&graph_type.name)
+            .iter()
+            .filter(|name| !written.contains(*name) && !supplied.contains(*name))
+            .cloned()
             .collect();
         let errors: Vec<ConfigError> = missing
             .iter()
@@ -477,80 +545,95 @@ impl<'l, 't> Expander<'l, 't> {
         (settings, passed, errors)
     }
 
-    /// One graph's clock blocks as plan clocks, inside `outer` (the clock the graph runs on);
-    /// their plan ids by local id.
-    fn clocks(
+    /// The clock of the nested graph `line` (a node of `graph_type` at path `node_id`,
+    /// written in the graph whose names are under `prefix`), inside the clock `outer`.
+    fn nested_clock(
         &mut self,
-        clock_lines: &[ClockLine<'t>],
+        line: &NodeLine<'t>,
+        node_id: &str,
+        graph_type: &GraphType<'t>,
         prefix: Option<&str>,
-        outer: Option<&str>,
-        top: Option<&NodeLine<'t>>,
-    ) -> BTreeMap<String, String> {
-        let mut ids: BTreeMap<String, String> = BTreeMap::new();
-        for line in clock_lines {
-            let plan_id = match prefix {
-                None => line.id.clone(),
-                Some(prefix) => path_id(prefix, &line.id),
+        outer: &str,
+        owner: &NodeLine<'t>,
+    ) {
+        let own = line.clock.as_ref();
+        let default = graph_type.clock.as_ref();
+        let rate = own
+            .and_then(|c| c.rate)
+            .or_else(|| default.and_then(|c| c.rate))
+            .unwrap_or(rasl_graph::ClockSpec::DEFAULT_RATE);
+        let input = own.and_then(|c| c.input.as_ref()).map(|source| {
+            let node = match prefix {
+                None => source.node.clone(),
+                Some(prefix) => path_id(prefix, &source.node),
             };
-            let parent = match &line.parent {
-                Some(local) => ids.get(local).cloned(),
-                None => outer.map(String::from),
-            };
-            self.clocks.push(ExpandedClock {
-                path_id: plan_id.clone(),
-                parent,
-                rate: line.rate,
-                input: line.input.as_ref().map(|source| {
-                    let node = match prefix {
-                        None => source.node.clone(),
-                        Some(prefix) => path_id(prefix, &source.node),
-                    };
-                    (node, source.port.clone(), source.directive)
-                }),
-                directive: line.directive,
-                place: top.map_or(line.directive, |t| t.directive),
-            });
-            ids.insert(line.id.clone(), plan_id);
-        }
-        ids
+            (node, source.port.clone(), source.directive)
+        });
+        let set = |c: &&ClockSettings<'t>| c.rate.is_some() || c.input.is_some();
+        self.clocks.push(ExpandedClock {
+            path_id: node_id.to_owned(),
+            parent: Some(outer.to_owned()),
+            rate,
+            input,
+            directive: own.filter(set).or(default.filter(set)).map(|c| c.directive),
+            place: prefix.map(|_| owner.directive),
+        });
     }
 
-    /// One graph's node lines as plan nodes, on the clocks `clocks` (local id to plan id),
-    /// or on `outer` for a line in no clock block; returns the index of its names.
-    #[allow(clippy::too_many_arguments)]
-    fn graph(
+    /// The outermost graph's node lines (the running graph's, or a type's expanded on its
+    /// own) as plan nodes on the clock `""`, given the plan ids of its inputs and the settings
+    /// fed to its nodes; returns the index of its names.
+    ///
+    /// A node of a graph type opens its type's graph on an explicit stack, and its record is
+    /// made when that graph is done: no recursion, so the nesting's depth cannot overflow the
+    /// stack. The order of everything it makes is a recursive walk's, depth first.
+    fn graph<'g>(
         &mut self,
-        node_lines: &[NodeLine<'t>],
-        clocks: &BTreeMap<String, String>,
-        outer: Option<&str>,
-        prefix: Option<&str>,
+        node_lines: &'g [NodeLine<'t>],
         inputs: Vec<(String, String)>,
-        top: Option<&NodeLine<'t>>,
-        given: &Settings<'t>,
-        supplied: &Supplied,
-    ) -> usize {
-        let names_index = self.names.len();
-        self.names.push(Names {
+        supplied: Supplied,
+    ) -> usize
+    where
+        'l: 'g,
+    {
+        let root = self.open_graph(
+            node_lines,
+            String::new(),
+            None,
             inputs,
-            ..Names::default()
-        });
-        for line in node_lines {
-            let node_id = match prefix {
+            None,
+            BTreeMap::new(),
+            supplied,
+            None,
+        );
+        let mut stack = vec![root];
+        loop {
+            let frame = stack
+                .last_mut()
+                .expect("the outermost graph is open until it returns");
+            let lines = frame.lines;
+            let Some(line) = lines.get(frame.next) else {
+                let done = stack.pop().expect("an open graph");
+                let Some(open) = done.of_type else {
+                    return done.names;
+                };
+                let outer = stack.last().expect("a nested graph's outer graph is open");
+                self.close_node_of_type(open, done.names, outer);
+                continue;
+            };
+            frame.next += 1;
+            let node_id = match &frame.prefix {
                 None => line.id.clone(),
                 Some(prefix) => path_id(prefix, &line.id),
             };
-            let owner = top.unwrap_or(line);
+            let owner = frame.top.unwrap_or(line);
             let none = BTreeSet::new();
-            let line_supplied = supplied.get(&line.id).unwrap_or(&none);
+            let line_supplied = frame.supplied.get(&line.id).unwrap_or(&none);
             let line_given: &[ParamValue<'t>] =
-                given.get(&line.id).map(Vec::as_slice).unwrap_or(&[]);
-            let clock = match &line.clock {
-                Some(local) => clocks.get(local).cloned(),
-                None => outer.map(String::from),
-            };
-            match find_type(&self.lines.types, &line.type_name) {
+                frame.given.get(&line.id).map(Vec::as_slice).unwrap_or(&[]);
+            match self.types.get(&line.type_name) {
                 None => {
-                    self.names[names_index]
+                    self.names[frame.names]
                         .plain
                         .insert(line.id.clone(), node_id.clone());
                     self.nodes.push(ExpandedNode {
@@ -562,49 +645,128 @@ impl<'l, 't> Expander<'l, 't> {
                         place: owner.directive,
                         kind: PlanNodeKind::Node,
                         supplied: line_supplied.clone(),
-                        clock,
+                        clock: frame.clock.clone(),
+                    });
+                    self.blocks.push(ConnectBlock {
+                        directive: line.directive,
+                        scope: ScopeRef {
+                            names: frame.names,
+                            local: line.id.clone(),
+                            node: node_id.clone(),
+                        },
+                        place: frame.top.map(|t| t.directive),
+                        node: node_id,
                     });
                 }
                 Some(graph_type) => {
                     let (settings, passed, missing) =
                         self.type_settings(line, &node_id, graph_type, line_given, line_supplied);
-                    self.node_of_type(
+                    let prefix = frame.prefix.as_deref();
+                    self.nested_clock(line, &node_id, graph_type, prefix, &frame.clock, owner);
+                    let start = self.nodes.len();
+                    let inputs = self.inputs(graph_type, Some(&node_id), Some(owner), &frame.clock);
+                    let open = OpenNodeOfType {
                         line,
-                        &node_id,
+                        node_id: node_id.clone(),
                         graph_type,
-                        owner,
-                        &settings,
-                        &passed,
+                        start,
+                        inputs: inputs.clone(),
                         missing,
-                        clock.as_deref(),
+                    };
+                    let inner = self.open_graph(
+                        &graph_type.nodes,
+                        node_id.clone(),
+                        Some(node_id),
+                        inputs,
+                        Some(owner),
+                        settings,
+                        passed,
+                        Some(open),
                     );
-                    self.names[names_index]
-                        .of_type
-                        .insert(line.id.clone(), node_id.clone());
+                    stack.push(inner);
                 }
             }
-            self.blocks.push(ConnectBlock {
-                directive: line.directive,
-                scope: ScopeRef {
-                    names: names_index,
-                    local: line.id.clone(),
-                    node: node_id.clone(),
-                },
-                place: top.map(|t| t.directive),
-                node: node_id,
-            });
         }
-        names_index
+    }
+
+    /// A graph to expand, its names made (empty but its inputs').
+    #[allow(clippy::too_many_arguments)]
+    fn open_graph<'g>(
+        &mut self,
+        lines: &'g [NodeLine<'t>],
+        clock: String,
+        prefix: Option<String>,
+        inputs: Vec<(String, String)>,
+        top: Option<&'g NodeLine<'t>>,
+        given: Settings<'t>,
+        supplied: Supplied,
+        of_type: Option<OpenNodeOfType<'g, 't>>,
+    ) -> GraphFrame<'g, 't> {
+        let names = self.names.len();
+        self.names.push(Names {
+            inputs,
+            ..Names::default()
+        });
+        GraphFrame {
+            lines,
+            next: 0,
+            clock,
+            prefix,
+            top,
+            given,
+            supplied,
+            names,
+            of_type,
+        }
+    }
+
+    /// The record of a node of a graph type, once its graph (whose names are `inner`) is
+    /// expanded, and its name and `connect` lines in the graph `outer` it is written in.
+    fn close_node_of_type(
+        &mut self,
+        open: OpenNodeOfType<'_, 't>,
+        inner: usize,
+        outer: &GraphFrame<'_, 't>,
+    ) {
+        let outputs = self.outputs(open.graph_type, inner);
+        self.of_type_at
+            .entry(open.node_id.clone())
+            .or_insert(self.of_type.len());
+        self.of_type.push(NodeOfType {
+            id: open.node_id.clone(),
+            type_name: open.graph_type.name.clone(),
+            line: open.line.clone(),
+            inner: self.nodes[open.start..]
+                .iter()
+                .map(|n| n.path_id.clone())
+                .collect(),
+            outputs,
+            inputs: open.inputs,
+            missing: open.missing,
+        });
+        self.names[outer.names]
+            .of_type
+            .insert(open.line.id.clone(), open.node_id.clone());
+        self.blocks.push(ConnectBlock {
+            directive: open.line.directive,
+            scope: ScopeRef {
+                names: outer.names,
+                local: open.line.id.clone(),
+                node: open.node_id.clone(),
+            },
+            place: outer.top.map(|t| t.directive),
+            node: open.node_id,
+        });
     }
 
     /// A plan node for each input port of `graph_type`, under `prefix` (`None`: at the
-    /// port's name); the plan ids by port name.
+    /// port's name), on the outer graph's clock `clock`; the plan ids by port name.
     fn inputs(
         &mut self,
         graph_type: &GraphType<'t>,
         prefix: Option<&str>,
         owner: Option<&NodeLine<'t>>,
-        clock: Option<&str>,
+        clock: &str,
     ) -> Vec<(String, String)> {
         let mut own = Vec::new();
         for port in &graph_type.inputs {
@@ -622,50 +784,10 @@ impl<'l, 't> Expander<'l, 't> {
                 place: owner.map_or(port.directive, |o| o.directive),
                 kind: PlanNodeKind::Input,
                 supplied: BTreeSet::new(),
-                clock: clock.map(String::from),
+                clock: clock.to_owned(),
             });
         }
         own
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn node_of_type(
-        &mut self,
-        line: &NodeLine<'t>,
-        node_id: &str,
-        graph_type: &GraphType<'t>,
-        owner: &NodeLine<'t>,
-        settings: &Settings<'t>,
-        supplied: &Supplied,
-        missing: Vec<ConfigError>,
-        clock: Option<&str>,
-    ) {
-        let start = self.nodes.len();
-        let own_inputs = self.inputs(graph_type, Some(node_id), Some(owner), clock);
-        let clocks = self.clocks(&graph_type.clocks, Some(node_id), clock, Some(owner));
-        let inner = self.graph(
-            &graph_type.nodes,
-            &clocks,
-            clock,
-            Some(node_id),
-            own_inputs.clone(),
-            Some(owner),
-            settings,
-            supplied,
-        );
-        let outputs = self.outputs(graph_type, inner);
-        self.of_type.push(NodeOfType {
-            id: node_id.to_string(),
-            type_name: graph_type.name.clone(),
-            line: line.clone(),
-            inner: self.nodes[start..]
-                .iter()
-                .map(|n| n.path_id.clone())
-                .collect(),
-            outputs,
-            inputs: own_inputs,
-            missing,
-        });
     }
 
     /// What each output port of a node of `graph_type` reads, from the plan ids its type's
@@ -677,7 +799,8 @@ impl<'l, 't> Expander<'l, 't> {
             let nested = inner
                 .of_type
                 .get(&output.node)
-                .and_then(|id| self.of_type.iter().find(|n| &n.id == id));
+                .and_then(|id| self.of_type_at.get(id))
+                .map(|&at| &self.of_type[at]);
             match nested {
                 None => {
                     if let Some(plan_id) = inner.plain.get(&output.node) {
@@ -705,6 +828,10 @@ impl<'l, 't> Expander<'l, 't> {
     }
 
     fn expansion(self) -> Expansion<'t> {
+        let mut node_at = HashMap::with_capacity(self.nodes.len());
+        for (at, node) in self.nodes.iter().enumerate() {
+            node_at.entry(node.path_id.clone()).or_insert(at);
+        }
         Expansion {
             lines: self.lines.clone(),
             nodes: self.nodes,
@@ -712,6 +839,8 @@ impl<'l, 't> Expander<'l, 't> {
             connect_blocks: self.blocks,
             clocks: self.clocks,
             names: self.names,
+            node_at,
+            of_type_at: self.of_type_at,
         }
     }
 
@@ -739,17 +868,10 @@ impl<'l, 't> Expander<'l, 't> {
 /// required setting it does not write).
 pub fn expand<'t>(lines: &GraphLines<'t>) -> Result<Expansion<'t>, ConfigError> {
     let mut expander = Expander::new(lines);
-    let clocks = expander.clocks(&lines.clocks, None, None, None);
-    expander.graph(
-        &lines.nodes,
-        &clocks,
-        None,
-        None,
-        Vec::new(),
-        None,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-    );
+    expander
+        .clocks
+        .push(ExpandedClock::of_graph("", lines.clock.as_ref()));
+    expander.graph(&lines.nodes, Vec::new(), BTreeMap::new());
     expander.raise_problems(true)?;
     Ok(expander.expansion())
 }
@@ -761,17 +883,10 @@ pub fn expand<'t>(lines: &GraphLines<'t>) -> Result<Expansion<'t>, ConfigError> 
 /// Every other problem [`expand`] raises.
 pub fn expand_as_written<'t>(lines: &GraphLines<'t>) -> Result<Expansion<'t>, ConfigError> {
     let mut expander = Expander::new(lines);
-    let clocks = expander.clocks(&lines.clocks, None, None, None);
-    expander.graph(
-        &lines.nodes,
-        &clocks,
-        None,
-        None,
-        Vec::new(),
-        None,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-    );
+    expander
+        .clocks
+        .push(ExpandedClock::of_graph("", lines.clock.as_ref()));
+    expander.graph(&lines.nodes, Vec::new(), BTreeMap::new());
     expander.raise_problems(false)?;
     Ok(expander.expansion())
 }
@@ -790,11 +905,14 @@ pub struct TypeExpansion<'t> {
 }
 
 /// `graph_type`'s graph on its own, by the same rules a node of the type runs by; the inner
-/// settings its `param` lines feed are supplied, never missing.
+/// settings its `param` lines feed are supplied, never missing. Its own clock is `""`, at its
+/// body's default rate.
 pub fn expand_type<'t>(lines: &GraphLines<'t>, graph_type: &GraphType<'t>) -> TypeExpansion<'t> {
     let mut expander = Expander::new(lines);
-    let inputs = expander.inputs(graph_type, None, None, None);
-    let clocks = expander.clocks(&graph_type.clocks, None, None, None);
+    expander
+        .clocks
+        .push(ExpandedClock::of_graph("", graph_type.clock.as_ref()));
+    let inputs = expander.inputs(graph_type, None, None, "");
     let mut supplied: Supplied = BTreeMap::new();
     for param in &graph_type.params {
         for target in &param.targets {
@@ -804,16 +922,7 @@ pub fn expand_type<'t>(lines: &GraphLines<'t>, graph_type: &GraphType<'t>) -> Ty
                 .insert(target.key.clone());
         }
     }
-    let inner = expander.graph(
-        &graph_type.nodes,
-        &clocks,
-        None,
-        None,
-        inputs.clone(),
-        None,
-        &BTreeMap::new(),
-        &supplied,
-    );
+    let inner = expander.graph(&graph_type.nodes, inputs.clone(), supplied);
     let outputs = expander.outputs(graph_type, inner);
     let problems = expander.problems.clone();
     TypeExpansion {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from rasl.config.build import build_plan
 from rasl.config.document import ConfigError, Directive, load_document, parse_document, use_origin
 from rasl.config.structure import ParamTarget, in_running_graph, read_graph_lines
 
@@ -65,6 +66,26 @@ class TestReadGraphLines:
         assert _codes("graph Look { clock c { node Waveform a; } }\ngraph { node Look l; }") == [
             "rasl/clock-unsupported"
         ]
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "graph { node Waveform a { clock { rate 0.5; } } }",
+            "graph Look { node Waveform a { clock { rate 0.5; } } }\ngraph { node Look l; }",
+            "graph Look { node Waveform a; }\ngraph { node Look l { clock { rate 0.5; } } }",
+            "graph { clock { rate 1; } node Waveform a; }",
+        ],
+        ids=["node", "type-node", "nested-graph-node", "graph-body"],
+    )
+    def test_a_clock_settings_block_is_refused_wherever_it_is_written(self, text: str) -> None:
+        """The load's only error is the refusal, placed on the clock line: a node's block
+        never reports its clock key as an unknown setting."""
+        with pytest.raises(ConfigError) as caught:
+            build_plan(parse_document(text))
+        [diagnostic] = caught.value.diagnostics
+        assert diagnostic.code == "rasl/clock-unsupported"
+        assert "Rust runtime" in diagnostic.message
+        assert text[diagnostic.place.span.start.offset :].startswith("clock")
 
     def test_no_unnamed_block_is_no_graph(self) -> None:
         assert _codes("ui { port 8080; }") == ["rasl/no-graph"]

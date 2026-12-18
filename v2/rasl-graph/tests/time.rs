@@ -149,14 +149,17 @@ fn test_describe_shows_each_node_s_model_and_each_output_s_seekability() {
 }
 
 #[test]
-fn test_python_comparable_removes_only_describe_time() {
+fn test_python_comparable_removes_only_describe_time_and_clocks() {
     let plan = chain([Pure, Pure, Pure]);
     let dump = plan.plan_dump("x.conf");
     let comparable = rasl_graph::python_comparable(&dump);
     assert!(dump["describe"]["time"].is_object());
+    assert!(dump["describe"]["clocks"].is_array());
     assert!(comparable["describe"].get("time").is_none());
+    assert!(comparable["describe"].get("clocks").is_none());
     let mut back = comparable.clone();
     back["describe"]["time"] = dump["describe"]["time"].clone();
+    back["describe"]["clocks"] = dump["describe"]["clocks"].clone();
     assert_eq!(back, dump);
 }
 
@@ -323,5 +326,18 @@ fn test_a_graph_input_node_is_pure() {
             }
         },
         &TIMES,
+    );
+}
+
+#[test]
+fn test_a_tick_made_by_new_is_on_the_show_s_clock_as_the_executor_stamps_it() {
+    assert_eq!(
+        TickContext::new(3, 1.5, 0.1, 1.5).show,
+        rasl_graph::ShowTime {
+            t: 1.5,
+            dt: 0.1,
+            rate: 1.0,
+            clock: rasl_graph::ClockId::SHOW,
+        }
     );
 }

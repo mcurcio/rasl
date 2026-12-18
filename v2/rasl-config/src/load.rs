@@ -219,14 +219,44 @@ pub fn parse_document(text: &str) -> Result<Rendered, ConfigError> {
     }
 }
 
-/// Byte positions to character positions, per file.
+/// Byte positions to character positions, per file, each file indexed once by line so a
+/// position costs the length of its line, not of the file before it.
 struct Columns<'a> {
-    texts: BTreeMap<&'a str, &'a str>,
+    files: BTreeMap<&'a str, Lines<'a>>,
 }
 
-impl Columns<'_> {
+/// One file's text and where each of its lines starts, as (byte, character) offsets.
+struct Lines<'a> {
+    text: &'a str,
+    starts: Vec<(usize, usize)>,
+}
+
+impl<'a> Lines<'a> {
+    /// `text` indexed by line: linear in its length.
+    fn of(text: &'a str) -> Self {
+        let mut starts = vec![(0, 0)];
+        for (chars, (byte, c)) in text.char_indices().enumerate() {
+            if c == '\n' {
+                starts.push((byte + 1, chars + 1));
+            }
+        }
+        Self { text, starts }
+    }
+}
+
+impl<'a> Columns<'a> {
+    /// The files `texts`, by path, each indexed once.
+    fn of(texts: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        Self {
+            files: texts
+                .into_iter()
+                .map(|(path, text)| (path, Lines::of(text)))
+                .collect(),
+        }
+    }
+
     fn position(&self, path: &str, at: SourcePosition) -> Position {
-        let Some(text) = self.texts.get(path).copied() else {
+        let Some(Lines { text, starts }) = self.files.get(path) else {
             return Position {
                 offset: at.offset(),
                 line: at.line(),
@@ -248,8 +278,10 @@ impl Columns<'_> {
                 .chars()
                 .count()
         };
+        // The indexed line start at or before the position's line start
+        let (byte, before) = starts[starts.partition_point(|(b, _)| *b <= line_start) - 1];
         Position {
-            offset: chars(0..offset),
+            offset: before + chars(byte..offset),
             line: at.line(),
             column: chars(line_start..offset),
         }
@@ -346,12 +378,7 @@ fn convert(tree: &knobly::rendered::Rendered, root: &str) -> Rendered {
             text: d.text().to_string(),
         })
         .collect();
-    let columns = Columns {
-        texts: documents
-            .iter()
-            .map(|d| (d.path.as_str(), d.text.as_str()))
-            .collect(),
-    };
+    let columns = Columns::of(documents.iter().map(|d| (d.path.as_str(), d.text.as_str())));
     let diagnostics = tree
         .diagnostics()
         .iter()
