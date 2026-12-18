@@ -215,7 +215,8 @@ import-linter does.
   side's tokio tasks) serves what Python's does (`--api-port`/`--api-host` or the `ui`
   block; [docs/web-api.md](../docs/web-api.md)): `GET /health`, `/graphql` (queries and
   mutations by POST or GET, subscriptions over `graphql-transport-ws` only, no GraphiQL
-  page) and the built web UI from `src/rasl/app/ui` of the checkout it was built from. Its
+  page) and the built web UI from `RASL_UI_DIR`, else from `src/rasl/app/ui` of the
+  checkout it was built from. Its
   schema is Python's (`parity/schema.graphql`, checked by `rasl-app/tests/server.rs`). It
   reads only what the runtime publishes: the statistics (ticks run, the last pull of a rate
   driver, per-node metrics), the node ledger (disabled and unstarted nodes) and when ticks
@@ -229,6 +230,11 @@ import-linter does.
   cannot be read). Edits are `refused` and `previewNode` has
   an `error`; `nodeTypes` and `payloadTypes` come from the registries, with empty
   summaries. Profiling is not ported either (`--profile` is accepted and says so).
+  `--version` prints the release version the binary was built with (`RASL_VERSION` at
+  build time), else the crate's. Log lines carry colours only on a terminal without
+  `NO_COLOR`. A second binary, `rasl-healthcheck` (`healthcheck`), is the container's health
+  check: it exits 0 when `GET /health` on `127.0.0.1:$RASL_PORT` (default 8080) answers 200,
+  else 1, as the Python image's `docker/healthcheck.py`.
 
 ## Run
 
@@ -237,6 +243,24 @@ cd v2
 cargo run --release --bin rasl -- ../family_room.conf              # until SIGINT or SIGTERM
 cargo run --release --bin rasl -- ../family_room.conf --validate   # load, report, exit
 cargo run --release --bin rasl -- ../family_room.conf --describe   # the graph as JSON
+```
+
+| Environment | At | What it does |
+|---|---|---|
+| `RASL_UI_DIR` | run time | The directory of the built web UI the server serves (default: `src/rasl/app/ui` of the checkout the binary was built from) |
+| `RASL_VERSION` | build time | The version `--version` prints (default: the crate's version) |
+| `RASL_PORT` | run time | The port `rasl-healthcheck` asks (default 8080) |
+| `NO_COLOR` | run time | Set to anything but empty: no colours in log lines, even on a terminal |
+
+The container image (`Dockerfile.rust` at the repository root) runs this binary with the
+Python image's entrypoint, starter config, `/config` volume, ports and variables
+([README: Container](../README.md#container)), on Ubuntu 24.04 (glibc 2.39, the parity
+reference, so the colour maths match Python's). `.github/workflows/image.yml` builds and
+smoke-tests it beside the Python image, and on `alpha` pushes it as
+`ghcr.io/mcurcio/rasl:rust-sha-<commit>`. Build it locally from the repository root:
+
+```bash
+docker build -f Dockerfile.rust -t rasl:rust .
 ```
 
 Device output (DDP, sACN, Govee, LIFX) is checked against Python's bytes only; no real light

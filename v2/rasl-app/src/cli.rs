@@ -12,10 +12,17 @@
 //! without `--api-port` on the config's `ui` block's host and port; with neither, none runs.
 //! Profiling is not ported yet: `--profile` logs a warning.
 //!
+//! The web UI's files are served from `RASL_UI_DIR` when it is set (the container image sets
+//! it), else from [`crate::server::default_ui_dir`]. `--version` prints the release version the
+//! binary was built with (`RASL_VERSION` at build time; the container image passes its
+//! `VERSION`), else the crate's version. Log lines carry colours only when their stream is a
+//! terminal and `NO_COLOR` is unset.
+//!
 //! On SIGINT or SIGTERM the run stops at the next tick boundary, then stops every node and
 //! closes every resource. Python cancels its task group instead, mid-tick if need be.
 
 use std::ffi::OsString;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,8 +30,15 @@ use rasl_config::reload::{applying, file_check, Applying, Changes, Status};
 
 use crate::engine::Engine;
 
-/// The version `--version` prints.
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The version `--version` prints: the release version this binary was built with
+/// (`RASL_VERSION` in the build's environment), else the crate's version.
+pub const VERSION: &str = match option_env!("RASL_VERSION") {
+    Some(release) if !release.is_empty() => release,
+    _ => env!("CARGO_PKG_VERSION"),
+};
+
+/// The environment variable naming the directory of the built web UI's files.
+pub const UI_DIR_ENV: &str = "RASL_UI_DIR";
 
 /// The command line, parsed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -108,7 +122,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, Exit> {
         };
         match name.as_str() {
             "-h" | "--help" => return Err(Exit::Print(HELP.into())),
-            "-v" | "--version" => return Err(Exit::Print(format!("rasl {VERSION} (Rust port)\n"))),
+            "-v" | "--version" => return Err(Exit::Print(version_text(VERSION))),
             "--validate" => out.validate = true,
             "--describe" => out.describe = true,
             "--no-watch" => out.no_watch = true,
@@ -130,12 +144,39 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, Exit> {
     Ok(out)
 }
 
+/// What `--version` prints for `version`.
+fn version_text(version: &str) -> String {
+    format!("rasl {version} (Rust port)\n")
+}
+
+/// Where the built web UI's files are: `from_env` (the value of [`UI_DIR_ENV`]) when it is set
+/// and not empty, else [`crate::server::default_ui_dir`].
+pub fn ui_dir(from_env: Option<OsString>) -> PathBuf {
+    from_env
+        .filter(|dir| !dir.is_empty())
+        .map_or_else(crate::server::default_ui_dir, PathBuf::from)
+}
+
+/// Whether log lines carry colours: only on a terminal, and never with `NO_COLOR` set to
+/// anything but the empty string (<https://no-color.org>).
+fn colours(terminal: bool, no_color: Option<OsString>) -> bool {
+    terminal && no_color.is_none_or(|v| v.is_empty())
+}
+
 /// Log lines to stdout, or to stderr when stdout carries `--describe`'s JSON. `RUST_LOG`
-/// filters them (default `info`).
+/// filters them (default `info`). Plain text, without colours, unless the stream is a
+/// terminal ([`colours`]).
 fn init_logging(to_stderr: bool) {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    let terminal = if to_stderr {
+        std::io::stderr().is_terminal()
+    } else {
+        std::io::stdout().is_terminal()
+    };
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(colours(terminal, std::env::var_os("NO_COLOR")));
     let _ = if to_stderr {
         builder.with_writer(std::io::stderr).try_init()
     } else {
@@ -297,7 +338,8 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
             return 1;
         }
     };
-    let code = rt.block_on(run_until_signal(runtime, applying, changes, api));
+    let ui = ui_dir(std::env::var_os(UI_DIR_ENV));
+    let code = rt.block_on(run_until_signal(runtime, applying, changes, api, ui));
     // A device's host lookup runs getaddrinfo on a blocking thread that cannot be cancelled;
     // during a DNS outage it can hang for the resolver's timeout. Don't let it hold up exit.
     rt.shutdown_timeout(SHUTDOWN_WAIT);
@@ -319,20 +361,20 @@ struct Watched {
 
 /// Run until SIGINT or SIGTERM, then stop every node (at a tick boundary) and close every
 /// resource. With `watched`, reload the config when its files change meanwhile; with `api`,
-/// serve the web server on that host and port, reading `changes`; one that cannot listen
-/// there ends the run before it starts (exit code 1).
+/// serve the web server on that host and port, reading `changes` and serving the web UI's
+/// files from `ui`; one that cannot listen there ends the run before it starts (exit code 1).
 async fn run_until_signal(
     mut runtime: rasl_runtime::Runtime,
     watched: Option<Watched>,
     changes: Changes,
     api: Option<(String, u16)>,
+    ui: PathBuf,
 ) -> i32 {
     let handle = runtime.handle();
     let server = match api {
         Some((host, port)) => match tokio::net::TcpListener::bind((host.as_str(), port)).await {
             Ok(listener) => {
                 let state = crate::server::AppState::new(runtime.handle(), changes);
-                let ui = crate::server::default_ui_dir();
                 let router = crate::server::router(state, Some(&ui));
                 tracing::info!(host, port, "starting_api_server");
                 println!("Dashboard: http://{host}:{port}/");
@@ -449,6 +491,36 @@ mod tests {
         assert!(
             matches!(args(&["--version"]), Err(Exit::Print(t)) if t.starts_with("rasl ") && t.contains("Rust"))
         );
+    }
+
+    #[test]
+    fn version_prints_the_release_version_it_was_built_with() {
+        assert_eq!(
+            version_text("0.3.0-alpha.2"),
+            "rasl 0.3.0-alpha.2 (Rust port)\n"
+        );
+        let expected = option_env!("RASL_VERSION")
+            .filter(|v| !v.is_empty())
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
+        assert_eq!(VERSION, expected);
+    }
+
+    #[test]
+    fn the_ui_dir_comes_from_the_environment_else_the_checkout() {
+        assert_eq!(
+            ui_dir(Some("/usr/share/rasl/ui".into())),
+            PathBuf::from("/usr/share/rasl/ui")
+        );
+        assert_eq!(ui_dir(None), crate::server::default_ui_dir());
+        assert_eq!(ui_dir(Some("".into())), crate::server::default_ui_dir());
+    }
+
+    #[test]
+    fn log_lines_are_coloured_only_on_a_terminal_without_no_color() {
+        assert!(colours(true, None));
+        assert!(colours(true, Some("".into())));
+        assert!(!colours(true, Some("1".into())));
+        assert!(!colours(false, None));
     }
 
     #[test]
