@@ -361,6 +361,7 @@ fn test_a_builder_made_plan_with_back_edges_rates_failures_and_late_ticks_alloca
         clock: Some(Arc::new(clock.clone()) as Arc<dyn Clock>),
         show: ShowMode::Inline,
         max_consecutive_errors: None,
+        transition: 0.0,
     };
     let mut rt = Runtime::new(plan, nodes, options).unwrap();
     tokio.block_on(rt.start_nodes()).unwrap();

@@ -9,7 +9,8 @@
 //!   the nodes declare ([`crate::connect`]). An input that no outside line fills leaves the
 //!   inner lines that read it unconnected.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -354,7 +355,7 @@ pub fn connect_lines<'e, 't>(
     skip_errors: bool,
 ) -> Result<EdgeLines<'e, 't>, ConfigError> {
     let mut edge_lines: EdgeLines<'e, 't> = Vec::new();
-    let inputs: Vec<&str> = expansion
+    let inputs: HashSet<&str> = expansion
         .nodes
         .iter()
         .filter(|n| n.kind == PlanNodeKind::Input)
@@ -394,19 +395,48 @@ pub fn connect_lines<'e, 't>(
             }
         }
     }
-    let mut filled = true;
-    while filled {
-        filled = false;
-        let mut index = 0;
-        while index < waiting.len() {
-            let source = &waiting[index].0;
-            if builder.edges().iter().any(|e| &*e.target == source) {
-                let (_, line, block, descriptor) = waiting.remove(index);
-                add_edges(builder, &mut edge_lines, line, block, &descriptor)?;
-                filled = true;
-            } else {
-                index += 1;
-            }
+    // A line reading an input waits until something connects into that input. The lines
+    // are added in passes over the waiting list, in its order, each line once its input is
+    // filled, until a pass adds none: so a line's turn is (the pass, its place in the
+    // list). Worked out by turn, not by passes, each line is looked at a bounded number of
+    // times however long a chain of inputs is: an input filled at turn (q, p) lets a line
+    // at place i go in pass q when i > p (later in the same pass), else in pass q + 1.
+    let mut readers: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut lines = Vec::with_capacity(waiting.len());
+    for (i, (source, line, block, descriptor)) in waiting.into_iter().enumerate() {
+        readers.entry(source).or_default().push(i);
+        lines.push(Some((line, block, descriptor)));
+    }
+    let mut filled: HashSet<Arc<str>> = HashSet::new();
+    let mut turns: BinaryHeap<Reverse<(usize, usize)>> = BinaryHeap::new();
+    let fill = |target: &Arc<str>,
+                (pass, place): (usize, Option<usize>),
+                filled: &mut HashSet<Arc<str>>,
+                turns: &mut BinaryHeap<Reverse<(usize, usize)>>| {
+        if !filled.insert(Arc::clone(target)) {
+            return;
+        }
+        for &i in readers.get(&**target).map_or(&[][..], Vec::as_slice) {
+            let later = place.is_none_or(|p| i > p);
+            turns.push(Reverse((if later { pass } else { pass + 1 }, i)));
+        }
+    };
+    for edge in builder.edges() {
+        fill(&edge.target, (0, None), &mut filled, &mut turns);
+    }
+    while let Some(Reverse((pass, i))) = turns.pop() {
+        // A line filled twice has two turns: it goes at the first
+        let Some((line, block, descriptor)) = lines[i].take() else {
+            continue;
+        };
+        let before = builder.edges().len();
+        add_edges(builder, &mut edge_lines, line, block, &descriptor)?;
+        let targets: Vec<Arc<str>> = builder.edges()[before..]
+            .iter()
+            .map(|e| Arc::clone(&e.target))
+            .collect();
+        for target in &targets {
+            fill(target, (pass, Some(i)), &mut filled, &mut turns);
         }
     }
     Ok(edge_lines)
@@ -418,7 +448,7 @@ fn input_source(
     descriptor: &ConnectionDescriptor,
     block: &ConnectBlock<'_>,
     expansion: &Expansion<'_>,
-    inputs: &[&str],
+    inputs: &HashSet<&str>,
 ) -> Option<String> {
     let reference = parse_port_ref(&descriptor.source).ok()?;
     reference.node.as_ref()?;

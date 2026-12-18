@@ -79,7 +79,10 @@ import-linter does.
   - **Live rate input**: the output's first value, read each tick, is the rate relative to
     the parent from the next tick; a negative value counts as 0, a non-finite one holds the
     rate, and with no value (node disabled, failed, not yet published) the clock runs at its
-    own configured or commanded rate. A clock with a live input, one that has had one, and
+    own configured or commanded rate. When a value it was following goes away (or a reload
+    removes the `connect`), the rate eases from the input's last value to that rate over the
+    config's `runtime { transition }` along the quintic (0 s, the default, steps it), and a
+    value that comes back takes over at once. A clock with a live input, one that has had one, and
     every clock inside either are integrated on the show thread and forward-only (not
     seekable) until that graph is removed or the show restarts; the integrated part of the
     rate follows the trapezoid rule per tick, as the C++ TWarp did. The running show answers
@@ -104,6 +107,10 @@ import-linter does.
     multiply-add; only an easing rate is integrated. Three timed tests hold this (see "Build
     and test"): 1000 unchanged nested graphs add at most 1% to a tick over the same nodes
     written flat, and twice the graphs cost at most 2.5 times as much to reload, and to load.
+    CI holds it by counting instructions (`tools/cost_check.py`): nesting adds at most 2% to
+    a tick (1.6 to 1.8% today, longer node ids and the clock table), and a chain of graph
+    types twice as deep loads in at most 2.7 times as many (about 2.3: every plan id spells its
+    path, so a deep chain's work grows with the length of its ids).
   - **Parity**: on a clock whose chain inherits to the root, `tick.show.t` and `tick.show.dt`
     are `tick.t` and `tick.dt` bit for bit. `describe` lists the clocks under `clocks` (path,
     parent, rate, live, seekable); `python_comparable` drops them.
@@ -252,4 +259,10 @@ a release build:
 cargo test --release -p rasl-app --test nesting_cost -- --ignored --nocapture   # nesting adds at most 1% to a tick
 cargo test --release -p rasl-app --test reload_cost -- --ignored --nocapture    # reload cost is linear in the graphs
 cargo test --release -p rasl-app --test load_cost -- --ignored --nocapture      # load cost is linear in the graphs
+```
+
+CI counts instructions instead, under Valgrind (needs `valgrind`; about three minutes):
+
+```bash
+python3 tools/cost_check.py   # nesting adds at most 2% to a tick; twice as deep loads in at most 2.7x
 ```

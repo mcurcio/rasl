@@ -369,6 +369,13 @@ what the code shows, how it is resolved, and the cost.
   (now only for a node with smoothing off). `load_cost` (release, medians of 7): 2.54 before, 2.17-2.26 after.
 - **Point 2 deferred**: the O(n^2) path-id bytes of a deep chain of types stay as they are; whether "load
   linear" covers depth is still open.
+- **Point 2 resolved** (rasl-5u93, 2026-12-18): a deep chain with a node per level loaded in cubic time, not
+  just quadratic bytes (1000 deep 4.1 s, 2000 deep 32 s, 4000 out of memory): `NodeOfType::inner` copied every
+  id below each level (now a range into `Expansion::nodes`), the builder walked upstream once per pass-through
+  edge to find type loops (now strongly connected components, once per pass), and `connect_lines` re-scanned
+  every edge in a pass per level of inputs (now each waiting line is taken in its pass order from a heap).
+  1000 deep now 0.28 s. The owner accepted the rest growing with id length ("Accept, keep path names");
+  `tools/cost_check.py` holds twice the depth to at most 4x the instructions in CI.
 
 ## E23. Editor API slices 3a and 6a (2026-12-18): gaps in interfaces-draft.md (draft 3)
 
