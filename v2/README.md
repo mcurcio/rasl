@@ -7,7 +7,7 @@ the streams and their contracts: [rasl Rust port plan](https://claude.ai/artifac
 ## Crates and layers
 
 The crate dependencies mirror the Python import layers
-(`app` -> `config` -> `runtime` | `nodes` | `devices` -> `graph` | `color` -> `signal` -> `units`),
+(`app` -> `preview` -> `config` -> `runtime` | `nodes` | `devices` -> `graph` | `color` -> `signal` -> `units`),
 and crates joined by `|` never depend on each other. Cargo refuses a cycle;
 `rasl-app/tests/layers.rs` refuses every other edge against the order, as Python's
 import-linter does.
@@ -22,6 +22,7 @@ import-linter does.
 | `rasl-devices` | `devices/` | graph, color, signal, units |
 | `rasl-runtime` | `runtime/` | graph, color, signal, units |
 | `rasl-config` | `config/` | graph and below; knobly (nodes and devices in its tests) |
+| `rasl-preview` | the editor's preview (Rust only) | config and below |
 | `rasl-app` (binary `rasl`) | `app/` | everything |
 | `rasl-parity` | the parity harness | everything |
 
@@ -188,6 +189,15 @@ import-linter does.
   cutover, deterministic pure-Rust maths compared by OKLab ΔE (owner, 2026-12-17; rasl-c3x).
   Float32 values compare within 4 ULP or 1e-6, float64 within 1e-12, everything else exactly.
   Each crate ports its domain's pytest functions as Rust tests of the same name.
+
+- **Preview** (`rasl-preview`): `PreviewService` answers "what would these outputs show at
+  these show times?" for the editor without touching the show. One worker thread at idle
+  priority (`set_idle_priority`, `SCHED_IDLE`) takes one job at a time from a one-slot
+  handoff (`rasl_graph::handoff`: one atomic swap, lock-free by a compile-time assertion), so
+  a newer request pushes out the waiting one (`Superseded`). It loads the draft over the saved
+  files (`SavedFiles`), cuts the plan to the outputs' upstream nodes (`rasl_graph::seek`, which
+  refuses a forward-only output such as `Smooth`), and ticks a headless runtime
+  (`Runtime::headless`: its own sim clock, inline, no device node) at the asked times.
 
 - **App** (`rasl-app`): `engine::Engine` loads a config and builds the runtime that runs it;
   it is the one place the crates are put together, and it links `rasl-nodes` and

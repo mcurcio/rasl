@@ -15,8 +15,9 @@ const LAYERS: &[(&str, u32)] = &[
     ("rasl-nodes", 3),
     ("rasl-devices", 3),
     ("rasl-config", 4),
-    ("rasl-app", 5),
-    ("rasl-parity", 6),
+    ("rasl-preview", 5),
+    ("rasl-app", 6),
+    ("rasl-parity", 7),
 ];
 
 #[test]

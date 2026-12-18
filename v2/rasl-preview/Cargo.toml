@@ -1,0 +1,29 @@
+[package]
+name = "rasl-preview"
+description = "The editor's preview: frames of seekable outputs over show time, run headless off the show."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rasl-config.workspace = true
+rasl-runtime.workspace = true
+rasl-graph.workspace = true
+rasl-signal.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+async-trait.workspace = true
+# The worker's own current-thread runtime, with its own timer and clock
+tokio = { workspace = true, features = ["rt", "time"] }
+
+[dev-dependencies]
+# The node types the test configs name (the final binary links them through rasl-app)
+rasl-nodes.workspace = true
+rasl-devices.workspace = true
+tokio.workspace = true

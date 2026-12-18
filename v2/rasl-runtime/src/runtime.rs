@@ -1580,3 +1580,25 @@ impl BellRinger {
 /// While commands wait for room in the show's queue, the control side looks again this
 /// often.
 const QUEUED_RETRY: Duration = Duration::from_millis(1);
+
+impl Runtime {
+    /// A runtime that runs `plan` only when ticked by hand ([`crate::Ticker`]), for the
+    /// editor's preview: the show inline ([`ShowMode::Inline`]) on a [`crate::SimClock`] of
+    /// its own at 0, and no node disabled for failing.
+    ///
+    /// Shares nothing with any other runtime: its own nodes (`nodes`), clocks, resources and
+    /// statistics. Touches no process-wide state: not tokio's clock (the parity tracer pauses
+    /// it; this never does), no real-time setting, no socket of its own.
+    ///
+    /// # Errors
+    /// [`RuntimeError`] if a node declares a rate that is not a positive, finite number, or
+    /// the plan and its node objects do not match.
+    pub fn headless(plan: RunPlan, nodes: Vec<crate::NamedNode>) -> Result<Runtime, RuntimeError> {
+        let options = RuntimeOptions {
+            max_consecutive_errors: None,
+            clock: Some(Arc::new(crate::SimClock::new())),
+            show: ShowMode::Inline,
+        };
+        Runtime::new(plan, nodes, options)
+    }
+}

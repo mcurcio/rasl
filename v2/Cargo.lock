@@ -1343,6 +1343,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "rasl-preview"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "rasl-config",
+ "rasl-devices",
+ "rasl-graph",
+ "rasl-nodes",
+ "rasl-runtime",
+ "rasl-signal",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "rasl-runtime"
 version = "0.0.0"
 dependencies = [

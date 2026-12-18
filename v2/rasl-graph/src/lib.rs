@@ -33,6 +33,7 @@ pub mod plan;
 pub mod plan_dump;
 pub mod ports;
 pub mod routing;
+pub mod seek;
 mod spec_ext;
 pub mod testing;
 pub mod view;
@@ -49,6 +50,7 @@ pub use order::EdgeKey;
 pub use plan::{ExecutionPlan, NodeShape};
 pub use plan_dump::{python_comparable, PLAN_DUMP_FORMAT};
 pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp};
+pub use seek::{cut_for_seek, CaptureFactory, SeekCut, SeekRefusal, CAPTURE_ID_PREFIX};
 pub use view::{GraphEdge, GraphNode, GraphView};
 
 pub use edge::{Edge, Slice};

@@ -369,3 +369,31 @@ what the code shows, how it is resolved, and the cost.
   (now only for a node with smoothing off). `load_cost` (release, medians of 7): 2.54 before, 2.17-2.26 after.
 - **Point 2 deferred**: the O(n^2) path-id bytes of a deep chain of types stay as they are; whether "load
   linear" covers depth is still open.
+
+## E23. Editor API slices 3a and 6a (2026-12-18): gaps in interfaces-draft.md (draft 3)
+
+Found while implementing 3a (reload in rasl-config) and 6a (rasl-preview). Code follows the
+convention-consistent choice; each point needs a decision before the page is frozen.
+
+- **RateError has no ReloadProblem variant.** A reloaded plan whose clock rates fail
+  (`RateError`) is reported as `ReloadProblem::Config(ConfigError::new(msg, 0, None))`, an
+  unplaced config error (`reload/task.rs`). The page should name a variant or say this.
+- **The reload task needs the running plan and nodes.** The page's `ReloadTask::new(started,
+  handle, events)` takes a `Started`; nothing says who builds it. `Engine::started` and
+  `Engine::next_plan` were added in rasl-app (not on the page); `plan_update` and
+  `needs_restart` tests stay in rasl-app because they need an `Engine`.
+- **Changes::subscribe with no writers.** Unspecified; under `Changes::fixed` (`--no-watch`)
+  a subscription yields nothing (first `next` is `None`), as Python's `configChanged` without
+  a watched config; STATUS is still read through `Changes::status`.
+- **File check first look gives no event.** A write that lands before the file check's first
+  look is never seen as SAVED (it becomes the baseline). Tests wait one `INTERVAL` before
+  writing; knobly's watch (3e/K1) closes this. A timer standing in for an event (rules:global).
+- **Mailbox relay close race (fixed).** `BellRelay::run` returned on close without waking a
+  reader marked just before it; the handoff's relayed bell needed it, so it now wakes once more.
+- **Seek cut may fail to rebuild** if an output count was inferred from a dropped downstream
+  node; the page says the cut always rebuilds. Not seen in tests; it would surface as
+  `PreviewError::Config`.
+- **set_idle_priority is not tested** (needs Linux privileges to observe `SCHED_IDLE` reliably);
+  the worker logs and continues when it fails.
+- **Visibility.** `Load::paths`, `PreviewRequest::base` and `outputs` are `pub(crate)`; the page
+  lists them as public.

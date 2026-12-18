@@ -1,0 +1,223 @@
+//! The preview service and its worker: one lowest-priority OS thread, one job running and
+//! one waiting (Active Object with a one-place mailbox: `rasl_graph::handoff`).
+//!
+//! The worker's traffic takes no lock: jobs come in through a handoff slot (one atomic swap;
+//! the worker waits in `take_blocking`, woken by a thread unpark), and each answer goes back
+//! through a handoff slot on the service's relayed `Bell` (one atomic swap, a mark and a
+//! ring, all by the slot's writer; the bell's relay thread, at normal priority, wakes the
+//! waiting `PreviewJob`), so the idle worker never wakes the app's tokio scheduler. Its work
+//! is not lock-free: loading, building and running share the process's allocator (glibc's
+//! arena locks), the config parser's regex caches and logging with the control side, where a
+//! control-side thread can wait for the idle worker to get a CPU.
+//!
+//! Who wakes a waiting `PreviewJob`, in every case (the answer slot's writer rings, so each
+//! is a put or a drop of that writer): the worker's answer; submit's `Superseded` for the job
+//! it pushed out; the writer dropped unanswered (the worker panicked through the job, or the
+//! job was dropped from a job slot nobody reads), which the job reports as
+//! [`PreviewError::WorkerStopped`]. The worker thread closes the relay when it ends, normally
+//! or by panic (a guard made first on the thread, so it runs after every answer writer the
+//! thread held is dropped).
+//!
+//! The worker drives each job's `Ticker` on a tokio current-thread runtime of its own,
+//! built once on the worker thread (time driver on, its own clock; no I/O driver: nothing a
+//! kept node does is I/O) and entered with `block_on` per job. It never shares the app's
+//! tokio scheduler. Between jobs it runs no executor: it waits in `take_blocking`.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use rasl_graph::handoff::{handoff, HandoffReader, HandoffWriter};
+use rasl_graph::mailbox::Bell;
+use rasl_graph::{cut_for_seek, Node};
+use rasl_runtime::{RunPlan, Runtime, Ticker};
+
+use crate::answer::{OutputAnswer, PreviewAnswer, PreviewError};
+use crate::capture::{capture, Captured};
+use crate::draft::DraftSource;
+use crate::request::PreviewRequest;
+
+/// What a job answers.
+type Answer = Result<PreviewAnswer, PreviewError>;
+
+/// One request and where its answer goes.
+struct Job {
+    /// Its place among the service's submits, so `submit` knows its own job when it comes
+    /// back.
+    number: u64,
+    request: PreviewRequest,
+    reply: HandoffWriter<Answer>,
+}
+
+/// The editor's preview. Dropping it closes the job slot: the worker finishes the job it
+/// holds, its thread ends and closes the relay, and the relay thread ends.
+pub struct PreviewService {
+    jobs: HandoffWriter<Job>,
+    /// The relayed bell every answer slot is made on.
+    bell: Bell,
+    submitted: AtomicU64,
+}
+
+impl PreviewService {
+    /// Start the worker thread (`rasl-preview`), at idle priority
+    /// (`rasl_runtime::set_idle_priority`; where refused, logged once and run at normal
+    /// priority), and the relay thread (`rasl-preview-bell`, normal priority) that wakes
+    /// waiting answers. Each job: `drafts`, then [`rasl_config::build()`], then a cut, a
+    /// headless run and capture.
+    ///
+    /// # Errors
+    /// If the operating system cannot start either thread.
+    pub fn start(drafts: Arc<dyn DraftSource>) -> std::io::Result<Self> {
+        let (bell, relay) = Bell::relayed();
+        std::thread::Builder::new()
+            .name("rasl-preview-bell".into())
+            .spawn(move || relay.run())?;
+        let (jobs, reader) = handoff::<Job>(&Bell::immediate());
+        let closer = bell.clone();
+        let worker = std::thread::Builder::new()
+            .name("rasl-preview".into())
+            .spawn(move || {
+                // First, so it runs last: after every answer writer this thread holds
+                let _close = CloseRelay(closer);
+                let mut reader = reader;
+                work(&mut reader, drafts.as_ref());
+            });
+        if let Err(error) = worker {
+            // The relay thread ends: no answer slot will ever be made on its bell
+            bell.close();
+            return Err(error);
+        }
+        Ok(Self {
+            jobs,
+            bell,
+            submitted: AtomicU64::new(0),
+        })
+    }
+
+    /// Queue `request`. It waits while another job runs; a later request takes its place,
+    /// and it is answered [`PreviewError::Superseded`] here. If the worker is gone, the job
+    /// comes straight back and its answer writer is dropped: the `PreviewJob` gives
+    /// [`PreviewError::WorkerStopped`]. Makes the job's answer slot (on a relayed bell, that
+    /// registers it: the bell's lock, shared with the relay thread only), then one atomic
+    /// swap: never blocks.
+    pub fn submit(&self, request: PreviewRequest) -> PreviewJob {
+        let (reply, mut answer) = handoff::<Answer>(&self.bell);
+        let number = self.submitted.fetch_add(1, Ordering::Relaxed);
+        let job = Job {
+            number,
+            request,
+            reply,
+        };
+        match self.jobs.put(job) {
+            // This job, back: the worker is gone, and dropping its writer unanswered gives
+            // WorkerStopped
+            Some(back) if back.number == number => drop(back),
+            // The job that waited, which never runs now
+            Some(pushed) => drop(pushed.reply.put(Err(PreviewError::Superseded))),
+            None => {}
+        }
+        PreviewJob {
+            answer: Box::pin(async move { answer.take().await }),
+        }
+    }
+}
+
+/// A preview's answer to come. Dropping it cancels the job (6b: the worker checks between
+/// ticks and stops).
+pub struct PreviewJob {
+    answer: Pin<Box<dyn Future<Output = Option<Answer>> + Send>>,
+}
+
+impl Future for PreviewJob {
+    type Output = Answer;
+
+    /// The answer; [`PreviewError::WorkerStopped`] when the answer slot closes unanswered.
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.answer
+            .as_mut()
+            .poll(cx)
+            .map(|answer| answer.unwrap_or(Err(PreviewError::WorkerStopped)))
+    }
+}
+
+/// Closes the relay when the worker thread ends, by return or by panic.
+struct CloseRelay(Bell);
+
+impl Drop for CloseRelay {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
+/// The worker thread's body: idle priority, its own executor, then each job until the job
+/// slot closes.
+fn work(jobs: &mut HandoffReader<Job>, drafts: &dyn DraftSource) {
+    if let Err(error) = rasl_runtime::set_idle_priority() {
+        tracing::warn!(%error, "preview_worker_not_idle_priority");
+    }
+    let executor = match tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+    {
+        Ok(executor) => executor,
+        Err(error) => {
+            // Every job waiting or to come is answered WorkerStopped
+            tracing::error!(%error, "preview_worker_failed");
+            return;
+        }
+    };
+    while let Some(Job { request, reply, .. }) = jobs.take_blocking() {
+        let answer = run(&request, drafts, &executor);
+        drop(reply.put(answer));
+    }
+}
+
+/// One job: the draft, built, cut, run headless at each sample time, its captures read.
+fn run(
+    request: &PreviewRequest,
+    drafts: &dyn DraftSource,
+    executor: &tokio::runtime::Runtime,
+) -> Answer {
+    let draft = drafts.saved(request.base())?;
+    let built = rasl_config::build(&draft.tree)?;
+    let samples = request.times().len();
+    let mut records: HashMap<Arc<str>, Captured> = HashMap::new();
+    let cut = cut_for_seek(
+        built.plan,
+        request.outputs(),
+        &mut |id, _output, payload| {
+            let (sink, record) = capture(Arc::clone(&id), payload, samples);
+            records.insert(id, record);
+            Box::new(sink) as Box<dyn Node>
+        },
+    )?;
+    let (plan, nodes) = RunPlan::from_execution_plan(cut.plan);
+    let mut runtime = Runtime::headless(plan, nodes)?;
+    executor.block_on(async {
+        let mut ticker = Ticker::start(&mut runtime).await?;
+        for &at in request.times() {
+            ticker
+                .tick(at)
+                .await
+                .expect("a request's sample times are strictly increasing");
+        }
+        ticker.finish().await;
+        Ok::<(), PreviewError>(())
+    })?;
+    let outputs = cut
+        .outputs
+        .into_iter()
+        .map(|(output, captured)| OutputAnswer {
+            output,
+            frames: captured.map(|id| records.get(&id).map(Captured::frames).unwrap_or_default()),
+        })
+        .collect();
+    Ok(PreviewAnswer {
+        version: draft.version,
+        times: request.times().to_vec(),
+        outputs,
+    })
+}
