@@ -128,6 +128,14 @@ fn unsubscribe_on(client: &AsyncClient, filter: &str, config: &BrokerConfig) {
     }
 }
 
+/// Read on, after the DISCONNECT, until the broker closes the connection
+/// ([`RumqttcSession::close`] bounds the wait). Dropping it with the broker's
+/// acknowledgements unread resets it, and a reset discards what the kernel has not sent yet:
+/// the last publishes, `offline`, the DISCONNECT.
+async fn until_broker_closes(eventloop: &mut EventLoop) {
+    while eventloop.poll().await.is_ok() {}
+}
+
 impl std::fmt::Debug for RumqttcSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("RumqttcSession")
@@ -497,7 +505,10 @@ impl Inner {
         loop {
             match eventloop.poll().await {
                 Ok(Event::Incoming(Incoming::Publish(p))) => self.receive(p, &mut oversized),
-                Ok(Event::Outgoing(Outgoing::Disconnect)) => return Ended::Closed,
+                Ok(Event::Outgoing(Outgoing::Disconnect)) => {
+                    until_broker_closes(&mut eventloop).await;
+                    return Ended::Closed;
+                }
                 Ok(_) => {}
                 Err(e) => {
                     if self.closing.load(Ordering::SeqCst) {
@@ -514,11 +525,7 @@ impl Inner {
     async fn sign_off(&self, client: &AsyncClient, mut eventloop: EventLoop) -> Ended {
         let _ = client.try_publish(self.config.status_topic(), QOS, true, OFFLINE);
         let _ = client.try_disconnect();
-        while let Ok(event) = eventloop.poll().await {
-            if event == Event::Outgoing(Outgoing::Disconnect) {
-                break;
-            }
-        }
+        until_broker_closes(&mut eventloop).await;
         Ended::Closed
     }
 
