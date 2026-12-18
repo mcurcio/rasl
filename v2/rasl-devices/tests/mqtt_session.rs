@@ -118,7 +118,7 @@ struct Real {
 impl Real {
     /// A session through a relay that refuses until [`Harness::up`].
     async fn new() -> Self {
-        let relay = Relay::to(broker().plain).await;
+        let relay = Relay::new().await;
         relay.refusing.store(true, Ordering::SeqCst);
         let client_id = unique("real");
         let session = RumqttcSession::open(&config(&client_id, relay.port))

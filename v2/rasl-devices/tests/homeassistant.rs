@@ -68,7 +68,7 @@ async fn test_home_assistant_turns_the_light_off_the_graph_reports_it_and_a_relo
     let client_id = unique("e2e");
     // The broker is down when the show starts: the graph runs, and the entities appear once
     // it is up
-    let relay = Relay::to(port).await;
+    let relay = Relay::new().await;
     relay
         .refusing
         .store(true, std::sync::atomic::Ordering::SeqCst);

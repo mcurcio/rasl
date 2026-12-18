@@ -1,7 +1,21 @@
 //! An in-process MQTT broker (rumqttd) for the tests, with a plain listener, one that asks for
-//! a login, and one over TLS with a certificate from a CA made for the test run; a TCP relay
-//! in front of it that can be cut and restored, one that can hold the broker's replies; and a
-//! second client that publishes and reads retained messages.
+//! a login, and one over TLS with a certificate from a CA made for the test run, each reached
+//! through a front (below); a TCP relay to it that can be cut and restored, one that can hold
+//! the broker's replies; and a second client that publishes and reads retained messages.
+//!
+//! The fronts work around a rumqttd 0.20.0 bug. The router frees a connection's id when it
+//! takes the client's DISCONNECT (`src/router/routing.rs:869`), and its slab gives the id to
+//! the next connection; if the broker read the client's TCP close before the router dropped the
+//! link, the old connection's task then sends `Event::Disconnect` with the old id
+//! (`src/server/broker.rs:599`), which disconnects the new connection. When that one is still
+//! connecting, its task returns with its will handler left behind (`broker.rs:566`), and the
+//! next connect with its client id panics in `try_send(..).unwrap()` (`broker.rs:544`) holding
+//! `will_handlers`: the poisoned lock then fails every later connect (`broker.rs:538`). So no
+//! client's close reaches the broker once it can have connected: a front, and a [`Relay`],
+//! keep the broker's side open until the broker closes it (after a DISCONNECT, at once), and
+//! only [`Relay::cut`] closes it first. Their connections run on the broker's runtime, so a
+//! test's end closes none of them. A client that leaves without a DISCONNECT stays connected
+//! until the broker's keep-alive runs out: a test that wants the last will cuts a [`Relay`].
 
 #![allow(dead_code)]
 
@@ -12,12 +26,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use rumqttc::{AsyncClient, Event, Incoming, MqttOptions, QoS};
+use rumqttc::{AsyncClient, Event, EventLoop, Incoming, MqttOptions, NetworkOptions, QoS};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Notify;
 
-/// The in-process broker's listeners.
+/// The in-process broker's listeners, each through a front.
 pub struct Broker {
     /// The plain listener.
     pub plain: u16,
@@ -29,6 +43,10 @@ pub struct Broker {
     pub ca: PathBuf,
     /// A CA (PEM file) that did not.
     pub other_ca: PathBuf,
+    /// The broker's own plain listener, with no front: for [`Relay`] only.
+    direct: u16,
+    /// Runs the fronts' and relays' connections, for the whole test binary.
+    runtime: tokio::runtime::Runtime,
 }
 
 /// The name the TLS listener's certificate is for.
@@ -73,7 +91,16 @@ pub fn broker() -> &'static Broker {
     static BROKER: OnceLock<Broker> = OnceLock::new();
     BROKER.get_or_init(|| {
         use rumqttd::{Config, ConnectionSettings, RouterConfig, ServerSettings, TlsConfig};
-        let (plain, auth, tls) = (free_port(), free_port(), free_port());
+        // The fronts' listeners and then the broker's ports, all bound at once: no two the same
+        let listen = || StdTcpListener::bind("127.0.0.1:0").unwrap();
+        let fronts = [listen(), listen(), listen()];
+        let [plain, auth, tls] =
+            [listen(), listen(), listen()].map(|l| l.local_addr().unwrap().port());
+        let [front_plain, front_auth, front_tls] =
+            fronts.each_ref().map(|l| l.local_addr().unwrap().port());
+        let fronts = fronts
+            .into_iter()
+            .zip([(plain, false), (auth, false), (tls, true)]);
         let dir = std::env::temp_dir().join(format!("rasl-mqtt-tls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (ca, cert, key) = certificates(&dir, "broker");
@@ -130,6 +157,17 @@ pub fn broker() -> &'static Broker {
             let mut broker = rumqttd::Broker::new(config);
             broker.start().expect("the broker runs");
         });
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        for (listener, (upstream, tls)) in fronts {
+            listener.set_nonblocking(true).unwrap();
+            runtime.spawn(async move {
+                front(TcpListener::from_std(listener).unwrap(), upstream, tls).await;
+            });
+        }
         for port in [plain, auth, tls] {
             for _ in 0..200 {
                 if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
@@ -139,13 +177,106 @@ pub fn broker() -> &'static Broker {
             }
         }
         Broker {
-            plain,
-            auth,
-            tls,
+            plain: front_plain,
+            auth: front_auth,
+            tls: front_tls,
             ca,
             other_ca,
+            direct: plain,
+            runtime,
         }
     })
+}
+
+/// Accept connections for the broker's listener on `upstream` (`tls`: its TLS one), and pass
+/// each one with [`pipe`].
+async fn front(listener: TcpListener, upstream: u16, tls: bool) {
+    while let Ok((client, _)) = listener.accept().await {
+        tokio::spawn(async move {
+            if let Ok(broker) = TcpStream::connect(("127.0.0.1", upstream)).await {
+                let handshake = tls.then(TlsHandshake::default);
+                pipe(client, broker, handshake).await;
+            }
+        });
+    }
+}
+
+/// Pass bytes both ways between `client` and `broker` until the broker closes. The client's
+/// close (or reset) is not passed on: the broker's side stays open until the broker closes it.
+/// Over TLS (`handshake`), a close before the client has finished its handshake passes at
+/// once: rumqttd makes the handshake in its accept loop (`src/server/broker.rs:403`), so one
+/// that waits for a client that is gone stops the listener.
+async fn pipe(client: TcpStream, broker: TcpStream, mut handshake: Option<TlsHandshake>) {
+    // Passed on as they come: no added wait for an acknowledgement (Nagle)
+    for stream in [&client, &broker] {
+        stream.set_nodelay(true).unwrap();
+    }
+    let (mut from_client, mut to_client) = client.into_split();
+    let (mut from_broker, mut to_broker) = broker.into_split();
+    // Passes on what the client sends; once it closes, whether to hold the broker's side open
+    let up = async {
+        let mut buf = vec![0u8; 64 * 1024];
+        while let Ok(n @ 1..) = from_client.read(&mut buf).await {
+            if let Some(handshake) = &mut handshake {
+                handshake.read(&buf[..n]);
+            }
+            if to_broker.write_all(&buf[..n]).await.is_err() {
+                break;
+            }
+        }
+        handshake.is_none_or(|h| h.finished)
+    };
+    // Reads the broker to its close, even once the client is gone
+    let down = async {
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut client_open = true;
+        while let Ok(n @ 1..) = from_broker.read(&mut buf).await {
+            if client_open && to_client.write_all(&buf[..n]).await.is_err() {
+                client_open = false;
+            }
+        }
+    };
+    tokio::pin!(down);
+    tokio::select! {
+        () = &mut down => {}
+        hold = up => {
+            if hold {
+                down.await;
+            }
+        }
+    }
+}
+
+/// What a TLS client has sent, record by record: whether it has finished its handshake, which
+/// it has once it sends an application-data record (in TLS 1.3 its Finished is one).
+#[derive(Default)]
+struct TlsHandshake {
+    finished: bool,
+    /// The record header read so far.
+    header: Vec<u8>,
+    /// What is left of the record's body.
+    body: usize,
+}
+
+impl TlsHandshake {
+    fn read(&mut self, mut bytes: &[u8]) {
+        const APPLICATION_DATA: u8 = 23;
+        while !self.finished && !bytes.is_empty() {
+            if self.body > 0 {
+                let n = self.body.min(bytes.len());
+                self.body -= n;
+                bytes = &bytes[n..];
+                continue;
+            }
+            self.header.push(bytes[0]);
+            bytes = &bytes[1..];
+            if let [kind, _, _, high, low] = self.header[..] {
+                self.finished = kind == APPLICATION_DATA;
+                self.body = usize::from(u16::from_be_bytes([high, low]));
+                self.header.clear();
+            }
+        }
+    }
 }
 
 /// A relay for one connection to the broker that passes the broker's first reply (the
@@ -228,23 +359,27 @@ pub struct Relay {
 }
 
 impl Relay {
-    pub async fn to(upstream: u16) -> Self {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    /// A relay to the broker's plain listener, on the broker's runtime.
+    pub async fn new() -> Self {
+        let upstream = broker().direct;
+        let listener = StdTcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let refusing = Arc::new(AtomicBool::new(false));
         let pipes: Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>> = Arc::default();
         let (r, p) = (Arc::clone(&refusing), Arc::clone(&pipes));
-        let accept = tokio::spawn(async move {
-            while let Ok((mut inbound, _)) = listener.accept().await {
+        let accept = broker().runtime.spawn(async move {
+            let listener = TcpListener::from_std(listener).unwrap();
+            while let Ok((inbound, _)) = listener.accept().await {
                 if r.load(Ordering::SeqCst) {
                     continue; // dropped: closed at once
                 }
-                let pipe = tokio::spawn(async move {
-                    if let Ok(mut outbound) = TcpStream::connect(("127.0.0.1", upstream)).await {
-                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                let task = tokio::spawn(async move {
+                    if let Ok(outbound) = TcpStream::connect(("127.0.0.1", upstream)).await {
+                        pipe(inbound, outbound, None).await;
                     }
                 });
-                p.lock().unwrap().push(pipe);
+                p.lock().unwrap().push(task);
             }
         });
         Self {
@@ -269,10 +404,10 @@ impl Relay {
     }
 }
 
+/// Stops accepting; each connection ends when the broker closes it.
 impl Drop for Relay {
     fn drop(&mut self) {
         self.accept.abort();
-        self.cut();
     }
 }
 
@@ -287,7 +422,7 @@ pub fn unique(prefix: &str) -> String {
 pub async fn retained_on(port: u16, topic: &str) -> Option<Vec<u8>> {
     let mut options = MqttOptions::new(unique("peer"), "127.0.0.1", port);
     options.set_keep_alive(Duration::from_secs(5));
-    let (client, mut eventloop) = AsyncClient::new(options, 10);
+    let (client, mut eventloop) = peer(options);
     client.subscribe(topic, QoS::AtLeastOnce).await.unwrap();
     let found = tokio::time::timeout(Duration::from_secs(2), async {
         let mut subscribed = false;
@@ -310,8 +445,7 @@ pub async fn retained_on(port: u16, topic: &str) -> Option<Vec<u8>> {
     .await
     .ok()
     .flatten();
-    let _ = client.disconnect().await;
-    let _ = tokio::time::timeout(Duration::from_millis(200), eventloop.poll()).await;
+    sign_off(&client, &mut eventloop).await;
     found
 }
 
@@ -319,7 +453,7 @@ pub async fn retained_on(port: u16, topic: &str) -> Option<Vec<u8>> {
 pub async fn publish_on(port: u16, topic: &str, payload: &[u8], retain: bool) {
     let mut options = MqttOptions::new(unique("peer"), "127.0.0.1", port);
     options.set_max_packet_size(1024 * 1024, 1024 * 1024);
-    let (client, mut eventloop) = AsyncClient::new(options, 10);
+    let (client, mut eventloop) = peer(options);
     client
         .publish(topic, QoS::AtLeastOnce, retain, payload.to_vec())
         .await
@@ -335,6 +469,24 @@ pub async fn publish_on(port: u16, topic: &str, payload: &[u8], retain: bool) {
     })
     .await
     .expect("acknowledged");
+    sign_off(&client, &mut eventloop).await;
+}
+
+/// A second client, with `options`, that sends each packet at once (no Nagle).
+fn peer(options: MqttOptions) -> (AsyncClient, EventLoop) {
+    let (client, mut eventloop) = AsyncClient::new(options, 10);
+    let mut network = NetworkOptions::new();
+    network.set_tcp_nodelay(true);
+    eventloop.set_network_options(network);
+    (client, eventloop)
+}
+
+/// Disconnect cleanly: send the DISCONNECT and read on until the broker closes the connection
+/// (at most 2 s), as the session does.
+async fn sign_off(client: &AsyncClient, eventloop: &mut EventLoop) {
     let _ = client.disconnect().await;
-    let _ = tokio::time::timeout(Duration::from_millis(200), eventloop.poll()).await;
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while eventloop.poll().await.is_ok() {}
+    })
+    .await;
 }
