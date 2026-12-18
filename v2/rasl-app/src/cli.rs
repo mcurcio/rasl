@@ -301,8 +301,11 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         }
     };
     let code = rt.block_on(run_until_signal(runtime, reload, changes, api));
-    // Closes knobly's watch and waits for its thread
-    drop(watching);
+    // Closes knobly's watch without waiting for its thread, which may be blocked reading a
+    // hung network share
+    if let Some(watching) = watching {
+        watching.close();
+    }
     // A device's host lookup runs getaddrinfo on a blocking thread that cannot be cancelled;
     // during a DNS outage it can hang for the resolver's timeout. Don't let it hold up exit.
     rt.shutdown_timeout(SHUTDOWN_WAIT);

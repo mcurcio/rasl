@@ -106,6 +106,13 @@ impl FilesWriter {
         self.inner.lock().unreadable();
     }
 
+    /// The config's watch stopped on a fault, so no later save is seen: STATUS `watching`
+    /// becomes `None`, and STATUS is sent with it. The streams end soon after, with the watch
+    /// step and then the reload task, as for a config that is not watched.
+    pub fn stopped(&self) {
+        self.inner.lock().stopped();
+    }
+
     /// `files` will never be applied (a newer load pushed it out of the slot): sends
     /// SUPERSEDED. STATUS does not change: `files` is already the newer load's.
     pub fn superseded(&self, files: FilesVersion) {
@@ -159,6 +166,11 @@ impl State {
 
     fn unreadable(&mut self) {
         self.status_mut().files = None;
+        self.send(ChangeEvent::Status(Arc::clone(&self.status)));
+    }
+
+    fn stopped(&mut self) {
+        self.status_mut().watching = None;
         self.send(ChangeEvent::Status(Arc::clone(&self.status)));
     }
 }

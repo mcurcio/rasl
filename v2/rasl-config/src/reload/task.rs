@@ -63,6 +63,12 @@ impl WatchThread {
             Some(Load::Unreadable { .. }) | None => None,
         });
     }
+
+    /// The config's watch stopped on a fault (a panic in knobly's watch): no later save will
+    /// be seen. STATUS `watching` becomes `None` and is sent ([`FilesWriter::stopped`]).
+    pub fn stopped(&self) {
+        self.files.stopped();
+    }
 }
 
 /// The reload task: owns the plan it diffs against and the start-time settings, and is the
