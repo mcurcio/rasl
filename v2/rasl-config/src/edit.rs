@@ -403,7 +403,8 @@ impl std::fmt::Debug for Authoring {
 
 impl Authoring {
     /// Authoring of the config at `root`, whose watch looks at once when `look_now` is
-    /// called ([`crate::reload::Watching::look_now`]).
+    /// called ([`crate::reload::Watching::look_now`]). Build one per root and share it by
+    /// cloning: saves are serialized only among clones of one `Authoring`.
     pub fn new(root: impl Into<PathBuf>, look_now: Arc<dyn Fn() + Send + Sync>) -> Self {
         Self {
             editor: ConfigEditor::new(root),

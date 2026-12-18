@@ -1,7 +1,7 @@
 {
   "name": "rasl-release-tooling",
   "private": true,
-  "description": "Pinned semantic-release tooling for .github/workflows/release.yml. Not part of rasl.",
+  "description": "Pinned semantic-release tooling for the release job in .github/workflows/ci.yml. Not part of rasl.",
   "devDependencies": {
     "@semantic-release/exec": "6.0.3",
     "conventional-changelog-conventionalcommits": "8.0.0",
