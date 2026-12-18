@@ -92,7 +92,6 @@ pub struct Status {
     /// Whether the show has finished easing into `running`: false from its RELOADED, true
     /// from its SETTLED. True at start. Written only by the reload task (`RunningWriter`).
     pub settled: bool,
-    // Unit 4 adds `overrides`: the clocks a live command holds, read from the runtime.
 }
 
 /// How one reload attempt ended.

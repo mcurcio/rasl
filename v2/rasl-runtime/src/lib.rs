@@ -47,7 +47,10 @@ mod trash;
 pub mod update;
 
 pub use clock::{Clock, SimClock, SystemClock};
-pub use clocks::{check_clock_inputs, check_clocks, ClockCommand, ClockError, ClockSet, ClockSpec};
+pub use clocks::{
+    check_clock_inputs, check_clocks, ClockCommand, ClockError, ClockRead, ClockReads, ClockSet,
+    ClockSpec,
+};
 pub use diagnostics::{TickTrace, TimingStats};
 pub use executor::{Executor, TickObserver};
 pub use histogram::LatencyHistogram;

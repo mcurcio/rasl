@@ -1095,3 +1095,50 @@ fn percent(text: &str) -> String {
         })
         .collect()
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_clock_rate_edit_writes_the_show_clock_and_its_source() {
+    let (_dir, client) = client("clock-rate").await;
+    let sources = "{ configGraph { clockSources { graph rate writtenAt type node } } }";
+    assert_eq!(
+        client.gql(sources, json!({})).await["configGraph"]["clockSources"],
+        json!([{ "graph": "", "rate": 1.0, "writtenAt": "NOWHERE", "type": null, "node": null }])
+    );
+
+    let v = client.version().await;
+    let reply = client
+        .apply(&v, json!([{ "setClockRate": { "rate": "0.5" } }]))
+        .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        client
+            .text()
+            .contains("    clock {\n        rate 0.5;\n    }\n"),
+        "{}",
+        client.text()
+    );
+    assert_eq!(
+        client.gql(sources, json!({})).await["configGraph"]["clockSources"],
+        json!([{ "graph": "", "rate": 0.5, "writtenAt": "GRAPH", "type": null, "node": null }])
+    );
+
+    let v = client.version().await;
+    let reply = client.apply(&v, json!([{ "removeClockRate": {} }])).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!client.text().contains("rate 0.5"), "{}", client.text());
+
+    // A clock block on a node that is not a nested graph is refused, as in a file by hand
+    let v = client.version().await;
+    let reply = client
+        .apply(
+            &v,
+            json!([{ "setClockInput": { "node": "sink", "source": "minute" } }]),
+        )
+        .await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("is a node type, not a graph type"),
+        "{message}"
+    );
+}

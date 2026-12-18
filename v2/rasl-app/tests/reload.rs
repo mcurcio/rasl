@@ -405,26 +405,10 @@ fn a_clock_renumbered_by_an_added_graph_is_not_reported_moved() {
     assert_eq!(clocks, ["clock zero added", "clock zero/i added"]);
 }
 
-/// What the tracing subscriber of [`a_command_for_a_graph_a_reload_removed_is_refused_and_logged`]
-/// writes.
-#[derive(Clone, Default)]
-struct Logged(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Logged {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// A command for a graph a reload removed is refused: at once when applied directly, and
-/// logged when it came through the handle.
+/// A command for a graph a reload removed is refused at once, applied directly or sent
+/// through the handle.
 #[tokio::test]
-async fn a_command_for_a_graph_a_reload_removed_is_refused_and_logged() {
+async fn a_command_for_a_graph_a_reload_removed_is_refused() {
     let old = load("gone-old", &clocked("1", "node Drift two;"));
     let running = old.plan.clone();
     let (mut runtime, mut updater, clock) = started(old).await;
@@ -434,25 +418,9 @@ async fn a_command_for_a_graph_a_reload_removed_is_refused_and_logged() {
     let mut new = load("gone-new", &clocked("1", ""));
     let update = plan_update(&running, new.next_plan()).unwrap();
     updater.update_now(&mut runtime, update).await.unwrap();
-    assert_eq!(
-        runtime.clock_command("two", stop),
-        Err(rasl_runtime::ClockError::NoSuchClock("two".into()))
-    );
-    let logged = Logged::default();
-    let writer = logged.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
-    runtime.handle().clock("two", stop);
-    tick(&mut runtime, &clock, 1).await;
-    drop(guard);
-    let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
-    assert!(
-        logged.contains("clock_command_refused") && logged.contains("no clock named 'two'"),
-        "{logged}"
-    );
+    let refused = Err(rasl_runtime::ClockError::NoSuchClock("two".into()));
+    assert_eq!(runtime.clock_command("two", stop), refused);
+    assert_eq!(runtime.handle().clock("two", stop), refused);
     runtime.stop_nodes().await;
 }
 

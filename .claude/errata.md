@@ -602,3 +602,36 @@ Unit 5 ports `configGraph`, `previewEdits`, `applyEdits` and `previewNode` (Pyth
   3. knobly's `save()` does not return the saved graph's version, so `ConfigEditor::apply`
      loads the files again for it (above).
   4. Python's server runs mutations over the WebSocket and checks no `Origin` (above).
+
+## E27. Editor API unit 4, server half (2026-12-18): where units47/design.html's interfaces differ from what was built
+
+- **The schema parity test.** The page keeps "today's schema otherwise" but adds types and
+  fields Python's SDL (`v2/parity/schema.graphql`) lacks, and `rasl-app/tests/server.rs`
+  required the two to be equal. The test now requires every Python type and member to be
+  served unchanged, and the added types to be exactly the listed live ones
+  (`test_the_schema_serves_all_of_pythons_and_adds_only_the_live_parts`).
+- **Two `ClockSource`s.** `rasl_config::structure::ClockSource` already names a live rate
+  input's source; the page's files-view `ClockSource` lives in `rasl_config::view` beside it.
+  Same name, two meanings, distinct modules.
+- **`ClockCommand` input and `counts` are not given.** Built as a oneof
+  `{ setRate: { rate, seconds }, start: { seconds }, stop: { seconds } }` (seconds required)
+  and `counts: NodeCounts` with `Counter` fields.
+- **`NodeState` has no CREATED.** The runtime's `Created` (a node made, never started) is
+  never what an event or snapshot reports; `nodeEvents` skips one rather than invent a value.
+- **`NOT_FINITE` is nearly unreachable over GraphQL.** JSON and GraphQL's Float carry no NaN
+  or infinity; the refusal stays for completeness (and the runtime test covers NaN).
+- **`NOWHERE` "reaches one clock" is false for a node line in a type body.** Writing a
+  nested node's rate where the files say nowhere writes the type's node line when the node
+  sits in a type body, which moves every instance of that type.
+- **`clock_sources(view)`** is a getter: the sources are computed with the view
+  (`describe_config`), as the expansion knows where each rate came from.
+- **Paused parent.** "A clock under a paused parent reports its own rate" needed a fix in
+  `rasl-signal`'s `ClockSchedule::step`: its closed form derived the own rate as
+  `time.rate / parent.rate`, which kept a stale value while the parent's rate was 0. It now
+  reads the schedule's own rate (`own_rate_at`). Behaviour change on that path only.
+- **"A command ends on a rollback"** is read as: a command held while an update waits is
+  dropped by its rollback (never commanded); a command before the update survives the
+  rollback (the show still runs it). The system page says the same.
+- **Refusal moved from the log to the caller.** `RuntimeHandle::clock` checks the name and
+  numbers against the clocks the control side holds now; `rasl-app/tests/reload.rs`'s test
+  of the logged refusal became `a_command_for_a_graph_a_reload_removed_is_refused`.

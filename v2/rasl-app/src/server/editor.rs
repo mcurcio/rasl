@@ -247,6 +247,30 @@ pub(crate) struct ConfigGraph {
     error: Option<ConfigProblem>,
     graph_types: Vec<GraphType>,
     frames: Vec<Frame>,
+    // Where each graph's clock rate is written, the show's first (not Python's)
+    clock_sources: Vec<ClockSource>,
+}
+
+// Where a graph's clock rate is written in the files.
+#[derive(Enum, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RateHome {
+    Graph,
+    Node,
+    Type,
+    Nowhere,
+}
+
+// One graph's clock rate as the files write it: `rate` (1 when written nowhere), and where.
+// A `setClockRate` edit sent with `type` as its graphType (null: the running graph) and
+// `node` writes it there.
+#[derive(SimpleObject)]
+pub(crate) struct ClockSource {
+    graph: String,
+    rate: f64,
+    written_at: RateHome,
+    #[graphql(name = "type")]
+    type_name: Option<String>,
+    node: Option<String>,
 }
 
 #[derive(SimpleObject)]
@@ -409,6 +433,32 @@ pub(crate) struct RenameGraphTypeInput {
     new_name: String,
 }
 
+// `node`'s clock (null: the edited graph's own) at `rate`, as config text.
+#[derive(InputObject)]
+pub(crate) struct SetClockRateInput {
+    #[graphql(default)]
+    node: Option<String>,
+    rate: String,
+}
+
+#[derive(InputObject)]
+pub(crate) struct RemoveClockRateInput {
+    #[graphql(default)]
+    node: Option<String>,
+}
+
+// A nested graph's node's live rate input, `source` in config notation.
+#[derive(InputObject)]
+pub(crate) struct SetClockInputInput {
+    node: String,
+    source: String,
+}
+
+#[derive(InputObject)]
+pub(crate) struct RemoveClockInputInput {
+    node: String,
+}
+
 #[derive(OneofObject)]
 pub(crate) enum EditInput {
     AddNode(AddNodeInput),
@@ -427,6 +477,10 @@ pub(crate) enum EditInput {
     RemoveParam(ParamNameInput),
     RenameGraphType(RenameGraphTypeInput),
     RemoveGraphType(bool),
+    SetClockRate(SetClockRateInput),
+    RemoveClockRate(RemoveClockRateInput),
+    SetClockInput(SetClockInputInput),
+    RemoveClockInput(RemoveClockInputInput),
 }
 
 // -- answers ---------------------------------------------------------------------------
@@ -566,6 +620,16 @@ fn edit_of(input: EditInput) -> Edit {
             new_name: r.new_name,
         },
         EditInput::RemoveGraphType(_) => Edit::RemoveGraphType,
+        EditInput::SetClockRate(c) => Edit::SetClockRate {
+            node: c.node,
+            rate: c.rate,
+        },
+        EditInput::RemoveClockRate(c) => Edit::RemoveClockRate { node: c.node },
+        EditInput::SetClockInput(c) => Edit::SetClockInput {
+            node: c.node,
+            source: c.source,
+        },
+        EditInput::RemoveClockInput(c) => Edit::RemoveClockInput { node: c.node },
     }
 }
 
@@ -785,6 +849,21 @@ fn graph(view: &ConfigView) -> ConfigGraph {
                 parent: f.parent.clone(),
             })
             .collect(),
+        clock_sources: view::clock_sources(view)
+            .into_iter()
+            .map(|c| ClockSource {
+                graph: c.graph,
+                rate: c.rate,
+                written_at: match c.written_at {
+                    view::RateHome::Graph => RateHome::Graph,
+                    view::RateHome::Node => RateHome::Node,
+                    view::RateHome::Type => RateHome::Type,
+                    view::RateHome::Nowhere => RateHome::Nowhere,
+                },
+                type_name: c.type_name,
+                node: c.node,
+            })
+            .collect(),
     }
 }
 
@@ -957,7 +1036,7 @@ impl EditorQuery {
 #[derive(Default)]
 pub(crate) struct EditorMutation;
 
-#[Object(name = "Mutation")]
+#[Object]
 impl EditorMutation {
     // What `edits` would change, and whether the result builds; writes nothing.
     // `graphType` names the graph the batch edits: null for the running graph, else that
