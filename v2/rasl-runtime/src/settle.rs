@@ -28,7 +28,7 @@ use rasl_graph::TickContext;
 
 use crate::clocks::ShowClocks;
 use crate::fade::FadeSet;
-use crate::lifecycle::NodeMap;
+use crate::lifecycle::{NodeMap, NodeRuntime};
 use crate::panic::catch;
 use crate::timing::Rates;
 use crate::update::Generation;
@@ -82,7 +82,7 @@ impl Default for UpdateEases {
 pub(crate) struct Eases<'a> {
     pub(crate) fades: &'a FadeSet,
     pub(crate) clocks: &'a ShowClocks,
-    /// Mutable for each node's [`NodeRuntime::ease_ends_by`] and `ease_seconds`.
+    /// Mutable for each node's `ease_ends_by` and `ease_seconds`.
     pub(crate) nodes: &'a mut NodeMap,
     pub(crate) drivers: &'a Rates,
     pub(crate) disabled: &'a BTreeSet<String>,
@@ -103,6 +103,10 @@ pub(crate) struct Settle {
     shown_until: f64,
     /// Wall time of the last tick.
     last_wall: f64,
+    /// Some node may still have an in-place ease to report (`ease_seconds > 0`): set where
+    /// one is given ([`Settle::eased_in_place`]), cleared by the pass that finds none, so
+    /// while it is false a tick walks no node.
+    nodes_may_ease: bool,
     /// A reply ready to send, or that the return queue had no room for (latest wins).
     unsent: Option<Generation>,
 }
@@ -115,6 +119,7 @@ impl Default for Settle {
             awaits_commit: false,
             shown_until: f64::NEG_INFINITY,
             last_wall: f64::NEG_INFINITY,
+            nodes_may_ease: false,
             unsent: None,
         }
     }
@@ -143,9 +148,23 @@ impl Settle {
         }
     }
 
-    /// After the tick `tick`. While pending: one pass over the nodes (`fading()` only for
-    /// those pulled at this tick with an ease to report), one over the fades, one lookup per
-    /// rate driver. One branch once settled.
+    /// At a swap, a node took an in-place update from `generation` with `transition`
+    /// seconds: Settle asks it whether it eases, for at most the transition.
+    pub(crate) fn eased_in_place(
+        &mut self,
+        runtime: &mut NodeRuntime,
+        transition: f64,
+        generation: Generation,
+    ) {
+        runtime.ease_seconds = if transition > 0.0 { transition } else { 0.0 };
+        runtime.ease_ends_by = f64::NAN;
+        runtime.eased_by = generation;
+        self.nodes_may_ease |= runtime.ease_seconds > 0.0;
+    }
+
+    /// After the tick `tick`. While pending: one pass over the nodes while some node may
+    /// have an in-place ease to report (`fading()` only for those pulled at this tick with
+    /// one), one over the fades, one lookup per rate driver. One branch once settled.
     pub(crate) fn after_tick(&mut self, tick: &TickContext, eases: Eases<'_>) {
         self.last_wall = tick.wall_time;
         if !self.pending {
@@ -153,7 +172,8 @@ impl Settle {
         }
         let (t, wall, judged) = (tick.t, tick.wall_time, self.generation);
         // Every kind is looked at each tick: a node's cap starts at the first tick it is seen
-        let fading = nodes_easing(eases.nodes, wall, judged);
+        let fading = self.nodes_may_ease
+            && nodes_easing(eases.nodes, wall, judged, &mut self.nodes_may_ease);
         let faded = eases.fades.holds_settle(t, judged);
         let clocks = eases.clocks.update_eases();
         if clocks.committed >= judged {
@@ -201,10 +221,15 @@ impl Settle {
 /// Whether any node pulled at the tick at `wall` shows an in-place ease that holds the reply
 /// for `judged`. A node is asked only while it has an ease to report (`ease_seconds > 0`)
 /// and within its cap; one that answers false, or panics, is done with this ease.
-fn nodes_easing(nodes: &mut NodeMap, wall: f64, judged: Generation) -> bool {
-    let mut easing = false;
+/// `may_ease` becomes whether any node still has an ease to report after this pass.
+fn nodes_easing(nodes: &mut NodeMap, wall: f64, judged: Generation, may_ease: &mut bool) -> bool {
+    let (mut easing, mut left) = (false, false);
     for (id, runtime) in nodes.iter_mut() {
-        if runtime.ease_seconds <= 0.0 || runtime.last_invoke_time != wall {
+        if runtime.ease_seconds <= 0.0 {
+            continue;
+        }
+        if runtime.last_invoke_time != wall {
+            left = true;
             continue;
         }
         if wall >= runtime.ease_ends_by {
@@ -225,8 +250,10 @@ fn nodes_easing(nodes: &mut NodeMap, wall: f64, judged: Generation) -> bool {
         if runtime.ease_ends_by.is_nan() {
             runtime.ease_ends_by = wall + runtime.ease_seconds;
         }
+        left = true;
         easing |= holds(runtime.eased_by, judged);
     }
+    *may_ease = left;
     easing
 }
 
@@ -238,10 +265,100 @@ mod tests {
 
     use rasl_graph::{Edge, Node};
 
+    use super::*;
     use crate::alloc_check::Step;
+    use crate::ledger::Ledger;
     use crate::plan::{PlanUpdate, RunPlan};
+    use crate::push::PushHub;
     use crate::runtime::{Runtime, RuntimeOptions};
     use crate::show::{ShowMode, ShowThreadOptions};
+
+    /// The show's parts with nothing easing; `nodes` as given; no rate driver, so every
+    /// running sink counts as filled.
+    fn after(settle: &mut Settle, tick: &TickContext, nodes: &mut NodeMap) {
+        let (fades, clocks) = (FadeSet::default(), ShowClocks::default());
+        let (drivers, none) = (Rates::new(), BTreeSet::new());
+        settle.after_tick(
+            tick,
+            Eases {
+                fades: &fades,
+                clocks: &clocks,
+                nodes,
+                drivers: &drivers,
+                disabled: &none,
+                unstarted: &none,
+            },
+        );
+    }
+
+    /// On the show thread the show ticks between the swap and the control side's clock
+    /// commit, and until then the clock set it reads carries no ease for the update (its
+    /// `committed` is older): a clock-rate-only update must not settle there, before its
+    /// ease starts. The same ticks settle an update with no clock edit at once.
+    #[test]
+    fn a_clock_rate_edit_waits_for_its_clock_commit_before_it_settles() {
+        let mut nodes = NodeMap::new();
+        let mut settle = Settle::default();
+        settle.swapped(Generation(1), 0.0, true, true);
+        for n in 1u8..=4 {
+            let t = f64::from(n) * 0.125;
+            after(
+                &mut settle,
+                &TickContext::new(u64::from(n), t, 0.125, t),
+                &mut nodes,
+            );
+            assert_eq!(
+                settle.take_reply(),
+                None,
+                "settled at tick {n}, before the commit"
+            );
+        }
+        settle.swapped(Generation(2), 0.5, false, true);
+        after(
+            &mut settle,
+            &TickContext::new(5, 0.625, 0.125, 0.625),
+            &mut nodes,
+        );
+        assert_eq!(settle.take_reply(), Some(Generation(2)));
+    }
+
+    /// A tick walks the nodes only while one may have an in-place ease to report: none
+    /// after an update that eased no node in place, and none once the last such ease is
+    /// done; a node not pulled at a tick keeps its ease to report.
+    #[test]
+    fn the_nodes_are_walked_only_while_one_may_ease_in_place() {
+        let id: Arc<str> = Arc::from("a");
+        let mut runtime = NodeRuntime::new(
+            &id,
+            Box::new(Step::new("a", None)),
+            &PushHub::new(),
+            &Ledger::new(),
+        );
+        let mut settle = Settle::default();
+        settle.swapped(Generation(1), 0.0, false, true);
+        settle.eased_in_place(&mut runtime, 0.0, Generation(1));
+        assert!(!settle.nodes_may_ease, "no transition, no ease");
+        settle.eased_in_place(&mut runtime, 2.0, Generation(1));
+        assert!(settle.nodes_may_ease);
+        let mut nodes = NodeMap::from([(id, runtime)]);
+        // Not pulled at this tick (it last ran at 0): still to be asked
+        after(
+            &mut settle,
+            &TickContext::new(1, 0.125, 0.125, 0.125),
+            &mut nodes,
+        );
+        assert!(settle.nodes_may_ease);
+        // Pulled, and not fading: done with its ease, so no node is walked from here on
+        nodes.get_mut("a").unwrap().last_invoke_time = 0.25;
+        settle.swapped(Generation(2), 0.25, false, true);
+        after(
+            &mut settle,
+            &TickContext::new(2, 0.25, 0.125, 0.25),
+            &mut nodes,
+        );
+        assert!(!settle.nodes_may_ease);
+        assert_eq!(nodes["a"].ease_seconds, 0.0);
+    }
 
     /// R2, "It's all event driven": on the show thread, each settled reply wakes the control
     /// side itself. None is taken after the control side's backstop wait ran out instead.

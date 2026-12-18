@@ -1,7 +1,10 @@
 //! The watch thread's step and the reload task.
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 use rasl_graph::handoff::{HandoffReader, HandoffWriter};
 use rasl_graph::GraphView;
@@ -114,7 +117,7 @@ impl ReloadTask {
     ///
     /// - a load: build, diff, send through the updater, wait for its report; then RELOADED
     ///   with the report's generation (or, when nothing changed and no update is sent, the
-    ///   generation already running), or RELOAD_FAILED. After a RELOADED, SETTLED at once
+    ///   generation already running, unless the runtime is gone), or RELOAD_FAILED. After a RELOADED, SETTLED at once
     ///   when `Updater::last_settled` has reached the generation the show runs; else it
     ///   waits for the reply. The next load is taken without waiting. A build runs on a
     ///   blocking thread.
@@ -205,6 +208,12 @@ impl ReloadTask {
             transition: runtime.transition.seconds(),
         };
         let Some(update) = plan_update(&self.plan, next) else {
+            // As an update sent would: once the runtime is gone nothing runs it, and no
+            // SETTLED could follow a RELOADED
+            if self.runtime_is_gone() {
+                self.failed(Some(version), ReloadProblem::RuntimeStopped);
+                return;
+            }
             tracing::info!(changes = 0, "config_reloaded");
             self.reloaded(version, UpdateSummary::default(), graph, (ui, runtime));
             return;
@@ -221,6 +230,22 @@ impl ReloadTask {
             }
             Err(error) => self.failed(Some(version), error.into()),
         }
+    }
+
+    /// Whether the runtime is gone, as of now, without waiting: a settled reply already in
+    /// is taken first (SETTLED for the RELOADED before), then the updater is asked once.
+    fn runtime_is_gone(&mut self) -> bool {
+        let mut cx = Context::from_waker(Waker::noop());
+        while !self.runtime_gone {
+            // `settled` is cancel-safe: dropping it unfinished loses no reply
+            let polled = pin!(self.updater.settled()).poll(&mut cx);
+            match polled {
+                Poll::Ready(Some(generation)) => self.settled(generation),
+                Poll::Ready(None) => self.runtime_gone = true,
+                Poll::Pending => break,
+            }
+        }
+        self.runtime_gone
     }
 
     /// The show runs `version` now: report it, then each start-time setting it changes

@@ -275,9 +275,8 @@ async fn a_load_pushed_out_before_the_reload_task_takes_it_is_superseded() {
 #[tokio::test]
 async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
     let start = text("1.0");
-    let (started, _, show, updater) = started(&start);
-    // The runtime is gone: every update sent fails as RuntimeStopped
-    drop(show);
+    // The runtime is kept but never run: a load that changes no node sends no update
+    let (started, _, _show, updater) = started(&start);
     let applying = applying(started, updater);
     let mut stream = applying.changes.subscribe();
     let warned = Warned::default();
@@ -288,8 +287,8 @@ async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
         Some(ChangeEvent::Status(_))
     ));
 
-    // A ui change with a node change: the update cannot be applied, the reload failed
-    let failed = load(&format!("ui {{ port 9000; }}\n{}", text("2.0")));
+    // A ui change with a graph that does not build: the reload failed
+    let failed = load("ui { port 9000; }\ngraph {\n    node NoSuchType x;\n}\n");
     applying.watch.hand_over(failed);
     assert!(matches!(
         next(&mut stream).await,
@@ -298,7 +297,7 @@ async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
     assert!(matches!(
         next(&mut stream).await,
         Some(ChangeEvent::ReloadFailed { problem, .. })
-            if *problem == ReloadProblem::RuntimeStopped
+            if matches!(*problem, ReloadProblem::Config(_))
     ));
     assert_eq!(
         warned.take(),
@@ -308,6 +307,7 @@ async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
 
     // The same ui change with the running graph: no update to send, so it runs
     let runs = load(&format!("ui {{ port 9000; }}\n{start}"));
+    let v_runs = version(&runs);
     applying.watch.hand_over(runs);
     assert!(matches!(
         next(&mut stream).await,
@@ -322,13 +322,48 @@ async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
         changes.contains(&"changed ui port".to_owned()),
         "{changes:?}"
     );
-
-    // With the runtime gone no SETTLED comes; the reload task stopped asking for one rather
-    // than spinning on this one thread, or nothing here would have run
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Settled { running: v_runs })
+    );
     drop(applying.watch);
     reload.await.unwrap();
     assert_eq!(next(&mut stream).await, None);
-    assert!(!applying.changes.status().settled);
+}
+
+/// Once the runtime is gone, a load that changes nothing fails as RuntimeStopped, as one
+/// that sends an update does: no RELOADED that no SETTLED could follow, so STATUS
+/// `settled` stays true.
+#[tokio::test]
+async fn once_the_runtime_is_gone_a_load_that_changes_nothing_fails_too() {
+    let start = text("1.0");
+    let (started, _, show, updater) = started(&start);
+    drop(show);
+    let applying = applying(started, updater);
+    let mut stream = applying.changes.subscribe();
+    let reload = tokio::spawn(applying.reload);
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Status(_))
+    ));
+    applying.watch.hand_over(load(&start));
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Saved { .. })
+    ));
+    let event = next(&mut stream).await;
+    assert!(
+        matches!(
+            &event,
+            Some(ChangeEvent::ReloadFailed { problem, .. })
+                if **problem == ReloadProblem::RuntimeStopped
+        ),
+        "{event:?}"
+    );
+    assert!(applying.changes.status().settled);
+    drop(applying.watch);
+    reload.await.unwrap();
+    assert_eq!(next(&mut stream).await, None);
 }
 
 /// Once the runtime is dropped the reload task waits idle for the next load: it stops asking

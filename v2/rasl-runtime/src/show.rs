@@ -656,10 +656,7 @@ impl Show {
                 match catch(|| commit_update(runtime.node.as_mut(), &base, own, transition)) {
                     Ok(()) => {
                         runtime.record(NodeEventKind::UpdateApplied, 0);
-                        // Settle asks it whether it eases, for at most the transition
-                        runtime.ease_seconds = if transition > 0.0 { transition } else { 0.0 };
-                        runtime.ease_ends_by = f64::NAN;
-                        runtime.eased_by = generation;
+                        self.settle.eased_in_place(runtime, transition, generation);
                     }
                     Err(message) => {
                         runtime.record(NodeEventKind::UpdateFailed, 0);

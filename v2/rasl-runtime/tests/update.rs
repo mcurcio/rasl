@@ -191,9 +191,11 @@ async fn a_dropped_runtime_stops_the_waiting_update_and_every_later_one() {
         .await
         .expect("the waiting update is answered when the runtime drops");
     assert_eq!(answer, Err(UpdateError::Stopped));
-    assert_eq!(
-        updater.update(PlanUpdate::new(p)).await,
-        Err(UpdateError::Stopped),
-        "sent after the drop"
-    );
+    let later = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        updater.update(PlanUpdate::new(p)),
+    )
+    .await
+    .expect("an update sent after the drop is answered");
+    assert_eq!(later, Err(UpdateError::Stopped), "sent after the drop");
 }
