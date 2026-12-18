@@ -9,6 +9,11 @@
 //! ```text
 //! cargo test --release -p rasl-app --test nesting_cost -- --ignored --nocapture
 //! ```
+//!
+//! CI counts instructions instead (`tools/cost_check.py`, under Valgrind's callgrind): the
+//! ignored test `counted` runs the same ticks on each plan in [`flat_ticks`] and
+//! [`nested_ticks`], and the check holds nested to at most 2% more than flat (owner,
+//! 2026-12-18: "Gate at 2% now").
 
 use std::any::Any;
 use std::sync::Arc;
@@ -197,4 +202,41 @@ async fn nesting_in_a_thousand_unchanged_graphs_adds_at_most_one_percent_to_a_ti
          {ROUNDS} rounds of {TICKS} ticks)"
     );
     assert!(ratio <= MAX_RATIO, "nesting costs {ratio:.4}x a flat tick");
+}
+
+/// Ticks per plan that CI counts.
+const COUNTED_TICKS: u32 = 50;
+
+/// `ticks` ticks on the flat plan: what CI counts for it.
+#[inline(never)]
+fn flat_ticks(rt: &tokio::runtime::Runtime, timed: &mut Timed, ticks: u32) {
+    // Distinct bodies, so the two are not folded into one function
+    std::hint::black_box(1);
+    rt.block_on(timed.run(ticks, false));
+}
+
+/// `ticks` ticks on the nested plan: what CI counts for it.
+#[inline(never)]
+fn nested_ticks(rt: &tokio::runtime::Runtime, timed: &mut Timed, ticks: u32) {
+    std::hint::black_box(2);
+    rt.block_on(timed.run(ticks, false));
+}
+
+/// The ticks CI counts: both plans warmed up, then [`COUNTED_TICKS`] on each, in
+/// [`flat_ticks`] and [`nested_ticks`] (`tools/cost_check.py` reads their instructions).
+#[test]
+#[ignore = "counted under callgrind by tools/cost_check.py"]
+fn counted() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut flat = rt.block_on(Timed::new("counted-flat", flat()));
+    let mut nested = rt.block_on(Timed::new("counted-nested", nested()));
+    rt.block_on(flat.run(WARM_UP / 4, false));
+    rt.block_on(nested.run(WARM_UP / 4, false));
+    flat_ticks(&rt, &mut flat, COUNTED_TICKS);
+    nested_ticks(&rt, &mut nested, COUNTED_TICKS);
+    rt.block_on(flat.runtime.stop_nodes());
+    rt.block_on(nested.runtime.stop_nodes());
 }

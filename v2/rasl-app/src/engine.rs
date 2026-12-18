@@ -148,6 +148,7 @@ impl Engine {
             max_consecutive_errors: (max > 0).then_some(max),
             clock,
             show,
+            transition: self.runtime.transition.seconds(),
         };
         Runtime::new(self.plan, self.nodes, options)
     }

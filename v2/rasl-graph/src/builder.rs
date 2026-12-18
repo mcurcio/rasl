@@ -20,7 +20,29 @@ use crate::spec_ext::{has_model, is_matrix};
 
 type Ty = &'static PayloadType;
 type Incoming = HashMap<Arc<str>, Vec<Edge>>;
-type TypeCache = HashMap<(Arc<str>, Arc<str>), Option<Ty>>;
+
+/// The output types resolved so far in one pass over a graph, and which outputs' types
+/// follow each other round a loop.
+struct TypeCache {
+    resolved: HashMap<PortKey, Option<Ty>>,
+    /// Each output whose type follows its inputs', by the loop it is in: the strongly
+    /// connected component of the graph from each such output to the outputs feeding the
+    /// inputs it follows. Two outputs in one component follow each other's types.
+    loops: HashMap<PortKey, usize>,
+}
+
+impl TypeCache {
+    /// Whether output `source`'s type follows output `goal`'s, upstream through outputs
+    /// that pass their inputs' types on, where `goal` follows `source`'s directly: then
+    /// they are in one loop.
+    fn follows_back(&self, source: &PortKey, goal: &PortKey) -> bool {
+        source == goal
+            || matches!(
+                (self.loops.get(source), self.loops.get(goal)),
+                (Some(a), Some(b)) if a == b
+            )
+    }
+}
 
 /// An output's payload type and width as [`GraphBuilder::output_shapes`] resolves them.
 pub type OutputShape = (Option<Ty>, Option<usize>);
@@ -464,7 +486,7 @@ impl GraphBuilder {
         resolving: &mut HashSet<(Arc<str>, Arc<str>)>,
     ) -> Option<Ty> {
         let key = pkey(node_id, port);
-        if let Some(found) = resolved.get(&key) {
+        if let Some(found) = resolved.resolved.get(&key) {
             return *found;
         }
         let spec = self.output_spec(node_id, port)?;
@@ -482,7 +504,8 @@ impl GraphBuilder {
             let mut feeding: Vec<Option<Ty>> = Vec::new();
             for e in incoming.get(node_id).map_or(&[][..], Vec::as_slice) {
                 if &*e.target_port != name
-                    || self.type_follows_back(&e.source, &e.source_port, &key, incoming)
+                    || resolved
+                        .follows_back(&(Arc::clone(&e.source), Arc::clone(&e.source_port)), &key)
                 {
                     continue;
                 }
@@ -509,38 +532,49 @@ impl GraphBuilder {
         }
         resolving.remove(&key);
         let result = spec.carried_type(&feeds);
-        resolved.insert(key, result);
+        resolved.resolved.insert(key, result);
         result
     }
 
-    /// Whether output `node.port`'s type follows `goal` through pass-through outputs, upstream.
-    fn type_follows_back(
-        &self,
-        node_id: &str,
-        port: &str,
-        goal: &(Arc<str>, Arc<str>),
-        incoming: &Incoming,
-    ) -> bool {
-        let mut seen: HashSet<(Arc<str>, Arc<str>)> = HashSet::new();
-        let mut stack = vec![pkey(node_id, port)];
-        while let Some(key) = stack.pop() {
-            if &key == goal {
-                return true;
-            }
-            if !seen.insert(key.clone()) {
-                continue;
-            }
-            let Some(spec) = self.output_spec(&key.0, &key.1) else {
-                continue;
-            };
-            let followed = spec.follows_types();
-            for e in incoming.get(&key.0).map_or(&[][..], Vec::as_slice) {
-                if followed.contains(&&*e.target_port) {
-                    stack.push((Arc::clone(&e.source), Arc::clone(&e.source_port)));
+    /// A cache for one pass resolving output types: empty, with the loops of outputs whose
+    /// types follow each other worked out once (Tarjan's strongly connected components,
+    /// linear in the outputs and edges), so no lookup walks upstream.
+    fn type_cache(&self, incoming: &Incoming) -> TypeCache {
+        let mut keys: Vec<PortKey> = Vec::new();
+        let mut at: HashMap<PortKey, usize> = HashMap::new();
+        for (node_id, node) in self.nodes.iter() {
+            for (port, spec) in node.outputs().iter() {
+                if !spec.follows_types().is_empty() {
+                    let key = (Arc::clone(node_id), Arc::from(port));
+                    at.insert(key.clone(), keys.len());
+                    keys.push(key);
                 }
             }
         }
-        false
+        let next: Vec<Vec<usize>> = keys
+            .iter()
+            .map(|(node_id, port)| {
+                let followed = self
+                    .output_spec(node_id, port)
+                    .map(OutputPortSpec::follows_types)
+                    .unwrap_or_default();
+                incoming
+                    .get(node_id)
+                    .map_or(&[][..], Vec::as_slice)
+                    .iter()
+                    .filter(|e| followed.contains(&&*e.target_port))
+                    .filter_map(|e| {
+                        at.get(&(Arc::clone(&e.source), Arc::clone(&e.source_port)))
+                            .copied()
+                    })
+                    .collect()
+            })
+            .collect();
+        let loops = strong_components(&next);
+        TypeCache {
+            resolved: HashMap::new(),
+            loops: keys.into_iter().zip(loops).collect(),
+        }
     }
 
     fn fresh_type(
@@ -554,7 +588,7 @@ impl GraphBuilder {
     }
 
     fn check_pass_through_types(&self, incoming: &Incoming) -> Result<(), ConnectError> {
-        let mut resolved = TypeCache::new();
+        let mut resolved = self.type_cache(incoming);
         for edge in &self.edges {
             let Some(src_spec) = self.output_spec(&edge.source, &edge.source_port) else {
                 continue;
@@ -591,7 +625,7 @@ impl GraphBuilder {
     }
 
     fn check_fan_in_models(&self, incoming: &Incoming) -> Result<(), ConnectError> {
-        let mut resolved = TypeCache::new();
+        let mut resolved = self.type_cache(incoming);
         for (node_id, node) in self.nodes.iter() {
             let followed: HashSet<&str> = node
                 .outputs()
@@ -667,7 +701,7 @@ impl GraphBuilder {
         incoming: &Incoming,
         counts: &CountResolver<'_>,
     ) -> Result<(), ConnectError> {
-        let mut resolved = TypeCache::new();
+        let mut resolved = self.type_cache(incoming);
         self.check_carried_widths(incoming, counts, &mut resolved)?;
         for edge in &self.edges {
             let src_spec = self.output_spec(&edge.source, &edge.source_port);
@@ -828,7 +862,7 @@ impl GraphBuilder {
     }
 
     fn check_pass_through_sliceable(&self, incoming: &Incoming) -> Result<(), ConnectError> {
-        let resolved = std::cell::RefCell::new(TypeCache::new());
+        let resolved = std::cell::RefCell::new(self.type_cache(incoming));
         let is_pass_through = |e: &Edge| {
             self.output_spec(&e.source, &e.source_port)
                 .is_some_and(OutputPortSpec::is_pass_through)
@@ -1054,7 +1088,7 @@ impl GraphBuilder {
     }
 
     fn output_types(&self, incoming: &Incoming) -> BTreeMap<PortKey, Ty> {
-        let mut resolved = TypeCache::new();
+        let mut resolved = self.type_cache(incoming);
         let mut types = BTreeMap::new();
         for (node_id, node) in self.nodes.iter() {
             for (port, _) in node.outputs().iter() {
@@ -1073,7 +1107,7 @@ impl GraphBuilder {
         let (_, order, _, back) = self.ordering();
         let mut counts = CountResolver::new(&self.nodes, &incoming, &order, &back);
         counts.settle();
-        let mut resolved = TypeCache::new();
+        let mut resolved = self.type_cache(&incoming);
         let mut shapes = BTreeMap::new();
         for (node_id, node) in self.nodes.iter() {
             for (port, _) in node.outputs().iter() {
@@ -1166,6 +1200,60 @@ impl GraphBuilder {
             edges,
         ))
     }
+}
+
+/// The strongly connected component of each vertex of the graph whose edges out of vertex
+/// `v` are `next[v]` (Tarjan's algorithm, iterative so a long chain cannot overflow the
+/// stack): linear in the vertices and edges.
+fn strong_components(next: &[Vec<usize>]) -> Vec<usize> {
+    const NONE: usize = usize::MAX;
+    let count = next.len();
+    let (mut index, mut low) = (vec![NONE; count], vec![0; count]);
+    let mut on_stack = vec![false; count];
+    let mut component = vec![NONE; count];
+    let (mut stack, mut work) = (Vec::new(), Vec::new());
+    let (mut visited, mut components) = (0, 0);
+    for root in 0..count {
+        if index[root] != NONE {
+            continue;
+        }
+        work.push((root, 0));
+        while let Some(&(v, i)) = work.last() {
+            if index[v] == NONE {
+                index[v] = visited;
+                low[v] = visited;
+                visited += 1;
+                stack.push(v);
+                on_stack[v] = true;
+            }
+            if let Some(&w) = next[v].get(i) {
+                if let Some(top) = work.last_mut() {
+                    top.1 += 1;
+                }
+                if index[w] == NONE {
+                    work.push((w, 0));
+                } else if on_stack[w] {
+                    low[v] = low[v].min(index[w]);
+                }
+                continue;
+            }
+            work.pop();
+            if let Some(&(u, _)) = work.last() {
+                low[u] = low[u].min(low[v]);
+            }
+            if low[v] == index[v] {
+                while let Some(w) = stack.pop() {
+                    on_stack[w] = false;
+                    component[w] = components;
+                    if w == v {
+                        break;
+                    }
+                }
+                components += 1;
+            }
+        }
+    }
+    component
 }
 
 /// A build-time error on an edge (Python's `PortTypeError`).
@@ -1305,4 +1393,42 @@ fn not_sliceable(
         edge.target,
         edge.target_port
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strong_components;
+
+    /// Whether `a` and `b` are in one component.
+    fn together(components: &[usize], a: usize, b: usize) -> bool {
+        components[a] == components[b]
+    }
+
+    #[test]
+    fn test_strong_components_join_loops_and_only_loops() {
+        // 0 -> 1 -> 2 -> 0 a loop; 2 -> 3 -> 4 a tail; 4 -> 4 a self-loop; 5 alone
+        let next = vec![vec![1], vec![2], vec![0, 3], vec![4], vec![4], vec![]];
+        let c = strong_components(&next);
+        assert!(together(&c, 0, 1) && together(&c, 1, 2));
+        assert!(!together(&c, 2, 3) && !together(&c, 3, 4) && !together(&c, 4, 5));
+        assert!(!together(&c, 0, 5));
+    }
+
+    #[test]
+    fn test_strong_components_walk_a_long_chain_without_recursing() {
+        // A loop 100 000 long: one component, and no stack overflow
+        let count = 100_000;
+        let next: Vec<Vec<usize>> = (0..count).map(|i| vec![(i + 1) % count]).collect();
+        let c = strong_components(&next);
+        assert!(c.iter().all(|&x| x == c[0]));
+        // The same chain open at the end: every vertex its own component
+        let open: Vec<Vec<usize>> = (0..count)
+            .map(|i| if i + 1 < count { vec![i + 1] } else { vec![] })
+            .collect();
+        let c = strong_components(&open);
+        let mut seen = c.clone();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), count);
+    }
 }

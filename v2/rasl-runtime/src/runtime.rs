@@ -185,6 +185,10 @@ pub struct RuntimeOptions {
     pub clock: Option<Arc<dyn Clock>>,
     /// Where the show runs: its own thread (the default) or inline.
     pub show: ShowMode,
+    /// The config's `transition`, in wall seconds (0, the default, steps): how long a
+    /// clock eases back to its own rate when its live rate input goes absent. A plan
+    /// update's [`PlanUpdate::transition`] replaces it.
+    pub transition: f64,
 }
 
 impl std::fmt::Debug for RuntimeOptions {
@@ -193,6 +197,7 @@ impl std::fmt::Debug for RuntimeOptions {
             .field("max_consecutive_errors", &self.max_consecutive_errors)
             .field("clock", &self.clock.is_some())
             .field("show", &self.show)
+            .field("transition", &self.transition)
             .finish()
     }
 }
@@ -470,7 +475,8 @@ impl Runtime {
                 .into());
             }
         }
-        let (clocks, show_clocks) = ClockControl::new(&plan.clocks, &plan.clock_inputs);
+        let (clocks, show_clocks) =
+            ClockControl::new(&plan.clocks, &plan.clock_inputs, options.transition);
         let hub = PushHub::new();
         let ledger = Ledger::with_clock(Arc::clone(&clock));
         let mut map = NodeMap::new();
@@ -1269,18 +1275,22 @@ impl Runtime {
         // and published under a new generation that the show takes at the swap; kept clocks
         // change only once it has (their rate edits, and commands meanwhile, wait for the
         // commit), so the swap may come however late
+        // A new transition reaches the show with the clocks too: it is how long a live
+        // clock's release lasts
         let clocks = (update.plan.clocks != self.plan.clocks
-            || update.plan.clock_inputs != self.plan.clock_inputs)
-            .then(|| {
-                let at = self.wall_now() + self.clocks.lead();
-                let next = self.clocks.reconfigure(
-                    &update.plan.clocks,
-                    &update.plan.clock_inputs,
-                    update.transition,
-                    at,
-                );
-                self.clocks.install(next, &update.plan.clock_inputs)
-            });
+            || update.plan.clock_inputs != self.plan.clock_inputs
+            || (!update.plan.clock_inputs.is_empty()
+                && update.transition.max(0.0) != self.clocks.release()))
+        .then(|| {
+            let at = self.wall_now() + self.clocks.lead();
+            let next = self.clocks.reconfigure(
+                &update.plan.clocks,
+                &update.plan.clock_inputs,
+                update.transition,
+                at,
+            );
+            self.clocks.install(next, &update.plan.clock_inputs)
+        });
         let plan = Arc::new(std::mem::take(&mut update.plan));
         let stopping: Vec<Arc<str>> = update
             .removed
