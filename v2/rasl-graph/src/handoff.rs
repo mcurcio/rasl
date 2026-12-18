@@ -118,6 +118,12 @@ impl<T: Send> HandoffWriter<T> {
         self.after_swap(pushed)
     }
 
+    /// Whether the reader is gone: nothing put from now on will be read. A writer doing
+    /// long work for the reader checks it to stop early (the preview worker, between ticks).
+    pub fn reader_gone(&self) -> bool {
+        self.shared.reader_gone.load(Ordering::Acquire)
+    }
+
     /// The rest of `put` once its swap pushed out `pushed`.
     fn after_swap(&self, pushed: Option<Box<T>>) -> Option<T> {
         let shared = &self.shared;
@@ -247,6 +253,15 @@ mod tests {
         // What waits is still taken after the close, then the close
         assert_eq!(reader.take_blocking(), Some(3));
         assert_eq!(reader.take_blocking(), None);
+    }
+
+    #[test]
+    fn the_writer_sees_when_its_reader_is_gone() {
+        let (writer, reader) = handoff::<u32>(&Bell::immediate());
+        assert!(!writer.reader_gone());
+        drop(reader);
+        assert!(writer.reader_gone());
+        assert_eq!(writer.put(1), Some(1));
     }
 
     #[tokio::test]

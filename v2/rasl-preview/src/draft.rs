@@ -1,8 +1,9 @@
-//! The draft source: the config a preview runs, as saved (6a) or with an unsaved edit batch
-//! applied in memory (6d, after unit 5). Writes nothing; names no knobly type.
+//! The draft source: the config a preview runs, as saved or with an unsaved edit batch
+//! applied in memory (through `rasl_config::edit`). Writes nothing; names no knobly type.
 
 use std::path::PathBuf;
 
+use rasl_config::edit::{ConfigEditor, Edit, EditError};
 use rasl_config::{ConfigError, FilesVersion, Load, ReadError, Rendered};
 
 /// A config to preview, and the files version it came from.
@@ -23,7 +24,15 @@ pub trait DraftSource: Send + Sync + 'static {
     /// [`DraftError::Conflict`] when the saved files' version is not `base`;
     /// [`DraftError::Unreadable`]; [`DraftError::Config`] when they load with a problem.
     fn saved(&self, base: &str) -> Result<Draft, DraftError>;
-    // 6d: fn edited(&self, base: &str, edits: &[Edit]) -> Result<Draft, DraftError>;
+
+    /// The config the running graph's `edits` would make of the files at `base`, in memory;
+    /// the draft's version is `base` (the files are untouched). An empty batch gives the
+    /// same tree as [`Self::saved`]. Blocking file I/O; called on the preview worker's
+    /// thread.
+    ///
+    /// # Errors
+    /// As [`Self::saved`], and [`DraftError::Refused`] when an edit cannot be made.
+    fn edited(&self, base: &str, edits: &[Edit]) -> Result<Draft, DraftError>;
 }
 
 /// Why there is no draft.
@@ -41,6 +50,14 @@ pub enum DraftError {
     /// The files load with a problem, placed where it is written.
     #[error(transparent)]
     Config(#[from] ConfigError),
+    /// An edit of the batch cannot be made (an unknown node, a locked line, bad text).
+    #[error("Edit {}: {message}", .index + 1)]
+    Refused {
+        /// Position of the edit in its batch.
+        index: usize,
+        /// Why.
+        message: String,
+    },
 }
 
 /// The saved files of the config at `root`, through `rasl_config::load_files`.
@@ -61,6 +78,27 @@ impl DraftSource for SavedFiles {
                 version,
                 tree: tree?,
             }),
+        }
+    }
+
+    fn edited(&self, base: &str, edits: &[Edit]) -> Result<Draft, DraftError> {
+        let editor = ConfigEditor::new(&self.root);
+        match editor.edited(edits, base) {
+            Ok((version, tree)) => Ok(Draft {
+                version,
+                tree: tree?,
+            }),
+            Err(EditError::Refused { index, message }) => {
+                Err(DraftError::Refused { index, message })
+            }
+            Err(EditError::Read(error)) => Err(DraftError::Unreadable(error)),
+            // The files are no longer at `base`: their version now, as `saved` says it
+            Err(EditError::Conflict(_)) => match self.saved(base) {
+                Err(error) => Err(error),
+                // Back at `base` since: the client may ask again
+                Ok(draft) => Err(DraftError::Conflict { now: draft.version }),
+            },
+            Err(EditError::Save(_)) => unreachable!("an edited draft saves nothing"),
         }
     }
 }

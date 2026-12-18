@@ -30,7 +30,13 @@ pub struct CaptureSink {
 /// What a capture sink recorded. Cheap to clone; read once the ticks are done.
 #[derive(Clone)]
 pub struct Captured {
-    frames: Arc<Mutex<Vec<Option<Frame>>>>,
+    record: Arc<Mutex<Record>>,
+}
+
+/// The frames so far, and their payload bytes.
+struct Record {
+    frames: Vec<Option<Frame>>,
+    bytes: usize,
 }
 
 /// A capture sink with id `id` (the one `rasl_graph::cut_for_seek` chose: never a config's)
@@ -41,7 +47,10 @@ pub fn capture(
     samples: usize,
 ) -> (CaptureSink, Captured) {
     let record = Captured {
-        frames: Arc::new(Mutex::new(Vec::with_capacity(samples))),
+        record: Arc::new(Mutex::new(Record {
+            frames: Vec::with_capacity(samples),
+            bytes: 0,
+        })),
     };
     let sink = CaptureSink {
         base: NodeBase::new(&BaseNodeConfig {
@@ -57,25 +66,27 @@ pub fn capture(
 }
 
 impl Captured {
-    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Option<Frame>>> {
-        self.frames.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> std::sync::MutexGuard<'_, Record> {
+        self.record.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// One entry per pull so far: the frame it received, or `None` when its input had none.
     pub fn frames(&self) -> Vec<Option<Frame>> {
-        self.lock().clone()
+        self.lock().frames.clone()
     }
 
-    /// The payload bytes recorded so far (for 6b's limit).
+    /// The payload bytes recorded so far, counted as each frame is kept (the worker checks
+    /// them against [`crate::MAX_FRAME_BYTES`] after every tick).
     pub fn bytes(&self) -> usize {
-        self.lock()
-            .iter()
-            .flatten()
-            .map(|frame| match frame.payload() {
-                Payload::Matrix(m) => m.data().len() * std::mem::size_of::<f32>(),
-                Payload::Counter(c) => std::mem::size_of_val(c),
-            })
-            .sum()
+        self.lock().bytes
+    }
+}
+
+/// A payload's bytes as an answer carries them.
+fn payload_bytes(payload: &Payload) -> usize {
+    match payload {
+        Payload::Matrix(m) => m.data().len() * std::mem::size_of::<f32>(),
+        Payload::Counter(c) => std::mem::size_of_val(c),
     }
 }
 
@@ -105,7 +116,9 @@ impl Node for CaptureSink {
     /// the preview worker, never the show thread.
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let frame = io.read(INPUT)?.cloned();
-        self.record.lock().push(frame);
+        let mut record = self.record.lock();
+        record.bytes += frame.as_ref().map_or(0, |f| payload_bytes(f.payload()));
+        record.frames.push(frame);
         Ok(())
     }
 

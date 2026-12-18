@@ -7,11 +7,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use rasl_config::edit::Edit;
 use rasl_config::{FilesVersion, Load};
 use rasl_graph::{PortKey, SeekRefusal};
 use rasl_preview::{
     parse_output, Draft, DraftError, DraftSource, PreviewError, PreviewRequest, PreviewService,
-    SavedFiles, ShowSpan,
+    SavedFiles, ShowSpan, MAX_FRAME_BYTES, MAX_SAMPLES,
 };
 use rasl_runtime::{RunPlan, Runtime, TickObserver, Ticker};
 use rasl_signal::Frame;
@@ -122,17 +123,37 @@ async fn inline_run(path: &Path, output: PortKey, times: &[f64]) -> Vec<Frame> {
 /// How many DDP sinks have started in this process: counted from their own start log line
 /// (`ddp_sink_started`), on every thread.
 fn ddp_starts() -> usize {
-    static STARTS: AtomicUsize = AtomicUsize::new(0);
-    static INSTALLED: std::sync::Once = std::sync::Once::new();
-    INSTALLED.call_once(|| {
-        tracing::subscriber::set_global_default(StartCounter(&STARTS))
-            .expect("the one subscriber of this test binary");
-    });
-    STARTS.load(Ordering::SeqCst)
+    counters().ddp_starts.load(Ordering::SeqCst)
 }
 
-/// A subscriber that counts `ddp_sink_started` events and records nothing else.
-struct StartCounter(&'static AtomicUsize);
+/// How many jobs the preview worker has dropped because their caller left: counted from
+/// its `preview_cancelled` log line, on every thread.
+fn cancelled_jobs() -> usize {
+    counters().cancelled.load(Ordering::SeqCst)
+}
+
+/// The counts of this test binary's one subscriber, installed on first use.
+fn counters() -> &'static Counts {
+    static COUNTS: Counts = Counts {
+        ddp_starts: AtomicUsize::new(0),
+        cancelled: AtomicUsize::new(0),
+    };
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(StartCounter(&COUNTS))
+            .expect("the one subscriber of this test binary");
+    });
+    &COUNTS
+}
+
+struct Counts {
+    ddp_starts: AtomicUsize,
+    cancelled: AtomicUsize,
+}
+
+/// A subscriber that counts `ddp_sink_started` and `preview_cancelled` events and records
+/// nothing else.
+struct StartCounter(&'static Counts);
 
 impl tracing::Subscriber for StartCounter {
     fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
@@ -144,19 +165,30 @@ impl tracing::Subscriber for StartCounter {
     fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
     fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
     fn event(&self, event: &tracing::Event<'_>) {
-        struct Named(bool);
+        #[derive(Default)]
+        struct Named {
+            ddp: bool,
+            cancelled: bool,
+        }
         impl tracing::field::Visit for Named {
             fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
                 if field.name() == "event" && value == "ddp_sink_started" {
-                    self.0 = true;
+                    self.ddp = true;
                 }
             }
-            fn record_debug(&mut self, _: &tracing::field::Field, _: &dyn std::fmt::Debug) {}
+            fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+                if field.name() == "message" && format!("{value:?}") == "preview_cancelled" {
+                    self.cancelled = true;
+                }
+            }
         }
-        let mut named = Named(false);
+        let mut named = Named::default();
         event.record(&mut named);
-        if named.0 {
-            self.0.fetch_add(1, Ordering::SeqCst);
+        if named.ddp {
+            self.0.ddp_starts.fetch_add(1, Ordering::SeqCst);
+        }
+        if named.cancelled {
+            self.0.cancelled.fetch_add(1, Ordering::SeqCst);
         }
     }
     fn enter(&self, _: &tracing::span::Id) {}
@@ -226,6 +258,11 @@ impl DraftSource for Gated {
         let _ = self.release.lock().unwrap().recv();
         self.files.saved(base)
     }
+    fn edited(&self, base: &str, edits: &[Edit]) -> Result<Draft, DraftError> {
+        let _ = self.entered.lock().unwrap().send(());
+        let _ = self.release.lock().unwrap().recv();
+        self.files.edited(base, edits)
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -291,5 +328,159 @@ async fn a_preview_of_files_that_changed_is_a_conflict() {
         Err(PreviewError::Draft(DraftError::Conflict { now: seen })) => assert_eq!(seen, now),
         other => panic!("{:?}", other.map(|a| a.version)),
     }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// A job whose caller left is dropped: the worker checks before each tick, and never runs
+/// it (logged `preview_cancelled`); the next job is previewed as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dropped_caller_stops_its_job() {
+    let (path, version) = saved("cancelled", CONFIG);
+    let (entered_tx, entered) = channel();
+    let (release, release_rx) = channel();
+    let gated = Gated {
+        files: SavedFiles { root: path.clone() },
+        entered: Mutex::new(entered_tx),
+        release: Mutex::new(release_rx),
+    };
+    let service = PreviewService::start(Arc::new(gated)).unwrap();
+    let before = cancelled_jobs();
+    let job = service.submit(request(&version, &["wave.out"], (0.0, 10.0, MAX_SAMPLES)));
+    let entered = Arc::new(Mutex::new(entered));
+    let wait = {
+        let entered = Arc::clone(&entered);
+        move || entered.lock().unwrap().recv().unwrap()
+    };
+    tokio::task::spawn_blocking(wait.clone()).await.unwrap();
+    drop(job);
+    release.send(()).unwrap();
+    // The next job runs once the worker has dropped the first
+    let next = service.submit(request(&version, &["wave.out"], (0.0, 1.0, 2)));
+    tokio::task::spawn_blocking(wait).await.unwrap();
+    release.send(()).unwrap();
+    assert!(answer(next).await.is_ok());
+    assert_eq!(cancelled_jobs(), before + 1);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+/// A preview whose frames pass the byte limit stops with TooLarge.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preview_past_the_byte_limit_is_too_large() {
+    // One frame of 3,600 floats: 600 of them pass 8 MiB
+    let wide = (0..3600)
+        .map(|i| format!("{i}.0"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let text = format!(
+        "graph {{\n    node literal big matrix [[{wide}]];\n    \
+         node ConsoleSink out {{ fps 10; connect big; }}\n}}\n"
+    );
+    let (path, version) = saved("too-large", &text);
+    let service = PreviewService::start(Arc::new(SavedFiles { root: path.clone() })).unwrap();
+    let fits = service.submit(request(&version, &["big.out"], (0.0, 10.0, 100)));
+    assert!(answer(fits).await.is_ok());
+    let job = service.submit(request(&version, &["big.out"], (0.0, 10.0, MAX_SAMPLES)));
+    match answer(job).await {
+        Err(PreviewError::TooLarge { limit_bytes }) => assert_eq!(limit_bytes, MAX_FRAME_BYTES),
+        other => panic!("{:?}", other.map(|a| a.version)),
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+fn set_frequency(hz: &str) -> Edit {
+    Edit::SetSetting {
+        node: "wave".into(),
+        key: "frequency_hz".into(),
+        values: hz.into(),
+        index: 0,
+        scope: "line".into(),
+    }
+}
+
+/// An unsaved batch: changing the Waveform's frequency changes its frames to those of the
+/// files saved with that frequency, the files are untouched, the answer names the base, and
+/// a stale base is a conflict.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unsaved_batch_is_previewed_without_touching_the_files() {
+    let (path, version) = saved("edited", CONFIG);
+    let (faster, _) = saved("edited-faster", &CONFIG.replace("0.3", "0.6"));
+    let service = PreviewService::start(Arc::new(SavedFiles { root: path.clone() })).unwrap();
+    let span = (0.0, 4.0, 9);
+    let frames = |answer: rasl_preview::PreviewAnswer| -> Vec<Vec<f32>> {
+        answer.outputs[0]
+            .frames
+            .as_ref()
+            .unwrap()
+            .iter()
+            .map(|f| values(f.as_ref().unwrap()))
+            .collect()
+    };
+    let saved_answer = answer(service.submit(request(&version, &["wave.out"], span)))
+        .await
+        .unwrap();
+    let edited = answer(
+        service
+            .submit(request(&version, &["wave.out"], span).with_edits(vec![set_frequency("0.6")])),
+    )
+    .await
+    .unwrap();
+    assert_eq!(edited.version, version);
+    let faster_version = version_of(&faster);
+    let expected = answer(
+        PreviewService::start(Arc::new(SavedFiles {
+            root: faster.clone(),
+        }))
+        .unwrap()
+        .submit(request(&faster_version, &["wave.out"], span)),
+    )
+    .await
+    .unwrap();
+    let (saved_frames, edited_frames) = (frames(saved_answer), frames(edited));
+    assert_ne!(edited_frames, saved_frames);
+    assert_eq!(edited_frames, frames(expected));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), CONFIG);
+    assert_eq!(version_of(&path), version);
+
+    // An edit that cannot be made is refused, named by its place in the batch
+    let unknown = Edit::RemoveNode { id: "nope".into() };
+    match answer(service.submit(
+        request(&version, &["wave.out"], span).with_edits(vec![set_frequency("0.5"), unknown]),
+    ))
+    .await
+    {
+        Err(PreviewError::Draft(DraftError::Refused { index, .. })) => assert_eq!(index, 1),
+        other => panic!("{:?}", other.map(|a| a.version)),
+    }
+
+    // The files changed since: a conflict naming their version now
+    std::fs::write(&path, CONFIG.replace("0.3", "0.4")).unwrap();
+    let now = version_of(&path);
+    match answer(
+        service
+            .submit(request(&version, &["wave.out"], span).with_edits(vec![set_frequency("0.6")])),
+    )
+    .await
+    {
+        Err(PreviewError::Draft(DraftError::Conflict { now: seen })) => assert_eq!(seen, now),
+        other => panic!("{:?}", other.map(|a| a.version)),
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::remove_dir_all(faster.parent().unwrap()).unwrap();
+}
+
+/// The draft source's conformance: an empty batch gives the same config, and version, as
+/// the files as saved.
+#[test]
+fn an_empty_batch_drafts_the_files_as_saved() {
+    let (path, version) = saved("empty-batch", CONFIG);
+    let files = SavedFiles { root: path.clone() };
+    let saved = files.saved(version.as_str()).unwrap();
+    let edited = files.edited(version.as_str(), &[]).unwrap();
+    assert_eq!(edited.version, saved.version);
+    // Compared through what they build: a rendered tree has no equality of its own
+    let view = |tree: &rasl_config::Rendered| {
+        rasl_graph::GraphView::of(&rasl_config::build(tree).unwrap().plan)
+    };
+    assert_eq!(view(&edited.tree), view(&saved.tree));
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

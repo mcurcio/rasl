@@ -34,12 +34,13 @@ use regex::Regex;
 use crate::document::{children, include_chain, print_directive};
 use crate::error::ConfigError;
 use crate::frames::frame_id;
+use crate::load::FilesVersion;
 use crate::py::repr;
 use crate::structure::{
     built_in_type, node_id_of, parse_port_ref, read_graph_lines, GraphLines, GraphType, NodeLine,
     PortRef, ROUTING_KEYWORDS, WRITTEN_ID,
 };
-use crate::tree::Directive;
+use crate::tree::{Directive, Rendered};
 use crate::written::{
     config_text, outermost_use, statement_lock, FileChange, Resolution, Resolved, SaveRefused,
     Snapshot, Statement, StatementKind, StatementView, UseStep, Variable, VariableView,
@@ -312,6 +313,25 @@ impl ConfigEditor {
         })
     }
 
+    /// The config the running graph's `edits` would make, rendered in memory, for the
+    /// editor's preview, with the version of the files it was made from (`base_version`);
+    /// writes nothing and builds nothing. An empty batch gives the files as saved.
+    ///
+    /// # Errors
+    /// [`EditError::Conflict`] when the files are no longer at `base_version`;
+    /// [`EditError::Refused`] when an edit cannot be made; [`EditError::Read`] when the root
+    /// file cannot be read. `Ok(Err(_))` when the edited files load with a problem.
+    pub fn edited(
+        &self,
+        edits: &[Edit],
+        base_version: &str,
+    ) -> Result<(FilesVersion, Result<Rendered, ConfigError>), EditError> {
+        let written = self.load(base_version)?;
+        apply_edits(&written, edits, None)?;
+        let tree = written.snapshot().map(|s| s.tree().clone());
+        Ok((written.version(), tree))
+    }
+
     /// Apply `edits`, check the result, and save the files when it builds; nothing is
     /// written when it does not (`ok` false, `error` says why). Two calls at once can both
     /// pass the version check and the later save overwrite the earlier: [`Authoring::apply`]
@@ -464,6 +484,27 @@ fn apply_batch(
     edits: &[Edit],
     graph_type: Option<&str>,
 ) -> Result<Applied, EditError> {
+    let nodes_of_type = apply_edits(written, edits, graph_type)?;
+    let changes = written.changes();
+    let nodes_of_type = if changes.is_empty() {
+        Vec::new()
+    } else {
+        nodes_of_type
+    };
+    let error = written
+        .snapshot()
+        .and_then(|s| crate::build::build_plan(s.tree()).map(|_| ()))
+        .err();
+    Ok((changes, error, nodes_of_type))
+}
+
+/// Apply `edits`, in order, to `written` in memory. Returns, for a batch on a graph type's
+/// graph, the running graph's ids of the nodes of that type.
+fn apply_edits(
+    written: &WrittenConfig,
+    edits: &[Edit],
+    graph_type: Option<&str>,
+) -> Result<Vec<String>, EditError> {
     if let Some(removal) = edits.iter().position(|e| *e == Edit::RemoveGraphType) {
         if edits.len() != 1 {
             return Err(refused(
@@ -497,15 +538,7 @@ fn apply_batch(
             scope = Some(new_name.clone());
         }
     }
-    let changes = written.changes();
-    if changes.is_empty() {
-        nodes_of_type.clear();
-    }
-    let error = written
-        .snapshot()
-        .and_then(|s| crate::build::build_plan(s.tree()).map(|_| ()))
-        .err();
-    Ok((changes, error, nodes_of_type))
+    Ok(nodes_of_type)
 }
 
 fn refused(index: usize, message: &str) -> EditError {

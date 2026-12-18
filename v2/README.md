@@ -190,8 +190,11 @@ import-linter does.
   each load to the watch step (`WatchThread`: SAVED) and into a latest-wins handoff slot
   (`rasl_graph::handoff`); the reload task builds it (`build`), diffs it against the running
   plan (`plan_update`, pure) and sends the update to the runtime, then publishes RELOADED or
-  RELOAD_FAILED. The publisher keeps STATUS (files and running version, last reload, the
-  running graph and its rates) and the event stream (`Changes::subscribe`: STATUS first).
+  RELOAD_FAILED, then NEEDS_RESTART when the restart set changed (the `ui` and `runtime`
+  settings that apply only at a start, against those rasl started with: a revert empties it
+  again). The publisher keeps STATUS (files and running version, last reload, the running
+  graph and its rates, the restart set) and the event stream (`Changes::subscribe`: STATUS
+  first).
   The editor (`edit`, `view`, `written`; Python's `edit.py`, `view.py`, `locks.py`):
   `view::describe_config` is the config as written (nodes, edges, graph types, frames, each
   line's lock), and `edit::ConfigEditor` applies a batch of edits to the files through knobly
@@ -211,9 +214,13 @@ import-linter does.
   priority (`set_idle_priority`, `SCHED_IDLE`) takes one job at a time from a one-slot
   handoff (`rasl_graph::handoff`: one atomic swap, lock-free by a compile-time assertion), so
   a newer request pushes out the waiting one (`Superseded`). It loads the draft over the saved
-  files (`SavedFiles`), cuts the plan to the outputs' upstream nodes (`rasl_graph::seek`, which
-  refuses a forward-only output such as `Smooth`), and ticks a headless runtime
-  (`Runtime::headless`: its own sim clock, inline, no device node) at the asked times.
+  files (`SavedFiles`), or those files with an unsaved edit batch applied in memory
+  (`PreviewRequest::with_edits`, through `rasl_config`'s editor; nothing is written), cuts
+  the plan to the outputs' upstream nodes (`rasl_graph::seek`, which refuses a forward-only
+  output such as `Smooth`), and ticks a headless runtime (`Runtime::headless`: its own sim
+  clock, inline, no device node) at the asked times. A job whose caller dropped its
+  `PreviewJob` stops before its next tick; one whose frames pass `MAX_FRAME_BYTES` (8 MiB,
+  a placeholder) stops as `TooLarge`.
 
 - **App** (`rasl-app`): `engine::Engine` loads a config and builds the runtime that runs it;
   it is the one place the crates are put together, and it links `rasl-nodes` and

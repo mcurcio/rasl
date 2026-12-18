@@ -41,7 +41,7 @@ use rasl_runtime::{RunPlan, Runtime, Ticker};
 use crate::answer::{OutputAnswer, PreviewAnswer, PreviewError};
 use crate::capture::{capture, Captured};
 use crate::draft::DraftSource;
-use crate::request::PreviewRequest;
+use crate::request::{PreviewRequest, MAX_FRAME_BYTES};
 
 /// What a job answers.
 type Answer = Result<PreviewAnswer, PreviewError>;
@@ -128,8 +128,8 @@ impl PreviewService {
     }
 }
 
-/// A preview's answer to come. Dropping it cancels the job (6b: the worker checks between
-/// ticks and stops).
+/// A preview's answer to come. Dropping it cancels the job: the worker checks before each
+/// tick and stops (logged as `preview_cancelled`), or never starts a job still waiting.
 pub struct PreviewJob {
     answer: Pin<Box<dyn Future<Output = Option<Answer>> + Send>>,
 }
@@ -173,16 +173,29 @@ fn work(jobs: &mut HandoffReader<Job>, drafts: &dyn DraftSource) {
         }
     };
     while let Some(Job { request, reply, .. }) = jobs.take_blocking() {
+        let cancelled = || reply.reader_gone();
+        if cancelled() {
+            tracing::info!(ticks = 0, "preview_cancelled");
+            continue;
+        }
         // A panic in one job (a draft source, a build, a node, a capture) answers that job
         // and leaves the worker for the next. Unwind safety: the job's state is dropped
         // whole; the executor's core is handed back by tokio as `block_on` unwinds
-        let answer =
-            std::panic::catch_unwind(AssertUnwindSafe(|| run(&request, drafts, &executor)))
-                .unwrap_or_else(|panic| {
-                    let message = panic_message(panic.as_ref());
-                    tracing::error!(message, "preview_job_panicked");
-                    Err(PreviewError::Panicked { message })
-                });
+        let ran = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            run(&request, drafts, &executor, &cancelled)
+        }));
+        let answer = match ran {
+            Ok(Ran::Answer(answer)) => answer,
+            Ok(Ran::Cancelled { ticks }) => {
+                tracing::info!(ticks, "preview_cancelled");
+                continue;
+            }
+            Err(panic) => {
+                let message = panic_message(panic.as_ref());
+                tracing::error!(message, "preview_job_panicked");
+                Err(PreviewError::Panicked { message })
+            }
+        };
         drop(reply.put(answer));
     }
 }
@@ -196,13 +209,59 @@ fn panic_message(panic: &(dyn Any + Send)) -> String {
         .unwrap_or_else(|| "a panic with no message".to_owned())
 }
 
+/// How a job ended.
+enum Ran {
+    Answer(Answer),
+    /// Its caller left (the `PreviewJob` was dropped) before tick `ticks` + 1.
+    Cancelled {
+        ticks: usize,
+    },
+}
+
 /// One job: the draft, built, cut, run headless at each sample time, its captures read.
+/// Before each tick it stops if `cancelled`; after each, with [`PreviewError::TooLarge`]
+/// once the frames kept pass [`MAX_FRAME_BYTES`].
 fn run(
     request: &PreviewRequest,
     drafts: &dyn DraftSource,
     executor: &tokio::runtime::Runtime,
-) -> Answer {
-    let draft = drafts.saved(request.base())?;
+    cancelled: &dyn Fn() -> bool,
+) -> Ran {
+    match run_job(request, drafts, executor, cancelled) {
+        Ok(Some(answer)) => Ran::Answer(Ok(answer)),
+        Ok(None) => Ran::Cancelled { ticks: 0 },
+        Err(Stopped::Cancelled { ticks }) => Ran::Cancelled { ticks },
+        Err(Stopped::Error(error)) => Ran::Answer(Err(error)),
+    }
+}
+
+/// Why `run_job` ended early.
+enum Stopped {
+    Cancelled { ticks: usize },
+    Error(PreviewError),
+}
+
+impl<E: Into<PreviewError>> From<E> for Stopped {
+    fn from(error: E) -> Self {
+        Self::Error(error.into())
+    }
+}
+
+/// `run`'s body; `Ok(None)` when cancelled before the run started.
+fn run_job(
+    request: &PreviewRequest,
+    drafts: &dyn DraftSource,
+    executor: &tokio::runtime::Runtime,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<PreviewAnswer>, Stopped> {
+    let draft = if request.edits().is_empty() {
+        drafts.saved(request.base())?
+    } else {
+        drafts.edited(request.base(), request.edits())?
+    };
+    if cancelled() {
+        return Ok(None);
+    }
     let built = rasl_config::build(&draft.tree)?;
     let samples = request.times().len();
     let mut records: HashMap<Arc<str>, Captured> = HashMap::new();
@@ -218,15 +277,29 @@ fn run(
     let (plan, nodes) = RunPlan::from_execution_plan(cut.plan);
     let mut runtime = Runtime::headless(plan, nodes)?;
     executor.block_on(async {
-        let mut ticker = Ticker::start(&mut runtime).await?;
-        for &at in request.times() {
+        let mut ticker = Ticker::start(&mut runtime)
+            .await
+            .map_err(PreviewError::from)?;
+        let mut ended = Ok(());
+        for (ticks, &at) in request.times().iter().enumerate() {
+            if cancelled() {
+                ended = Err(Stopped::Cancelled { ticks });
+                break;
+            }
             ticker
                 .tick(at)
                 .await
                 .expect("a request's sample times are strictly increasing");
+            if records.values().map(Captured::bytes).sum::<usize>() > MAX_FRAME_BYTES {
+                ended = Err(Stopped::Error(PreviewError::TooLarge {
+                    limit_bytes: MAX_FRAME_BYTES,
+                }));
+                break;
+            }
         }
+        // Stops every node, also when the job ends early
         ticker.finish().await;
-        Ok::<(), PreviewError>(())
+        ended
     })?;
     let outputs = cut
         .outputs
@@ -236,11 +309,11 @@ fn run(
             frames: captured.map(|id| records.get(&id).map(Captured::frames).unwrap_or_default()),
         })
         .collect();
-    Ok(PreviewAnswer {
+    Ok(Some(PreviewAnswer {
         version: draft.version,
         times: request.times().to_vec(),
         outputs,
-    })
+    }))
 }
 
 #[cfg(test)]
