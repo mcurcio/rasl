@@ -339,3 +339,78 @@ async fn a_stepped_setting_taken_in_place_crossfades_the_sink_below() {
     let between = seen.iter().filter(|v| **v > 1.0 && **v < 2.0).count();
     assert!(between >= 5, "{seen:?}");
 }
+
+/// An update that adds a graph before another renumbers the clocks after it: a clock is
+/// matched by name and its parent by name, so a kept nested clock is not reported moved.
+#[test]
+fn a_clock_renumbered_by_an_added_graph_is_not_reported_moved() {
+    let show = |extra: &str| {
+        format!(
+            "graph Inner {{ node Waveform w; output out w; }}\n\
+             graph Outer {{ node Inner i; output out i; }}\n\
+             graph {{\n    {extra}\n    node Outer one;\n    \
+             node ConsoleSink out {{ fps 10; connect one; }}\n}}\n"
+        )
+    };
+    let old = load("renumber-old", &show(""));
+    let mut new = load("renumber-new", &show("node Outer zero;"));
+    let update = plan_update(&old.plan, &mut new).unwrap();
+    let clocks: Vec<&str> = update
+        .changes
+        .iter()
+        .filter(|c| c.starts_with("clock "))
+        .map(String::as_str)
+        .collect();
+    assert_eq!(clocks, ["clock zero added", "clock zero/i added"]);
+}
+
+/// What the tracing subscriber of [`a_command_for_a_graph_a_reload_removed_is_refused_and_logged`]
+/// writes.
+#[derive(Clone, Default)]
+struct Logged(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A command for a graph a reload removed is refused: at once when applied directly, and
+/// logged when it came through the handle.
+#[tokio::test]
+async fn a_command_for_a_graph_a_reload_removed_is_refused_and_logged() {
+    let old = load("gone-old", &clocked("1", "node Drift two;"));
+    let running = old.plan.clone();
+    let (mut runtime, clock) = started(old).await;
+    tick(&mut runtime, &clock, 0).await;
+    let stop = rasl_runtime::ClockCommand::Stop { seconds: 0.0 };
+    assert_eq!(runtime.clock_command("two", stop), Ok(()));
+    let mut new = load("gone-new", &clocked("1", ""));
+    let update = plan_update(&running, &mut new).unwrap();
+    runtime.apply_update(update).await.unwrap();
+    assert_eq!(
+        runtime.clock_command("two", stop),
+        Err(rasl_runtime::ClockError::NoSuchClock("two".into()))
+    );
+    let logged = Logged::default();
+    let writer = logged.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+    runtime.handle().clock("two", stop);
+    tick(&mut runtime, &clock, 1).await;
+    drop(guard);
+    let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        logged.contains("clock_command_refused") && logged.contains("no clock named 'two'"),
+        "{logged}"
+    );
+    runtime.stop_nodes().await;
+}

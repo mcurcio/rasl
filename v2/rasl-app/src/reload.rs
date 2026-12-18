@@ -276,42 +276,40 @@ impl<'p> Edges<'p> {
     }
 }
 
-/// What changed between two plans' show clocks, each as `clock <name> <what>`. Linear in
-/// the clocks.
+/// What changed between two plans' show clocks, each as `clock <name> <what>`. Clocks are
+/// matched by name and their parents compared by name, since an update renumbers them.
+/// Linear in the clocks.
 fn clock_changes(running: &RunPlan, new: &RunPlan) -> Vec<String> {
-    let before: HashMap<&str, &rasl_graph::ClockSpec> =
-        running.clocks.iter().map(|c| (&*c.name, c)).collect();
-    let after: HashMap<&str, &rasl_graph::ClockSpec> =
-        new.clocks.iter().map(|c| (&*c.name, c)).collect();
+    /// Each clock by name, with its parent's name (`None` for the show's).
+    fn by_name(plan: &RunPlan) -> HashMap<&str, (Option<&str>, f64)> {
+        let name = |id: rasl_graph::ClockId| {
+            id.index()
+                .checked_sub(1)
+                .and_then(|i| plan.clocks.get(i))
+                .map(|c| &*c.name)
+        };
+        plan.clocks
+            .iter()
+            .map(|c| (&*c.name, (name(c.parent), c.rate)))
+            .collect()
+    }
+    let (before, after) = (by_name(running), by_name(new));
     let mut changes = Vec::new();
-    let mut removed = false;
     for clock in &running.clocks {
+        let (parent, rate) = before[&*clock.name];
         match after.get(&*clock.name) {
-            None => {
-                removed = true;
-                changes.push(format!("clock {} removed", clock.name));
+            None => changes.push(format!("clock {} removed", clock.name)),
+            Some(&(_, r)) if r != rate => {
+                changes.push(format!("clock {} rate {} to {}", clock.name, rate, r));
             }
-            Some(c) if c.rate != clock.rate => changes.push(format!(
-                "clock {} rate {} to {}",
-                clock.name, clock.rate, c.rate
-            )),
-            Some(c) if *c != clock => changes.push(format!("clock {} moved", clock.name)),
+            Some(&(p, _)) if p != parent => changes.push(format!("clock {} moved", clock.name)),
             Some(_) => {}
         }
     }
-    let mut added = false;
     for clock in &new.clocks {
         if !before.contains_key(&*clock.name) {
-            added = true;
             changes.push(format!("clock {} added", clock.name));
         }
-    }
-    if removed && added {
-        // Clocks are matched by name, so a rename reads as both
-        changes.push(
-            "if a clock was renamed, it counts as removed and added: it starts again at its parent's time"
-                .to_owned(),
-        );
     }
     if changes.is_empty() {
         changes.push("changed a clock's live rate input".to_owned());
