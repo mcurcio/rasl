@@ -10,9 +10,9 @@ import structlog
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from strawberry.fastapi import GraphQLRouter
 
 from rasl.app.server.graphql_api import RASLContext, schema
+from rasl.app.server.graphql_router import RaslGraphQLRouter
 from rasl.app.server.health import HealthStatus
 from rasl.app.server.state import AppState
 
@@ -78,11 +78,8 @@ def create_app(
     async def get_context() -> RASLContext:
         return RASLContext(state=app.state.rasl)
 
-    graphql_app = GraphQLRouter(
-        schema,
-        context_getter=get_context,
-        subscription_protocols=("graphql-transport-ws",),
-    )
+    # Subscriptions only over the socket, and only for this server's pages (rasl-x4hh)
+    graphql_app = RaslGraphQLRouter(schema, context_getter=get_context)
     app.include_router(graphql_app, prefix="/graphql")
 
     # The dashboard ships inside the package, in rasl/app/ui
