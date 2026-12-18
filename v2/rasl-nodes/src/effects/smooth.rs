@@ -180,15 +180,15 @@ impl SmoothNode {
         node_ids
             .iter()
             .filter(|id| {
-                let rate = plan
-                    .edges()
-                    .iter()
-                    .any(|e| &*e.target == **id && &*e.target_port == "rate");
+                // The settings first: only a node with smoothing off scans the edges
                 let off = plan
                     .node_config(id)
                     .and_then(|c| serde_json::from_value::<Period>(c.clone()).ok())
                     .is_some_and(|p| p.smooth_period.seconds() <= 0.0);
-                rate && off
+                off && plan
+                    .edges()
+                    .iter()
+                    .any(|e| &*e.target == **id && &*e.target_port == "rate")
             })
             .map(|id| PlanWarning {
                 node_id: (*id).to_string(),

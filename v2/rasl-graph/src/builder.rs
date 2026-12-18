@@ -31,6 +31,9 @@ pub type OutputShape = (Option<Ty>, Option<usize>);
 pub struct GraphBuilder {
     nodes: NodeMap,
     edges: Vec<Edge>,
+    /// The indices in `edges` of the edges into each input port, by node then port, in
+    /// order: so a connect checks the port's own edges, not every edge.
+    into: HashMap<Arc<str>, HashMap<Arc<str>, Vec<usize>>>,
 }
 
 /// `node.port` with the slice in config notation, `node.port[a~b]`.
@@ -246,17 +249,31 @@ impl GraphBuilder {
             repeat_until,
         };
         let earlier: Vec<&Edge> = self
-            .edges
+            .edges_into(target, target_port)
             .iter()
-            .filter(|e| &*e.target == target && &*e.target_port == target_port)
+            .map(|&i| &self.edges[i])
             .collect();
         if let Some(problem) = not_sliceable(&edge, &earlier, &|e| self.declared_type(e)) {
             return Err(err(ConnectProblem::NotSliceable, ErrorClass::Type, problem));
         }
         self.check_count(&edge, src_spec, tgt_spec)?;
         self.check_no_overlap(&edge)?;
+        self.into
+            .entry(Arc::clone(&edge.target))
+            .or_default()
+            .entry(Arc::clone(&edge.target_port))
+            .or_default()
+            .push(self.edges.len());
         self.edges.push(edge);
         Ok(())
+    }
+
+    /// The indices in `edges` of the edges into `target.port`, in order.
+    fn edges_into(&self, target: &str, port: &str) -> &[usize] {
+        self.into
+            .get(target)
+            .and_then(|ports| ports.get(port))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Connect the default output of `source` to the default input of `target`.
@@ -381,10 +398,11 @@ impl GraphBuilder {
 
     fn check_no_overlap(&self, edge: &Edge) -> Result<(), ConnectError> {
         let (start, end) = self.written_rows(edge);
-        for other in &self.edges {
-            if other.target != edge.target || other.target_port != edge.target_port {
-                continue;
-            }
+        for other in self
+            .edges_into(&edge.target, &edge.target_port)
+            .iter()
+            .map(|&i| &self.edges[i])
+        {
             if other.source == edge.source
                 && other.source_port == edge.source_port
                 && other.source_slice == edge.source_slice
@@ -824,9 +842,11 @@ impl GraphBuilder {
             )
         };
         for (index, edge) in self.edges.iter().enumerate() {
-            let earlier: Vec<&Edge> = self.edges[..index]
+            let earlier: Vec<&Edge> = self
+                .edges_into(&edge.target, &edge.target_port)
                 .iter()
-                .filter(|e| e.target == edge.target && e.target_port == edge.target_port)
+                .take_while(|&&i| i < index)
+                .map(|&i| &self.edges[i])
                 .collect();
             if !is_pass_through(edge) && !earlier.iter().any(|e| is_pass_through(e)) {
                 continue;
@@ -1132,7 +1152,7 @@ impl GraphBuilder {
             .filter_map(|(k, v)| v.map(|v| (k.clone(), v)))
             .collect();
         let output_types = self.output_types(&incoming);
-        let GraphBuilder { nodes, edges } = self;
+        let GraphBuilder { nodes, edges, .. } = self;
         Ok(ExecutionPlan::new(
             nodes,
             adjacency,

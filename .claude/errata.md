@@ -362,3 +362,10 @@ what the code shows, how it is resolved, and the cost.
   representation: a public type change S5's page forbids ("No public signature changes").
 - Needed: the owner of `load.rs` and `plan.rs`/`build.rs` to make both linear (a line-start index per file; a
   wiring index built once), and a decision on whether "load linear in the number of graphs" covers depth.
+- **Point 1 resolved** (PR 49 review fix round, 2026-12-18): `Columns` indexes each file's line starts once
+  (`load.rs`), and `ExecutionPlan` indexes each node's wiring once (`plan.rs`; `wiring` is a lookup). Two more
+  quadratics the profile then showed are gone too: `GraphBuilder` kept every edge in one list and scanned it on
+  each connect (now indexed by target port, `builder.rs`), and `Smooth`'s plan warning scanned every edge per node
+  (now only for a node with smoothing off). `load_cost` (release, medians of 7): 2.54 before, 2.17-2.26 after.
+- **Point 2 deferred**: the O(n^2) path-id bytes of a deep chain of types stay as they are; whether "load
+  linear" covers depth is still open.
