@@ -80,24 +80,29 @@ import-linter does.
     rate, and with no value (node disabled, failed, not yet published) the clock runs at its
     own configured or commanded rate. A clock with a live input, one that has had one, and
     every clock inside either are integrated on the show thread and forward-only (not
-    seekable) until that graph is removed or the show restarts.
+    seekable) until that graph is removed or the show restarts; the integrated part of the
+    rate follows the trapezoid rule per tick, as the C++ TWarp did. The running show answers
+    which clocks are seekable (`ClockSet::is_seekable`); `describe` answers for a show that
+    starts with the config.
   - **Commands**: `RuntimeHandle::clock(path, ClockCommand)`, with `SetRate { rate, seconds }`,
     `Start { seconds }` and `Stop { seconds }`, each eased over wall seconds, on any graph's
     clock, the show's (`""`) included; every graph inside follows. An unknown path is
-    `ClockError::NoSuchClock`, logged (the call does not fail). A command holds until a
+    `ClockError::NoSuchClock`, and a rate or seconds that is not a finite number
+    `ClockError::Command`, logged (the call does not fail). A command holds until a
     reload changes that clock's config rate.
   - **Reloads**: clocks match by path. A kept clock keeps its time, a new one starts at its
     outer graph's time, a removed graph's clock goes with its nodes, and a config rate edit
-    eases over the update's transition. Moving nodes into or out of a nested graph changes
+    eases over the update's transition from the moment the show takes the update (commands
+    sent meanwhile wait for it too), so a late swap never moves a kept clock. Moving nodes into or out of a nested graph changes
     their ids, so they restart. The runtime refuses an update in which a kept node changes
     clock (`UpdateRefused::ClockMoved`) or a kept clock changes parent
     (`UpdateRefused::ClockReparented`); config never makes one.
   - **Cost**: no limit on nesting depth or on the number of graphs (`ClockId` is a `u32`;
     the show's table is sized at install). A clock nobody has slowed (rate 1, never
     commanded, no live input) copies its outer graph's time each tick; a held rate is one
-    multiply-add; only an easing rate is integrated. Two timed tests hold this (see "Build and
-    test"): 1000 unchanged nested graphs add at most 1% to a tick over the same nodes written
-    flat, and twice the graphs cost at most 2.5 times as much to reload.
+    multiply-add; only an easing rate is integrated. Three timed tests hold this (see "Build
+    and test"): 1000 unchanged nested graphs add at most 1% to a tick over the same nodes
+    written flat, and twice the graphs cost at most 2.5 times as much to reload, and to load.
   - **Parity**: on a clock whose chain inherits to the root, `tick.show.t` and `tick.show.dt`
     are `tick.t` and `tick.dt` bit for bit. `describe` lists the clocks under `clocks` (path,
     parent, rate, live, seekable); `python_comparable` drops them.
@@ -205,10 +210,11 @@ cargo test --workspace
 cargo test --release -p rasl-parity --test rust_parity -- --ignored   # every golden trace, end to end
 ```
 
-Two timed tests are `#[ignore]`d, because timing is too noisy for CI; run them locally in a
-release build:
+Three timed tests are `#[ignore]`d, because timing is too noisy for CI; run them locally in
+a release build:
 
 ```bash
 cargo test --release -p rasl-app --test nesting_cost -- --ignored --nocapture   # nesting adds at most 1% to a tick
 cargo test --release -p rasl-app --test reload_cost -- --ignored --nocapture    # reload cost is linear in the graphs
+cargo test --release -p rasl-app --test load_cost -- --ignored --nocapture      # load cost is linear in the graphs
 ```
