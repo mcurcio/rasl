@@ -9,7 +9,7 @@
 //!   the nodes declare ([`crate::connect`]). An input that no outside line fills leaves the
 //!   inner lines that read it unconnected.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ use crate::error::{config_error, config_warning, ConfigError};
 use crate::expand::{expand, ConnectBlock, ExpandedNode, Expansion, PlanNodeKind};
 use crate::load::{is_program_code, load_document, parse_document, LoadError};
 use crate::node_directive::node_settings;
-use crate::structure::{parse_port_ref, read_graph_lines};
+use crate::structure::{parse_port_ref, read_graph_lines, PATH_SEPARATOR};
 use crate::tree::{Directive, Rendered};
 use crate::ConfigValue;
 
@@ -176,74 +176,55 @@ pub fn build_plan(tree: &Rendered) -> Result<ExecutionPlan, ConfigError> {
     Ok(plan)
 }
 
-/// Record the expansion's show clocks on `plan`, and which node runs on which. A clock no
-/// node runs on, directly or through the clocks it holds, is logged as `rasl/empty-clock`.
+/// Record every graph's clock on `plan` (the show's first, in the slot the plan was made
+/// with, then each nested graph's, parents first) and the clock of each node not on the
+/// show's. Linear in the graphs and nodes.
 ///
 /// # Errors
-/// `rasl/clock-depth` for a clock nested deeper than
-/// [`rasl_signal::timewarp::MAX_DEPTH`] clocks (counting graph types' clocks), and
-/// `rasl/clock-count` for more than 255 clocks in all, and `rasl/clock-input` for a live rate
-/// input that names no node or no output of it.
+/// `rasl/clock-input` for a live rate input that names no node or no output of it, and (until
+/// clocks under a live clock are anchored on the show) for a live input on a graph that
+/// holds nested graphs.
 fn set_clocks(
     plan: &mut ExecutionPlan,
     expansion: &Expansion<'_>,
     tree: &Rendered,
 ) -> Result<(), ConfigError> {
     use rasl_graph::{ClockId, ClockSpec};
-    use rasl_signal::timewarp::MAX_DEPTH;
-    const MAX_CLOCKS: usize = 255;
 
-    let mut ids: BTreeMap<&str, (ClockId, usize)> = BTreeMap::new();
+    let mut ids: HashMap<&str, ClockId> = HashMap::with_capacity(expansion.clocks.len());
+    let mut holds_graphs: HashSet<&str> = HashSet::new();
     for clock in &expansion.clocks {
-        if plan.clocks.len() == MAX_CLOCKS {
-            let message = format!(
-                "clock {} is one too many: a config runs at most {MAX_CLOCKS} clocks",
-                clock.path_id
-            );
-            return Err(config_error(
-                &clock.place,
-                &message,
-                "rasl/clock-count",
-                tree,
-            ));
-        }
-        let (parent, depth) = match &clock.parent {
-            None => (ClockId::ROOT, 1),
-            Some(parent) => {
-                let (id, depth) = ids[parent.as_str()];
-                (id, depth + 1)
-            }
+        let Some(parent) = &clock.parent else {
+            // The show's: the plan's first clock
+            plan.clocks[0].rate = clock.rate;
+            ids.insert(&clock.path_id, ClockId::SHOW);
+            continue;
         };
-        if depth > MAX_DEPTH {
-            let message = format!(
-                "clock {} runs {depth} clocks deep; clocks nest at most {MAX_DEPTH} deep",
-                clock.path_id
-            );
-            return Err(config_error(
-                &clock.place,
-                &message,
-                "rasl/clock-depth",
-                tree,
-            ));
-        }
+        holds_graphs.insert(parent);
         plan.clocks.push(ClockSpec {
             name: Arc::from(clock.path_id.as_str()),
-            parent,
+            parent: ids[parent.as_str()],
             rate: clock.rate,
         });
-        let id = ClockId::from_index(plan.clocks.len());
-        ids.insert(&clock.path_id, (id, depth));
+        ids.insert(&clock.path_id, ClockId::from_index(plan.clocks.len()));
     }
     for clock in &expansion.clocks {
         let Some((node, port, line)) = &clock.input else {
             continue;
         };
-        let place = if clock.place == clock.directive {
-            line
-        } else {
-            &clock.place
+        // A nested graph's node in the running graph: on its `connect` line; deeper, on the
+        // running graph's node line it belongs to
+        let place = match &clock.place {
+            Some(owner) if clock.path_id.contains(PATH_SEPARATOR) => owner,
+            _ => line,
         };
         let fail = |message: String| config_error(place, &message, "rasl/clock-input", tree);
+        if holds_graphs.contains(clock.path_id.as_str()) {
+            return Err(fail(format!(
+                "clock {}: a graph that follows a live rate input cannot hold nested graphs yet",
+                clock.path_id
+            )));
+        }
         let (node_id, port) = match expansion.of_type(node) {
             Some(of_type) => {
                 let target = match port {
@@ -289,30 +270,20 @@ fn set_clocks(
                 })?,
         };
         plan.clock_inputs.push(rasl_graph::ClockInput {
-            clock: ids[clock.path_id.as_str()].0,
+            clock: ids[clock.path_id.as_str()],
             node: Arc::from(node_id.as_str()),
             port: Arc::from(port.as_str()),
         });
     }
-    let mut used: BTreeSet<&str> = BTreeSet::new();
     for node in &expansion.nodes {
-        let Some(clock) = &node.clock else { continue };
-        plan.node_clocks
-            .insert(Arc::from(node.path_id.as_str()), ids[clock.as_str()].0);
-        let mut at = Some(clock.as_str());
-        while let Some(name) = at {
-            if !used.insert(name) {
-                break;
-            }
-            at = expansion
-                .clocks
-                .iter()
-                .find(|c| c.path_id == name)
-                .and_then(|c| c.parent.as_deref());
+        let clock = ids[node.clock.as_str()];
+        if clock != ClockId::SHOW {
+            plan.node_clocks
+                .insert(Arc::from(node.path_id.as_str()), clock);
         }
     }
     // A node on a clock that follows a live input runs only forward
-    let live: BTreeSet<ClockId> = plan.clock_inputs.iter().map(|i| i.clock).collect();
+    let live: HashSet<ClockId> = plan.clock_inputs.iter().map(|i| i.clock).collect();
     if !live.is_empty() {
         let forward: Vec<Arc<str>> = plan
             .node_clocks
@@ -321,16 +292,6 @@ fn set_clocks(
             .map(|(node, _)| Arc::clone(node))
             .collect();
         plan.set_forward_only(forward.iter().map(|n| &**n));
-    }
-    for clock in &expansion.clocks {
-        if !used.contains(clock.path_id.as_str()) {
-            config_warning(
-                &clock.place,
-                &format!("clock {} holds no nodes", clock.path_id),
-                "rasl/empty-clock",
-                tree,
-            );
-        }
     }
     Ok(())
 }

@@ -9,9 +9,10 @@
 //! - Inside a running graph block only `node` and `clock` lines are allowed, inside a type's
 //!   graph only `node`, `clock`, `param`, `input` and `output`; anything else is
 //!   `rasl/unknown-directive`.
-//! - A `clock <id> { rate <r>; ... }` block names a show clock and holds the `node` and nested
-//!   `clock` lines that run on it ([`ClockLine`]). Clocks and nodes share one namespace; a
-//!   connect line inside a clock block names nodes as it would one level up.
+//! - Every graph owns one show clock. A `clock { rate <r>; connect <node>[.<port>]; }` block
+//!   ([`ClockSettings`]) sets it: on a running graph block (the show's clock, one across all
+//!   the blocks), in a type's body (the default for every node of the type) or on a nested
+//!   graph's node (that graph's clock). It holds settings only, never nodes.
 //! - The types are checked once each: their place, their lines, the names a `connect` line in
 //!   them may use, that no type uses itself, and that no type has a registered node type's name.
 //!
@@ -36,11 +37,11 @@ pub const RUNNING_GRAPH_DIRECTIVES: &[&str] = &["node", CLOCK];
 /// What a type's graph may hold; anything else is `rasl/unknown-directive`.
 pub const TYPE_GRAPH_DIRECTIVES: &[&str] = &["node", CLOCK, "param", "input", "output"];
 
-/// The keyword of a show clock's block.
+/// The keyword of a graph's `clock` settings block, and a name no `param` may take.
 pub const CLOCK: &str = "clock";
 
-/// What a clock block may hold; anything else is `rasl/unknown-directive`.
-pub const CLOCK_DIRECTIVES: &[&str] = &["rate", "connect", "node", CLOCK];
+/// What a `clock` settings block may hold; anything else is `rasl/unknown-directive`.
+pub const CLOCK_DIRECTIVES: &[&str] = &["rate", "connect"];
 
 /// A name a graph line writes (a node id, a port): letters, digits and `_`, not first a digit.
 pub const ID_PATTERN: &str = r"[A-Za-z_][A-Za-z0-9_]*";
@@ -53,8 +54,8 @@ pub const PATH_SEPARATOR: &str = "/";
 pub const ROUTING_KEYWORDS: &[&str] = &["connect", "edge"];
 
 /// The lines in a node's block that are not its settings: routing, and a nested graph's
-/// `clock` settings block. The one list [`written_settings`] and a nested graph's settings
-/// skip (from the graph-owned clocks' first slice).
+/// `clock` settings block. The one list [`setting_lines`] skips, so [`written_settings`] and
+/// a nested graph's settings skip it alike.
 pub const NOT_SETTINGS: &[&str] = &["connect", "edge", CLOCK];
 
 /// What a node id a new edit writes may be: what a `connect` line can name.
@@ -196,13 +197,9 @@ pub struct NodeLine<'t> {
     pub type_name: String,
     /// The `node` directive: its block holds the settings and `connect` lines.
     pub directive: Directive<'t>,
-    /// The `clock` wrapper block it is written in (that clock's id in the same graph);
-    /// `None` when it runs on its graph's own clock. Deleted with the wrapper block by the
-    /// graph-owned clocks' first slice.
-    pub in_clock_block: Option<String>,
     /// Its `clock { rate <r>; connect <node>[.<port>]; }` settings block: on a node of a
-    /// graph type (a nested graph), that graph's clock; refused on any other node
-    /// (`rasl/clock-place`). Read by the graph-owned clocks' first slice; `None` until then.
+    /// graph type (a nested graph), that graph's clock; refused on a node of a registered
+    /// type (`rasl/clock-place`).
     pub clock: Option<ClockSettings<'t>>,
 }
 
@@ -224,28 +221,12 @@ pub struct ClockSettings<'t> {
     pub directive: Directive<'t>,
 }
 
-/// One `clock <id> { rate <r>; ... }` block of a graph: a show clock.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ClockLine<'t> {
-    /// The clock's id as written (unique in its graph, among nodes and clocks).
-    pub id: String,
-    /// The clock block it is written in (id); `None` for its graph's own clock.
-    pub parent: Option<String>,
-    /// Its `rate` line: show seconds per second of its parent, 0 or more, finite; 1 when it
-    /// has none.
-    pub rate: f64,
-    /// Its `connect <node>[.<port>];` line, if its rate follows a node's output live.
-    pub input: Option<ClockSource<'t>>,
-    /// The `clock` directive.
-    pub directive: Directive<'t>,
-}
-
-/// A clock's live rate input: `connect <node>[.<port>];` in its block. The first value of
-/// that output, read each tick, is the clock's rate relative to its parent from the next
-/// tick on (time model T7).
+/// A nested graph's live rate input: `connect <node>[.<port>];` in its node's `clock` block.
+/// The first value of that output, read each tick, is the clock's rate relative to its
+/// parent from the next tick on (time model T7).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClockSource<'t> {
-    /// The node, as written in the clock's graph.
+    /// The node, as written in the graph the nested graph's node line is written in.
     pub node: String,
     /// Its output port; `None` for its default.
     pub port: Option<String>,
@@ -319,10 +300,7 @@ pub struct GraphType<'t> {
     pub inputs: Vec<InputLine<'t>>,
     /// Its output ports, in reading order; the first is the default.
     pub outputs: Vec<OutputLine<'t>>,
-    /// Its graph's clock blocks, parents before the clocks they hold.
-    pub clocks: Vec<ClockLine<'t>>,
     /// Its body's `clock { rate <r>; }` block: the default rate of every node of the type.
-    /// Read by the graph-owned clocks' first slice; `None` until then.
     pub clock: Option<ClockSettings<'t>>,
 }
 
@@ -345,11 +323,8 @@ pub struct GraphLines<'t> {
     pub nodes: Vec<NodeLine<'t>>,
     /// Every named top-level `graph Name { ... }`, in reading order.
     pub types: Vec<GraphType<'t>>,
-    /// Every clock block of the running graph, parents before the clocks they hold.
-    pub clocks: Vec<ClockLine<'t>>,
     /// The running graph's `clock { rate <r>; }` block (the show's clock), from whichever
-    /// running graph block writes it; a second is `rasl/duplicate-clock`. Read by the
-    /// graph-owned clocks' first slice; `None` until then.
+    /// running graph block writes it; a second is `rasl/duplicate-clock`.
     pub clock: Option<ClockSettings<'t>>,
 }
 
@@ -413,19 +388,9 @@ fn is_running_block(directive: &Directive<'_>) -> bool {
 }
 
 /// Whether `directive` is a `node` line of the running graph: written in an unnamed top-level
-/// `graph` block, directly or inside its clock blocks.
+/// `graph` block.
 pub fn in_running_graph(directive: &Directive<'_>) -> bool {
-    if directive.name() != "node" {
-        return false;
-    }
-    let mut parent = directive.parent();
-    while let Some(p) = parent {
-        if p.name() != CLOCK {
-            return is_running_block(&p);
-        }
-        parent = p.parent();
-    }
-    false
+    directive.name() == "node" && directive.parent().is_some_and(|p| is_running_block(&p))
 }
 
 fn place_text(directive: &Directive<'_>) -> String {
@@ -539,13 +504,15 @@ pub fn read_graph_lines(tree: &Rendered) -> Result<GraphLines<'_>, ConfigError> 
         .map(|(name, directive)| read_type(name, *directive, tree, &mut problems))
         .collect();
     let running: Vec<Directive<'_>> = blocks.iter().flat_map(|b| children(b, None)).collect();
-    let (nodes, clocks) = read_nodes(
+    let (nodes, clock) = read_nodes(
         &running,
         RUNNING_GRAPH_DIRECTIVES,
         "a graph block: it holds only 'node' and 'clock' lines",
+        ClockOwner::Show,
         tree,
         &mut problems,
     );
+    check_clock_places(&types, &nodes, &mut problems);
     check_types_inside_types(&types, &mut problems);
     check_cycles(&types, &mut problems);
     if let Err(error) = ensure_type_names_free(&types, tree) {
@@ -557,8 +524,7 @@ pub fn read_graph_lines(tree: &Rendered) -> Result<GraphLines<'_>, ConfigError> 
         blocks,
         nodes,
         types,
-        clocks,
-        clock: None,
+        clock,
     })
 }
 
@@ -568,17 +534,26 @@ pub fn built_in_type(name: &str) -> Option<&'static NodeType> {
     get_node_type(name)
 }
 
-/// The settings a node line gives itself: its block's setting lines (not `connect`, nor the
-/// `type` line of `node <id> { type <Type>; }`) and, for a registered type, what the values
-/// after its id give (its positional reader; values it refuses give none).
-pub fn written_settings(line: &NodeLine<'_>) -> BTreeSet<String> {
-    let directive = line.directive;
-    let mut keys: BTreeSet<String> = children(&directive, None)
-        .iter()
+/// A node line's setting lines: its block's lines but [`NOT_SETTINGS`] and the `type` line of
+/// `node <id> { type <Type>; }`, in written order. The one home of which lines are settings.
+pub(crate) fn setting_lines<'t>(directive: &Directive<'t>) -> Vec<Directive<'t>> {
+    children(directive, None)
+        .into_iter()
         .filter(|child| {
-            !ROUTING_KEYWORDS.contains(&child.name())
+            !NOT_SETTINGS.contains(&child.name())
                 && !(child.name() == "type" && directive.values().len() == 1)
         })
+        .collect()
+}
+
+/// The settings a node line gives itself: its block's setting lines (not `connect`, nor its
+/// `clock` block, nor the `type` line of `node <id> { type <Type>; }`) and, for a registered
+/// type, what the values after its id give (its positional reader; values it refuses give
+/// none).
+pub fn written_settings(line: &NodeLine<'_>) -> BTreeSet<String> {
+    let directive = line.directive;
+    let mut keys: BTreeSet<String> = setting_lines(&directive)
+        .iter()
         .map(|child| child.name().to_string())
         .collect();
     let words: Vec<String> = arg_texts(&directive).into_iter().skip(2).collect();
@@ -682,40 +657,45 @@ pub fn ensure_type_names_free(types: &[GraphType<'_>], tree: &Rendered) -> Resul
     }
 }
 
-/// A graph's `node` lines and clock blocks, at any depth of clock blocks.
+/// Whose clock a `clock` settings block sets: what its messages name, and whether it may
+/// take a live rate input.
+#[derive(Clone, Copy)]
+enum ClockOwner<'a> {
+    /// A running graph block's: the show's clock.
+    Show,
+    /// A graph type's body: the default of every node of the type.
+    Type(&'a str),
+    /// A nested graph's node line (its id): that graph's clock.
+    Node(&'a str),
+}
+
+impl ClockOwner<'_> {
+    fn label(self) -> String {
+        match self {
+            Self::Show => "the show's clock".to_owned(),
+            Self::Type(name) => format!("graph {name}'s clock"),
+            Self::Node(id) => format!("node {id}'s clock"),
+        }
+    }
+}
+
+/// A graph's `node` lines and its one `clock` settings block (a second is
+/// `rasl/duplicate-clock`, naming both places).
 fn read_nodes<'t>(
     directives: &[Directive<'t>],
     allowed: &[&str],
     place: &str,
+    owner: ClockOwner<'_>,
     tree: &'t Rendered,
     problems: &mut Problems<'t>,
-) -> (Vec<NodeLine<'t>>, Vec<ClockLine<'t>>) {
+) -> (Vec<NodeLine<'t>>, Option<ClockSettings<'t>>) {
     let mut nodes: Vec<NodeLine<'t>> = Vec::new();
-    let mut clocks: Vec<ClockLine<'t>> = Vec::new();
-    read_lines(
-        directives,
-        allowed,
-        place,
-        None,
-        tree,
-        problems,
-        &mut nodes,
-        &mut clocks,
-    );
-    (nodes, clocks)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn read_lines<'t>(
-    directives: &[Directive<'t>],
-    allowed: &[&str],
-    place: &str,
-    clock: Option<&str>,
-    tree: &'t Rendered,
-    problems: &mut Problems<'t>,
-    nodes: &mut Vec<NodeLine<'t>>,
-    clocks: &mut Vec<ClockLine<'t>>,
-) {
+    let clocks: Vec<Directive<'t>> = directives
+        .iter()
+        .filter(|d| d.name() == CLOCK)
+        .copied()
+        .collect();
+    let clock = read_one_clock(&clocks, owner, problems);
     for &directive in directives {
         if directive.name() == GRAPH
             && !directive.values().is_empty()
@@ -740,10 +720,6 @@ fn read_lines<'t>(
             );
             continue;
         }
-        if directive.name() == CLOCK {
-            read_clock(directive, clock, tree, problems, nodes, clocks);
-            continue;
-        }
         if directive.name() != "node" {
             continue;
         }
@@ -765,155 +741,180 @@ fn read_lines<'t>(
             );
             continue;
         }
-        if let Some(earlier) = written_at(nodes, clocks, &node_id) {
-            let message = format!("Node id '{node_id}' is also written at {earlier}");
+        if let Some(earlier) = nodes.iter().find(|line| line.id == node_id) {
+            let message = format!(
+                "Node id '{node_id}' is also written at {}",
+                place_text(&earlier.directive)
+            );
             problems.add(&directive, &message, "rasl/duplicate-id");
             continue;
         }
+        let clock = read_one_clock(
+            &children(&directive, Some(CLOCK)),
+            ClockOwner::Node(&node_id),
+            problems,
+        );
         nodes.push(NodeLine {
             id: node_id,
             type_name,
             directive,
-            in_clock_block: clock.map(String::from),
-            clock: None,
+            clock,
         });
     }
+    (nodes, clock)
 }
 
-/// Where a node or clock with id `id` is already written in this graph.
-fn written_at(nodes: &[NodeLine<'_>], clocks: &[ClockLine<'_>], id: &str) -> Option<String> {
-    nodes
-        .iter()
-        .find(|line| line.id == id)
-        .map(|line| place_text(&line.directive))
-        .or_else(|| {
-            clocks
-                .iter()
-                .find(|line| line.id == id)
-                .map(|line| place_text(&line.directive))
-        })
-}
-
-/// One `clock <id> { ... }` block, written inside the clock `parent` (or its graph's own
-/// clock), and the lines it holds.
-fn read_clock<'t>(
-    directive: Directive<'t>,
-    parent: Option<&str>,
-    tree: &'t Rendered,
+/// The first of `blocks` (one owner's `clock` blocks, in reading order) as its settings;
+/// each later one is `rasl/duplicate-clock`, naming both places.
+fn read_one_clock<'t>(
+    blocks: &[Directive<'t>],
+    owner: ClockOwner<'_>,
     problems: &mut Problems<'t>,
-    nodes: &mut Vec<NodeLine<'t>>,
-    clocks: &mut Vec<ClockLine<'t>>,
-) {
-    let args = arg_texts(&directive);
-    if directive.block().is_none() || args.len() != 1 {
+) -> Option<ClockSettings<'t>> {
+    let (first, later) = blocks.split_first()?;
+    for again in later {
         problems.add(
-            &directive,
-            "A 'clock' line takes one id and a block: 'clock <id> { rate <r>; node ...; }'",
-            "rasl/clock-syntax",
-        );
-        return;
-    }
-    let id = args[0].clone();
-    if !WRITTEN_ID.is_match(&id) {
-        problems.add(
-            &directive,
-            &format!("Clock id '{id}' is not a name: letters, digits and '_', not first a digit"),
-            "rasl/clock-syntax",
-        );
-        return;
-    }
-    if let Some(earlier) = written_at(nodes, clocks, &id) {
-        let message = format!("Clock id '{id}' is also written at {earlier}");
-        problems.add(&directive, &message, "rasl/duplicate-id");
-        return;
-    }
-    let lines = children(&directive, None);
-    let mut rate = 1.0;
-    let rates: Vec<&Directive<'t>> = lines.iter().filter(|l| l.name() == "rate").collect();
-    for (index, line) in rates.iter().enumerate() {
-        if index > 0 {
-            problems.add(
-                *line,
-                &format!("clock {id}: 'rate' is given twice"),
-                "rasl/clock-syntax",
-            );
-            continue;
-        }
-        let values = line.values();
-        let read = match values {
-            [value] if value.kind == crate::tree::ValueKind::Word => value.text.parse::<f64>().ok(),
-            _ => None,
-        };
-        match read {
-            Some(r) if r.is_finite() && r >= 0.0 => rate = r,
-            _ => problems.add(
-                *line,
-                &format!(
-                    "clock {id}: 'rate' takes one number, 0 or more (show seconds per second of \
-                     the clock it runs in); a negative rate is not supported"
-                ),
-                "rasl/clock-rate",
+            again,
+            &format!(
+                "{} is set by two 'clock' blocks, at {} and at {}: write one",
+                owner.label(),
+                place_text(first),
+                place_text(again)
             ),
-        }
+            "rasl/duplicate-clock",
+        );
     }
-    let mut input = None;
-    for (index, line) in lines.iter().filter(|l| l.name() == "connect").enumerate() {
-        let source = match arg_texts(line).as_slice() {
-            [one] if index == 0 => parse_port_ref(one).ok().filter(|r| r.slice.is_none()),
-            _ => None,
-        };
-        match source.and_then(|r| r.node.map(|node| (node, r.port))) {
-            Some((node, port)) => {
-                input = Some(ClockSource {
-                    node,
-                    port,
-                    directive: *line,
-                });
-            }
-            None => problems.add(
-                line,
-                &format!(
-                    "clock {id}: a clock takes one live rate input, 'connect <node>[.<port>];' \
-                     with no slice"
-                ),
-                "rasl/clock-input",
-            ),
-        }
-    }
-    let first = clocks.len();
-    clocks.push(ClockLine {
-        id: id.clone(),
-        parent: parent.map(String::from),
-        rate,
-        input,
-        directive,
-    });
-    let body: Vec<Directive<'t>> = lines
-        .into_iter()
-        .filter(|l| l.name() != "rate" && l.name() != "connect")
-        .collect();
-    read_lines(
-        &body,
-        CLOCK_DIRECTIVES,
-        &format!("clock {id}: it holds only 'rate', 'node' and 'clock' lines"),
-        Some(&id),
-        tree,
-        problems,
-        nodes,
-        clocks,
-    );
-    let holds_clocks = clocks[first + 1..]
-        .iter()
-        .any(|c| c.parent.as_deref() == Some(id.as_str()));
-    if clocks[first].input.is_some() && holds_clocks {
+    read_clock_settings(*first, owner, problems)
+}
+
+/// One `clock { rate <r>; connect <node>[.<port>]; }` settings block; `None` when it does not
+/// read, each problem placed on its line.
+fn read_clock_settings<'t>(
+    directive: Directive<'t>,
+    owner: ClockOwner<'_>,
+    problems: &mut Problems<'t>,
+) -> Option<ClockSettings<'t>> {
+    let label = owner.label();
+    if directive.block().is_none() || !directive.values().is_empty() {
         problems.add(
             &directive,
             &format!(
-                "clock {id} follows a live rate input, so it cannot hold other clocks: its time is \
-                 integrated tick by tick"
+                "{label}: a 'clock' line takes no values and a block: \
+                 'clock {{ rate <r>; connect <node>[.<port>]; }}'"
             ),
-            "rasl/clock-input",
+            "rasl/clock-syntax",
         );
+        return None;
+    }
+    let mut rate = None;
+    let mut input = None;
+    let mut rates = 0;
+    let mut connects = 0;
+    for line in children(&directive, None) {
+        match line.name() {
+            "rate" => {
+                rates += 1;
+                if rates > 1 {
+                    problems.add(
+                        &line,
+                        &format!("{label}: 'rate' is given twice"),
+                        "rasl/clock-syntax",
+                    );
+                    continue;
+                }
+                let read = match line.values() {
+                    [value] if value.kind == crate::tree::ValueKind::Word => {
+                        value.text.parse::<f64>().ok()
+                    }
+                    _ => None,
+                };
+                match read {
+                    Some(r) if r.is_finite() && r >= 0.0 && line.block().is_none() => {
+                        rate = Some(r);
+                    }
+                    _ => problems.add(
+                        &line,
+                        &format!(
+                            "{label}: 'rate' takes one number, 0 or more (show seconds per second \
+                             of the outer graph's clock); a negative rate is not supported"
+                        ),
+                        "rasl/clock-rate",
+                    ),
+                }
+            }
+            "connect" => {
+                connects += 1;
+                if !matches!(owner, ClockOwner::Node(_)) {
+                    problems.add(
+                        &line,
+                        &format!(
+                            "{label}: only a nested graph's node takes a live rate input; the \
+                             show's clock and a type's default take 'rate' only"
+                        ),
+                        "rasl/clock-input",
+                    );
+                    continue;
+                }
+                let source = match arg_texts(&line).as_slice() {
+                    [one] if connects == 1 && line.block().is_none() => {
+                        parse_port_ref(one).ok().filter(|r| r.slice.is_none())
+                    }
+                    _ => None,
+                };
+                match source.and_then(|r| r.node.map(|node| (node, r.port))) {
+                    Some((node, port)) => {
+                        input = Some(ClockSource {
+                            node,
+                            port,
+                            directive: line,
+                        });
+                    }
+                    None => problems.add(
+                        &line,
+                        &format!(
+                            "{label}: a clock takes one live rate input, \
+                             'connect <node>[.<port>];' with no slice"
+                        ),
+                        "rasl/clock-input",
+                    ),
+                }
+            }
+            other => problems.add(
+                &line,
+                &format!("Unknown directive '{other}' in {label}: a 'clock' block holds only 'rate' and 'connect' lines"),
+                "rasl/unknown-directive",
+            ),
+        }
+    }
+    Some(ClockSettings {
+        rate,
+        input,
+        directive,
+    })
+}
+
+/// A `clock` block sets a nested graph's clock: on a node of a registered node type it is
+/// `rasl/clock-place`. Checked once every type is read, the running graph's nodes and the
+/// types' alike.
+fn check_clock_places<'t>(
+    types: &[GraphType<'t>],
+    running: &[NodeLine<'t>],
+    problems: &mut Problems<'t>,
+) {
+    let lines = running.iter().chain(types.iter().flat_map(|t| &t.nodes));
+    for line in lines {
+        let Some(clock) = &line.clock else { continue };
+        if find_type(types, &line.type_name).is_none() && built_in_type(&line.type_name).is_some() {
+            problems.add(
+                &clock.directive,
+                &format!(
+                    "node {}: a 'clock' block sets a nested graph's clock, and {} is a node \
+                     type, not a graph type: it runs on its graph's clock",
+                    line.id, line.type_name
+                ),
+                "rasl/clock-place",
+            );
+        }
     }
 }
 
@@ -924,13 +925,14 @@ fn read_type<'t>(
     problems: &mut Problems<'t>,
 ) -> GraphType<'t> {
     let lines = children(&directive, None);
-    let (nodes, clocks) = read_nodes(
+    let (nodes, clock) = read_nodes(
         &lines,
         TYPE_GRAPH_DIRECTIVES,
         &format!(
             "graph {name}: a node type's graph holds only 'node', 'clock', 'param', 'input' and \
              'output' lines"
         ),
+        ClockOwner::Type(name),
         tree,
         problems,
     );
@@ -987,10 +989,24 @@ fn read_type<'t>(
         .chain(input_names.iter().map(String::as_str))
         .collect();
     for line in &nodes {
-        for connect in children(&line.directive, Some("connect")) {
-            let source = arg_texts(&connect);
-            let reference = source.first().and_then(|s| parse_port_ref(s).ok());
-            if let Some(node) = reference.and_then(|r| r.node) {
+        // Its `connect` lines, and its clock's live rate input, name nodes of this graph
+        let clock_input = line
+            .clock
+            .as_ref()
+            .and_then(|c| c.input.as_ref())
+            .map(|input| (input.directive, Some(input.node.clone())));
+        let connects = children(&line.directive, Some("connect"))
+            .into_iter()
+            .map(|connect| {
+                let source = arg_texts(&connect);
+                let node = source
+                    .first()
+                    .and_then(|s| parse_port_ref(s).ok())
+                    .and_then(|r| r.node);
+                (connect, node)
+            });
+        for (connect, node) in connects.chain(clock_input) {
+            if let Some(node) = node {
                 if !readable.contains(node.as_str()) {
                     let names: Vec<&str> = readable.iter().copied().collect();
                     let names = if names.is_empty() {
@@ -1050,6 +1066,17 @@ fn read_type<'t>(
     for line in &lines {
         if line.name() == "param" {
             let values = arg_texts(line);
+            if values.first().map(String::as_str) == Some(CLOCK) {
+                problems.add(
+                    line,
+                    &format!(
+                        "graph {name}: 'clock' is not a setting name: a node of the type sets its \
+                         graph's clock with a 'clock {{ rate <r>; }}' block"
+                    ),
+                    "rasl/graph-type-line",
+                );
+                continue;
+            }
             if values.len() < 2 || line.block().is_some() {
                 problems.add(
                     line,
@@ -1138,8 +1165,7 @@ fn read_type<'t>(
         params,
         inputs,
         outputs,
-        clocks,
-        clock: None,
+        clock,
     }
 }
 

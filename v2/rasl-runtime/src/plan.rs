@@ -177,8 +177,9 @@ impl Clone for Box<dyn InputProgram> {
 }
 
 /// A plan as the runtime runs it: nodes in order, the edges, which edges close a cycle,
-/// each output's type and each connected input's program.
-#[derive(Clone, Default)]
+/// each output's type and each connected input's program. Its default has no node and the
+/// show's clock alone, at rate 1.
+#[derive(Clone)]
 pub struct RunPlan {
     /// Node ids in the order they were added (Python's dict order); empty for
     /// `topological_order`'s.
@@ -197,10 +198,11 @@ pub struct RunPlan {
     /// Each node's settings, where known (the config layer records them). A node without
     /// any cannot take new settings: an update giving it some is refused.
     pub settings: BTreeMap<Arc<str>, NodeSettings>,
-    /// The show clocks the plan declares (time model), by [`rasl_graph::ClockId`] - 1: a
-    /// clock's id is its index here plus one, the root being 0.
+    /// Every graph's show clock (time model), parents first, by [`rasl_graph::ClockId`] - 1:
+    /// a clock's id is its index here plus one, the hidden root being 0. The show's is the
+    /// first, named `""`.
     pub clocks: Vec<crate::clocks::ClockSpec>,
-    /// The declared clock each node runs on; a node not listed is on the root clock.
+    /// The clock each node not on the show's clock runs on: its graph's.
     pub node_clocks: BTreeMap<Arc<str>, rasl_graph::ClockId>,
     /// The clocks whose rate follows a node's output live (time model T7).
     pub clock_inputs: Vec<rasl_graph::ClockInput>,
@@ -219,6 +221,24 @@ pub struct NodeTime {
     /// Whether it rebases its show time in place
     /// ([`rasl_graph::Node::rebases_show_time`]).
     pub rebases: bool,
+}
+
+impl Default for RunPlan {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            topological_order: Vec::new(),
+            adjacency: Vec::new(),
+            back_edges: BTreeSet::new(),
+            output_types: BTreeMap::new(),
+            input_programs: BTreeMap::new(),
+            settings: BTreeMap::new(),
+            clocks: vec![crate::clocks::ClockSpec::show(1.0)],
+            node_clocks: BTreeMap::new(),
+            clock_inputs: Vec::new(),
+            node_time: BTreeMap::new(),
+        }
+    }
 }
 
 impl fmt::Debug for RunPlan {
@@ -246,8 +266,9 @@ impl RunPlan {
         }
     }
 
-    /// Declare a show clock named `name` inside `parent` (`None` for the root) at `rate`,
-    /// and return the plan with its id (the clock's index plus one).
+    /// Declare a nested graph's clock named `name` (its path) inside `parent` (`None` for
+    /// the show's clock) at `rate`, and return the plan with its id (the clock's index plus
+    /// one).
     pub fn with_clock(
         mut self,
         name: &str,
@@ -256,7 +277,7 @@ impl RunPlan {
     ) -> (Self, rasl_graph::ClockId) {
         self.clocks.push(crate::clocks::ClockSpec {
             name: Arc::from(name),
-            parent: parent.unwrap_or(rasl_graph::ClockId::ROOT),
+            parent: parent.unwrap_or(rasl_graph::ClockId::SHOW),
             rate,
         });
         let id = rasl_graph::ClockId::from_index(self.clocks.len());
@@ -265,7 +286,7 @@ impl RunPlan {
 
     /// Put `node` on `clock`.
     pub fn on_clock(mut self, node: &str, clock: rasl_graph::ClockId) -> Self {
-        if clock.is_root() {
+        if clock == rasl_graph::ClockId::SHOW {
             self.node_clocks.remove(node);
         } else {
             self.node_clocks.insert(Arc::from(node), clock);
@@ -273,19 +294,23 @@ impl RunPlan {
         self
     }
 
-    /// The name of the clock `node` runs on, `None` for the root.
-    pub fn clock_name(&self, node: &str) -> Option<&str> {
-        let id = self.clock_of(node);
-        let i = id.index().checked_sub(1)?;
-        self.clocks.get(i).map(|c| &*c.name)
+    /// The name (its graph's path) of the clock `node` runs on: `""` for the show's, and
+    /// for a clock the plan does not declare (which [`crate::check_clocks`] refuses).
+    pub fn clock_name(&self, node: &str) -> &str {
+        self.clock_of(node)
+            .index()
+            .checked_sub(1)
+            .and_then(|i| self.clocks.get(i))
+            .map_or("", |c| &*c.name)
     }
 
-    /// The clock `node` runs on.
+    /// The clock `node` runs on: [`rasl_graph::ClockId::SHOW`] unless it is listed in
+    /// [`RunPlan::node_clocks`].
     pub fn clock_of(&self, node: &str) -> rasl_graph::ClockId {
         self.node_clocks
             .get(node)
             .copied()
-            .unwrap_or(rasl_graph::ClockId::ROOT)
+            .unwrap_or(rasl_graph::ClockId::SHOW)
     }
 
     /// Add an edge, fed by a [`SimpleInput`] program unless the port already has one, which

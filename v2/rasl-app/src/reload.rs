@@ -164,7 +164,11 @@ pub fn plan_update(running: &RunPlan, engine: &mut Engine) -> Option<PlanUpdate>
         if running.clock_name(id) != to {
             moved.push(format!(
                 "moved node \"{id}\" to {}",
-                to.map_or_else(|| "the root clock".to_owned(), |c| format!("clock {c}"))
+                if to.is_empty() {
+                    "the show's clock".to_owned()
+                } else {
+                    format!("clock {to}")
+                }
             ));
         }
         let (old_s, new_s) = (

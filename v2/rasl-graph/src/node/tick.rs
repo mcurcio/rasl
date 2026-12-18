@@ -13,7 +13,7 @@ impl ClockId {
     pub const ROOT: Self = Self(0);
 
     /// The show's clock (the running graph's), the root's one child: a plan's first clock,
-    /// named `""` (graph-owned clocks; until they land, a plan's first declared clock).
+    /// named `""`.
     pub const SHOW: Self = Self(1);
 
     /// Whether this is the root clock.
@@ -48,13 +48,14 @@ pub struct ClockInput {
     pub port: std::sync::Arc<str>,
 }
 
-/// A show clock a plan declares (see `rasl_runtime::clocks`).
+/// A graph's show clock, as a plan declares it (see `rasl_runtime::clocks`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClockSpec {
-    /// Its name, unique in the plan: the clock block's id, a path id inside a graph type.
+    /// Its name, unique in the plan: its graph's path, `""` for the show (the running
+    /// graph), a nested graph's path id (`left`, `left/inner`) for the others.
     pub name: std::sync::Arc<str>,
-    /// The clock it runs inside: [`ClockId::ROOT`] or a clock declared before it. A plan's
-    /// `n`-th clock (from 0) is `ClockId(n + 1)`.
+    /// The clock it runs inside: [`ClockId::ROOT`] for the show's, else its outer graph's,
+    /// declared before it. A plan's `n`-th clock (from 0) is `ClockId(n + 1)`.
     pub parent: ClockId,
     /// Its rate relative to its parent when the plan starts: show seconds per parent
     /// second, 0 or more (0 starts it paused).
@@ -77,14 +78,16 @@ impl ClockSpec {
 /// stay on the wall clock (`tick.t`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShowTime {
-    /// Seconds of show time. On the root clock this is `tick.t`, bit for bit.
+    /// Seconds of show time. On a clock whose chain inherits to the root (no clock from it
+    /// up to the show's has had its rate set, by config or a command), `t == tick.t`, bit
+    /// for bit.
     pub t: f64,
-    /// Show seconds since this node was last pulled, never negative. On the root clock this
-    /// is `tick.dt` itself. On a declared clock it is the difference of two show times,
-    /// which run from the wall clock (`wall_time`), so a node moved into a `rate 1` clock
-    /// sees the same times as on the root but not always the same `dt` bits.
+    /// Show seconds since this node was last pulled, never negative. On a clock whose chain
+    /// inherits to the root, `dt == tick.dt`, bit for bit; on any other it is the
+    /// difference of two show times.
     pub dt: f64,
-    /// Show seconds per wall second at this tick, never negative (1 on the root clock).
+    /// Show seconds per wall second at this tick, never negative (1 on a clock whose chain
+    /// inherits to the root).
     pub rate: f64,
     /// The clock.
     pub clock: ClockId,
@@ -115,7 +118,8 @@ pub struct TickContext {
     /// clock every frame is stamped on.
     pub wall_time: f64,
     /// The node's show clock at this tick. A node reads it for what should stretch, shrink
-    /// or pause with its show; on the root clock it equals `t` and `dt`.
+    /// or pause with its show; on a clock whose chain inherits to the root it equals `t`
+    /// and `dt`.
     pub show: ShowTime,
 }
 

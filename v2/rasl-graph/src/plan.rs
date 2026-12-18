@@ -58,10 +58,11 @@ pub struct ExecutionPlan {
     pub output_types: BTreeMap<PortKey, &'static PayloadType>,
     /// The cycle warning (Python's `CycleWarning`), if the graph has cycles.
     pub cycle_warning: Option<String>,
-    /// The show clocks the plan declares, parents first; empty when every node runs on the
-    /// root clock. The `n`-th (from 0) is `ClockId(n + 1)`.
+    /// Every graph's show clock, parents before the clocks they hold: the show's first
+    /// (named `""`, in the root clock), then each nested graph's (named by its path id).
+    /// The `n`-th (from 0) is `ClockId(n + 1)`.
     pub clocks: Vec<crate::ClockSpec>,
-    /// The clock of each node not on the root clock.
+    /// The clock of each node not on the show's clock ([`crate::ClockId::SHOW`]).
     pub node_clocks: BTreeMap<Arc<str>, crate::ClockId>,
     /// The clocks whose rate follows a node's output live.
     pub clock_inputs: Vec<crate::ClockInput>,
@@ -129,7 +130,7 @@ impl ExecutionPlan {
             output_counts,
             output_types,
             cycle_warning,
-            clocks: Vec::new(),
+            clocks: vec![crate::ClockSpec::show(1.0)],
             node_clocks: BTreeMap::new(),
             clock_inputs: Vec::new(),
             node_info: BTreeMap::new(),

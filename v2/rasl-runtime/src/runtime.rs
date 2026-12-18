@@ -261,8 +261,11 @@ impl RuntimeHandle {
         Ok(rx)
     }
 
-    /// Move the show clock named `clock` ([`ClockCommand`]): set its rate, start it or stop
-    /// it, each eased over wall seconds. Applied by the control side at its next turn,
+    /// Move the clock of the graph at path `clock` ([`ClockCommand`]; `""` is the show's,
+    /// a nested graph's is its path id, `left` or `left/inner`): set its rate, start it or
+    /// stop it, each eased over wall seconds; every graph inside it follows. Applied by the
+    /// control side at its next turn (to the clocks of an update it has installed, if one is
+    /// in flight),
     /// from a moment just ahead of now (20 ms on the show thread), so show time stays
     /// continuous unless the control side is late by more than that lead: then a stepped
     /// `SetRate` or `Stop` jumps show time by the rate change times the lateness (eased
@@ -447,7 +450,9 @@ impl Runtime {
         let ledger = Ledger::with_clock(Arc::clone(&clock));
         let mut map = NodeMap::new();
         for (id, node) in nodes {
-            let runtime = NodeRuntime::new(&id, node, &hub, &ledger);
+            let mut runtime = NodeRuntime::new(&id, node, &hub, &ledger);
+            // Its clock's slot in the show's table, resolved once
+            runtime.show_clock = plan.clock_of(&id);
             map.insert(id, runtime);
         }
         let empty = NodeMap::new();
@@ -583,11 +588,6 @@ impl Runtime {
     /// Apply the clock commands sent through the handle, in order, and free the clock
     /// schedules the show has let go of. Control side.
     pub fn apply_clock_commands(&mut self) {
-        if self.clocks.holding() {
-            // Held while a plan update in flight keeps a moved node running because two
-            // clocks agreed: a command before the swap could make them disagree
-            return;
-        }
         let commands = std::mem::take(
             &mut *self
                 .shared
@@ -603,12 +603,13 @@ impl Runtime {
         self.clocks.prune();
     }
 
-    /// Apply one clock command now, from the wall time `tick.t` of this moment. Unlike the
-    /// commands sent through [`RuntimeHandle::clock`], it does not wait for a plan update in
-    /// flight; it is for tools and tests that drive the runtime themselves.
+    /// Apply one clock command now to the clock of the graph at path `name` (`""` the
+    /// show's), from the wall time `tick.t` of this moment, as [`RuntimeHandle::clock`] does
+    /// at the control side's next turn; for tools and tests that drive the runtime
+    /// themselves.
     ///
     /// # Errors
-    /// [`ClockError::NoSuchClock`] when the plan declares no clock named `name`.
+    /// [`ClockError::NoSuchClock`] when the plan has no graph at path `name`.
     pub fn clock_command(&mut self, name: &str, command: ClockCommand) -> Result<(), ClockError> {
         let id = self
             .clocks
@@ -1011,10 +1012,8 @@ impl Runtime {
                         started: std::time::Instant::now(),
                         summary: None,
                     };
-                    let now = self.wall_now();
-                    match crate::prepare::check(&self.plan, update, &self.clocks, now) {
-                        Ok((checked, kept_moved)) => {
-                            self.clocks.hold_commands(kept_moved);
+                    match crate::prepare::check(&self.plan, update) {
+                        Ok(checked) => {
                             let unstarted = std::mem::take(&mut self.unstarted);
                             queued.push_back(Cmd::Prepare(Box::new(checked), unstarted));
                             flight.update = Some(in_flight);
@@ -1118,7 +1117,6 @@ impl Runtime {
                 } => {
                     self.unstarted = unstarted;
                     drop(checked);
-                    self.clocks.hold_commands(false);
                     if let Some(update) = flight.update.take() {
                         self.finish_update(update, Err(why));
                     }
@@ -1126,7 +1124,6 @@ impl Runtime {
                 PrepareOutcome::Ready(prepared) if flight.stop_sent => {
                     // The run stops first: the update is dropped unapplied
                     self.unstarted = prepared.unstarted;
-                    self.clocks.hold_commands(false);
                     flight.update = None;
                 }
                 PrepareOutcome::Ready(prepared) => {
@@ -1178,10 +1175,8 @@ impl Runtime {
             started: std::time::Instant::now(),
             summary: None,
         };
-        let now = self.wall_now();
-        // Inline, the update is applied before the next command is: nothing to hold
-        let checked = match crate::prepare::check(&self.plan, update, &self.clocks, now) {
-            Ok((checked, _)) => checked,
+        let checked = match crate::prepare::check(&self.plan, update) {
+            Ok(checked) => checked,
             Err(why) => {
                 self.finish_update(flight, Err(why));
                 return;
@@ -1233,7 +1228,6 @@ impl Runtime {
             fades,
             derived,
             mut unstarted,
-            rebased,
         } = prepared;
         let fades = Fades::new(update.transition, fades, self.fades_live, &update.plan);
         // New show clocks are worked out now, from the clocks as commands have left them,
@@ -1345,7 +1339,6 @@ impl Runtime {
             new_slots: self.hub.take_new(),
             fades,
             clocks,
-            rebased,
         };
         (swap, summary)
     }

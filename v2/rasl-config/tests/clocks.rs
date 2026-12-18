@@ -1,13 +1,19 @@
-//! Show clocks in config (time model T2): `clock` blocks, their scope, their checks, and the
-//! clocks a built plan declares.
+//! Graph-owned clocks in config: every graph owns one show clock, set by a
+//! `clock { rate <r>; connect <node>[.<port>]; }` settings block on a running graph block (the
+//! show's), in a graph type's body (the type's default) or on a nested graph's node; the
+//! clocks a built plan declares; and the checks, each on its line.
 
 mod common;
 
 use common::*;
 use rasl_config::build::build_plan;
+use rasl_config::expand::expand_type;
 use rasl_config::structure::{in_running_graph, read_graph_lines};
-use rasl_graph::{ClockId, ClockSpec};
+use rasl_graph::{ClockId, ClockSpec, ExecutionPlan, PlanView};
 use std::sync::Arc;
+
+// Smooth's `rate` input: the real node type
+use rasl_nodes as _;
 
 fn spec(name: &str, parent: u32, rate: f64) -> ClockSpec {
     ClockSpec {
@@ -17,212 +23,419 @@ fn spec(name: &str, parent: u32, rate: f64) -> ClockSpec {
     }
 }
 
-fn clock_of(plan: &rasl_graph::ExecutionPlan, node: &str) -> ClockId {
-    plan.node_clocks.get(node).copied().unwrap_or(ClockId::ROOT)
+fn clock_of(plan: &ExecutionPlan, node: &str) -> ClockId {
+    plan.node_clocks.get(node).copied().unwrap_or(ClockId::SHOW)
+}
+
+fn build(text: &str) -> ExecutionPlan {
+    build_plan(&tree(text)).unwrap_or_else(|e| panic!("{e}"))
 }
 
 fn build_codes(text: &str) -> Vec<String> {
     codes(&build_plan(&tree(text)).unwrap_err())
 }
 
+/// The (code, line) of each problem reading `text`'s graph lines finds.
+fn read_problems(text: &str) -> Vec<(String, usize)> {
+    let found = diagnostics(&read_graph_lines(&tree(text)).unwrap_err());
+    found.into_iter().map(|(c, l, _)| (c, l)).collect()
+}
+
+fn pairs(found: &[(String, usize)]) -> Vec<(&str, usize)> {
+    found.iter().map(|(c, l)| (c.as_str(), *l)).collect()
+}
+
+/// A nested graph type with two inner nodes and one input and output.
+const LOOK: &str = "graph Look {
+    input a;
+    node TestSmooth plain { connect a; }
+    node TestSmooth fast { connect plain; }
+    output out fast;
+}
+";
+
 #[test]
-fn a_config_without_clocks_declares_none() {
-    let plan = build_plan(&tree(
-        "graph { node TestWave w; node TestSink k { connect w; } }",
-    ))
-    .unwrap();
-    assert!(plan.clocks.is_empty());
+fn a_config_without_clock_blocks_runs_every_graph_at_rate_one() {
+    let plan = build("graph { node TestWave w; node TestSink k { connect w; } }");
+    assert_eq!(plan.clocks, vec![spec("", 0, 1.0)]);
     assert!(plan.node_clocks.is_empty());
+    let plan = build(&format!(
+        "{LOOK}graph {{ node TestWave w; node Look look {{ connect w; }} }}"
+    ));
+    assert_eq!(plan.clocks, vec![spec("", 0, 1.0), spec("look", 1, 1.0)]);
 }
 
 #[test]
-fn nested_clock_blocks_declare_clocks_parents_first_and_hold_their_nodes() {
-    let plan = build_plan(&tree(
-        "graph {
-            clock drift {
-                rate 0.5;
-                node TestWave wave;
-                clock drifter {
-                    rate 0.25;
-                    node TestSmooth smooth { connect wave; }
-                }
-            }
-            clock other { node TestWave paused; rate 0; }
-            node TestSink sink { connect smooth; }
-        }",
-    ))
-    .unwrap();
+fn clock_blocks_on_the_show_a_types_body_and_a_nested_graphs_node_set_the_rates() {
+    let plan = build(
+        "graph Slow { clock { rate 0.25; } node TestWave w; output out w; }
+         graph {
+             clock { rate 0.5; }
+             node Slow by_default;
+             node Slow fast { clock { rate 2; } }
+             node TestSink k { connect fast; }
+         }",
+    );
     assert_eq!(
         plan.clocks,
         vec![
-            spec("drift", 0, 0.5),
-            spec("drifter", 1, 0.25),
-            spec("other", 0, 0.0)
+            spec("", 0, 0.5),
+            spec("by_default", 1, 0.25),
+            spec("fast", 1, 2.0)
         ]
     );
-    assert_eq!(clock_of(&plan, "wave"), ClockId(1));
-    assert_eq!(clock_of(&plan, "smooth"), ClockId(2));
-    assert_eq!(clock_of(&plan, "paused"), ClockId(3));
-    assert_eq!(clock_of(&plan, "sink"), ClockId::ROOT);
-    // Connections cross clocks like any other edge
-    assert_eq!(plan.edges().count(), 2);
+    assert_eq!(clock_of(&plan, "by_default/w"), ClockId(2));
+    assert_eq!(clock_of(&plan, "fast/w"), ClockId(3));
+    assert_eq!(clock_of(&plan, "k"), ClockId::SHOW);
+    assert!(
+        !plan.node_clocks.contains_key("k"),
+        "the show's nodes are not listed"
+    );
 }
 
 #[test]
-fn a_clock_without_a_rate_line_runs_at_its_parents_speed() {
-    let plan = build_plan(&tree("graph { clock c { node TestWave w; } }")).unwrap();
-    assert_eq!(plan.clocks, vec![spec("c", 0, 1.0)]);
+fn a_nested_graphs_rate_is_its_nodes_then_its_types_then_one() {
+    let plan = build(
+        "graph Slow { clock { rate 0.25; } node TestWave w; }
+         graph Plain { node TestWave w; }
+         graph {
+             node Slow own { clock { rate 2; } }
+             node Slow typed;
+             node Slow empty { clock { } }
+             node Plain plain;
+             node Plain set { clock { rate 3; } }
+         }",
+    );
+    let rates: Vec<(&str, f64)> = plan.clocks.iter().map(|c| (&*c.name, c.rate)).collect();
+    assert_eq!(
+        rates,
+        [
+            ("", 1.0),
+            ("own", 2.0),
+            ("typed", 0.25),
+            ("empty", 0.25),
+            ("plain", 1.0),
+            ("set", 3.0)
+        ]
+    );
 }
 
 #[test]
-fn a_graph_types_clocks_get_path_ids_and_run_inside_the_clock_its_node_sits_in() {
-    let plan = build_plan(&tree(
-        "graph Look {
-            input a;
-            node TestSmooth plain { connect a; }
-            clock inner { rate 2; node TestSmooth fast { connect plain; } }
-            output out fast;
-        }
-        graph {
+fn every_graph_owns_one_clock_show_first_by_path_parents_first() {
+    let plan = build(&format!(
+        "{LOOK}graph Outer {{
+            input y;
+            node Look inner {{ connect y; }}
+            node TestSmooth after {{ connect inner; }}
+            output out after;
+        }}
+        graph {{
             node TestWave w;
-            clock slow {
-                rate 0.5;
-                node Look look { connect w; }
-            }
-            node Look free { connect w; }
-            node TestSink k { connect look; }
-        }",
-    ))
-    .unwrap();
+            node Outer o {{ connect w; }}
+            node Look side {{ connect o; }}
+        }}"
+    ));
     assert_eq!(
         plan.clocks,
         vec![
-            spec("slow", 0, 0.5),
-            spec("look/inner", 1, 2.0),
-            spec("free/inner", 0, 2.0)
+            spec("", 0, 1.0),
+            spec("o", 1, 1.0),
+            spec("o/inner", 2, 1.0),
+            spec("side", 1, 1.0),
         ]
     );
-    assert_eq!(clock_of(&plan, "look/plain"), ClockId(1));
-    assert_eq!(clock_of(&plan, "look/a"), ClockId(1));
-    assert_eq!(clock_of(&plan, "look/fast"), ClockId(2));
-    assert_eq!(clock_of(&plan, "free/plain"), ClockId::ROOT);
-    assert_eq!(clock_of(&plan, "free/fast"), ClockId(3));
-    assert_eq!(clock_of(&plan, "w"), ClockId::ROOT);
+    // A node runs on its graph's clock; a graph input's node on the outer graph's
+    assert_eq!(clock_of(&plan, "w"), ClockId::SHOW);
+    assert_eq!(clock_of(&plan, "o/y"), ClockId::SHOW);
+    assert_eq!(clock_of(&plan, "o/after"), ClockId(2));
+    assert_eq!(clock_of(&plan, "o/inner/a"), ClockId(2));
+    assert_eq!(clock_of(&plan, "o/inner/plain"), ClockId(3));
+    assert_eq!(clock_of(&plan, "o/inner/fast"), ClockId(3));
+    assert_eq!(clock_of(&plan, "side/a"), ClockId::SHOW);
+    assert_eq!(clock_of(&plan, "side/fast"), ClockId(4));
+    // Connections cross clocks like any other edge
+    assert!(plan.edges().count() >= 5);
 }
 
 #[test]
-fn a_node_in_a_clock_block_is_in_the_running_graph() {
-    let t = tree("graph { clock c { clock d { node TestWave w; } } }");
+fn a_type_expanded_on_its_own_runs_on_its_clock_at_its_default_rate() {
+    let t = tree(&format!(
+        "{LOOK}graph Two {{ clock {{ rate 0.5; }} node Look l; node TestWave w; }}
+         graph {{ node TestWave x; }}"
+    ));
     let lines = read_graph_lines(&t).unwrap();
-    assert_eq!(lines.nodes.len(), 1);
-    assert_eq!(lines.nodes[0].in_clock_block.as_deref(), Some("d"));
-    assert!(in_running_graph(&lines.nodes[0].directive));
-    assert_eq!(lines.clocks[1].parent.as_deref(), Some("c"));
+    let two = lines.graph_type("Two").unwrap();
+    let expanded = expand_type(&lines, two).expansion;
+    let clocks: Vec<(&str, Option<&str>, f64)> = expanded
+        .clocks
+        .iter()
+        .map(|c| (c.path_id.as_str(), c.parent.as_deref(), c.rate))
+        .collect();
+    assert_eq!(clocks, [("", None, 0.5), ("l", Some(""), 1.0)]);
+    assert_eq!(expanded.node("w").unwrap().clock, "");
+    assert_eq!(expanded.node("l/fast").unwrap().clock, "l");
 }
 
 #[test]
-fn a_rate_must_be_a_number_zero_or_more() {
+fn a_node_line_is_in_the_running_graph_only_when_written_in_a_running_graph_block() {
+    let t = tree("graph T { node TestWave inner; } graph { node T t { clock { rate 2; } } }");
+    let lines = read_graph_lines(&t).unwrap();
+    assert!(in_running_graph(&lines.nodes[0].directive));
+    assert!(!in_running_graph(&lines.types[0].nodes[0].directive));
+    assert_eq!(lines.nodes[0].clock.as_ref().unwrap().rate, Some(2.0));
+}
+
+#[test]
+fn a_rate_must_be_one_number_zero_or_more() {
     for rate in ["-1", "-0.5", "fast", "1 2", "\"1\"", "inf", "nan"] {
-        let text = format!("graph {{ clock c {{ rate {rate}; node TestWave w; }} }}");
-        assert_eq!(build_codes(&text), ["rasl/clock-rate"], "rate {rate}");
+        let show = format!("graph {{ clock {{ rate {rate}; }} node TestWave w; }}");
+        assert_eq!(build_codes(&show), ["rasl/clock-rate"], "rate {rate}");
+        let node = format!(
+            "graph T {{ node TestWave w; }} graph {{ node T t {{ clock {{ rate {rate}; }} }} }}"
+        );
+        assert_eq!(build_codes(&node), ["rasl/clock-rate"], "rate {rate}");
     }
 }
 
 #[test]
-fn clock_lines_are_checked_on_their_lines() {
-    let found = diagnostics(
-        &read_graph_lines(&tree(
-            "graph {
-    clock { node TestWave a; }
-    clock c d { node TestWave b; }
-    clock 1c { node TestWave e; }
-    clock nb;
-    clock c { rate 1; rate 2; group g; node TestWave f; }
-    node TestWave c;
-    clock f { }
+fn a_clock_blocks_lines_are_checked_on_their_lines() {
+    let found = read_problems(
+        "graph T { node TestWave w; }
+graph {
+    clock fast { rate 1; }
+    node T a { clock; }
+    node T b { clock { rate 1; rate 2; } }
+    node T c { clock { node TestWave x; group g; } }
 }",
-        ))
-        .unwrap_err(),
     );
-    let got: Vec<(&str, usize)> = found.iter().map(|(c, l, _)| (c.as_str(), *l)).collect();
     assert_eq!(
-        got,
+        pairs(&found),
         [
-            ("rasl/clock-syntax", 2),
             ("rasl/clock-syntax", 3),
             ("rasl/clock-syntax", 4),
             ("rasl/clock-syntax", 5),
-            ("rasl/clock-syntax", 6),
             ("rasl/unknown-directive", 6),
-            ("rasl/duplicate-id", 7),
-            ("rasl/duplicate-id", 8),
+            ("rasl/unknown-directive", 6),
         ],
         "{found:#?}"
     );
 }
 
 #[test]
-fn clocks_nest_at_most_four_deep_counting_graph_types() {
-    let four = "graph { clock a { clock b { clock c { clock d { node TestWave w; } } } } }";
-    assert!(build_plan(&tree(four)).is_ok());
-    let five =
-        "graph { clock a { clock b { clock c { clock d { clock e { node TestWave w; } } } } } }";
-    assert_eq!(build_codes(five), ["rasl/clock-depth"]);
-    let through_a_type = "graph Deep { clock x { clock y { node TestWave w; } } }
-        graph { clock a { clock b { clock c { node Deep deep; } } } }";
-    assert_eq!(build_codes(through_a_type), ["rasl/clock-depth"]);
+fn a_second_clock_block_for_one_graph_names_both_places() {
+    // Across the running graph blocks
+    let found = diagnostics(
+        &read_graph_lines(&tree(
+            "graph {\n    clock { rate 1; }\n    node TestWave w;\n}\ngraph {\n    clock { rate 2; }\n}\n",
+        ))
+        .unwrap_err(),
+    );
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(
+        (found[0].0.as_str(), found[0].1),
+        ("rasl/duplicate-clock", 6)
+    );
+    assert!(
+        found[0].2.contains(":2") && found[0].2.contains(":6"),
+        "{}",
+        found[0].2
+    );
+    // In one type's body, and on one node
+    let found = read_problems(
+        "graph T {
+    clock { rate 1; }
+    clock { rate 2; }
+    node TestWave w;
+}
+graph { node T t { clock { rate 1; } clock { rate 2; } } }",
+    );
+    assert_eq!(
+        pairs(&found),
+        [("rasl/duplicate-clock", 3), ("rasl/duplicate-clock", 6)]
+    );
 }
 
 #[test]
-fn an_empty_clock_loads() {
-    let plan = build_plan(&tree("graph { clock idle { rate 2; } node TestWave w; }")).unwrap();
-    assert_eq!(plan.clocks, vec![spec("idle", 0, 2.0)]);
-}
-
-#[test]
-fn a_clock_connect_line_makes_a_live_rate_input_and_its_nodes_forward_only() {
-    let plan = build_plan(&tree(
-        "graph {
-            node TestWave fader;
-            clock live { connect fader; node TestWave w; }
-            node TestWave free;
-        }",
-    ))
+fn a_second_show_clock_block_in_an_included_file_names_both_files() {
+    let loaded = files(
+        &[
+            (
+                "rasl.conf",
+                "graph {\n    clock { rate 1; }\n    node TestWave w;\n}\n@include \"more.conf\";\n",
+            ),
+            ("more.conf", "# more\ngraph {\n    clock { rate 2; }\n}\n"),
+        ],
+        "rasl.conf",
+    )
     .unwrap();
+    let found = diagnostics(&read_graph_lines(&loaded).unwrap_err());
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert_eq!(found[0].0, "rasl/duplicate-clock");
+    assert!(
+        found[0].2.contains("rasl.conf:2") && found[0].2.contains("more.conf:3"),
+        "{}",
+        found[0].2
+    );
+}
+
+#[test]
+fn a_clock_block_on_a_node_of_a_registered_type_is_refused() {
+    let found = read_problems(
+        "graph T {
+    node TestWave inner { clock { rate 2; } }
+}
+graph {
+    node TestWave w {
+        clock { rate 2; }
+    }
+}",
+    );
+    assert_eq!(
+        pairs(&found),
+        [("rasl/clock-place", 6), ("rasl/clock-place", 2)],
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn clock_is_not_a_param_name_and_rate_stays_free() {
+    let found = read_problems(
+        "graph T {\n    param clock s.alpha;\n    node TestSmooth s;\n}\ngraph { node TestWave w; }",
+    );
+    assert_eq!(pairs(&found), [("rasl/graph-type-line", 2)]);
+    // `param rate` and a setting named `rate`, beside the graph's clock rate
+    let plan = build(
+        "graph T {
+            clock { rate 0.5; }
+            param rate s.alpha;
+            node TestSmooth s;
+        }
+        graph { node T t { rate 3; clock { rate 2; } } }",
+    );
+    assert_eq!(plan.clocks[1], spec("t", 1, 2.0));
+    assert_eq!(plan.node_config("t/s").unwrap()["alpha"], 3.0);
+    // Smooth's `rate` input
+    let plan = build(
+        "graph {
+            node TestWave w;
+            node TestWave r;
+            node Smooth s { smooth_period 1s; connect w input; connect r rate; }
+        }",
+    );
+    assert!(plan.edges().any(|e| &*e.target_port == "rate"));
+}
+
+#[test]
+fn a_nested_graphs_connect_line_makes_a_live_rate_input_and_its_nodes_forward_only() {
+    let plan = build(
+        "graph Live { node TestWave w; }
+         graph {
+             node TestWave fader;
+             node Live live { clock { connect fader; } }
+             node TestWave free;
+         }",
+    );
     assert_eq!(
         plan.clock_inputs,
         vec![rasl_graph::ClockInput {
-            clock: ClockId(1),
+            clock: ClockId(2),
             node: Arc::from("fader"),
             port: Arc::from("output"),
         }]
     );
     let level = |node: &str| plan.seekability()[&(Arc::from(node), Arc::from("output"))];
-    assert_eq!(level("w"), rasl_graph::Seekability::ForwardOnly);
+    assert_eq!(level("live/w"), rasl_graph::Seekability::ForwardOnly);
     assert_eq!(level("free"), level("fader"));
 }
 
 #[test]
-fn a_live_rate_input_is_checked() {
-    let codes_of = |text: &str| codes(&read_graph_lines(&tree(text)).unwrap_err());
+fn a_live_rate_input_inside_a_type_names_the_types_nodes() {
+    let plan = build(
+        "graph Live { node TestWave w; }
+         graph Holder {
+             node TestWave fader;
+             node Live live { clock { connect fader; } }
+         }
+         graph { node Holder h; }",
+    );
+    assert_eq!(&*plan.clock_inputs[0].node, "h/fader");
+    assert_eq!(plan.clock_inputs[0].clock, ClockId(3));
+    // A node outside the type is out of its scope
+    let found = read_problems(
+        "graph Live { node TestWave w; }
+graph Holder {
+    node Live live { clock { connect outside; } }
+}
+graph { node TestWave outside; node Holder h; }",
+    );
+    assert_eq!(pairs(&found), [("rasl/graph-type-scope", 3)]);
+}
+
+#[test]
+fn a_live_rate_input_is_checked_on_its_line() {
+    let found = read_problems(
+        "graph T {
+    clock { connect w; }
+    node TestWave w;
+}
+graph {
+    clock { connect f; }
+    node TestWave f;
+    node T a { clock { connect f; connect f; } }
+    node T b { clock { connect f[0~1]; } }
+}",
+    );
     assert_eq!(
-        codes_of("graph { node TestWave f; clock c { connect f; connect f; node TestWave w; } }"),
+        pairs(&found),
+        [
+            ("rasl/clock-input", 2),
+            ("rasl/clock-input", 6),
+            ("rasl/clock-input", 8),
+            ("rasl/clock-input", 9),
+        ],
+        "{found:#?}"
+    );
+    let ty = "graph T { node TestWave w; }";
+    assert_eq!(
+        build_codes(&format!(
+            "{ty} graph {{ node T t {{ clock {{ connect nobody; }} }} }}"
+        )),
         ["rasl/clock-input"]
     );
     assert_eq!(
-        codes_of("graph { node TestWave f; clock c { connect f[0~1]; node TestWave w; } }"),
+        build_codes(&format!(
+            "{ty} graph {{ node TestWave f; node T t {{ clock {{ connect f.nope; }} }} }}"
+        )),
         ["rasl/clock-input"]
     );
-    assert_eq!(
-        codes_of("graph { node TestWave f; clock c { connect f; clock d { node TestWave w; } } }"),
-        ["rasl/clock-input"]
+}
+
+#[test]
+fn a_live_clock_may_not_hold_nested_graphs_yet() {
+    let codes = build_codes(
+        "graph Leaf { node TestWave w; }
+         graph Branch { node Leaf leaf; }
+         graph { node TestWave f; node Branch b { clock { connect f; } } }",
     );
-    assert_eq!(
-        build_codes("graph { clock c { connect nobody; node TestWave w; } }"),
-        ["rasl/clock-input"]
-    );
-    assert_eq!(
-        build_codes("graph { node TestWave f; clock c { connect f.nope; node TestWave w; } }"),
-        ["rasl/clock-input"]
-    );
+    assert_eq!(codes, ["rasl/clock-input"]);
+}
+
+#[test]
+fn a_chain_of_fifty_nested_types_builds_one_clock_per_level() {
+    let mut text = String::new();
+    for level in 1..50 {
+        text += &format!(
+            "graph L{level} {{ clock {{ rate 0.5; }} node L{} inner; }}\n",
+            level + 1
+        );
+    }
+    text += "graph L50 { node TestWave w; }\ngraph { node L1 top; }\n";
+    let plan = build(&text);
+    assert_eq!(plan.clocks.len(), 51);
+    for (index, clock) in plan.clocks.iter().enumerate().skip(1) {
+        assert_eq!(clock.parent, ClockId::from_index(index));
+        assert_eq!(clock.rate, if index < 50 { 0.5 } else { 1.0 });
+    }
+    let innermost = format!("top{}/w", "/inner".repeat(49));
+    assert_eq!(clock_of(&plan, &innermost), ClockId(51));
 }

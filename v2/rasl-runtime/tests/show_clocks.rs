@@ -1,12 +1,13 @@
-//! Show clocks at run time (time model T1, T3): a node on a declared clock sees that clock's
-//! time in `tick.show`; rate commands ease it without a jump; nodes on the root see the wall
-//! clock exactly.
+//! Show clocks at run time: a node on a nested graph's clock sees that clock's time in
+//! `tick.show`; rate commands ease it without a jump; nodes on the show's clock see the wall
+//! clock exactly while it runs at rate 1; an update that moves a kept node to another clock,
+//! or a kept clock inside another, is refused.
 
 mod common;
 
 use common::*;
 use rasl_graph::{ClockId, TickContext};
-use rasl_runtime::{ClockCommand, ClockError, RunPlan, RuntimeError, SimClock};
+use rasl_runtime::{ClockCommand, ClockError, RunPlan, RuntimeError, SimClock, UpdateRefused};
 
 fn shows(log: &SharedLog) -> Vec<(f64, f64, f64)> {
     log.lock()
@@ -17,7 +18,7 @@ fn shows(log: &SharedLog) -> Vec<(f64, f64, f64)> {
         .collect()
 }
 
-/// A plan of two sinks at 10 Hz: `slow` on a clock at half speed, `wall` on the root.
+/// A plan of two sinks at 10 Hz: `slow` on a clock at half speed, `wall` on the show's.
 fn two_sinks() -> (RunPlan, ClockId) {
     let (plan, half) = RunPlan::new(["slow", "wall"]).with_clock("half", None, 0.5);
     (plan.on_clock("slow", half), half)
@@ -54,12 +55,12 @@ async fn test_a_node_on_a_half_speed_clock_sees_half_the_time() {
         assert!(approx(*dt, 0.05));
         assert_eq!(*rate, 0.5);
     }
-    // The root clock is the wall clock, bit for bit
+    // The show's clock at rate 1 is the wall clock, bit for bit
     let log = wall.lock().unwrap();
     for tick in &log.ticks {
         assert_eq!(tick.show.t, tick.t);
         assert_eq!(tick.show.dt, tick.dt);
-        assert_eq!(tick.show.clock, ClockId::ROOT);
+        assert_eq!(tick.show.clock, ClockId::SHOW);
     }
 }
 
@@ -139,320 +140,129 @@ async fn test_bad_clocks_are_refused() {
     ));
 }
 
-#[tokio::test]
-async fn test_a_kept_node_moved_to_a_clock_showing_another_time_is_restarted() {
-    // Moving `wall` onto the half-speed clock would send its show time back: the runtime
-    // restarts it there, built from its settings (time model decision 2). These test nodes
-    // have none, so the update is refused, saying why
-    let (plan, half) = two_sinks();
-    let moved = plan.clone().on_clock("wall", half);
-    let clock = SimClock::new();
-    let mut rt = sim_runtime(
-        plan.clone(),
-        vec![
-            Probe::sink("slow", 10.0).boxed(),
-            Probe::sink("wall", 10.0).boxed(),
-        ],
-        &clock,
-        None,
-    );
-    rt.start_nodes().await.unwrap();
-    clock.set(1.0);
-    rt.tick(&TickContext::new(0, 1.0, 0.0, 1.0), &["slow", "wall"])
-        .await;
-    let refused = rt
-        .apply_update(rasl_runtime::PlanUpdate::new(moved.clone()))
-        .await;
-    assert!(
-        format!("{refused:?}").contains("node wall moves to another show clock"),
-        "{refused:?}"
-    );
-    // Restarting it there explicitly is allowed
-    let mut update = rasl_runtime::PlanUpdate::new(moved);
-    update.restarted = vec!["wall".into()];
-    let (id, node) = Probe::sink("wall", 10.0).boxed();
-    update.nodes = vec![(id.into(), node)];
-    rt.apply_update(update).await.unwrap();
-    rt.stop_nodes().await;
-}
-
-#[tokio::test]
-async fn test_a_kept_node_wrapped_in_a_new_clock_at_rate_one_keeps_running_on_its_time() {
-    // A new clock starts at its parent's time, so `wall` shows the same time there and is
-    // neither restarted nor moved in time (decision 2)
-    let (plan, _) = two_sinks();
-    let (wrapped, same) = plan.clone().with_clock("same", None, 1.0);
-    let wrapped = wrapped.on_clock("wall", same);
+/// Run both sinks of `plan` for 5 ticks, offer `update`, then run 5 more. Returns what
+/// `apply_update` said and the two logs.
+async fn update_after_five(
+    plan: RunPlan,
+    update: rasl_runtime::PlanUpdate,
+) -> (Result<(), rasl_runtime::UpdateError>, SharedLog, SharedLog) {
     let (slow, wall) = (Probe::sink("slow", 10.0), Probe::sink("wall", 10.0));
-    let wall_log = wall.log.clone();
+    let (slow_log, wall_log) = (slow.log.clone(), wall.log.clone());
     let clock = SimClock::new();
     let mut rt = sim_runtime(plan, vec![slow.boxed(), wall.boxed()], &clock, None);
     rt.start_nodes().await.unwrap();
+    let mut update = Some(update);
+    let mut result = Ok(());
     for n in 0..10 {
         let t = n as f64 * 0.1;
         clock.set(t);
         if n == 5 {
-            rt.apply_update(rasl_runtime::PlanUpdate::new(wrapped.clone()))
-                .await
-                .unwrap();
+            result = rt.apply_update(update.take().unwrap()).await;
         }
         rt.tick(&TickContext::new(n, t, 0.0, t), &["slow", "wall"])
             .await;
     }
     rt.stop_nodes().await;
-    // The same object ran every tick, and its show time stayed the wall clock's
-    let log = wall_log.lock().unwrap();
-    assert_eq!(log.ticks.len(), 10);
-    for tick in &log.ticks {
-        assert!(approx(tick.show.t, tick.t), "{} {}", tick.show.t, tick.t);
+    (result, slow_log, wall_log)
+}
+
+/// The old plan ran on through a refused update: each sink ticked every time, never
+/// restarted, and `slow` stayed at half speed and `wall` on the wall clock.
+fn ran_on_untouched(slow: &SharedLog, wall: &SharedLog) {
+    let slow = slow.lock().unwrap();
+    assert_eq!((slow.ticks.len(), slow.starts, slow.stops), (10, 1, 1));
+    for (n, tick) in slow.ticks.iter().enumerate() {
+        assert!(approx(tick.show.t, n as f64 * 0.05), "{}", tick.show.t);
+    }
+    let wall = wall.lock().unwrap();
+    assert_eq!((wall.ticks.len(), wall.starts, wall.stops), (10, 1, 1));
+    for tick in &wall.ticks {
+        assert_eq!(tick.show.t, tick.t);
+        assert_eq!(tick.show.clock, ClockId::SHOW);
     }
 }
 
-/// Removing a clock a node runs on (time model decision 2, the node falling back to the
-/// root): with settings known, the runtime builds the node anew when the times differ.
-mod removed_clock {
-    use std::sync::{LazyLock, Mutex};
-
-    use rasl_graph::{ConfigValue, Node, NodeConfigError, NodeKind, NodeType};
-    use rasl_runtime::{NodeSettings, PlanUpdate};
-    use serde_json::json;
-
-    use super::*;
-
-    /// The ids and logs of the probes built from settings (tests run in parallel).
-    static BUILT: Mutex<Vec<(String, SharedLog)>> = Mutex::new(Vec::new());
-
-    fn build(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
-        let id = config["id"].as_str().unwrap();
-        let probe = Probe::sink(id, 10.0);
-        BUILT
-            .lock()
-            .unwrap()
-            .push((id.to_owned(), probe.log.clone()));
-        Ok(probe.boxed().1)
-    }
-
-    static PROBE: LazyLock<NodeType> = LazyLock::new(|| {
-        NodeType::new("Probe", NodeKind::Sink, build, || json!({})).with_update(probe_update)
-    });
-
-    /// Run `wall` on a clock at `rate` for 5 ticks, then remove the clock. Returns the
-    /// running probe's log, and the log of a probe built for the update, if any.
-    async fn remove_clock_at(rate: f64, id: &str) -> (SharedLog, Option<SharedLog>) {
-        let (plan, one) = RunPlan::new([id]).with_clock("one", None, rate);
-        let mut plan = plan.on_clock(id, one);
-        plan.settings.insert(
-            id.into(),
-            NodeSettings {
-                node_type: &PROBE,
-                config: json!({"id": id}),
-            },
-        );
-        let mut removed = RunPlan::new([id]);
-        removed.settings = plan.settings.clone();
-        let wall = Probe::sink(id, 10.0);
-        let log = wall.log.clone();
-        let clock = SimClock::new();
-        let mut rt = sim_runtime(plan, vec![wall.boxed()], &clock, None);
-        rt.start_nodes().await.unwrap();
-        for n in 0..10 {
-            let t = n as f64 * 0.1;
-            clock.set(t);
-            if n == 5 {
-                rt.apply_update(PlanUpdate::new(removed.clone()))
-                    .await
-                    .unwrap();
-            }
-            rt.tick(&TickContext::new(n, t, 0.0, t), &[id]).await;
+#[tokio::test]
+async fn test_an_update_moving_a_kept_node_to_another_clock_is_refused_and_the_old_plan_runs() {
+    let (plan, half) = two_sinks();
+    let moved = plan.clone().on_clock("wall", half);
+    let (result, slow, wall) =
+        update_after_five(plan.clone(), rasl_runtime::PlanUpdate::new(moved)).await;
+    match result {
+        Err(rasl_runtime::UpdateError::Refused(UpdateRefused::ClockMoved { node, from, to })) => {
+            assert_eq!((&*node, &*from, &*to), ("wall", "", "half"));
         }
-        rt.stop_nodes().await;
-        let fresh = BUILT
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|(built, _)| built == id)
-            .map(|(_, log)| log.clone());
-        (log, fresh)
+        other => panic!("{other:?}"),
     }
-
-    #[tokio::test]
-    async fn test_a_node_on_a_removed_clock_at_rate_one_keeps_running() {
-        let (log, fresh) = remove_clock_at(1.0, "steady").await;
-        assert!(fresh.is_none(), "no node was built");
-        let log = log.lock().unwrap();
-        assert_eq!(log.ticks.len(), 10);
-        assert_eq!(log.stops, 1, "stopped only with the run");
-        for tick in &log.ticks {
-            assert!(approx(tick.show.t, tick.t), "{} {}", tick.show.t, tick.t);
-        }
-    }
-
-    #[tokio::test]
-    async fn test_a_node_on_a_removed_clock_showing_another_time_is_rebuilt_on_the_root() {
-        let (log, fresh) = remove_clock_at(0.5, "halved").await;
-        let old = log.lock().unwrap();
-        assert_eq!(old.ticks.len(), 5, "the old node ran until the update");
-        assert_eq!(old.stops, 1);
-        assert!(approx(old.ticks[4].show.t, 0.2));
-        let fresh = fresh.expect("a node built from its settings");
-        let fresh = fresh.lock().unwrap();
-        assert_eq!(fresh.ticks.len(), 5);
-        assert_eq!(fresh.starts, 1);
-        for tick in &fresh.ticks {
-            assert_eq!(tick.show.t, tick.t);
-            assert_eq!(tick.show.clock, ClockId::ROOT);
-        }
-    }
+    ran_on_untouched(&slow, &wall);
+    // The same move restarting the node is not a move of a running node: it is applied
+    let mut update = rasl_runtime::PlanUpdate::new(plan.clone().on_clock("wall", half));
+    update.restarted = vec!["wall".into()];
+    let (id, node) = Probe::sink("wall", 10.0).boxed();
+    update.nodes = vec![(id.into(), node)];
+    let (result, _, _) = update_after_five(plan, update).await;
+    assert!(result.is_ok(), "{result:?}");
 }
 
-/// Matt's option C for decision 2: a moved node whose clock shows another time is restarted
-/// only if it is Stateful and does not rebase; one that rebases is told the two times at
-/// the swap; a Pure or External one keeps running as it is.
-mod moved_by_time_model {
-    use rasl_graph::TimeModel;
-    use rasl_runtime::{NodeTime, PlanUpdate};
-
-    use super::*;
-
-    /// Move `wall` from the root onto the half-speed clock before tick 5, with `time` as
-    /// its time in the new plan. Returns its log.
-    async fn move_wall(time: NodeTime) -> SharedLog {
-        let (plan, half) = two_sinks();
-        let mut moved = plan.clone().on_clock("wall", half);
-        moved.node_time.insert("wall".into(), time);
-        let (slow, wall) = (Probe::sink("slow", 10.0), Probe::sink("wall", 10.0));
-        let log = wall.log.clone();
-        let clock = SimClock::new();
-        let mut rt = sim_runtime(plan, vec![slow.boxed(), wall.boxed()], &clock, None);
-        rt.start_nodes().await.unwrap();
-        for n in 0..10 {
-            let t = n as f64 * 0.1;
-            clock.set(t);
-            if n == 5 {
-                rt.apply_update(PlanUpdate::new(moved.clone()))
-                    .await
-                    .unwrap();
-            }
-            rt.tick(&TickContext::new(n, t, 0.0, t), &["slow", "wall"])
-                .await;
+#[tokio::test]
+async fn test_an_update_putting_a_kept_clock_inside_another_is_refused_and_the_old_plan_runs() {
+    let (plan, half) = two_sinks();
+    let (plan, _) = plan.with_clock("outer", None, 1.0);
+    // `half` moves inside `outer`: kept by path, another parent
+    let (moved, outer) = RunPlan::new(["slow", "wall"]).with_clock("outer", None, 1.0);
+    let (moved, half_inside) = moved.with_clock("half", Some(outer), 0.5);
+    let moved = moved.on_clock("slow", half_inside);
+    let (result, slow, wall) = update_after_five(
+        plan.on_clock("slow", half),
+        rasl_runtime::PlanUpdate::new(moved),
+    )
+    .await;
+    match result {
+        Err(rasl_runtime::UpdateError::Refused(UpdateRefused::ClockReparented {
+            clock,
+            from,
+            to,
+        })) => {
+            assert_eq!((&*clock, &*from, &*to), ("half", "", "outer"));
         }
-        rt.stop_nodes().await;
-        log
+        other => panic!("{other:?}"),
     }
+    ran_on_untouched(&slow, &wall);
+}
 
-    #[tokio::test]
-    async fn test_a_moved_node_that_rebases_is_told_both_clocks_times_at_the_swap() {
-        let log = move_wall(NodeTime {
-            model: TimeModel::Stateful,
-            rebases: true,
-        })
-        .await;
-        let log = log.lock().unwrap();
-        assert_eq!(log.ticks.len(), 10, "kept running");
-        assert_eq!(log.stops, 1);
-        // At the last tick before the swap (0.4 s) the root showed 0.4, the half clock 0.2
-        assert_eq!(log.rebases.len(), 1);
-        let (from, to) = log.rebases[0];
-        assert!(approx(from, 0.4) && approx(to, 0.2), "{from} {to}");
-        assert!(approx(log.ticks[5].show.t, 0.25));
-    }
-
-    #[tokio::test]
-    async fn test_a_moved_pure_or_external_node_keeps_running_on_the_new_clocks_time() {
-        for model in [TimeModel::Pure, TimeModel::External] {
-            let log = move_wall(NodeTime {
-                model,
-                rebases: false,
-            })
-            .await;
-            let log = log.lock().unwrap();
-            assert_eq!(log.ticks.len(), 10, "{model:?} kept running");
-            assert!(log.rebases.is_empty());
-            assert!(approx(log.ticks[5].show.t, 0.25));
+/// Run `n` on `old` for 5 ticks at 10 Hz, apply `new`, run 2 more.
+async fn updated(old: RunPlan, new: RunPlan) -> SharedLog {
+    let probe = Probe::sink("n", 10.0);
+    let log = probe.log.clone();
+    let clock = SimClock::new();
+    let mut rt = sim_runtime(old, vec![probe.boxed()], &clock, None);
+    rt.start_nodes().await.unwrap();
+    for k in 0..7 {
+        let t = k as f64 * 0.1;
+        clock.set(t);
+        if k == 5 {
+            rt.apply_update(rasl_runtime::PlanUpdate::new(new.clone()))
+                .await
+                .unwrap();
         }
+        rt.tick(&TickContext::new(k, t, 0.0, t), &["n"]).await;
     }
+    rt.stop_nodes().await;
+    log
+}
 
-    /// Run `n` on `old` for 5 ticks at 10 Hz, apply `new` (with `time` for `n`), run 2 more.
-    async fn moved(old: RunPlan, mut new: RunPlan, time: NodeTime) -> SharedLog {
-        new.node_time.insert("n".into(), time);
-        let probe = Probe::sink("n", 10.0);
-        let log = probe.log.clone();
-        let clock = SimClock::new();
-        let mut rt = sim_runtime(old, vec![probe.boxed()], &clock, None);
-        rt.start_nodes().await.unwrap();
-        for k in 0..7 {
-            let t = k as f64 * 0.1;
-            clock.set(t);
-            if k == 5 {
-                rt.apply_update(PlanUpdate::new(new.clone())).await.unwrap();
-            }
-            rt.tick(&TickContext::new(k, t, 0.0, t), &["n"]).await;
-        }
-        rt.stop_nodes().await;
-        log
+#[tokio::test]
+async fn test_a_node_on_a_clock_whose_id_changes_keeps_its_show_dt() {
+    // `a` goes, so `b` (with `n` on it) changes slot: the same path, so not a move at all
+    let (old, _) = RunPlan::new(["n"]).with_clock("a", None, 1.0);
+    let (old, b_old) = old.with_clock("b", None, 0.5);
+    let (new, b_new) = RunPlan::new(["n"]).with_clock("b", None, 0.5);
+    assert_ne!(b_old, b_new);
+    let log = updated(old.on_clock("n", b_old), new.on_clock("n", b_new)).await;
+    let log = log.lock().unwrap();
+    assert_eq!(log.starts, 1);
+    for tick in &log.ticks[1..] {
+        assert!(approx(tick.show.dt, 0.05), "{}", tick.show.dt);
     }
-
-    const REBASES: NodeTime = NodeTime {
-        model: TimeModel::Stateful,
-        rebases: true,
-    };
-    const PURE: NodeTime = NodeTime {
-        model: TimeModel::Pure,
-        rebases: false,
-    };
-
-    #[tokio::test]
-    async fn test_a_move_to_another_clock_that_takes_the_same_id_starts_with_its_own_dt() {
-        // `n` is on `a` (id 1); the update drops `a`, so `b` becomes id 1, and moves `n`
-        // there. Same id, another clock: its first show.dt is `b`'s own, not `b` minus `a`
-        let (old, a) = RunPlan::new(["n"]).with_clock("a", None, 1.0);
-        let (old, _) = old.with_clock("b", None, 2.0);
-        let (new, b) = RunPlan::new(["n"]).with_clock("b", None, 2.0);
-        assert_eq!(a, b);
-        for time in [REBASES, PURE] {
-            let log = moved(
-                old.clone().on_clock("n", a),
-                new.clone().on_clock("n", b),
-                time,
-            )
-            .await;
-            let log = log.lock().unwrap();
-            let first = &log.ticks[5].show;
-            assert!(approx(first.dt, 0.2), "{time:?}: {}", first.dt);
-            assert!(approx(log.ticks[6].show.dt, 0.2));
-        }
-    }
-
-    #[tokio::test]
-    async fn test_a_node_on_a_clock_whose_id_changes_keeps_its_show_dt() {
-        // `a` goes, so `b` (with `n` on it) moves from id 2 to id 1: not a move at all
-        let (old, _) = RunPlan::new(["n"]).with_clock("a", None, 1.0);
-        let (old, b_old) = old.with_clock("b", None, 0.5);
-        let (new, b_new) = RunPlan::new(["n"]).with_clock("b", None, 0.5);
-        let log = moved(old.on_clock("n", b_old), new.on_clock("n", b_new), PURE).await;
-        let log = log.lock().unwrap();
-        assert!(log.rebases.is_empty());
-        for tick in &log.ticks[1..] {
-            assert!(approx(tick.show.dt, 0.05), "{}", tick.show.dt);
-        }
-        assert!(approx(log.ticks[6].show.t, 0.3));
-    }
-
-    #[tokio::test]
-    async fn test_a_move_between_two_kept_clocks_rebases_from_both_their_times() {
-        // The clocks do not change (no new clock tables): the times come from the same ones
-        let (p, one) = RunPlan::new(["n"]).with_clock("one", None, 1.0);
-        let (p, two) = p.with_clock("two", None, 0.5);
-        let log = moved(p.clone().on_clock("n", one), p.on_clock("n", two), REBASES).await;
-        let log = log.lock().unwrap();
-        assert_eq!(log.rebases.len(), 1);
-        let (from, to) = log.rebases[0];
-        assert!(approx(from, 0.4) && approx(to, 0.2), "{from} {to}");
-        // Its last show time is read on the new clock: dt is the new clock's own
-        assert!(
-            approx(log.ticks[5].show.dt, 0.05),
-            "{}",
-            log.ticks[5].show.dt
-        );
-    }
+    assert!(approx(log.ticks[6].show.t, 0.3));
 }

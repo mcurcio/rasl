@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use ndarray::ArrayView2;
-use rasl_graph::{Acquired, ClockId, Edge, FrameHeader, NodeError, PortIo, ShowTime, TickContext};
+use rasl_graph::{Acquired, Edge, FrameHeader, NodeError, PortIo, ShowTime, TickContext};
 use rasl_signal::{Frame, PayloadType};
 
 use crate::clocks::ShowClocks;
@@ -121,8 +121,6 @@ pub(crate) struct Routing {
     back_edges: usize,
     programs: HashMap<Arc<str>, Programs>,
     pushed_nodes: Vec<Arc<str>>,
-    /// The declared clock of each node on one (the rest are on the root).
-    node_clocks: HashMap<Arc<str>, ClockId>,
 }
 
 impl Routing {
@@ -184,11 +182,6 @@ impl Routing {
             back_edges: plan.back_edges.len(),
             programs,
             pushed_nodes,
-            node_clocks: plan
-                .node_clocks
-                .iter()
-                .map(|(id, clock)| (Arc::clone(id), *clock))
-                .collect(),
         }
     }
 }
@@ -654,33 +647,33 @@ impl Executor {
             // different rates runs whenever any of them is due, so dt varies
             let dt = (tick.wall_time - runtime.last_invoke_time).max(0.0);
             runtime.last_invoke_time = tick.wall_time;
-            let clock = self
-                .routing
-                .node_clocks
-                .get(id)
-                .copied()
-                .unwrap_or(ClockId::ROOT);
-            let show = match self.clocks.get(clock) {
-                // The root clock is the wall clock, and its dt today's dt, bit for bit
-                None => ShowTime::root(tick.t, dt),
-                Some((s, rate)) => {
-                    // A node new to this clock has no last show time on it: its first dt
-                    // is its wall dt at the clock's rate now
-                    let show_dt = if runtime.show_clock == clock && runtime.last_show.is_finite() {
-                        (s - runtime.last_show).max(0.0)
-                    } else {
-                        dt * rate
-                    };
-                    ShowTime {
-                        t: s,
-                        dt: show_dt,
-                        rate,
-                        clock,
-                    }
+            // Its clock was resolved to a table slot at install: an index, no lookup
+            let clock = runtime.show_clock;
+            let entry = self.clocks.entry(clock);
+            let show = if entry.root_chain {
+                // A chain that inherits to the root is the wall clock, and its dt today's
+                // dt, bit for bit
+                ShowTime {
+                    t: tick.t,
+                    dt,
+                    rate: 1.0,
+                    clock,
+                }
+            } else {
+                // Its first pull has no last show time: its wall dt at the clock's rate now
+                let show_dt = if runtime.last_show.is_finite() {
+                    (entry.time.s - runtime.last_show).max(0.0)
+                } else {
+                    dt * entry.time.rate
+                };
+                ShowTime {
+                    t: entry.time.s,
+                    dt: show_dt,
+                    rate: entry.time.rate,
+                    clock,
                 }
             };
             runtime.last_show = show.t;
-            runtime.show_clock = clock;
             let node_tick = tick.for_node(dt, show);
             let mut io = NodeIo {
                 ports: &mut runtime.ports,

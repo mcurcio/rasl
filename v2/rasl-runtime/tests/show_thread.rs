@@ -467,55 +467,11 @@ async fn test_a_clock_command_sent_during_an_update_applies_to_the_clocks_it_ins
     rt.run().await.unwrap();
     assert!(driver.await.unwrap().is_ok(), "the update was applied");
     let set = rt.clock_set();
-    assert_eq!(set.len(), 3, "the update's clocks");
-    assert_eq!(set.at(one, 1e6).1, 2.0, "the command reached clock one");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_a_clock_command_waits_for_an_update_that_kept_a_moved_node() {
-    // `moved` goes from clock one to clock two, both at rate 1 and never eased: the update
-    // keeps it running. A stop on two sent just after the update must wait for the swap.
-    // Applied while the show is still preparing the update (its pulls are slow here), two
-    // would freeze from then while `moved` runs on one until the swap, and go back in show
-    // time there
-    let (p, one) = plan(&["moved"], &[]).with_clock("one", None, 1.0);
-    let (p, two) = p.with_clock("two", None, 1.0);
-    let moved = Probe::sink("moved", 100.0);
-    *moved.during.lock().unwrap() = Some(Box::new(|| {
-        std::thread::sleep(Duration::from_millis(40));
-    }));
-    let log = moved.log.clone();
-    let mut rt = threaded(p.on_clock("moved", one), vec![moved.boxed()]);
-    let handle = rt.handle();
-    // The update's new node starts slowly, so the show runs on the old plan a while
-    let new = Probe::new("new");
-    *new.on_start.lock().unwrap() = Some(Box::new(|| {
-        std::thread::sleep(Duration::from_millis(150));
-    }));
-    let (next, _) = plan(&["new", "moved"], &[]).with_clock("one", None, 1.0);
-    let (next, _) = next.with_clock("two", None, 1.0);
-    let mut update = PlanUpdate::new(next.on_clock("moved", two));
-    update.added = vec!["new".into()];
-    update.nodes = vec![("new".into(), new.boxed().1)];
-    let driver = tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let done = handle.request_update(update).unwrap();
-        tokio::time::sleep(Duration::from_millis(5)).await;
-        handle.clock("two", rasl_runtime::ClockCommand::Stop { seconds: 0.0 });
-        let applied = done.await.unwrap();
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        handle.stop();
-        applied
-    });
-    rt.run().await.unwrap();
-    assert!(driver.await.unwrap().is_ok(), "the update was applied");
-    let log = log.lock().unwrap();
-    assert_eq!(log.starts, 1, "the moved node was not restarted");
-    for w in log.ticks.windows(2) {
-        assert!(w[1].show.t >= w[0].show.t, "show time went back: {w:?}");
-    }
-    // The stop did reach clock two, after the swap
-    let last = log.ticks.last().unwrap();
-    assert_eq!(last.show.clock, two);
-    assert_eq!(last.show.rate, 0.0);
+    assert_eq!(
+        set.len(),
+        4,
+        "the root, the show's clock and the update's two"
+    );
+    let rate = set.at(one, 1e6).expect("one is scheduled").rate;
+    assert_eq!(rate, 2.0, "the command reached clock one");
 }
