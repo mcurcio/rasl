@@ -7,6 +7,8 @@
 //!
 //! - [`load_document`] / [`parse_document`]: a file or a text as a [`Rendered`]; any error knobly
 //!   finds is a [`ConfigError`], and its warnings are logged.
+//! - [`load_files`] / [`Load::of_texts`]: one [`Load`] of a config's files, with their
+//!   [`FilesVersion`] and every file read (what the config reload hands on and watches).
 //! - [`shipped_source`]: the graph files that ship with rasl, included as
 //!   `@include "rasl:<name>";`. They are compiled into the binary ([`SHIPPED`]), so a config
 //!   finds them wherever rasl runs; their resolved path is `rasl:<name>.conf`.
@@ -15,7 +17,7 @@
 //! (error messages, and the editor's columns, are in characters). The copy converts them.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use knobly::io::{memory_source, DocumentSource, LoadContext, PortError};
@@ -160,18 +162,7 @@ pub fn is_program_code(code: &str) -> bool {
 /// [`LoadError::NotFound`] if the file does not exist, [`LoadError::Config`] for a problem
 /// knobly finds in the files, [`LoadError::Read`] if knobly cannot read the root file.
 pub fn load_document(path: impl AsRef<Path>) -> Result<Rendered, LoadError> {
-    let path = path.as_ref();
-    if !path.exists() {
-        return Err(LoadError::NotFound(path.display().to_string()));
-    }
-    let root = path.to_string_lossy().into_owned();
-    let graph = processor(knobly::files::file_source())
-        .load(&root)
-        .map_err(|e| LoadError::Read(e.to_string()))?;
-    Ok(check_rendered(convert(
-        &knobly::rendered::render(&graph),
-        &root,
-    ))?)
+    load_files(path.as_ref()).into_tree()
 }
 
 /// Config texts in memory, by path, loaded from `root` (its `@include` lines read the others):
@@ -193,17 +184,44 @@ pub fn load_texts_with_shipped(
     root: &str,
     shipped: &[(&str, &str)],
 ) -> Result<Rendered, LoadError> {
+    texts_load(files, root, shipped).into_tree()
+}
+
+fn texts_load(files: &[(&str, &str)], root: &str, shipped: &[(&str, &str)]) -> Load {
     let map: BTreeMap<String, String> = files
         .iter()
         .map(|(p, t)| (p.to_string(), t.to_string()))
         .collect();
-    let graph = processor_with(memory_source(Arc::new(RwLock::new(map))), shipped)
-        .load(root)
-        .map_err(|e| LoadError::Read(e.to_string()))?;
-    Ok(check_rendered(convert(
-        &knobly::rendered::render(&graph),
+    load_with(
+        processor_with(memory_source(Arc::new(RwLock::new(map))), shipped),
         root,
-    ))?)
+    )
+}
+
+/// One load of `root` through `processor`: knobly reads the files, rasl converts and checks
+/// the tree. A root knobly cannot read gives [`Load::Unreadable`].
+fn load_with(processor: Processor, root: &str) -> Load {
+    let graph = match processor.load(root) {
+        Ok(graph) => graph,
+        Err(e) => {
+            return Load::Unreadable {
+                error: ReadError::Read(e.to_string()),
+                paths: vec![PathBuf::from(root)],
+            }
+        }
+    };
+    let tree = convert(&knobly::rendered::render(&graph), root);
+    let version = FilesVersion::of(tree.documents());
+    let paths = tree
+        .documents()
+        .iter()
+        .map(|d| PathBuf::from(&d.path))
+        .collect();
+    Load::Loaded {
+        version,
+        tree: check_rendered(tree),
+        paths,
+    }
 }
 
 /// Parse config text as a rendered tree, named [`TEXT_PATH`] in messages. An `@include` in it
@@ -404,5 +422,129 @@ fn convert(tree: &knobly::rendered::Rendered, root: &str) -> Rendered {
         origin,
         top,
         diagnostics,
+    )
+}
+
+/// A fingerprint of the saved files one load read: every file, by path and text (Python's
+/// `rasl.config.locks.version_of`). Equal for two loads of the same texts.
+///
+/// Made only by a load ([`load_files`], [`Load::of_texts`]), never from a client's text:
+/// a version a client sends back is a plain string, compared with [`FilesVersion::as_str`].
+/// Until knobly's own version lands (editor slice 3e) it is the sha-256 Python computes, as
+/// 64 lower-case hex digits; then it is knobly's `graph.version`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FilesVersion(Arc<str>);
+
+impl FilesVersion {
+    /// The version as text, as the API sends it.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// The version of `documents`, in load order: each path, a NUL, its text, a NUL.
+    fn of(documents: &[Document]) -> Self {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+        let mut digest = Sha256::new();
+        for document in documents {
+            digest.update(document.path.as_bytes());
+            digest.update(b"\0");
+            digest.update(document.text.as_bytes());
+            digest.update(b"\0");
+        }
+        let mut hex = String::with_capacity(64);
+        for byte in digest.finalize() {
+            let _ = write!(hex, "{byte:02x}");
+        }
+        Self(Arc::from(hex))
+    }
+}
+
+impl std::fmt::Display for FilesVersion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Why no load happened: the root file could not be read at all.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ReadError {
+    /// The root file does not exist.
+    #[error("Config file not found: {0}")]
+    NotFound(String),
+    /// knobly could not read it (mid-rename, a permission, the share gone).
+    #[error("{0}")]
+    Read(String),
+}
+
+impl From<ReadError> for LoadError {
+    fn from(error: ReadError) -> Self {
+        match error {
+            ReadError::NotFound(path) => LoadError::NotFound(path),
+            ReadError::Read(message) => LoadError::Read(message),
+        }
+    }
+}
+
+/// One load of a config's files, as knobly's watch hands it over (`WatchEvent`, editor
+/// slice 3e); until then made by [`load_files`].
+#[derive(Debug, Clone)]
+pub enum Load {
+    /// knobly read the files. `tree` is `Err` when it or rasl found a problem in them: the
+    /// files still have a version.
+    Loaded {
+        /// What was read.
+        version: FilesVersion,
+        /// The rendered config, or the problem placed in the files.
+        tree: Result<Rendered, ConfigError>,
+        /// Every file the load read, broken ones included (a shipped file by its `rasl:`
+        /// name, which no file on disk has): what to watch next.
+        paths: Vec<PathBuf>,
+    },
+    /// The root file could not be read: no version.
+    Unreadable {
+        /// Why.
+        error: ReadError,
+        /// What to watch next: the root file.
+        paths: Vec<PathBuf>,
+    },
+}
+
+impl Load {
+    /// A load of config texts in memory, by path, from `root` (its `@include` lines read
+    /// the others): for tests, and for a config that is not on disk. A `root` that is not
+    /// one of them is [`Load::Unreadable`].
+    pub fn of_texts(files: &[(&str, &str)], root: &str) -> Load {
+        texts_load(files, root, SHIPPED)
+    }
+
+    /// The files the load read, or the root file when it read none.
+    pub(crate) fn paths(&self) -> &[PathBuf] {
+        match self {
+            Load::Loaded { paths, .. } | Load::Unreadable { paths, .. } => paths,
+        }
+    }
+
+    /// The rendered config, or why there is none.
+    fn into_tree(self) -> Result<Rendered, LoadError> {
+        match self {
+            Load::Loaded { tree, .. } => Ok(tree?),
+            Load::Unreadable { error, .. } => Err(error.into()),
+        }
+    }
+}
+
+/// Load the config at `path` and every file it includes (shipped ones too), with their
+/// version. Blocking file I/O: run it off the runtime's worker threads (`spawn_blocking`).
+pub fn load_files(path: &Path) -> Load {
+    if !path.exists() {
+        return Load::Unreadable {
+            error: ReadError::NotFound(path.display().to_string()),
+            paths: vec![path.to_path_buf()],
+        };
+    }
+    load_with(
+        processor(knobly::files::file_source()),
+        &path.to_string_lossy(),
     )
 }

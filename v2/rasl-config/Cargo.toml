@@ -21,7 +21,11 @@ serde_json.workspace = true
 tracing.workspace = true
 regex.workspace = true
 knobly.workspace = true
-
+# Applying (`reload`): the reload task sends plan updates to the runtime, on tokio.
+rasl-runtime.workspace = true
+tokio = { workspace = true, features = ["sync", "time", "rt"] }
+# The files version until knobly's own (editor slice 3e).
+sha2.workspace = true
 
 [dev-dependencies]
 # Linked for the shipped-config plan check (tests/shipped_plans.rs), whose node types they register.
@@ -29,7 +33,6 @@ rasl-nodes.workspace = true
 rasl-devices.workspace = true
 serde_json.workspace = true
 # The palette graph tests (tests/palette_graph.rs) run the shipped graph types on the runtime.
-rasl-runtime.workspace = true
 rasl-color.workspace = true
 ndarray.workspace = true
 tokio.workspace = true

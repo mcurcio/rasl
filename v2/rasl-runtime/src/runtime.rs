@@ -797,16 +797,17 @@ impl Runtime {
 
     /// Stop every node, downstream first, then close every resource.
     ///
-    /// No tick rings the bell meanwhile, so a thread does, every millisecond: a node whose
-    /// stop writes to its I/O task and waits for it is woken.
+    /// No tick rings the bell meanwhile, and the show is here, not running: every write to
+    /// a mailbox or queue is the control side's, so each wakes its reader at once
+    /// ([`Bell::wake_at_once`]). A node whose stop writes to its I/O task and waits for it is
+    /// woken by that write.
     pub async fn stop_nodes(&mut self) {
         let plan = Arc::clone(&self.plan);
-        let ringer = BellRinger::start(self.bell.clone(), self.relay.clone());
+        let _at_once = self.bell.wake_at_once();
         stop_all(&plan, &mut self.show_mut().nodes).await;
         self.resources.close_all().await;
         let resources = Arc::clone(&self.resources);
         self.show_mut().release_end_ticks(&resources);
-        ringer.stop();
     }
 
     /// After a run on the show thread: stop the relay thread, and make a fresh bell for the
@@ -1549,44 +1550,31 @@ const CLOCK_LEAD: f64 = 0.02;
 
 const CONTROL_POLL: Duration = Duration::from_millis(100);
 
-/// While nodes stop, the bell is rung this often.
-const RING_WHILE_STOPPING: Duration = Duration::from_millis(1);
-
-/// A thread that rings the bell (or wakes the relay's marked readers itself, inline) until
-/// stopped.
-struct BellRinger {
-    done: Arc<std::sync::atomic::AtomicBool>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl BellRinger {
-    fn start(bell: Bell, relay: Option<Arc<BellRelay>>) -> Self {
-        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let flag = Arc::clone(&done);
-        let thread = std::thread::Builder::new()
-            .name("rasl-bell-stop".into())
-            .spawn(move || {
-                while !flag.load(Ordering::Acquire) {
-                    match &relay {
-                        Some(relay) => relay.wake_marked(),
-                        None => bell.ring(),
-                    }
-                    std::thread::sleep(RING_WHILE_STOPPING);
-                }
-            })
-            .map_err(|e| tracing::warn!(error = %e, "bell_ringer_not_started"))
-            .ok();
-        Self { done, thread }
-    }
-
-    fn stop(self) {
-        self.done.store(true, Ordering::Release);
-        if let Some(thread) = self.thread {
-            let _ = thread.join();
-        }
-    }
-}
-
 /// While commands wait for room in the show's queue, the control side looks again this
 /// often.
 const QUEUED_RETRY: Duration = Duration::from_millis(1);
+
+impl Runtime {
+    /// A runtime that runs `plan` only when ticked by hand ([`crate::Ticker`]), for the
+    /// editor's preview: the show inline ([`ShowMode::Inline`]) on a [`crate::SimClock`] of
+    /// its own at 0, and no node disabled for failing.
+    ///
+    /// Shares nothing with any other runtime: its own nodes (`nodes`), clocks, resources and
+    /// statistics. Touches no process-wide state: not tokio's clock (the parity tracer pauses
+    /// it; this never does), no real-time setting, no socket of its own.
+    ///
+    /// # Errors
+    /// [`RuntimeError`] if a node declares a rate that is not a positive, finite number, or
+    /// the plan and its node objects do not match.
+    pub fn headless(plan: RunPlan, nodes: Vec<crate::NamedNode>) -> Result<Runtime, RuntimeError> {
+        let options = RuntimeOptions {
+            max_consecutive_errors: None,
+            clock: Some(Arc::new(crate::SimClock::new())),
+            show: ShowMode::Inline,
+            // Preview never reloads, and a clock with a live input is not seekable, so
+            // nothing here ever eases back.
+            transition: 0.0,
+        };
+        Runtime::new(plan, nodes, options)
+    }
+}

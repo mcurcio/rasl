@@ -56,6 +56,7 @@ pub use plan::{
     edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, NewSettings, NodeObjectsError,
     NodeSettings, PlanUpdate, PortKey, RunPlan, SimpleInput, MAX_TRANSITION_S,
 };
+pub use realtime::set_idle_priority;
 pub use resources::ResourceRegistry;
 pub use runtime::{
     start_retry_delay, Runtime, RuntimeError, RuntimeHandle, RuntimeOptions, StartRetry,

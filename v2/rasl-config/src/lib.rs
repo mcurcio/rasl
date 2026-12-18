@@ -14,6 +14,8 @@
 //! - [`build`]: a rendered config as an execution plan.
 //! - [`settings`]: the `ui` and `runtime` blocks.
 //! - [`frames`]: the included files an editor draws around their nodes.
+//! - [`reload`]: Applying: a change to the files taken to the running show, reported as
+//!   change events and STATUS.
 
 pub mod build;
 pub mod connect;
@@ -24,12 +26,15 @@ pub mod frames;
 pub mod load;
 pub mod node_directive;
 mod py;
+pub mod reload;
 pub mod settings;
 pub mod structure;
 pub mod tree;
 
-pub use build::{build_plan, load_config, parse_config};
+pub use build::{build, build_plan, load_config, parse_config, Built};
 pub use error::{config_error, config_warning, ConfigError};
-pub use load::{load_document, parse_document, LoadError};
+pub use load::{
+    load_document, load_files, parse_document, FilesVersion, Load, LoadError, ReadError,
+};
 pub use rasl_graph::ConfigValue;
 pub use tree::{Directive, Rendered, Value};

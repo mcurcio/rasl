@@ -11,8 +11,8 @@
 //   watched config";
 // - `previewEdits` and `applyEdits` answer an outcome with `refused` (index 0, [`NOT_YET`]);
 // - `configChanged` yields nothing without a watched config, as Python's; with one it yields
-//   the last reload's outcome at once and again each time a reload ends, with `version` "",
-//   what Python sends when it cannot read the files' version;
+//   the last reload's outcome at once and again each time a reload ends, with `version` the
+//   files version (Python's sha-256 of the files), "" when the root file cannot be read;
 // - `previewNode` answers a node whose `error` is [`NOT_YET`].
 //
 // `nodeTypes` and `payloadTypes` are answered from the registries the config layer builds
@@ -35,6 +35,8 @@ use async_graphql::{
 };
 use futures_util::Stream;
 
+use rasl_config::reload::ChangeEvent;
+use rasl_config::FilesVersion;
 use rasl_graph::{node_registry, NodeType as Registered};
 use rasl_signal::{payload_registry, PayloadType as Payload};
 
@@ -529,7 +531,7 @@ impl EditorQuery {
     // The graph as the config files write it: null without a watched config, as Python's;
     // with one, an error saying what to do instead (not ported yet).
     async fn config_graph(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<ConfigGraph>> {
-        match super::schema::state(ctx).session().watched() {
+        match &super::schema::state(ctx).changes().status().watching {
             None => Ok(None),
             Some(watched) => Err(async_graphql::Error::new(not_shown(watched))),
         }
@@ -605,30 +607,75 @@ pub(crate) struct EditorSubscription;
 
 #[Subscription]
 impl EditorSubscription {
-    // Nothing when the config is not watched, as Python's. Otherwise the last reload's
-    // outcome now, then each time a reload ends (Python checks every `intervalMs`; this
-    // waits for the reload itself, so the argument changes nothing).
+    // Nothing when the config is not watched, as Python's (the stream of a fixed STATUS
+    // yields nothing). Otherwise STATUS now, then each reload as it ends and each STATUS
+    // sent (the root file became unreadable), with `version` the files version on disk (""
+    // when the root file could not be read), never the running one. Python checks every
+    // `intervalMs`; this waits for the reload itself, so the argument changes nothing.
     async fn config_changed(
         &self,
         ctx: &Context<'_>,
         #[graphql(default = 1000)] interval_ms: i32,
     ) -> impl Stream<Item = ConfigChange> {
         let _ = interval_ms;
-        let session = super::schema::state(ctx).session();
-        let reloads = session.watched().map(|_| session.reloads());
-        futures_util::stream::unfold((reloads, true), |(reloads, first)| async move {
-            let mut reloads = reloads?;
-            if !first {
-                // The session is gone: the server is stopping
-                reloads.changed().await.ok()?;
+        let stream = super::schema::state(ctx).changes().subscribe();
+        let start = (stream, Reported::default());
+        futures_util::stream::unfold(start, |(mut stream, mut reported)| async move {
+            loop {
+                if let Some(change) = reported.change(stream.next().await?) {
+                    return Some((change, (stream, reported)));
+                }
             }
-            let outcome = reloads.borrow_and_update().clone();
-            let change = ConfigChange {
-                version: String::new(),
-                last_reload_ok: outcome.as_ref().map(|r| r.ok),
-                last_reload_error: outcome.and_then(|r| r.error),
-            };
-            Some((change, (Some(reloads), false)))
         })
+    }
+}
+
+/// What one `configChanged` subscription has seen: the files version, as the stream's
+/// files events give it (STATUS and SAVED), so every change carries the files on disk, as
+/// Python's does, whichever version the reload that ended ran.
+#[derive(Default)]
+struct Reported {
+    files: Option<FilesVersion>,
+}
+
+impl Reported {
+    // The change a client sees for `event`: STATUS and each reload's end, with `version`
+    // the files version ("" when the root file could not be read); nothing for the other
+    // events (the schema has no field for them until the editor's change events).
+    fn change(&mut self, event: ChangeEvent) -> Option<ConfigChange> {
+        let version = |files: &Option<FilesVersion>| {
+            files.as_ref().map(ToString::to_string).unwrap_or_default()
+        };
+        match event {
+            ChangeEvent::Status(status) => {
+                self.files.clone_from(&status.files);
+                Some(ConfigChange {
+                    version: version(&self.files),
+                    last_reload_ok: status.last_reload.as_ref().map(|r| r.problem.is_none()),
+                    last_reload_error: status
+                        .last_reload
+                        .as_ref()
+                        .and_then(|r| r.problem.as_ref())
+                        .map(ToString::to_string),
+                })
+            }
+            ChangeEvent::Saved { files } => {
+                self.files = Some(files);
+                None
+            }
+            ChangeEvent::Reloaded { .. } => Some(ConfigChange {
+                version: version(&self.files),
+                last_reload_ok: Some(true),
+                last_reload_error: None,
+            }),
+            ChangeEvent::ReloadFailed { problem, .. } => Some(ConfigChange {
+                version: version(&self.files),
+                last_reload_ok: Some(false),
+                last_reload_error: Some(problem.to_string()),
+            }),
+            ChangeEvent::Superseded { .. }
+            | ChangeEvent::NeedsRestart { .. }
+            | ChangeEvent::Settled { .. } => None,
+        }
     }
 }

@@ -441,7 +441,8 @@ async fn a_live_rate_reaches_graphs_inside_and_commands_on_them_keep_time_contin
                 .unwrap(),
             40 => {
                 let mut edited = load("tree-edit", &text("clock { rate 3; }"));
-                let update = rasl_app::reload::plan_update(&running, &mut edited).unwrap();
+                let update =
+                    rasl_config::reload::plan_update(&running, edited.next_plan()).unwrap();
                 runtime.apply_update(update).await.unwrap();
             }
             _ => {}
@@ -491,7 +492,7 @@ async fn a_reload_removing_the_live_input_keeps_the_subtree_integrating() {
                     "node Leaf extra { clock { rate 0.5; } }",
                 ),
             );
-            let update = rasl_app::reload::plan_update(&running, &mut edited).unwrap();
+            let update = rasl_config::reload::plan_update(&running, edited.next_plan()).unwrap();
             runtime.apply_update(update).await.unwrap();
         }
         tick(&mut runtime, &clock, n, &sinks).await;

@@ -26,6 +26,7 @@ serde_path_to_error.workspace = true
 triple_buffer.workspace = true
 rtrb.workspace = true
 atomic-waker.workspace = true
+crossbeam-utils.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true

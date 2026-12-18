@@ -65,6 +65,16 @@ impl NodeSet for HashMap<Arc<str>, Box<dyn Node>> {
     }
 }
 
+/// A plan's node objects as built, before a runtime takes them: looked up one by one,
+/// linear in the nodes.
+impl NodeSet for Vec<crate::NamedNode> {
+    fn node(&self, id: &str) -> Option<&dyn Node> {
+        self.iter()
+            .find(|(n, _)| &**n == id)
+            .map(|(_, node)| node.as_ref())
+    }
+}
+
 /// Rate drivers and their rates in Hz, in the plan's node order (Python's dict order).
 pub type Rates = Vec<(String, f64)>;
 

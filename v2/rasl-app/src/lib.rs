@@ -3,10 +3,8 @@
 //!
 //! - [`engine`]: a config file as a [`rasl_runtime::Runtime`] ready to run, with its
 //!   settings. The one place the crates are put together: the parity tracer uses it too.
-//! - [`cli`]: the `rasl` command line (Python's `rasl.app.cli`).
-//! - [`reload`]: reloading the config when its files change.
-//! - [`session`]: what the app knows of the config while it runs (the graph now running, the
-//!   last reload), for the web server.
+//! - [`cli`]: the `rasl` command line (Python's `rasl.app.cli`): the composition root, which
+//!   starts the runtime, the config reload (`rasl_config::reload`) and the web server.
 //! - [`server`]: the web server (`/health`, the GraphQL API, the built web UI).
 //!
 //! Not ported yet: viewing and editing the config through the server (the editor's part of
@@ -15,6 +13,4 @@
 
 pub mod cli;
 pub mod engine;
-pub mod reload;
 pub mod server;
-pub mod session;

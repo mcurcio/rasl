@@ -1,7 +1,8 @@
 # rasl in Rust: a port of the Python runtime in src/rasl/.
 #
 # One crate per Python domain. The crate dependencies mirror the Python import layers
-# (`app` -> `config` -> `runtime` | `nodes` | `devices` -> `graph` | `color` -> `signal` -> `units`);
+# (`app` -> `config` -> `runtime` | `nodes` | `devices` -> `graph` | `color` -> `signal` -> `units`),
+# with `preview` (the editor's preview, Rust only) between `app` and `config`;
 # crates joined by `|` never depend on each other (rasl-app/tests/layers.rs checks it).
 [workspace]
 resolver = "2"
@@ -14,6 +15,7 @@ members = [
     "rasl-devices",
     "rasl-runtime",
     "rasl-config",
+    "rasl-preview",
     "rasl-app",
     "rasl-parity",
 ]
@@ -35,6 +37,7 @@ rasl-nodes = { path = "rasl-nodes" }
 rasl-devices = { path = "rasl-devices" }
 rasl-runtime = { path = "rasl-runtime" }
 rasl-config = { path = "rasl-config" }
+rasl-preview = { path = "rasl-preview" }
 rasl-app = { path = "rasl-app" }
 
 ndarray = "0.16"
@@ -47,6 +50,11 @@ triple_buffer = "9"
 rtrb = "0.4"
 libc = "0.2"
 atomic-waker = "1"
+# The handoff slot's one atomic swap (rasl-graph handoff.rs); already built for triple_buffer.
+crossbeam-utils = "0.8"
+# The files version (rasl-config load.rs), Python's sha-256 of the files read, until knobly's
+# own version replaces it (editor slice 3e).
+sha2 = "0.10"
 schemars = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 tracing = "0.1"

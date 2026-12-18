@@ -1,46 +1,47 @@
 //! What the web server reads: the runtime's published statistics and node states (through
-//! its [`RuntimeHandle`]) and the config [`Session`]. A port of `rasl/app/server/state.py`.
+//! its [`RuntimeHandle`]) and the config reload's STATUS and events ([`Changes`]). A port of
+//! `rasl/app/server/state.py`.
 //!
 //! Every read is of a copy the runtime has published (the statistics' triple buffer, the
-//! node ledger) or of the session; nothing here waits on the show thread or touches what a
-//! tick touches.
+//! node ledger) or of STATUS; nothing here waits on the show thread or touches what a tick
+//! touches.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Instant;
 
+use rasl_config::reload::{Changes, RunningGraph};
 use rasl_runtime::{NodeState, RuntimeHandle, Stats};
 
 use super::health::{assess, HealthReport, Snapshot};
-use crate::session::{Running, Session};
 
 /// The server's state. Cheap to clone: every request gets a copy.
 #[derive(Debug, Clone)]
 pub struct AppState {
     handle: RuntimeHandle,
-    session: Arc<Session>,
+    changes: Changes,
     started: Instant,
 }
 
 impl AppState {
-    /// State for a server over the runtime `handle` steers, running the graph `session`
-    /// describes. Its uptime counts from now.
-    pub fn new(handle: RuntimeHandle, session: Arc<Session>) -> Self {
+    /// State for a server over the runtime `handle` steers, running the graph `changes`
+    /// reports. Its uptime counts from now.
+    pub fn new(handle: RuntimeHandle, changes: Changes) -> Self {
         Self {
             handle,
-            session,
+            changes,
             started: Instant::now(),
         }
     }
 
-    /// The graph running now (a config reload replaces it).
-    pub fn running(&self) -> Arc<Running> {
-        self.session.running()
+    /// The graph running now (a config reload replaces it): STATUS's.
+    pub fn running(&self) -> Arc<RunningGraph> {
+        Arc::clone(&self.changes.status().graph)
     }
 
-    /// The config's state while it runs: the graph running, and the reloads.
-    pub fn session(&self) -> &Session {
-        &self.session
+    /// The config reload's STATUS and events.
+    pub fn changes(&self) -> &Changes {
+        &self.changes
     }
 
     /// The statistics the show last published.
@@ -74,9 +75,9 @@ impl AppState {
                 _ => {}
             }
         }
-        let running = self.running();
+        let status = self.changes.status();
         assess(Snapshot {
-            rates: &running.rates,
+            rates: &status.graph.rates,
             tick_count: stats.timing.total_ticks,
             last_tick_at: stats
                 .timing
@@ -87,7 +88,7 @@ impl AppState {
             run_started_at: self.handle.run_started_at(),
             disabled_nodes: disabled.into_iter().collect(),
             unstarted_nodes: unstarted.into_iter().collect(),
-            last_reload: self.session.last_reload(),
+            last_reload: status.last_reload.clone(),
             uptime_seconds: self.uptime_seconds(),
             now: self.handle.now(),
         })

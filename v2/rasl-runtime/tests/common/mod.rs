@@ -74,6 +74,13 @@ pub struct Probe {
     pub applied: Arc<Mutex<Vec<rasl_graph::ConfigValue>>>,
     /// The transition, in seconds, each of those came with (`Node::apply_update_eased`).
     pub transitions: Arc<Mutex<Vec<f64>>>,
+    /// When set, `start` starts an I/O task reading a mailbox on the runtime's bell, and
+    /// `stop` writes to it and waits for the task's answer (a device sink sending its last
+    /// packet).
+    pub stop_waits_for_task: bool,
+    /// Notified each time that I/O task is about to wait on its mailbox.
+    pub io_task_waiting: Arc<tokio::sync::Notify>,
+    stop_handshake: Option<(rasl_graph::mailbox::Mailbox<u32>, Arc<tokio::sync::Notify>)>,
     has_pull: bool,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
@@ -101,6 +108,9 @@ impl Probe {
             start_panics: Arc::default(),
             applied: Arc::default(),
             transitions: Arc::default(),
+            stop_waits_for_task: false,
+            io_task_waiting: Arc::default(),
+            stop_handshake: None,
             has_pull: true,
             inputs: PortSpecs::new([("in", InputPortSpec::new(&MATRIX))]),
             outputs: PortSpecs::new([(
@@ -244,6 +254,20 @@ impl Node for Probe {
             return Err(NodeError::new("address in use"));
         }
         *self.pusher.lock().unwrap() = ctx.pusher("out");
+        if self.stop_waits_for_task {
+            let (mailbox, mut reader) = rasl_graph::mailbox::mailbox(0_u32, ctx.bell());
+            let answered = Arc::new(tokio::sync::Notify::new());
+            let answer = Arc::clone(&answered);
+            let waiting = Arc::clone(&self.io_task_waiting);
+            ctx.start_background(async move {
+                loop {
+                    waiting.notify_one();
+                    reader.next().await;
+                    answer.notify_one();
+                }
+            });
+            self.stop_handshake = Some((mailbox, answered));
+        }
         if let Some(every) = self.push_every {
             let pusher = ctx.pusher("out").expect("out is pushed");
             let pushes = Arc::clone(&self.pushes);
@@ -259,6 +283,10 @@ impl Node for Probe {
     }
 
     async fn stop(&mut self, _ctx: &NodeContext) -> Result<(), NodeError> {
+        if let Some((mut mailbox, answered)) = self.stop_handshake.take() {
+            mailbox.put(|n| *n += 1);
+            answered.notified().await;
+        }
         self.log.lock().unwrap().stops += 1;
         Ok(())
     }

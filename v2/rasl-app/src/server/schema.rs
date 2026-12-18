@@ -2,7 +2,7 @@
 // metrics and server health, merged with the graph editor's part ([`super::editor`]).
 //
 // Resolvers read the [`AppState`] in the schema's data: copies the runtime has published and
-// the config session, never the show thread's own state. The only writes are the editor's
+// the config reload's STATUS, never the show thread's own state. The only writes are the editor's
 // mutations, which this server refuses for now.
 //
 // GraphQL descriptions come from doc comments, and Python's schema has none, so this file
@@ -18,7 +18,7 @@ use rasl_runtime::{NodeMonitor, NodeStats};
 
 use super::editor::{EditorMutation, EditorQuery, EditorSubscription};
 use super::state::AppState;
-use crate::session::{unix_now, GraphEdge};
+use rasl_graph::GraphEdge;
 
 // The schema the server serves.
 pub(crate) type RaslSchema = Schema<Query, EditorMutation, Subscription>;
@@ -125,7 +125,7 @@ impl MetricsSnapshot {
     // Every pulled node's metrics in `monitor`, stamped with the Unix time now.
     fn of(monitor: &NodeMonitor) -> Self {
         Self {
-            timestamp: unix_now(),
+            timestamp: super::health::unix_seconds(std::time::SystemTime::now()),
             nodes: monitor
                 .get_all_stats()
                 .values()

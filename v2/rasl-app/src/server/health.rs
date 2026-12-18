@@ -1,7 +1,7 @@
 //! Server health: whether the running graph is ticking, and what has gone wrong. A port of
 //! `rasl/app/server/health.py`.
 //!
-//! [`assess`] turns a [`Snapshot`] of the runtime and the config session into a
+//! [`assess`] turns a [`Snapshot`] of the runtime and the config reload's STATUS into a
 //! [`HealthReport`]. It is a pure function of its argument, so the rules below are tested
 //! without a running server. `GET /health` and the GraphQL `health` field both report it.
 //!
@@ -21,9 +21,10 @@
 //! nothing to tick, so it is never stalled. Nor is a runtime whose scheduler has not begun
 //! running yet (its nodes are still starting, e.g. connecting to devices).
 
-use serde::Serialize;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::session::ReloadOutcome;
+use rasl_config::reload::ReloadEnd;
+use serde::Serialize;
 
 /// The shortest time without a tick that counts as a stall, in seconds: long enough to ride
 /// out a slow plan update.
@@ -114,8 +115,8 @@ pub struct Snapshot<'a> {
     pub disabled_nodes: Vec<String>,
     /// Nodes a config reload added or restarted whose start failed.
     pub unstarted_nodes: Vec<String>,
-    /// How the last config reload ended, or `None`.
-    pub last_reload: Option<ReloadOutcome>,
+    /// How the last config reload ended (STATUS's), or `None`.
+    pub last_reload: Option<ReloadEnd>,
     /// Seconds since the server was created.
     pub uptime_seconds: f64,
     /// The current time on the same clock as `last_tick_at`.
@@ -154,7 +155,7 @@ pub fn assess(snapshot: Snapshot<'_>) -> HealthReport {
     let mut status = HealthStatus::Ok;
     if !disabled_nodes.is_empty()
         || !unstarted_nodes.is_empty()
-        || last_reload.as_ref().is_some_and(|r| !r.ok)
+        || last_reload.as_ref().is_some_and(|r| r.problem.is_some())
     {
         status = HealthStatus::Degraded;
     }
@@ -177,16 +178,26 @@ pub fn assess(snapshot: Snapshot<'_>) -> HealthReport {
         stall_after_seconds: threshold,
         disabled_nodes,
         unstarted_nodes,
-        last_reload_ok: last_reload.as_ref().map(|r| r.ok),
-        last_reload_error: last_reload.as_ref().and_then(|r| r.error.clone()),
-        last_reload_at: last_reload.as_ref().map(|r| r.at),
+        last_reload_ok: last_reload.as_ref().map(|r| r.problem.is_none()),
+        last_reload_error: last_reload
+            .as_ref()
+            .and_then(|r| r.problem.as_ref())
+            .map(ToString::to_string),
+        last_reload_at: last_reload.as_ref().map(|r| unix_seconds(r.at)),
     }
+}
+
+/// `at` in seconds since the Unix epoch (0 for a time before it).
+pub(crate) fn unix_seconds(at: SystemTime) -> f64 {
+    at.duration_since(UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 #[cfg(test)]
 mod tests {
     //! Python's `tests/app/server/test_health.py`, test for test.
     use super::*;
+    use rasl_config::reload::ReloadProblem;
 
     const NOW: f64 = 1000.0;
 
@@ -334,10 +345,9 @@ mod tests {
     fn test_a_failed_reload_is_degraded_and_says_why() {
         let r = at_30_hz();
         let report = assess(Snapshot {
-            last_reload: Some(ReloadOutcome {
-                ok: false,
-                at: 1.5,
-                error: Some("bad line".into()),
+            last_reload: Some(ReloadEnd {
+                at: UNIX_EPOCH + std::time::Duration::from_millis(1500),
+                problem: Some(std::sync::Arc::new(ReloadProblem::Busy)),
             }),
             ..ticking(&r)
         });
@@ -348,7 +358,11 @@ mod tests {
                 report.last_reload_error.as_deref(),
                 report.last_reload_at
             ),
-            (Some(false), Some("bad line"), Some(1.5))
+            (
+                Some(false),
+                Some("an earlier update is still being applied"),
+                Some(1.5)
+            )
         );
     }
 
@@ -356,10 +370,9 @@ mod tests {
     fn test_a_successful_reload_is_ok() {
         let r = at_30_hz();
         let report = assess(Snapshot {
-            last_reload: Some(ReloadOutcome {
-                ok: true,
-                at: 2.0,
-                error: None,
+            last_reload: Some(ReloadEnd {
+                at: UNIX_EPOCH + std::time::Duration::from_secs(2),
+                problem: None,
             }),
             ..ticking(&r)
         });

@@ -1,8 +1,9 @@
-//! The show thread's real-time settings: `SCHED_FIFO`, a CPU, locked memory. Each is
-//! opt-in ([`ShowThreadOptions`]); one the process may not use is logged once and skipped,
-//! and the thread runs on at normal priority.
+//! Thread scheduling: the show thread's real-time settings (`SCHED_FIFO`, a CPU, locked
+//! memory), and the lowest priority for the editor's preview worker ([`set_idle_priority`]).
+//! Each real-time setting is opt-in ([`ShowThreadOptions`]); one the process may not use is
+//! logged once and skipped, and the thread runs on at normal priority.
 //!
-//! The only unsafe code of the runtime: three libc calls, each on plain values.
+//! The only unsafe code of the runtime: libc calls, each on plain values.
 
 use crate::show::ShowThreadOptions;
 
@@ -117,4 +118,35 @@ fn set_fifo(_priority: u8) -> std::io::Result<()> {
 #[cfg(not(target_os = "linux"))]
 fn lock_memory() -> std::io::Result<()> {
     Err(std::io::Error::other("mlockall is only built for Linux"))
+}
+
+/// Run the calling thread at the lowest priority the platform has (`SCHED_IDLE` on Linux),
+/// so it gets a CPU only when nothing else wants one: for the editor's preview worker.
+/// Changes only this thread.
+///
+/// # Errors
+/// If the platform refuses (the caller logs it and runs on at normal priority), or has no
+/// such class (not Linux).
+pub fn set_idle_priority() -> std::io::Result<()> {
+    set_idle()
+}
+
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn set_idle() -> std::io::Result<()> {
+    // SCHED_IDLE takes priority 0
+    let param = libc::sched_param { sched_priority: 0 };
+    // SAFETY: param lives across the call, which reads it and changes only this thread
+    let result =
+        unsafe { libc::pthread_setschedparam(libc::pthread_self(), libc::SCHED_IDLE, &param) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::from_raw_os_error(result))
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn set_idle() -> std::io::Result<()> {
+    Err(std::io::Error::other("SCHED_IDLE is only built for Linux"))
 }
