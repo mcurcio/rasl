@@ -397,3 +397,39 @@ convention-consistent choice; each point needs a decision before the page is fro
   the worker logs and continues when it fails.
 - **Visibility.** `Load::paths`, `PreviewRequest::base` and `outputs` are `pub(crate)`; the page
   lists them as public.
+
+Fix-up after the PR 52 review (2026-12-18; review 6405293243). Each changes what the page says:
+
+- **A panic in a preview job no longer stops the worker.** The worker catches it per job
+  (`catch_unwind`) and answers the new `PreviewError::Panicked { message }`; the next job runs
+  as usual. `WorkerStopped` now means only that the worker thread ended (its executor could
+  not be built). The page's preview test row ("every later submit, `WorkerStopped`") is
+  replaced.
+- **`FilesWriter::unreadable` sends STATUS** with `files: None` (a STATUS mid-stream, as after
+  a lag), instead of "no event of its own": the system page has no event for the files
+  version alone becoming null, and STATUS is its whole-picture event. The reload task's
+  RELOAD_FAILED with `files: null` still follows, as the system page says. The page's
+  maintenance risk "between `FilesWriter::unreadable` and its RELOAD_FAILED" is gone.
+  Rejected: RELOAD_FAILED from the watch side at once (two writers of `last_reload`, and a
+  reload still in flight could then end it as ok while the root is unreadable).
+- **SUPERSEDED is sent from 3a, not 3d** (`FilesWriter::superseded`, the page's 3d
+  signature). `WatchThread::hand_over` puts the load in the slot, then sends SUPERSEDED for
+  the version it pushed out, then the load's own SAVED (or STATUS), all under the publisher's
+  lock (`FilesWriter::hand_over`, crate-private): the system page's order ("SUPERSEDED files
+  v7; then v8's own events"), and the reload task cannot report the new load first. A load
+  given straight back because the reload task has ended is SUPERSEDED too (never applied),
+  after its SAVED's place: SUPERSEDED v8 then SAVED v8, at shutdown only.
+- **The restart baseline moves only on a load that ran**, and `config_change_needs_restart`
+  is logged after RELOADED (3d's NEEDS_RESTART goes there), not before the outcome.
+- **`configChanged.version` is always the files version** the subscription has seen (STATUS,
+  SAVED), never RELOADED's running version. Left as before: SAVED alone yields no
+  `configChanged`, where Python's poll yields on every files version change.
+- **`HandoffWriter::put` when the reader is dropped during the put** gives back the value it
+  pushed out and drops its own (the page: "gives `value` straight back"); before, the
+  pushed-out value was dropped, so a superseded preview job answered `WorkerStopped`.
+- **The runtime's stop no longer polls.** `BellRinger` (a thread waking the relay every 1 ms
+  during `stop_nodes`) is deleted. `Bell::wake_at_once()` (new, rasl-graph) returns a guard
+  under which every mark wakes its reader at once; `stop_nodes` holds it (the show is not
+  running then). Cost on the show thread: `mark`'s store is now `SeqCst` and it adds one
+  `SeqCst` load (still wait-free, no system call).
+- **The relay close-race wake is tested** through a private hook (`BellRelay::run_with`).

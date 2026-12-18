@@ -52,8 +52,16 @@ pub enum PreviewError {
         /// The limit.
         limit_bytes: usize,
     },
-    /// The worker thread ended before answering (a panic): the job's answer writer was
-    /// dropped unanswered, which wakes the job.
+    /// The preview panicked inside rasl (a bug: in a draft source, a build, a node or a
+    /// capture). The worker caught it and goes on: a later request is previewed as usual.
+    #[error("the preview failed inside rasl (a bug; please report it): {message}")]
+    Panicked {
+        /// The panic's message.
+        message: String,
+    },
+    /// The worker thread ended before answering (its executor could not be built): the
+    /// job's answer writer was dropped unanswered, which wakes the job. Every later request
+    /// gets it too.
     #[error("the preview worker stopped")]
     WorkerStopped,
 }

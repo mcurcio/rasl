@@ -11,8 +11,9 @@ use crate::error::ConfigError;
 use crate::load::{FilesVersion, ReadError};
 
 /// One step of a change, as every subscriber sees it. `Status` comes first on every
-/// subscription and again after a subscriber falls behind; the rest in the order they
-/// happened.
+/// subscription, again after a subscriber falls behind, and when the root file becomes
+/// unreadable (STATUS `files` becomes `None`, which no other event says before that load's
+/// `ReloadFailed`); the rest in the order they happened.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ChangeEvent {
     /// The whole current picture.
@@ -38,7 +39,9 @@ pub enum ChangeEvent {
         /// Why.
         problem: Arc<ReloadProblem>,
     },
-    /// Slice 3d. A version replaced in the handoff slot before the reload task took it.
+    /// A version replaced in the handoff slot before the reload task took it (or handed
+    /// over after the reload task ended): it is never applied. Sent before the newer
+    /// load's own events.
     Superseded {
         /// The version never applied.
         files: FilesVersion,

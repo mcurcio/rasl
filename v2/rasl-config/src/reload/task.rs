@@ -46,16 +46,22 @@ impl WatchThread {
         Self { files, slot }
     }
 
-    /// Hand `load` over: SAVED when it has a version (`FilesWriter::saved`), STATUS `files`
-    /// cleared when it is unreadable (`FilesWriter::unreadable`), then into the slot.
-    /// Synchronous and quick, never waits (knobly calls it on its own thread). 3a drops what
-    /// the slot pushes out; 3d sends SUPERSEDED for it when it had a version.
+    /// Hand `load` over: into the slot, then SUPERSEDED for the load it pushed out when
+    /// that had a version (an unreadable one had no SAVED and gets none), then `load`'s own
+    /// event: SAVED when it has a version (`FilesWriter::saved`), STATUS with `files`
+    /// cleared when it is unreadable (`FilesWriter::unreadable`). All under the publisher's
+    /// lock, so the reload task reports nothing of `load` before them. Synchronous and
+    /// quick, never waits (knobly calls it on its own thread). Once the reload task has
+    /// ended, the slot gives `load` straight back, and it is SUPERSEDED too: never applied.
     pub fn hand_over(&self, load: Load) {
-        match &load {
-            Load::Loaded { version, .. } => self.files.saved(version.clone()),
-            Load::Unreadable { .. } => self.files.unreadable(),
-        }
-        drop(self.slot.put(load));
+        let files = match &load {
+            Load::Loaded { version, .. } => Some(version.clone()),
+            Load::Unreadable { .. } => None,
+        };
+        self.files.hand_over(files, || match self.slot.put(load) {
+            Some(Load::Loaded { version, .. }) => Some(version),
+            Some(Load::Unreadable { .. }) | None => None,
+        });
     }
 }
 
@@ -65,8 +71,8 @@ impl WatchThread {
 pub struct ReloadTask {
     /// The plan the show runs, as last sent.
     plan: RunPlan,
-    /// The start-time settings each load is compared with (the last load's, so each such
-    /// change is reported once).
+    /// The start-time settings each load is compared with (the last load that ran, so each
+    /// such change is reported once, and a failed load reports none).
     ui: UiSettings,
     runtime: RuntimeSettings,
     handle: RuntimeHandle,
@@ -122,14 +128,9 @@ impl ReloadTask {
 
     /// Send the update that turns the running plan into `built`, then report how it ended.
     async fn apply(&mut self, version: FilesVersion, built: Built) {
-        for change in needs_restart((&self.ui, &self.runtime), (&built.ui, &built.runtime)) {
-            tracing::warn!(change, "config_change_needs_restart");
-        }
-        // Each such change is reported once: the next is against this load
-        self.ui = built.ui;
-        self.runtime = built.runtime;
-        let view = GraphView::of(&built.plan);
-        let (plan, nodes) = RunPlan::from_execution_plan(built.plan);
+        let Built { plan, ui, runtime } = built;
+        let view = GraphView::of(&plan);
+        let (plan, nodes) = RunPlan::from_execution_plan(plan);
         // Worked out before the update takes the node objects
         let rates = match find_rate_drivers(&plan, &nodes) {
             Ok(rates) => rates,
@@ -143,12 +144,11 @@ impl ReloadTask {
         let next = NextPlan {
             plan,
             nodes,
-            transition: self.runtime.transition.seconds(),
+            transition: runtime.transition.seconds(),
         };
         let Some(update) = plan_update(&self.plan, next) else {
             tracing::info!(changes = 0, "config_reloaded");
-            self.events
-                .reloaded(version, UpdateSummary::default(), graph);
+            self.reloaded(version, UpdateSummary::default(), graph, (ui, runtime));
             return;
         };
         let summary = UpdateSummary::of(&update);
@@ -166,11 +166,30 @@ impl ReloadTask {
             Ok(Ok(())) => {
                 tracing::info!(changes = changes.len(), detail = ?changes, transition, "config_reloaded");
                 self.plan = plan;
-                self.events.reloaded(version, summary, graph);
+                self.reloaded(version, summary, graph, (ui, runtime));
             }
             Ok(Err(refused)) => self.failed(Some(version), ReloadProblem::Refused(refused)),
             Err(_) => self.failed(Some(version), ReloadProblem::RuntimeStopped),
         }
+    }
+
+    /// The show runs `version` now: report it, then each start-time setting it changes
+    /// (3d: NEEDS_RESTART), against the last load that ran, which this one becomes. Only a
+    /// load that ran moves that baseline: after a failed one, the next is still compared
+    /// with what runs.
+    fn reloaded(
+        &mut self,
+        version: FilesVersion,
+        summary: UpdateSummary,
+        graph: Arc<RunningGraph>,
+        (ui, runtime): (UiSettings, RuntimeSettings),
+    ) {
+        self.events.reloaded(version, summary, graph);
+        for change in needs_restart((&self.ui, &self.runtime), (&ui, &runtime)) {
+            tracing::warn!(change, "config_change_needs_restart");
+        }
+        self.ui = ui;
+        self.runtime = runtime;
     }
 
     /// The load of `files` changed nothing: log it, print it, report it.

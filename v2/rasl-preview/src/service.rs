@@ -11,20 +11,23 @@
 //! control-side thread can wait for the idle worker to get a CPU.
 //!
 //! Who wakes a waiting `PreviewJob`, in every case (the answer slot's writer rings, so each
-//! is a put or a drop of that writer): the worker's answer; submit's `Superseded` for the job
-//! it pushed out; the writer dropped unanswered (the worker panicked through the job, or the
-//! job was dropped from a job slot nobody reads), which the job reports as
-//! [`PreviewError::WorkerStopped`]. The worker thread closes the relay when it ends, normally
-//! or by panic (a guard made first on the thread, so it runs after every answer writer the
-//! thread held is dropped).
+//! is a put or a drop of that writer): the worker's answer ([`PreviewError::Panicked`] when
+//! the job panicked: the worker catches it and goes on to the next job); submit's
+//! `Superseded` for the job it pushed out; the writer dropped unanswered (the worker thread
+//! ended, which a job's panic no longer does, or the job was dropped from a job slot nobody
+//! reads), which the job reports as [`PreviewError::WorkerStopped`]. The worker thread
+//! closes the relay when it ends, normally or by panic (a guard made first on the thread, so
+//! it runs after every answer writer the thread held is dropped).
 //!
 //! The worker drives each job's `Ticker` on a tokio current-thread runtime of its own,
 //! built once on the worker thread (time driver on, its own clock; no I/O driver: nothing a
 //! kept node does is I/O) and entered with `block_on` per job. It never shares the app's
 //! tokio scheduler. Between jobs it runs no executor: it waits in `take_blocking`.
 
+use std::any::Any;
 use std::collections::HashMap;
 use std::future::Future;
+use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -170,9 +173,27 @@ fn work(jobs: &mut HandoffReader<Job>, drafts: &dyn DraftSource) {
         }
     };
     while let Some(Job { request, reply, .. }) = jobs.take_blocking() {
-        let answer = run(&request, drafts, &executor);
+        // A panic in one job (a draft source, a build, a node, a capture) answers that job
+        // and leaves the worker for the next. Unwind safety: the job's state is dropped
+        // whole; the executor's core is handed back by tokio as `block_on` unwinds
+        let answer =
+            std::panic::catch_unwind(AssertUnwindSafe(|| run(&request, drafts, &executor)))
+                .unwrap_or_else(|panic| {
+                    let message = panic_message(panic.as_ref());
+                    tracing::error!(message, "preview_job_panicked");
+                    Err(PreviewError::Panicked { message })
+                });
         drop(reply.put(answer));
     }
+}
+
+/// A panic's message, when it carries one as text.
+fn panic_message(panic: &(dyn Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|m| (*m).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "a panic with no message".to_owned())
 }
 
 /// One job: the draft, built, cut, run headless at each sample time, its captures read.
@@ -220,4 +241,32 @@ fn run(
         times: request.times().to_vec(),
         outputs,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_workers_executor_runs_the_next_job_after_one_panicked_inside_it() {
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let panicked = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            executor.block_on(async {
+                tokio::task::yield_now().await;
+                panic!("a node that panics");
+            })
+        }));
+        assert_eq!(
+            panic_message(panicked.unwrap_err().as_ref()),
+            "a node that panics"
+        );
+        let next = executor.block_on(async {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            7
+        });
+        assert_eq!(next, 7);
+    }
 }

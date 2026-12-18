@@ -608,8 +608,9 @@ pub(crate) struct EditorSubscription;
 #[Subscription]
 impl EditorSubscription {
     // Nothing when the config is not watched, as Python's (the stream of a fixed STATUS
-    // yields nothing). Otherwise STATUS now, then each reload as it ends, with `version` the
-    // files version ("" when the root file could not be read). Python checks every
+    // yields nothing). Otherwise STATUS now, then each reload as it ends and each STATUS
+    // sent (the root file became unreadable), with `version` the files version on disk (""
+    // when the root file could not be read), never the running one. Python checks every
     // `intervalMs`; this waits for the reload itself, so the argument changes nothing.
     async fn config_changed(
         &self,
@@ -618,44 +619,61 @@ impl EditorSubscription {
     ) -> impl Stream<Item = ConfigChange> {
         let _ = interval_ms;
         let stream = super::schema::state(ctx).changes().subscribe();
-        futures_util::stream::unfold(stream, |mut stream| async move {
+        let start = (stream, Reported::default());
+        futures_util::stream::unfold(start, |(mut stream, mut reported)| async move {
             loop {
-                if let Some(change) = ConfigChange::of(stream.next().await?) {
-                    return Some((change, stream));
+                if let Some(change) = reported.change(stream.next().await?) {
+                    return Some((change, (stream, reported)));
                 }
             }
         })
     }
 }
 
-impl ConfigChange {
-    // The change a client sees for `event`: STATUS and each reload's end; nothing for the
-    // other events (the schema has no field for them until the editor's change events).
-    fn of(event: ChangeEvent) -> Option<Self> {
-        let version =
-            |files: Option<&FilesVersion>| files.map(ToString::to_string).unwrap_or_default();
+/// What one `configChanged` subscription has seen: the files version, as the stream's
+/// files events give it (STATUS and SAVED), so every change carries the files on disk, as
+/// Python's does, whichever version the reload that ended ran.
+#[derive(Default)]
+struct Reported {
+    files: Option<FilesVersion>,
+}
+
+impl Reported {
+    // The change a client sees for `event`: STATUS and each reload's end, with `version`
+    // the files version ("" when the root file could not be read); nothing for the other
+    // events (the schema has no field for them until the editor's change events).
+    fn change(&mut self, event: ChangeEvent) -> Option<ConfigChange> {
+        let version = |files: &Option<FilesVersion>| {
+            files.as_ref().map(ToString::to_string).unwrap_or_default()
+        };
         match event {
-            ChangeEvent::Status(status) => Some(Self {
-                version: version(status.files.as_ref()),
-                last_reload_ok: status.last_reload.as_ref().map(|r| r.problem.is_none()),
-                last_reload_error: status
-                    .last_reload
-                    .as_ref()
-                    .and_then(|r| r.problem.as_ref())
-                    .map(ToString::to_string),
-            }),
-            ChangeEvent::Reloaded { running, .. } => Some(Self {
-                version: version(Some(&running)),
+            ChangeEvent::Status(status) => {
+                self.files.clone_from(&status.files);
+                Some(ConfigChange {
+                    version: version(&self.files),
+                    last_reload_ok: status.last_reload.as_ref().map(|r| r.problem.is_none()),
+                    last_reload_error: status
+                        .last_reload
+                        .as_ref()
+                        .and_then(|r| r.problem.as_ref())
+                        .map(ToString::to_string),
+                })
+            }
+            ChangeEvent::Saved { files } => {
+                self.files = Some(files);
+                None
+            }
+            ChangeEvent::Reloaded { .. } => Some(ConfigChange {
+                version: version(&self.files),
                 last_reload_ok: Some(true),
                 last_reload_error: None,
             }),
-            ChangeEvent::ReloadFailed { files, problem, .. } => Some(Self {
-                version: version(files.as_ref()),
+            ChangeEvent::ReloadFailed { problem, .. } => Some(ConfigChange {
+                version: version(&self.files),
                 last_reload_ok: Some(false),
                 last_reload_error: Some(problem.to_string()),
             }),
-            ChangeEvent::Saved { .. }
-            | ChangeEvent::Superseded { .. }
+            ChangeEvent::Superseded { .. }
             | ChangeEvent::NeedsRestart { .. }
             | ChangeEvent::Settled { .. } => None,
         }

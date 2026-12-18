@@ -59,3 +59,24 @@ async fn a_headless_runtime_disables_no_node_for_failing() {
     // Far past the 10 failures in a row after which a config's run disables a node
     assert_eq!(log.lock().unwrap().ticks.len(), 30);
 }
+
+/// A node whose stop writes to its I/O task and waits for its answer stops: the write
+/// itself wakes the task (no tick rings the bell then, and no thread rings it for the
+/// runtime: waking is event-driven).
+#[tokio::test]
+async fn a_stop_that_waits_for_its_io_task_is_woken_by_its_own_write() {
+    let mut sink = Probe::sink("sink", 10.0);
+    sink.stop_waits_for_task = true;
+    let log = Arc::clone(&sink.log);
+    let waiting = Arc::clone(&sink.io_task_waiting);
+    let mut runtime = Runtime::headless(plan(&["sink"], &[]), names(vec![sink.boxed()])).unwrap();
+    let mut ticker = Ticker::start(&mut runtime).await.unwrap();
+    ticker.tick(0.0).await.unwrap();
+    // The I/O task waits on its mailbox before the stop writes to it (one thread: it runs
+    // to its wait before this goes on)
+    waiting.notified().await;
+    tokio::time::timeout(std::time::Duration::from_secs(10), ticker.finish())
+        .await
+        .expect("the stop's write wakes its I/O task");
+    assert_eq!(log.lock().unwrap().stops, 1);
+}

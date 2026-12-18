@@ -229,7 +229,7 @@ impl DraftSource for Gated {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_newer_request_supersedes_the_waiting_one_and_a_dead_worker_answers_worker_stopped() {
+async fn a_newer_request_supersedes_the_waiting_one_and_a_panic_spares_the_worker() {
     let (path, version) = saved("superseded", CONFIG);
     let (entered_tx, entered) = channel();
     let (release, release_rx) = channel();
@@ -256,7 +256,7 @@ async fn a_newer_request_supersedes_the_waiting_one_and_a_dead_worker_answers_wo
     assert!(answer(running).await.is_ok());
     assert!(answer(newer).await.is_ok());
 
-    // A job the worker panics through is answered WorkerStopped, and so is every later one
+    // A job that panics is answered Panicked, and the worker previews the next as usual
     let base = |text: &str| {
         PreviewRequest::new(
             text.to_owned(),
@@ -267,15 +267,16 @@ async fn a_newer_request_supersedes_the_waiting_one_and_a_dead_worker_answers_wo
         .unwrap()
     };
     let doomed = service.submit(base("panic"));
-    assert!(matches!(
-        answer(doomed).await,
-        Err(PreviewError::WorkerStopped)
-    ));
+    match answer(doomed).await {
+        Err(PreviewError::Panicked { message }) => {
+            assert_eq!(message, "a draft source that panics");
+        }
+        other => panic!("{:?}", other.map(|a| a.version)),
+    }
     let later = service.submit(base(version.as_str()));
-    assert!(matches!(
-        answer(later).await,
-        Err(PreviewError::WorkerStopped)
-    ));
+    // The gate waits for one release per draft
+    release.send(()).unwrap();
+    assert!(answer(later).await.is_ok());
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
 

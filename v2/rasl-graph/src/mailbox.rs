@@ -15,7 +15,10 @@
 //! (an atomic swap, and a futex wake if the relay sleeps: one system call per tick, taking
 //! no lock any other thread holds), and the relay, at normal priority, wakes every marked
 //! reader. A writer that is not on the show thread (a source's I/O task) uses
-//! [`Bell::immediate`], which wakes its reader at once.
+//! [`Bell::immediate`], which wakes its reader at once. While the show is not running and
+//! its nodes stop, no tick rings: the runtime holds [`Bell::wake_at_once`], under which
+//! every mark wakes its reader at once, as on an immediate bell (an event, no ringing
+//! thread).
 //!
 //! Make mailboxes and queues where the node starts (`Node::start`, with
 //! `NodeContext::bell`), never in `pull`: making one registers it with the bell, which
@@ -51,6 +54,8 @@ struct BellInner {
     relayed: bool,
     rung: AtomicBool,
     closed: AtomicBool,
+    /// While set ([`Bell::wake_at_once`]), a mark wakes its reader at once.
+    at_once: AtomicBool,
     relay: OnceLock<Thread>,
     signals: Mutex<Vec<Weak<Signal>>>,
     /// The signals one wake round holds while it wakes them, reused so a round allocates
@@ -131,12 +136,63 @@ impl Bell {
         signal
     }
 
+    /// Until the guard is dropped, every mark on this bell wakes its reader at once, as on
+    /// an immediate bell, and the readers marked before it are woken now: for the control
+    /// side while the show does not run (the runtime stopping its nodes, when no tick rings
+    /// and every writer is on the control side). Never hold it while the show thread runs:
+    /// its writes would then wake tasks. Nothing to do on an immediate bell.
+    pub fn wake_at_once(&self) -> WakeAtOnce {
+        if self.inner.relayed {
+            // Pairs with `mark`: a mark this store misses is one whose marker sees it set
+            self.inner.at_once.store(true, Ordering::SeqCst);
+            self.inner.wake_marked();
+        }
+        WakeAtOnce(self.clone())
+    }
+
     pub(crate) fn mark(&self, signal: &Signal) {
         if self.inner.relayed {
-            signal.marked.store(true, Ordering::Release);
+            // SeqCst, pairing with `wake_at_once`: the mark is seen by its wake round, or
+            // this sees the flag and wakes the reader itself (both wakes do no harm)
+            signal.marked.store(true, Ordering::SeqCst);
             self.inner.rung.store(true, Ordering::Release);
+            if self.inner.at_once.load(Ordering::SeqCst) {
+                signal.wake();
+            }
         } else {
             signal.waker.wake();
+        }
+    }
+}
+
+/// While alive, the bell's marks wake their readers at once ([`Bell::wake_at_once`]).
+#[must_use = "the bell wakes at once only while the guard lives"]
+pub struct WakeAtOnce(Bell);
+
+impl Drop for WakeAtOnce {
+    fn drop(&mut self) {
+        self.0.inner.at_once.store(false, Ordering::SeqCst);
+    }
+}
+
+impl std::fmt::Debug for WakeAtOnce {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("WakeAtOnce").finish()
+    }
+}
+
+impl BellInner {
+    /// Wake every marked reader, once.
+    fn wake_marked(&self) {
+        let mut woken = self.woken.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let signals = self.signals.lock().unwrap_or_else(|e| e.into_inner());
+            woken.extend(signals.iter().filter_map(Weak::upgrade));
+        }
+        for signal in woken.drain(..) {
+            if signal.marked.load(Ordering::SeqCst) {
+                signal.wake();
+            }
         }
     }
 }
@@ -153,24 +209,22 @@ impl BellRelay {
     /// Wake every marked reader, once. [`BellRelay::run`] calls it on every ring; a runtime
     /// that drives the show inline (a test, a simulated clock) may call it itself.
     pub fn wake_marked(&self) {
-        let mut woken = self.inner.woken.lock().unwrap_or_else(|e| e.into_inner());
-        {
-            let signals = self.inner.signals.lock().unwrap_or_else(|e| e.into_inner());
-            woken.extend(signals.iter().filter_map(Weak::upgrade));
-        }
-        for signal in woken.drain(..) {
-            if signal.marked.load(Ordering::Acquire) {
-                signal.wake();
-            }
-        }
+        self.inner.wake_marked();
     }
 
     /// Wait for rings and wake the marked readers, until [`Bell::close`]. Blocks: run it on
     /// its own thread.
     pub fn run(self) {
+        self.run_with(|| {});
+    }
+
+    /// [`BellRelay::run`], calling `after_round` after each wake round and before the
+    /// relay looks for the close: where a test puts a mark and a close.
+    fn run_with(self, mut after_round: impl FnMut()) {
         let _ = self.inner.relay.set(std::thread::current());
         loop {
             self.wake_marked();
+            after_round();
             if self.inner.closed.load(Ordering::Acquire) {
                 // A reader marked after the round above and before the close is woken too
                 self.wake_marked();
@@ -331,5 +385,97 @@ impl<T> QueueReader<T> {
     /// The oldest value without waiting. Wait-free: a show-side reader uses this.
     pub fn try_next(&mut self) -> Option<T> {
         self.consumer.pop().ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::Future;
+    use std::sync::atomic::AtomicUsize;
+    use std::task::{Context, Wake, Waker};
+
+    use crate::handoff::handoff;
+
+    /// A waker that counts its wakes.
+    #[derive(Default)]
+    struct Count(AtomicUsize);
+
+    impl Wake for Count {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn under_wake_at_once_a_mark_wakes_its_reader_with_no_ring_and_no_relay() {
+        let (bell, _relay) = Bell::relayed();
+        let (mut before, mut early) = mailbox(0_u32, &bell);
+        let (mut during, mut late) = mailbox(0_u32, &bell);
+        let woken = Arc::new(Count::default());
+        let waker = Waker::from(Arc::clone(&woken));
+        let mut cx = Context::from_waker(&waker);
+        let mut early_next = Box::pin(early.next());
+        let mut late_next = Box::pin(late.next());
+        assert!(early_next.as_mut().poll(&mut cx).is_pending());
+        assert!(late_next.as_mut().poll(&mut cx).is_pending());
+        // Marked before the guard: woken when it is taken
+        before.put(|n| *n = 1);
+        assert_eq!(
+            woken.0.load(Ordering::SeqCst),
+            0,
+            "a mark alone wakes nobody"
+        );
+        let at_once = bell.wake_at_once();
+        assert_eq!(woken.0.load(Ordering::SeqCst), 1);
+        // Marked under the guard: woken by the mark itself
+        during.put(|n| *n = 2);
+        assert_eq!(woken.0.load(Ordering::SeqCst), 2);
+        drop(at_once);
+        assert!(early_next.as_mut().poll(&mut cx).is_ready());
+        assert!(late_next.as_mut().poll(&mut cx).is_ready());
+        drop((early_next, late_next));
+        // After the guard, a mark only marks again (the relay or a ring would wake)
+        let mut again = Box::pin(late.next());
+        assert!(again.as_mut().poll(&mut cx).is_pending());
+        during.put(|n| *n = 3);
+        assert_eq!(woken.0.load(Ordering::SeqCst), 2);
+        assert!(
+            again.as_mut().poll(&mut cx).is_ready(),
+            "the value is there"
+        );
+    }
+
+    #[test]
+    fn a_reader_marked_after_the_relays_last_round_and_before_the_close_is_woken() {
+        let (bell, relay) = Bell::relayed();
+        let (writer, mut reader) = handoff::<u32>(&bell);
+        let woken = Arc::new(Count::default());
+        let waker = Waker::from(Arc::clone(&woken));
+        // The reader waits (a PreviewJob on its answer)
+        let mut take = Box::pin(reader.take());
+        assert!(take
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending());
+        // After the relay's round and before it looks for the close: the writer is dropped
+        // unanswered (marking the reader and ringing), then the bell closes (a preview
+        // worker panicking through a job just before its CloseRelay guard)
+        let mut writer = Some(writer);
+        relay.run_with(|| {
+            if let Some(writer) = writer.take() {
+                drop(writer);
+                bell.close();
+            }
+        });
+        assert_eq!(
+            woken.0.load(Ordering::SeqCst),
+            1,
+            "the relay woke the reader"
+        );
+        assert!(take
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_ready());
     }
 }

@@ -40,11 +40,8 @@ impl Inner {
     /// Change STATUS with `change` and send `event`, under the one lock.
     fn publish(&self, change: impl FnOnce(&mut Status), event: ChangeEvent) {
         let mut state = self.lock();
-        change(Arc::make_mut(&mut state.status));
-        if let Some(events) = &state.events {
-            // No subscriber is not an error: STATUS still holds the change
-            let _ = events.send(event);
-        }
+        change(state.status_mut());
+        state.send(event);
     }
 
     /// STATUS now and a receiver of every later event, under the one lock; no receiver
@@ -97,21 +94,43 @@ pub struct FilesWriter {
 impl FilesWriter {
     /// knobly loaded `files`: STATUS `files` becomes it; sends SAVED.
     pub fn saved(&self, files: FilesVersion) {
-        let event = ChangeEvent::Saved {
-            files: files.clone(),
-        };
-        self.inner
-            .publish(|status| status.files = Some(files), event);
+        self.inner.lock().saved(files);
     }
 
     /// The root file could not be read, so there is no files version: STATUS `files`
-    /// becomes `None`. Sends no event of its own (the system page has none for it): the
-    /// unreadable load goes on through the slot, and the reload task's RELOAD_FAILED with
-    /// `files: None` tells subscribers.
+    /// becomes `None`, and STATUS is sent with it (the system page has no event of its own
+    /// for this). The unreadable load goes on through the slot, and the reload task's
+    /// RELOAD_FAILED with `files: None` follows, unless a newer load pushes it out first
+    /// (whose own events follow instead).
     pub fn unreadable(&self) {
-        self.inner.lock().status_mut().files = None;
+        self.inner.lock().unreadable();
     }
-    // 3d: pub fn superseded(&self, files: FilesVersion)
+
+    /// `files` will never be applied (a newer load pushed it out of the slot): sends
+    /// SUPERSEDED. STATUS does not change: `files` is already the newer load's.
+    pub fn superseded(&self, files: FilesVersion) {
+        self.inner.lock().send(ChangeEvent::Superseded { files });
+    }
+
+    /// One watch step, whole, under the publisher's one lock: `put` hands the load on and
+    /// returns the version of the load it pushed out, if that had one; then SUPERSEDED for
+    /// it, then the load's own event (`files`: SAVED, or `None`: as [`Self::unreadable`]).
+    /// No reload event comes between them, and none for the load handed on comes before
+    /// them (the reload task's writer waits for the lock).
+    pub(crate) fn hand_over(
+        &self,
+        files: Option<FilesVersion>,
+        put: impl FnOnce() -> Option<FilesVersion>,
+    ) {
+        let mut state = self.inner.lock();
+        if let Some(pushed) = put() {
+            state.send(ChangeEvent::Superseded { files: pushed });
+        }
+        match files {
+            Some(files) => state.saved(files),
+            None => state.unreadable(),
+        }
+    }
 }
 
 impl Drop for FilesWriter {
@@ -123,6 +142,24 @@ impl Drop for FilesWriter {
 impl State {
     fn status_mut(&mut self) -> &mut Status {
         Arc::make_mut(&mut self.status)
+    }
+
+    /// Send `event` to every subscriber. No subscriber is not an error: STATUS still holds
+    /// the change.
+    fn send(&self, event: ChangeEvent) {
+        if let Some(events) = &self.events {
+            let _ = events.send(event);
+        }
+    }
+
+    fn saved(&mut self, files: FilesVersion) {
+        self.status_mut().files = Some(files.clone());
+        self.send(ChangeEvent::Saved { files });
+    }
+
+    fn unreadable(&mut self) {
+        self.status_mut().files = None;
+        self.send(ChangeEvent::Status(Arc::clone(&self.status)));
     }
 }
 
@@ -168,9 +205,7 @@ impl RunningWriter {
             at: SystemTime::now(),
             problem: Some(problem),
         });
-        if let Some(events) = &state.events {
-            let _ = events.send(event);
-        }
+        state.send(event);
     }
     // 3c: pub fn settled(&self, running: FilesVersion)
     // 3d: pub fn needs_restart(&self, files: FilesVersion, changes: Vec<String>)
@@ -239,8 +274,9 @@ pub struct ChangeStream {
 
 impl ChangeStream {
     /// The next event: STATUS first; STATUS again (never an error) after falling more than
-    /// [`EVENT_BACKLOG`] events behind; `None` once both writers are gone and every event
-    /// was read, and at once from [`Changes::fixed`]. Cancel-safe.
+    /// [`EVENT_BACKLOG`] events behind, and when the root file becomes unreadable; `None`
+    /// once both writers are gone and every event was read, and at once from
+    /// [`Changes::fixed`]. Cancel-safe.
     pub async fn next(&mut self) -> Option<ChangeEvent> {
         if let Some(status) = self.first.take() {
             return Some(ChangeEvent::Status(status));
@@ -358,7 +394,41 @@ mod tests {
             Some(ChangeEvent::ReloadFailed { files: Some(f), running: r, .. })
                 if f == version("x") && r == version("graph { }")
         ));
-        // `unreadable` sends nothing of its own
+        // `unreadable` sends STATUS with the change: a subscriber's picture is STATUS's
+        let Some(ChangeEvent::Status(sent)) = stream.next().await else {
+            panic!("STATUS for the unreadable root");
+        };
+        assert_eq!(sent, changes.status());
+        assert_eq!(sent.files, None);
+        drop((files, running));
+        assert_eq!(stream.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_hand_over_sends_superseded_for_what_it_pushed_out_then_its_own_event() {
+        let (files, running, changes) = publisher(start());
+        let mut stream = changes.subscribe();
+        assert!(matches!(stream.next().await, Some(ChangeEvent::Status(_))));
+        files.hand_over(Some(version("new")), || Some(version("old")));
+        assert_eq!(
+            stream.next().await,
+            Some(ChangeEvent::Superseded {
+                files: version("old")
+            })
+        );
+        assert_eq!(
+            stream.next().await,
+            Some(ChangeEvent::Saved {
+                files: version("new")
+            })
+        );
+        assert_eq!(changes.status().files, Some(version("new")));
+        // Nothing pushed out: only the load's own event
+        files.hand_over(None, || None);
+        assert!(matches!(
+            stream.next().await,
+            Some(ChangeEvent::Status(s)) if s.files.is_none()
+        ));
         drop((files, running));
         assert_eq!(stream.next().await, None);
     }

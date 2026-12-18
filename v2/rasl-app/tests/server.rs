@@ -17,7 +17,7 @@ use futures_util::{SinkExt, StreamExt};
 use rasl_app::engine::Engine;
 use rasl_app::server::{self, AppState};
 use rasl_config::reload::{publisher, Changes, FilesWriter, ReloadProblem, RunningWriter, Status};
-use rasl_config::ConfigError;
+use rasl_config::{ConfigError, Load};
 use rasl_runtime::clock::Sleep;
 use rasl_runtime::{Clock, RuntimeHandle, ShowMode};
 use serde_json::{json, Value};
@@ -596,7 +596,15 @@ async fn test_a_watched_config_reports_each_reload() {
         json!({ "version": version, "lastReloadOk": null, "lastReloadError": null }),
         "{first}"
     );
-    let (_, running) = served.writers.as_ref().unwrap();
+    let (files, running) = served.writers.as_ref().unwrap();
+    // The root file becomes unreadable: STATUS says so at once, then its reload fails
+    files.unreadable();
+    let unreadable = receive(&mut socket).await;
+    assert_eq!(
+        unreadable["payload"]["data"]["configChanged"],
+        json!({ "version": "", "lastReloadOk": null, "lastReloadError": null }),
+        "{unreadable}"
+    );
     let problem = ReloadProblem::Config(ConfigError::new("line 2: no such node", 2, None));
     let message = problem.to_string();
     running.reload_failed(None, problem);
@@ -613,6 +621,15 @@ async fn test_a_watched_config_reports_each_reload() {
     assert_eq!(health["status"], "degraded", "{health}");
     assert_eq!(health["last_reload_ok"], false, "{health}");
     assert_eq!(health["last_reload_error"], json!(message), "{health}");
+    // Files saved while the show still runs the first version: a reload that ends now
+    // (the one still running the first) reports the files on disk, as Python does
+    let Load::Loaded { version: saved, .. } =
+        Load::of_texts(&[("c.conf", "graph { }\n")], "c.conf")
+    else {
+        panic!("the files load");
+    };
+    assert_ne!(saved.to_string(), version);
+    files.saved(saved.clone());
     running.reloaded(
         served.changes.status().running.clone(),
         rasl_config::reload::UpdateSummary::default(),
@@ -621,7 +638,7 @@ async fn test_a_watched_config_reports_each_reload() {
     let fixed = receive(&mut socket).await;
     assert_eq!(
         fixed["payload"]["data"]["configChanged"],
-        json!({ "version": version, "lastReloadOk": true, "lastReloadError": null }),
+        json!({ "version": saved.to_string(), "lastReloadOk": true, "lastReloadError": null }),
         "{fixed}"
     );
     let (_, body) = served.http("GET", "/health", None).await;

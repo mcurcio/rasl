@@ -106,18 +106,32 @@ impl<T: Send> HandoffWriter<T> {
     /// Leave `value` for the reader and wake it: mark the bell, then ring it. Returns the
     /// value this pushed out: the one put before and not yet taken, which the reader will
     /// never see. One atomic swap; never waits, never locks in the slot. After the reader is
-    /// dropped, gives `value` straight back.
+    /// dropped, gives `value` straight back; when the reader is dropped during the put and
+    /// this pushed a value out, gives back that one and drops `value` (which the reader
+    /// would have dropped had it gone a moment later).
     pub fn put(&self, value: T) -> Option<T> {
         let shared = &self.shared;
         if shared.reader_gone.load(Ordering::Acquire) {
             return Some(value);
         }
         let pushed = shared.value.swap(Some(Box::new(value)));
+        self.after_swap(pushed)
+    }
+
+    /// The rest of `put` once its swap pushed out `pushed`.
+    fn after_swap(&self, pushed: Option<Box<T>>) -> Option<T> {
+        let shared = &self.shared;
         // Pairs with the reader's drop: either it sees this value and drops it, or this sees
         // it gone and takes back what waits, so nothing stays in a slot nobody reads
         fence(Ordering::SeqCst);
         if shared.reader_gone.load(Ordering::Relaxed) {
-            return shared.take().or(pushed.map(|boxed| *boxed));
+            // What waits is dropped with the reader, unless nothing was pushed out: then it
+            // is the value given back. The pushed-out one is always given back
+            let waiting = shared.take();
+            return match pushed {
+                Some(pushed) => Some(*pushed),
+                None => waiting,
+            };
         }
         shared.wake_reader();
         pushed.map(|boxed| *boxed)
@@ -298,6 +312,28 @@ mod tests {
         let back = writer.put(Counted(Arc::clone(&drops)));
         assert!(back.is_some());
         drop(back);
+        assert_eq!(drops.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_put_racing_the_readers_drop_gives_back_what_it_pushed_out() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let (writer, reader) = handoff::<(u32, Counted)>(&Bell::immediate());
+        assert!(writer.put((1, Counted(Arc::clone(&drops)))).is_none());
+        // A put's swap, then the reader's drop marking it gone (its take still to come),
+        // then the rest of the put
+        let pushed = writer
+            .shared
+            .value
+            .swap(Some(Box::new((2, Counted(Arc::clone(&drops))))));
+        writer.shared.reader_gone.store(true, Ordering::SeqCst);
+        let back = writer.after_swap(pushed);
+        // The value pushed out comes back (a superseded preview job is answered Superseded);
+        // the one put is dropped
+        assert_eq!(back.as_ref().map(|(n, _)| *n), Some(1));
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        drop(back);
+        drop(reader);
         assert_eq!(drops.load(Ordering::SeqCst), 2);
     }
 
