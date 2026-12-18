@@ -482,3 +482,28 @@ pub fn parse_config(text: &str) -> Result<ExecutionPlan, ConfigError> {
 pub fn load_config(path: impl AsRef<Path>) -> Result<ExecutionPlan, LoadError> {
     Ok(build_plan(&load_document(path)?)?)
 }
+
+/// A rendered config built into a plan and read for its settings ([`build`]).
+pub struct Built {
+    /// The plan, its node objects not yet taken.
+    pub plan: ExecutionPlan,
+    /// The `ui` block.
+    pub ui: crate::settings::UiSettings,
+    /// The `runtime` block (`transition` is what a reload fades over).
+    pub runtime: crate::settings::RuntimeSettings,
+}
+
+/// Turn a loaded config into a runnable plan and its settings: the one home of "loaded
+/// config → plan" for starting rasl, the config reload and the editor's preview. Builds
+/// through the process-wide node registry, so the node types are those the final binary
+/// links (rasl-app names the node and device crates). No file I/O: the load did that.
+///
+/// # Errors
+/// [`ConfigError`], placed in the files, if a settings block or the graph is invalid (the
+/// settings are read first).
+pub fn build(tree: &Rendered) -> Result<Built, ConfigError> {
+    let ui = crate::settings::ui_settings(tree)?;
+    let runtime = crate::settings::runtime_settings(tree)?;
+    let plan = build_plan(tree)?;
+    Ok(Built { plan, ui, runtime })
+}

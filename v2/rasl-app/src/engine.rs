@@ -7,14 +7,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use rasl_config::settings::{runtime_settings, ui_settings, RuntimeSettings, UiSettings};
-use rasl_config::LoadError;
-
-use crate::session::{GraphView, Running};
-use rasl_graph::Node;
+use rasl_config::reload::{NextPlan, RunningGraph, Started};
+use rasl_config::settings::{RuntimeSettings, UiSettings};
+use rasl_config::{FilesVersion, Load, LoadError};
+use rasl_graph::GraphView;
 use rasl_runtime::{
-    find_rate_drivers, find_undriven, Clock, NamedNode, NodeSet, RateError, Rates, RunPlan,
-    Runtime, RuntimeError, RuntimeOptions, ShowMode,
+    find_rate_drivers, find_undriven, Clock, NamedNode, RateError, Rates, RunPlan, Runtime,
+    RuntimeError, RuntimeOptions, ShowMode,
 };
 
 // The node crates register their types through `inventory`, which only links a crate that is
@@ -26,6 +25,8 @@ use rasl_nodes as _;
 pub struct Engine {
     /// The config file.
     pub path: PathBuf,
+    /// The version of the files it was loaded from.
+    pub version: FilesVersion,
     /// The plan.
     pub plan: RunPlan,
     /// The node objects, in the order the config adds them.
@@ -55,26 +56,28 @@ impl std::fmt::Debug for Engine {
 }
 
 impl Engine {
-    /// Load `path`: read it through knobly, build its graph, read its settings.
+    /// Load `path`: read it through knobly ([`rasl_config::load_files`]), build its graph
+    /// and read its settings ([`rasl_config::build()`]).
     ///
     /// # Errors
     /// [`LoadError`] if the file does not exist, does not load, or is invalid.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, LoadError> {
         let path = path.as_ref();
-        let tree = rasl_config::load_document(path)?;
-        let ui = ui_settings(&tree)?;
-        let runtime = runtime_settings(&tree)?;
-        let plan = rasl_config::build_plan(&tree)?;
-        let documents = tree
-            .documents()
-            .iter()
-            .map(|d| PathBuf::from(&d.path))
-            .collect();
+        let (version, tree, documents) = match rasl_config::load_files(path) {
+            Load::Loaded {
+                version,
+                tree,
+                paths,
+            } => (version, tree?, paths),
+            Load::Unreadable { error, .. } => return Err(error.into()),
+        };
+        let rasl_config::Built { plan, ui, runtime } = rasl_config::build(&tree)?;
         let description = plan.describe();
         let graph = GraphView::of(&plan);
         let (plan, nodes) = RunPlan::from_execution_plan(plan);
         Ok(Self {
             path: path.to_path_buf(),
+            version,
             plan,
             nodes,
             ui,
@@ -100,9 +103,8 @@ impl Engine {
     /// # Errors
     /// If a node declares a rate that is not a positive, finite number.
     pub fn undriven(&self) -> Result<Vec<String>, RateError> {
-        let nodes = Nodes(&self.nodes);
-        let drivers = find_rate_drivers(&self.plan, &nodes)?;
-        Ok(find_undriven(&self.plan, &nodes, &drivers))
+        let drivers = find_rate_drivers(&self.plan, &self.nodes)?;
+        Ok(find_undriven(&self.plan, &self.nodes, &drivers))
     }
 
     /// The nodes that drive ticks and each one's rate in Hz, in plan order, as the runtime
@@ -112,7 +114,7 @@ impl Engine {
     /// # Errors
     /// If a node declares a rate that is not a positive, finite number.
     pub fn rate_drivers(&self) -> Result<Rates, RateError> {
-        find_rate_drivers(&self.plan, &Nodes(&self.nodes))
+        find_rate_drivers(&self.plan, &self.nodes)
     }
 
     /// What the web server reports of this config's graph while it runs: its structure and
@@ -120,11 +122,34 @@ impl Engine {
     ///
     /// # Errors
     /// If a node declares a rate that is not a positive, finite number.
-    pub fn running(&self) -> Result<Running, RateError> {
-        Ok(Running {
+    pub fn running(&self) -> Result<RunningGraph, RateError> {
+        Ok(RunningGraph {
             graph: self.graph.clone(),
             rates: self.rate_drivers()?,
         })
+    }
+
+    /// What the config reload needs of this config as it starts: its file, version, plan
+    /// and settings, and `graph` (its [`Engine::running`]).
+    pub fn started(&self, graph: Arc<RunningGraph>) -> Started {
+        Started {
+            root: self.path.clone(),
+            version: self.version.clone(),
+            plan: self.plan.clone(),
+            graph,
+            ui: self.ui.clone(),
+            runtime: self.runtime.clone(),
+        }
+    }
+
+    /// This config as the next plan of a reload ([`rasl_config::reload::plan_update`]): a
+    /// copy of its plan, its transition, and its node objects, which this takes.
+    pub fn next_plan(&mut self) -> NextPlan {
+        NextPlan {
+            plan: self.plan.clone(),
+            nodes: std::mem::take(&mut self.nodes),
+            transition: self.runtime.transition.seconds(),
+        }
     }
 
     /// A runtime for this config, on `clock` (the system's when `None`), its show run as
@@ -150,17 +175,5 @@ impl Engine {
             show,
         };
         Runtime::new(self.plan, self.nodes, options)
-    }
-}
-
-/// An engine's node objects, looked up by id.
-struct Nodes<'a>(&'a [NamedNode]);
-
-impl NodeSet for Nodes<'_> {
-    fn node(&self, id: &str) -> Option<&dyn Node> {
-        self.0
-            .iter()
-            .find(|(n, _)| &**n == id)
-            .map(|(_, node)| node.as_ref())
     }
 }

@@ -200,3 +200,30 @@ pub fn runtime_settings(tree: &Rendered) -> Result<RuntimeSettings, ConfigError>
     }
     Ok(settings)
 }
+
+/// The changes between two loads that apply only when rasl next starts, each as
+/// `changed <block> <setting>` (Python's `PlanUpdate.ignored`): every `ui` setting, and every
+/// `runtime` setting but `transition`, which a reload applies. Pure.
+pub fn needs_restart(
+    (old_ui, old_runtime): (&UiSettings, &RuntimeSettings),
+    (new_ui, new_runtime): (&UiSettings, &RuntimeSettings),
+) -> Vec<String> {
+    let mut ignored = Vec::new();
+    let mut note = |changed: bool, what: &str| {
+        if changed {
+            ignored.push(format!("changed {what}"));
+        }
+    };
+    note(old_ui.enabled != new_ui.enabled, "ui");
+    note(old_ui.host != new_ui.host, "ui host");
+    note(old_ui.port != new_ui.port, "ui port");
+    note(
+        old_runtime.max_consecutive_errors != new_runtime.max_consecutive_errors,
+        "runtime max_consecutive_errors",
+    );
+    note(
+        old_runtime.debug_frames != new_runtime.debug_frames,
+        "runtime debug_frames",
+    );
+    ignored
+}

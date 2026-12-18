@@ -24,6 +24,7 @@ pub mod counts;
 pub mod edge;
 pub mod errors;
 pub mod graph_input;
+pub mod handoff;
 pub mod mailbox;
 pub mod node;
 pub mod node_map;
@@ -34,6 +35,7 @@ pub mod ports;
 pub mod routing;
 mod spec_ext;
 pub mod testing;
+pub mod view;
 
 pub use buffers::OutputBuffers;
 pub use builder::{GraphBuilder, OutputShape};
@@ -47,6 +49,7 @@ pub use order::EdgeKey;
 pub use plan::{ExecutionPlan, NodeShape};
 pub use plan_dump::{python_comparable, PLAN_DUMP_FORMAT};
 pub use routing::{CopySliceOp, EdgeOp, InputPortProgram, RepeatSliceOp};
+pub use view::{GraphEdge, GraphNode, GraphView};
 
 pub use edge::{Edge, Slice};
 pub use node::{

@@ -4,7 +4,8 @@
 use std::sync::{Arc, Mutex};
 
 use rasl_app::engine::Engine;
-use rasl_app::reload::{needs_restart, plan_update};
+use rasl_config::reload::plan_update;
+use rasl_config::settings::needs_restart;
 use rasl_runtime::{ShowMode, SimClock};
 
 type Seen = Arc<Mutex<Vec<f32>>>;
@@ -65,7 +66,7 @@ fn an_edit_is_sorted_into_added_removed_restarted_updated_and_rerouted() {
             "2s",
         ),
     );
-    let update = plan_update(&old.plan, &mut new).expect("a change");
+    let update = plan_update(&old.plan, new.next_plan()).expect("a change");
     assert_eq!(ids(&update.added), ["e"]);
     assert!(update.removed.is_empty());
     assert_eq!(ids(&update.restarted), ["d"]);
@@ -88,7 +89,7 @@ fn an_edit_is_sorted_into_added_removed_restarted_updated_and_rerouted() {
             "0s",
         ),
     );
-    assert!(plan_update(&old.plan, &mut same).is_none());
+    assert!(plan_update(&old.plan, same.next_plan()).is_none());
     // A removed node
     let mut fewer = load(
         "fewer",
@@ -97,7 +98,7 @@ fn an_edit_is_sorted_into_added_removed_restarted_updated_and_rerouted() {
             "0s",
         ),
     );
-    let update = plan_update(&old.plan, &mut fewer).unwrap();
+    let update = plan_update(&old.plan, fewer.next_plan()).unwrap();
     assert_eq!(ids(&update.removed), ["d"]);
     drop(old);
 }
@@ -129,7 +130,7 @@ async fn a_reload_with_a_transition_crossfades_the_kept_sink() {
         "fade-new",
         &config("    node ConsoleSink out { fps 10; connect b; }", "1s"),
     );
-    let update = plan_update(&running, &mut new).unwrap();
+    let update = plan_update(&running, new.next_plan()).unwrap();
     runtime.apply_update(update).await.unwrap();
     for n in 5..25 {
         let t = tick(n);
@@ -158,12 +159,12 @@ fn a_node_that_restarts_on_wiring_change_restarts_when_another_node_connects_to_
             "0s",
         ),
     );
-    let update = plan_update(&old.plan, &mut new).unwrap();
+    let update = plan_update(&old.plan, new.next_plan()).unwrap();
     assert_eq!(ids(&update.added), ["out"]);
     assert_eq!(ids(&update.restarted), ["u"]);
     // and back: losing its last reader restarts it too
     let mut back = load("wiring-back", &config(&format!("    {universe}"), "0s"));
-    let update = plan_update(&new.plan, &mut back).unwrap();
+    let update = plan_update(&new.plan, back.next_plan()).unwrap();
     assert_eq!(ids(&update.removed), ["out"]);
     assert_eq!(ids(&update.restarted), ["u"]);
 }
@@ -222,7 +223,7 @@ async fn a_clock_rate_edit_eases_from_the_time_shown_and_a_new_clock_starts_at_i
         "rate-new",
         &clocked("2", "node Drift three { clock { rate 1; } }"),
     );
-    let update = plan_update(&running, &mut new).unwrap();
+    let update = plan_update(&running, new.next_plan()).unwrap();
     assert!(
         update.changes.iter().any(|c| c == "clock one rate 1 to 2"),
         "{:?}",
@@ -259,7 +260,7 @@ async fn a_clock_command_holds_until_a_reload_changes_that_clocks_rate() {
     let one = rasl_graph::ClockId(2);
     // An unrelated edit: the sink's rate
     let mut edit = load("hold-edit", &clocked("1", "").replace("fps 10", "fps 20"));
-    let update = plan_update(&running, &mut edit).unwrap();
+    let update = plan_update(&running, edit.next_plan()).unwrap();
     let running = edit.plan.clone();
     runtime.apply_update(update).await.unwrap();
     for n in 1..5 {
@@ -268,7 +269,7 @@ async fn a_clock_command_holds_until_a_reload_changes_that_clocks_rate() {
     let stopped = runtime.clock_set().at(one, 0.4).unwrap();
     assert_eq!(stopped.rate, 0.0, "still stopped");
     let mut rate = load("hold-rate", &clocked("3", "").replace("fps 10", "fps 20"));
-    let update = plan_update(&running, &mut rate).unwrap();
+    let update = plan_update(&running, rate.next_plan()).unwrap();
     runtime.apply_update(update).await.unwrap();
     for n in 5..30 {
         tick(&mut runtime, &clock, n).await;
@@ -326,7 +327,7 @@ async fn a_stepped_setting_taken_in_place_crossfades_the_sink_below() {
         runtime.tick(&tick(n), &["out"]).await;
     }
     let mut new = load("step-new", &config(&body("multiply"), "1s"));
-    let update = plan_update(&running, &mut new).unwrap();
+    let update = plan_update(&running, new.next_plan()).unwrap();
     assert_eq!(update.updated.len(), 1, "taken as new settings");
     runtime.apply_update(update).await.unwrap();
     for n in 5..25 {
@@ -354,7 +355,7 @@ fn a_clock_renumbered_by_an_added_graph_is_not_reported_moved() {
     };
     let old = load("renumber-old", &show(""));
     let mut new = load("renumber-new", &show("node Outer zero;"));
-    let update = plan_update(&old.plan, &mut new).unwrap();
+    let update = plan_update(&old.plan, new.next_plan()).unwrap();
     let clocks: Vec<&str> = update
         .changes
         .iter()
@@ -391,7 +392,7 @@ async fn a_command_for_a_graph_a_reload_removed_is_refused_and_logged() {
     let stop = rasl_runtime::ClockCommand::Stop { seconds: 0.0 };
     assert_eq!(runtime.clock_command("two", stop), Ok(()));
     let mut new = load("gone-new", &clocked("1", ""));
-    let update = plan_update(&running, &mut new).unwrap();
+    let update = plan_update(&running, new.next_plan()).unwrap();
     runtime.apply_update(update).await.unwrap();
     assert_eq!(
         runtime.clock_command("two", stop),
@@ -413,4 +414,99 @@ async fn a_command_for_a_graph_a_reload_removed_is_refused_and_logged() {
         "{logged}"
     );
     runtime.stop_nodes().await;
+}
+
+/// Applying end to end, fed by the file check: a save in a temp folder reaches a subscriber
+/// as SAVED with the new files version, then RELOADED once the running show took the update,
+/// and STATUS then names the new version as both the files and the running one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_file_is_seen_as_saved_then_reloaded_with_both_versions() {
+    use rasl_config::reload::{applying, file_check, ChangeEvent, ChangeStream};
+    use std::time::Duration;
+
+    async fn next(stream: &mut ChangeStream) -> ChangeEvent {
+        tokio::time::timeout(Duration::from_secs(10), stream.next())
+            .await
+            .expect("an event within 10 s")
+            .expect("the stream goes on")
+    }
+
+    let dir = std::env::temp_dir().join(format!("rasl-applying-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("c.conf");
+    let text = |value: &str| {
+        format!(
+            "graph {{\n    node literal a matrix [[{value}]];\n    \
+             node ConsoleSink out {{ fps 20; connect a; }}\n}}\n"
+        )
+    };
+    std::fs::write(&path, text("1.0")).unwrap();
+    let engine = Engine::load(&path).unwrap();
+    let before = engine.version.clone();
+    let graph = Arc::new(engine.running().unwrap());
+    let started = engine.started(graph);
+    let documents = engine.documents.clone();
+    let mut runtime = engine.into_runtime(None, ShowMode::default()).unwrap();
+    let handle = runtime.handle();
+    let applying = applying(started, runtime.handle());
+    // The run's future is not Send: it gets a thread of its own, as `rasl` runs it on main
+    let run = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(runtime.run())
+            .expect("runs");
+    });
+    let mut stream = applying.changes.subscribe();
+    let reload = tokio::spawn(applying.reload);
+    let check = tokio::spawn(file_check(path.clone(), documents, applying.watch));
+
+    let ChangeEvent::Status(status) = next(&mut stream).await else {
+        panic!("STATUS first");
+    };
+    assert_eq!(
+        (status.files.as_ref(), &status.running),
+        (Some(&before), &before)
+    );
+
+    // The file check's first look gives no event (from 3e knobly's watch starts from the
+    // load, K1): a save before that look would be its baseline, so wait one interval
+    tokio::time::sleep(rasl_config::reload::INTERVAL).await;
+    // A different size, so the file check sees the save whatever the clock's resolution
+    std::fs::write(&path, text("0.25")).unwrap();
+    let after = match rasl_config::load_files(&path) {
+        rasl_config::Load::Loaded { version, .. } => version,
+        rasl_config::Load::Unreadable { error, .. } => panic!("{error}"),
+    };
+    assert_ne!(after, before);
+    assert_eq!(
+        next(&mut stream).await,
+        ChangeEvent::Saved {
+            files: after.clone()
+        }
+    );
+    let ChangeEvent::Reloaded { running, update } = next(&mut stream).await else {
+        panic!("RELOADED after SAVED");
+    };
+    assert_eq!(running, after);
+    assert_eq!(ids(&update.updated_in_place), ["a"]);
+    let status = applying.changes.status();
+    assert_eq!(
+        (status.files.as_ref(), &status.running),
+        (Some(&after), &after)
+    );
+    assert!(status
+        .last_reload
+        .as_ref()
+        .is_some_and(|r| r.problem.is_none()));
+
+    check.abort();
+    reload.abort();
+    handle.stop();
+    tokio::task::spawn_blocking(move || run.join())
+        .await
+        .unwrap()
+        .expect("the run ends");
+    std::fs::remove_dir_all(&dir).unwrap();
 }

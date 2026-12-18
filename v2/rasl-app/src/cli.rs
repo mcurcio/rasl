@@ -7,7 +7,7 @@
 //! ```
 //!
 //! `--api-port`, `--api-host`, `--no-watch` and `--profile` are accepted as Python accepts
-//! them. The config is reloaded when its files change ([`crate::reload`]) unless
+//! them. The config is reloaded when its files change ([`rasl_config::reload`]) unless
 //! `--no-watch`. The web server ([`crate::server`]) runs on `--api-host` and `--api-port`, or
 //! without `--api-port` on the config's `ui` block's host and port; with neither, none runs.
 //! Profiling is not ported yet: `--profile` logs a warning.
@@ -19,8 +19,9 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use rasl_config::reload::{applying, file_check, Applying, Changes, Status};
+
 use crate::engine::Engine;
-use crate::session::Session;
 
 /// The version `--version` prints.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -225,16 +226,25 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
                 .then(|| (engine.ui.host.clone(), engine.ui.port))
         });
 
-    let watch = (!args.no_watch).then(|| crate::reload::Started::of(&engine));
     // Worked out while the engine still holds its node objects
-    let session = match engine.running() {
-        Ok(running) => Session::new(running, watch.as_ref().map(|w| w.path.clone())),
+    let graph = match engine.running() {
+        Ok(running) => Arc::new(running),
         Err(e) => {
             tracing::error!(error = %e, "config_error");
             eprintln!("Error loading config: {e}");
             return 1;
         }
     };
+    let started = (!args.no_watch).then(|| engine.started(Arc::clone(&graph)));
+    let fixed = Status {
+        watching: None,
+        files: Some(engine.version.clone()),
+        running: engine.version.clone(),
+        last_reload: None,
+        restart_changes: Vec::new(),
+        graph,
+    };
+    let documents = engine.documents.clone();
     let runtime = match engine.into_runtime(None, rasl_runtime::ShowMode::default()) {
         Ok(r) => r,
         Err(e) => {
@@ -242,6 +252,23 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
             eprintln!("Error loading config: {e}");
             return 1;
         }
+    };
+    // The one decision point for --no-watch: Applying, or a STATUS that never changes
+    let (applying, changes) = match started {
+        Some(started) => {
+            let root = started.root.clone();
+            let applying = applying(started, runtime.handle());
+            let changes = applying.changes.clone();
+            (
+                Some(Watched {
+                    applying,
+                    root,
+                    documents,
+                }),
+                changes,
+            )
+        }
+        None => (None, Changes::fixed(fixed)),
     };
 
     if args.profile {
@@ -270,7 +297,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
             return 1;
         }
     };
-    let code = rt.block_on(run_until_signal(runtime, watch, session, api));
+    let code = rt.block_on(run_until_signal(runtime, applying, changes, api));
     // A device's host lookup runs getaddrinfo on a blocking thread that cannot be cancelled;
     // during a DNS outage it can hang for the resolver's timeout. Don't let it hold up exit.
     rt.shutdown_timeout(SHUTDOWN_WAIT);
@@ -282,20 +309,29 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
 /// node has stopped.
 const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
+/// A watched config's Applying, with what its file check follows: the root file and every
+/// file the starting load read.
+struct Watched {
+    applying: Applying,
+    root: PathBuf,
+    documents: Vec<PathBuf>,
+}
+
 /// Run until SIGINT or SIGTERM, then stop every node (at a tick boundary) and close every
-/// resource. With `api`, serve the web server on that host and port meanwhile; one that
-/// cannot listen there ends the run before it starts (exit code 1).
+/// resource. With `watched`, reload the config when its files change meanwhile; with `api`,
+/// serve the web server on that host and port, reading `changes`; one that cannot listen
+/// there ends the run before it starts (exit code 1).
 async fn run_until_signal(
     mut runtime: rasl_runtime::Runtime,
-    watch: Option<crate::reload::Started>,
-    session: Arc<Session>,
+    watched: Option<Watched>,
+    changes: Changes,
     api: Option<(String, u16)>,
 ) -> i32 {
     let handle = runtime.handle();
     let server = match api {
         Some((host, port)) => match tokio::net::TcpListener::bind((host.as_str(), port)).await {
             Ok(listener) => {
-                let state = crate::server::AppState::new(runtime.handle(), Arc::clone(&session));
+                let state = crate::server::AppState::new(runtime.handle(), changes);
                 let ui = crate::server::default_ui_dir();
                 let router = crate::server::router(state, Some(&ui));
                 tracing::info!(host, port, "starting_api_server");
@@ -314,20 +350,21 @@ async fn run_until_signal(
         },
         None => None,
     };
-    let watcher = watch.map(|started| {
-        tokio::spawn(crate::reload::watch(
-            started,
-            runtime.handle(),
-            Arc::clone(&session),
-        ))
+    let watcher = watched.map(|watched| {
+        let Applying { watch, reload, .. } = watched.applying;
+        (
+            tokio::spawn(reload),
+            tokio::spawn(file_check(watched.root, watched.documents, watch)),
+        )
     });
     tokio::spawn(async move {
         wait_for_signal().await;
         handle.stop();
     });
     let result = runtime.run().await;
-    if let Some(watcher) = watcher {
-        watcher.abort();
+    if let Some((reload, check)) = watcher {
+        check.abort();
+        reload.abort();
     }
     if let Some(server) = server {
         server.abort();

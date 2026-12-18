@@ -214,7 +214,7 @@ fn test_a_run_reloads_when_a_broken_new_include_is_fixed() {
     let log = dir.join("log.txt");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rasl"))
         .arg(&main)
-        .env("RUST_LOG", "rasl_app=info")
+        .env("RUST_LOG", "rasl_app=info,rasl_config=info")
         .stdout(std::fs::File::create(&log).unwrap())
         .stderr(Stdio::null())
         .spawn()

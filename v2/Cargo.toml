@@ -47,6 +47,11 @@ triple_buffer = "9"
 rtrb = "0.4"
 libc = "0.2"
 atomic-waker = "1"
+# The handoff slot's one atomic swap (rasl-graph handoff.rs); already built for triple_buffer.
+crossbeam-utils = "0.8"
+# The files version (rasl-config load.rs), Python's sha-256 of the files read, until knobly's
+# own version replaces it (editor slice 3e).
+sha2 = "0.10"
 schemars = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
 tracing = "0.1"

@@ -34,9 +34,9 @@ use atomic_waker::AtomicWaker;
 
 /// One reader's wake-up: marked by its writer, woken by the bell.
 #[derive(Default)]
-struct Signal {
+pub(crate) struct Signal {
     marked: AtomicBool,
-    waker: AtomicWaker,
+    pub(crate) waker: AtomicWaker,
 }
 
 impl Signal {
@@ -121,7 +121,7 @@ impl Bell {
         signals.iter().filter(|s| s.strong_count() > 0).count()
     }
 
-    fn register(&self) -> Arc<Signal> {
+    pub(crate) fn register(&self) -> Arc<Signal> {
         let signal = Arc::new(Signal::default());
         if self.inner.relayed {
             let mut signals = self.inner.signals.lock().unwrap_or_else(|e| e.into_inner());
@@ -131,7 +131,7 @@ impl Bell {
         signal
     }
 
-    fn mark(&self, signal: &Signal) {
+    pub(crate) fn mark(&self, signal: &Signal) {
         if self.inner.relayed {
             signal.marked.store(true, Ordering::Release);
             self.inner.rung.store(true, Ordering::Release);
@@ -172,6 +172,8 @@ impl BellRelay {
         loop {
             self.wake_marked();
             if self.inner.closed.load(Ordering::Acquire) {
+                // A reader marked after the round above and before the close is woken too
+                self.wake_marked();
                 return;
             }
             std::thread::park();

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rasl_app::engine::Engine;
-use rasl_app::reload::plan_update;
+use rasl_config::reload::plan_update;
 use rasl_runtime::{RunPlan, Runtime, ShowMode, SimClock};
 
 /// The smaller show's nested graphs; the larger has twice as many.
@@ -77,7 +77,7 @@ impl Show {
     async fn reload(&mut self, which: usize) -> Duration {
         let start = Instant::now();
         let mut engine = load(&self.dir, &self.texts[which]);
-        let update = plan_update(&self.running, &mut engine).expect("a change");
+        let update = plan_update(&self.running, engine.next_plan()).expect("a change");
         self.runtime.apply_update(update).await.unwrap();
         let took = start.elapsed();
         self.running = engine.plan;

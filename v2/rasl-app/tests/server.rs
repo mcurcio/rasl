@@ -16,7 +16,8 @@ use async_graphql::parser::types::{
 use futures_util::{SinkExt, StreamExt};
 use rasl_app::engine::Engine;
 use rasl_app::server::{self, AppState};
-use rasl_app::session::{ReloadOutcome, Session};
+use rasl_config::reload::{publisher, Changes, FilesWriter, ReloadProblem, RunningWriter, Status};
+use rasl_config::ConfigError;
 use rasl_runtime::clock::Sleep;
 use rasl_runtime::{Clock, RuntimeHandle, ShowMode};
 use serde_json::{json, Value};
@@ -213,7 +214,7 @@ impl Clock for Haltable {
 /// How a test server runs.
 #[derive(Default)]
 struct Setup {
-    /// The config is watched (the session names its file).
+    /// The config is watched (STATUS names its file, and the test holds its writers).
     watched: bool,
     /// The show runs inline on this clock, not on the show thread.
     clock: Option<Arc<Haltable>>,
@@ -224,7 +225,10 @@ struct Setup {
 struct Served {
     addr: SocketAddr,
     handle: RuntimeHandle,
-    session: Arc<Session>,
+    /// The publisher's writers, when the config is watched: the test plays the reload.
+    writers: Option<(FilesWriter, RunningWriter)>,
+    /// What the server reads.
+    changes: Changes,
     run: std::thread::JoinHandle<()>,
     server: tokio::task::JoinHandle<std::io::Result<()>>,
 }
@@ -242,10 +246,20 @@ impl Served {
         let engine = Engine::load(&path).expect("the config loads");
         std::fs::remove_dir_all(&dir).unwrap();
 
-        let session = Session::new(
-            engine.running().expect("rates"),
-            setup.watched.then_some(path),
-        );
+        let status = Status {
+            watching: setup.watched.then_some(path),
+            files: Some(engine.version.clone()),
+            running: engine.version.clone(),
+            last_reload: None,
+            restart_changes: Vec::new(),
+            graph: Arc::new(engine.running().expect("rates")),
+        };
+        let (changes, writers) = if setup.watched {
+            let (files, running, changes) = publisher(status);
+            (changes, Some((files, running)))
+        } else {
+            (Changes::fixed(status), None)
+        };
         let (clock, show) = match setup.clock {
             Some(clock) => (Some(clock as Arc<dyn Clock>), ShowMode::Inline),
             None => (None, ShowMode::default()),
@@ -254,7 +268,7 @@ impl Served {
         let handle = runtime.handle();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let router = server::router(AppState::new(runtime.handle(), Arc::clone(&session)), None);
+        let router = server::router(AppState::new(runtime.handle(), changes.clone()), None);
         let server = tokio::spawn(server::serve(listener, router, std::future::pending()));
         // The run's future is not Send: it gets a thread of its own, as `rasl` runs it on main
         let run = std::thread::spawn(move || {
@@ -268,7 +282,8 @@ impl Served {
         Self {
             addr,
             handle,
-            session,
+            writers,
+            changes,
             run,
             server,
         }
@@ -569,26 +584,49 @@ async fn test_a_watched_config_reports_each_reload() {
     )
     .await;
     let first = receive(&mut socket).await;
+    let version = first["payload"]["data"]["configChanged"]["version"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // The files version: Python's sha-256 of the files read, as 64 hex digits
+    assert_eq!(version.len(), 64, "{first}");
+    assert!(version.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
     assert_eq!(
         first["payload"]["data"]["configChanged"],
-        json!({ "version": "", "lastReloadOk": null, "lastReloadError": null }),
+        json!({ "version": version, "lastReloadOk": null, "lastReloadError": null }),
         "{first}"
     );
-    served
-        .session
-        .set_last_reload(ReloadOutcome::failed("line 2: no such node"));
+    let (_, running) = served.writers.as_ref().unwrap();
+    let problem = ReloadProblem::Config(ConfigError::new("line 2: no such node", 2, None));
+    let message = problem.to_string();
+    running.reload_failed(None, problem);
     let failed = receive(&mut socket).await;
     assert_eq!(
         failed["payload"]["data"]["configChanged"],
-        json!({ "version": "", "lastReloadOk": false, "lastReloadError": "line 2: no such node" }),
+        json!({ "version": "", "lastReloadOk": false, "lastReloadError": message }),
         "{failed}"
     );
-    served.session.set_last_reload(ReloadOutcome::succeeded());
+    // /health reads the same STATUS
+    let (code, body) = served.http("GET", "/health", None).await;
+    assert_eq!(code, 200, "{body}");
+    let health: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(health["status"], "degraded", "{health}");
+    assert_eq!(health["last_reload_ok"], false, "{health}");
+    assert_eq!(health["last_reload_error"], json!(message), "{health}");
+    running.reloaded(
+        served.changes.status().running.clone(),
+        rasl_config::reload::UpdateSummary::default(),
+        Arc::default(),
+    );
     let fixed = receive(&mut socket).await;
     assert_eq!(
-        fixed["payload"]["data"]["configChanged"]["lastReloadOk"], true,
+        fixed["payload"]["data"]["configChanged"],
+        json!({ "version": version, "lastReloadOk": true, "lastReloadError": null }),
         "{fixed}"
     );
+    let (_, body) = served.http("GET", "/health", None).await;
+    let health: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(health["last_reload_ok"], true, "{health}");
     socket.close(None).await.unwrap();
     served.stop().await;
 }
