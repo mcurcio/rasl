@@ -171,7 +171,8 @@ curl -fsS -H 'content-type: application/json' -d '{"query":"{health{status}}"}' 
 docker rm -f smoke
 ```
 
-`/health` should answer with `"status":"ok"`. The full smoke test, in `image.yml`, also checks that rasl runs as
+`/health` should answer with `"status":"ok"`. The full smoke test, `docker/smoke-test.sh rasl:smoke` (which
+`image.yml` and the release job run), also checks that rasl runs as
 the default user 1000 and not as root, that an empty volume is seeded with a starter config owned by `PUID` and
 `PGID`, and that the image runs as another user with a read-only root and no capabilities.
 

@@ -324,19 +324,39 @@ jobs:
                   username: ${{ github.actor }}
                   password: ${{ secrets.GITHUB_TOKEN }}
 
-            - name: Build and push
-              id: build
+            # Build into the local daemon, smoke-test that image, then tag and push the same
+            # image, so the released digest is the one the smoke test ran
+            - name: Build
               uses: docker/build-push-action@v6
               with:
                   context: .
                   platforms: linux/amd64
-                  push: true
-                  tags: ${{ steps.tags.outputs.tags }}
+                  load: true
+                  tags: rasl:release
                   build-args: |
                       VERSION=${{ needs.release.outputs.version }}
                       REVISION=${{ github.sha }}
                   provenance: false
                   sbom: false
+
+            - name: Smoke test
+              run: docker/smoke-test.sh rasl:release
+
+            - name: Push
+              id: build
+              env:
+                  RELEASE_TAGS: ${{ steps.tags.outputs.tags }}
+                  IMAGE: ghcr.io/${{ github.repository_owner }}/rasl
+              run: |
+                  set -euo pipefail
+                  IFS=, read -ra tags <<< "$RELEASE_TAGS"
+                  for tag in "${tags[@]}"; do
+                      docker tag rasl:release "$tag"
+                      docker push "$tag"
+                  done
+                  repo_digests="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' rasl:release)"
+                  digest="$(grep -m1 -F "$IMAGE@" <<< "$repo_digests")"
+                  echo "digest=${digest#*@}" >> "$GITHUB_OUTPUT"
 
             - name: Summary
               run: |
