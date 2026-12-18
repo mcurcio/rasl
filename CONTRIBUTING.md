@@ -149,9 +149,15 @@ follows the docstring rule above, and gets tests under the matching folder in `t
 ## The container image
 
 The image is built from the `Dockerfile` on `python:3.11-slim-bookworm`. The image workflow pushes it to
-`ghcr.io/mcurcio/rasl`, tagged `sha-<commit>`, on every push to `alpha`, and the release workflow pushes it with
+`ghcr.io/mcurcio/rasl`, tagged `sha-<commit>`, on every push to `alpha`, and CI's release job pushes it with
 version and channel tags (see [Branches and releases](#branches-and-releases)). It is the only release package:
 rasl is not on PyPI.
+
+Beside it, until production switches to the Rust port, the image workflow builds `Dockerfile.rust` (the `rasl`
+binary from `v2/` on Ubuntu 24.04, with the same entrypoint, starter config, volume, ports, variables and
+`rasl-healthcheck` command), runs the same smoke test on it, and on every push to `alpha` pushes it to the same
+image name tagged `rust-sha-<commit>`. It gets no version or channel tags. Build it with
+`docker build -f Dockerfile.rust -t rasl:rust .` ([v2/README.md](v2/README.md#run)).
 
 To build it and run a short version of the workflow's smoke test locally:
 
@@ -187,8 +193,9 @@ Fork your branch from `alpha`, and open your pull request against `alpha`. The o
 promotes `alpha` to `beta` and `beta` to `main`. Never base work on `beta` or `main`, and never open a pull
 request against them.
 
-Releases are automatic. On every push to `alpha`, `beta` or `main`, `.github/workflows/release.yml` runs
-[semantic-release](https://semantic-release.gitbook.io/): it computes the next [Semantic Versioning](https://semver.org/)
+Releases are automatic. On every push to `alpha`, `beta` or `main`, once CI's checks pass for that commit,
+the `release` job of `.github/workflows/ci.yml` runs [semantic-release](https://semantic-release.gitbook.io/):
+it computes the next [Semantic Versioning](https://semver.org/)
 version from the Conventional Commits below since that channel's last release, tags the commit, writes a GitHub
 Release with notes, and publishes the container image:
 

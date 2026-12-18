@@ -1,12 +1,16 @@
-# Build the Python runtime's container image (Dockerfile) and push it to ghcr.
+# Build the container images and push them to ghcr: the Python runtime's (Dockerfile) and,
+# until production switches to it, the Rust port's (Dockerfile.rust) beside it.
 #
-#   Dockerfile -> ghcr.io/<owner>/rasl
+#   Dockerfile      -> ghcr.io/<owner>/rasl:sha-<full-git-sha>
+#   Dockerfile.rust -> ghcr.io/<owner>/rasl:rust-sha-<full-git-sha>
 #
 # Pull requests build and smoke-test without pushing, so a broken image fails the PR; a push
-# to alpha publishes. Versioned releases and their image tags are release.yml's job.
+# to alpha publishes. Versioned releases and their image tags are the release job's
+# (ci.yml), for the Python image only.
 #
-# Tags: `sha-<full-git-sha>` only, tying the image to the commit that built it. No floating
-# tag: the deployment (mcurcio/iac, workloads/rasl) pins a tag and its digest.
+# Tags: `sha-<full-git-sha>` (Python) and `rust-sha-<full-git-sha>` (Rust) only, tying each
+# image to the commit that built it. No floating tag: the deployment (mcurcio/iac,
+# workloads/rasl) pins a tag and its digest. A change to either image's inputs builds both.
 name: image
 
 on:
@@ -24,6 +28,10 @@ on:
             - js/pnpm-lock.yaml
             - js/pnpm-workspace.yaml
             - js/packages/web/**
+            # The Rust image (Dockerfile.rust): the workspace, and the shipped graph files it
+            # compiles in (src/rasl/config/shipped, under src/** above)
+            - Dockerfile.rust
+            - v2/**
             - .github/workflows/image.yml
     pull_request:
         paths:
@@ -38,6 +46,10 @@ on:
             - js/pnpm-lock.yaml
             - js/pnpm-workspace.yaml
             - js/packages/web/**
+            # The Rust image (Dockerfile.rust): the workspace, and the shipped graph files it
+            # compiles in (src/rasl/config/shipped, under src/** above)
+            - Dockerfile.rust
+            - v2/**
             - .github/workflows/image.yml
     workflow_dispatch: {}
 
@@ -51,7 +63,18 @@ env:
 
 jobs:
     build:
+        name: ${{ matrix.image }} image
         runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - image: Python
+                      dockerfile: Dockerfile
+                      tag-prefix: sha-
+                    - image: Rust
+                      dockerfile: Dockerfile.rust
+                      tag-prefix: rust-sha-
         permissions:
             contents: read
             packages: write
@@ -72,7 +95,7 @@ jobs:
               with:
                   images: ghcr.io/${{ github.repository_owner }}/rasl
                   tags: |
-                      type=sha,format=long
+                      type=sha,format=long,prefix=${{ matrix.tag-prefix }}
 
             # Build into the local daemon first and smoke-test that image, so a broken image
             # never reaches the registry
@@ -80,6 +103,7 @@ jobs:
               uses: docker/build-push-action@v6
               with:
                   context: .
+                  file: ${{ matrix.dockerfile }}
                   platforms: ${{ env.PLATFORMS }}
                   load: true
                   tags: rasl:smoke
@@ -96,6 +120,8 @@ jobs:
               # owned by them, the health check passes, and a restart keeps an edit.
               # (3) Started as another user with a read-only root and no capabilities (as
               # Kubernetes runs it): it runs as that user and still seeds a writable volume.
+              # The JSON match allows any spacing: Python's server pretty-prints, Rust's
+              # does not.
               run: |
                   set -eu
                   wait_ui() {
@@ -113,7 +139,7 @@ jobs:
                   # The web UI is built into the image (Dockerfile web stage)
                   curl -fsS http://127.0.0.1:8080/ | grep -q 'id="root"'
                   curl -fsS -H 'content-type: application/json' -d '{"query":"{health{status}}"}' \
-                      http://127.0.0.1:8080/graphql | grep -q '"status": "ok"'
+                      http://127.0.0.1:8080/graphql | grep -Eq '"status": *"ok"'
                   test "$(uid_of smoke)" = 1000
                   docker rm -f smoke
 
@@ -146,6 +172,7 @@ jobs:
               uses: docker/build-push-action@v6
               with:
                   context: .
+                  file: ${{ matrix.dockerfile }}
                   platforms: ${{ env.PLATFORMS }}
                   push: true
                   build-args: |
@@ -160,7 +187,7 @@ jobs:
               if: github.event_name != 'pull_request'
               run: |
                   {
-                      echo "### rasl image"
+                      echo "### rasl image (${{ matrix.image }})"
                       echo
                       echo "| tags | digest |"
                       echo "| --- | --- |"
