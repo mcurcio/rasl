@@ -59,6 +59,7 @@ pub fn applying(started: Started, updater: Updater) -> Applying {
         last_reload: None,
         restart_changes: Vec::new(),
         graph: std::sync::Arc::clone(&started.graph),
+        settled: true,
     };
     let (files, running, changes) = publisher(status);
     let (slot, loads) = handoff(&Bell::immediate());

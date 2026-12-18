@@ -138,6 +138,10 @@ impl Node for PropagateNode {
         self.trim();
     }
 
+    fn fading(&self) -> bool {
+        self.spread.is_fading()
+    }
+
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         if self.started {
             self.now += tick.dt;

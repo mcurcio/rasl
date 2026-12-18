@@ -299,6 +299,10 @@ impl Node for TwinkleEffectNode {
         self.harmonic = c.harmonic as f64;
     }
 
+    fn fading(&self) -> bool {
+        self.phase.is_fading() || self.attack_ratio.is_fading()
+    }
+
     /// Pure: per-pixel draws from a fixed seed, enveloped by show time, while no reload has
     /// moved its phase (or whenever `cycle` is connected); Stateful once one has.
     fn time_model(&self, wiring: &rasl_graph::Wiring) -> rasl_graph::TimeModel {

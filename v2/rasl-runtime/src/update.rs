@@ -4,12 +4,13 @@
 //! The updater is made with its runtime ([`crate::Runtime::new`]) and is not `Clone`, so a
 //! runtime has exactly one sender of updates. It takes `&mut self` for each update and
 //! returns once the update is applied or refused: one update is in flight at a time by
-//! construction, and there is no "already pending" error.
+//! construction, and there is no "already pending" error. It also hears when the show has
+//! finished easing into an update ([`Updater::settled`]).
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 
 use crate::plan::PlanUpdate;
 use crate::runtime::{Answer, Runtime, Shared, UpdateRefused};
@@ -92,6 +93,8 @@ pub struct Updater {
     /// The answer to an update whose `update` future was dropped before it came: the next
     /// call waits for it first.
     previous: Option<oneshot::Receiver<Answer>>,
+    /// The newest generation the show reported settled; closed when the runtime is dropped.
+    settled: watch::Receiver<Generation>,
     /// `Send` but not `Sync`: one task sends updates.
     _not_sync: std::marker::PhantomData<std::cell::Cell<()>>,
 }
@@ -103,12 +106,33 @@ impl std::fmt::Debug for Updater {
 }
 
 impl Updater {
-    pub(crate) fn new(shared: Arc<Shared>) -> Self {
+    pub(crate) fn new(shared: Arc<Shared>, settled: watch::Receiver<Generation>) -> Self {
         Self {
             shared,
             previous: None,
+            settled,
             _not_sync: std::marker::PhantomData,
         }
+    }
+
+    /// The next generation the show reports settled, newer than the last this returned:
+    /// the eases that hold SETTLED have ended (every ease an update started that is still
+    /// running; never a live clock command) and every running sink has shown it, by the
+    /// show's ticks (never a timer). Only the newest generation the show runs is ever
+    /// reported; one a newer update overtook never is, so replies skip numbers. Latest wins:
+    /// two replies between calls give the newer. Woken by the reply itself, never by a
+    /// poll. Cancel-safe.
+    ///
+    /// `None` once the runtime is dropped, at once on every later call: a loop must stop
+    /// asking then (a guarded `select!` arm), or it spins.
+    pub async fn settled(&mut self) -> Option<Generation> {
+        self.settled.changed().await.ok()?;
+        Some(*self.settled.borrow_and_update())
+    }
+
+    /// The newest generation reported settled so far ([`Generation::START`] before any).
+    pub fn last_settled(&self) -> Generation {
+        *self.settled.borrow()
     }
 
     /// Replace the running plan with `update`'s at the next tick boundary, made before it

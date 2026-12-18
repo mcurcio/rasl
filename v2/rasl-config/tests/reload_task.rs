@@ -107,6 +107,14 @@ async fn each_load_is_saved_then_reloaded_or_failed_in_order() {
         ["a"]
     );
     assert!(update.updated_in_place.is_empty());
+    // The show eases into it, then says so: SETTLED names the version RELOADED named
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Settled {
+            running: v2.clone()
+        })
+    );
+    assert!(changes.status().settled);
 
     // Files that do not build: SAVED (they have a version), then RELOAD_FAILED; the show
     // runs v2
@@ -247,6 +255,14 @@ async fn a_load_pushed_out_before_the_reload_task_takes_it_is_superseded() {
         next(&mut stream).await,
         Some(ChangeEvent::Reloaded { running, .. }) if running == v_newer
     ));
+    // No update sent and the show at rest: SETTLED at once
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Settled {
+            running: v_newer.clone()
+        })
+    );
+    assert!(applying.changes.status().settled);
     drop(applying.watch);
     reload.await.unwrap();
     assert_eq!(next(&mut stream).await, None);
@@ -307,8 +323,100 @@ async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
         "{changes:?}"
     );
 
+    // With the runtime gone no SETTLED comes; the reload task stopped asking for one rather
+    // than spinning on this one thread, or nothing here would have run
     drop(applying.watch);
     reload.await.unwrap();
+    assert_eq!(next(&mut stream).await, None);
+    assert!(!applying.changes.status().settled);
+}
+
+/// Once the runtime is dropped the reload task waits idle for the next load: it stops asking
+/// for settled replies rather than spinning on `None`. On a paused clock, which moves only
+/// while every task waits, an hour's sleep here would never end beside a spinning task.
+#[tokio::test(start_paused = true)]
+async fn once_the_runtime_is_dropped_the_reload_task_waits_idle() {
+    let (started, _, show, updater) = started(&text("1.0"));
+    drop(show);
+    let applying = applying(started, updater);
+    let mut stream = applying.changes.subscribe();
+    let reload = tokio::spawn(applying.reload);
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Status(_))
+    ));
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    applying.watch.hand_over(load(&text("2.0")));
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Saved { .. })
+    ));
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::ReloadFailed { problem, .. })
+            if *problem == ReloadProblem::RuntimeStopped
+    ));
+    drop(applying.watch);
+    reload.await.unwrap();
+    assert_eq!(next(&mut stream).await, None);
+}
+
+/// Saves in quick succession, each changing the graph, against a running show: each SETTLED
+/// names the version of the RELOADED just before it (never one a newer RELOADED replaced),
+/// at most one per RELOADED, and the last save ends settled.
+#[tokio::test(flavor = "multi_thread")]
+async fn settled_always_names_the_newest_running_version() {
+    let (started, _, mut show, updater) = started(&text("1.0"));
+    let handle = show.handle();
+    let run = std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(show.run())
+            .expect("runs");
+    });
+    let applying = applying(started, updater);
+    let mut stream = applying.changes.subscribe();
+    let reload = tokio::spawn(applying.reload);
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Status(_))
+    ));
+    let versions: Vec<FilesVersion> = ["2.0", "3.0", "4.0"]
+        .iter()
+        .map(|value| {
+            let edited = load(&text(value));
+            let v = version(&edited);
+            applying.watch.hand_over(edited);
+            v
+        })
+        .collect();
+    let last = versions.last().unwrap().clone();
+    let mut reloaded: Option<FilesVersion> = None;
+    loop {
+        match next(&mut stream).await.expect("events until settled") {
+            ChangeEvent::Reloaded { running, .. } => reloaded = Some(running),
+            ChangeEvent::Settled { running } => {
+                assert_eq!(Some(&running), reloaded.as_ref(), "the last RELOADED's");
+                reloaded = None;
+                if running == last {
+                    break;
+                }
+            }
+            ChangeEvent::Saved { .. } | ChangeEvent::Superseded { .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(applying.changes.status().settled);
+    drop(applying.watch);
+    reload.await.unwrap();
+    assert_eq!(next(&mut stream).await, None, "no second SETTLED");
+    handle.stop();
+    tokio::task::spawn_blocking(move || run.join())
+        .await
+        .unwrap()
+        .expect("the run ends");
 }
 
 /// The `change` of every `config_change_needs_restart` warning logged, until taken.

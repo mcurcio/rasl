@@ -190,6 +190,13 @@ async fn an_unreadable_root_is_reported_then_its_fix_reloads() {
         next(&mut stream).await,
         Some(ChangeEvent::Reloaded { running, .. }) if running == back
     ));
+    // Nothing to ease: SETTLED at once
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Settled {
+            running: back.clone()
+        })
+    );
     assert_eq!(changes.status().files, Some(back));
 
     drop(watching);
@@ -238,6 +245,10 @@ async fn a_save_pushed_out_by_the_next_is_superseded() {
         next(&mut stream).await,
         Some(ChangeEvent::Reloaded { running, .. }) if running == newer
     ));
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Settled { running: newer })
+    );
     drop(watching);
     reload.await.unwrap();
     assert_eq!(next(&mut stream).await, None);

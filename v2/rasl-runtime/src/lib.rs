@@ -38,6 +38,7 @@ mod realtime;
 pub mod resources;
 pub mod runtime;
 pub mod scheduler;
+mod settle;
 pub mod show;
 pub mod testing;
 pub mod ticking;

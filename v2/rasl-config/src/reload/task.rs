@@ -86,6 +86,11 @@ pub struct ReloadTask {
     events: RunningWriter,
     /// The update generation the show runs, as last reported.
     sent: Generation,
+    /// The last RELOADED's version, while its SETTLED is still to be sent.
+    unsettled: Option<FilesVersion>,
+    /// The updater said the runtime is gone (`Updater::settled` gave `None`): no settled
+    /// reply will come, and the reload task stops asking for one.
+    runtime_gone: bool,
 }
 
 impl ReloadTask {
@@ -99,39 +104,83 @@ impl ReloadTask {
             updater,
             events,
             sent: Generation::START,
+            unsettled: None,
+            runtime_gone: false,
         }
     }
 
-    /// Take each load from `loads` and apply it, one at a time, until the slot closes:
-    /// build, diff, send through the updater, then RELOADED (with the generation the show
-    /// runs) or RELOAD_FAILED. Never waits for anything but the next load and the runtime's
-    /// answer to the update in flight; a build runs on a blocking thread.
+    /// Until the slot closes, wait for whichever comes first (both cancel-safe), never for
+    /// anything else:
+    ///
+    /// - a load: build, diff, send through the updater, wait for its report; then RELOADED
+    ///   with the report's generation (or, when nothing changed and no update is sent, the
+    ///   generation already running), or RELOAD_FAILED. After a RELOADED, SETTLED at once
+    ///   when `Updater::last_settled` has reached the generation the show runs; else it
+    ///   waits for the reply. The next load is taken without waiting. A build runs on a
+    ///   blocking thread.
+    /// - while the runtime is there, a settled reply for generation `g`: SETTLED for the
+    ///   last RELOADED's version when `g` is the generation the show runs and that SETTLED
+    ///   is still to be sent; a reply for an older generation is ignored. Once the updater
+    ///   says the runtime is gone, it is not asked again.
+    ///
+    /// So SETTLED always names the newest running version, once per RELOADED. Once the
+    /// runtime is dropped, loads fail as RuntimeStopped and no SETTLED is sent.
     pub async fn run(mut self, mut loads: HandoffReader<Load>) {
-        while let Some(load) = loads.take().await {
-            let (version, tree) = match load {
-                Load::Unreadable { error, .. } => {
-                    self.failed(None, ReloadProblem::Unreadable(error));
-                    continue;
-                }
-                Load::Loaded { version, tree, .. } => (version, tree),
-            };
-            let tree = match tree {
-                Ok(tree) => tree,
-                Err(error) => {
-                    self.failed(Some(version), ReloadProblem::Config(error));
-                    continue;
-                }
-            };
-            let built = match tokio::task::spawn_blocking(move || build(&tree)).await {
-                Ok(built) => built,
-                Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
-                // The tokio runtime is shutting down
-                Err(_) => return,
-            };
-            match built {
-                Ok(built) => self.apply(version, built).await,
-                Err(error) => self.failed(Some(version), ReloadProblem::Config(error)),
+        loop {
+            tokio::select! {
+                load = loads.take() => match load {
+                    Some(load) => {
+                        if !self.load(load).await {
+                            return;
+                        }
+                    }
+                    None => return,
+                },
+                settled = self.updater.settled(), if !self.runtime_gone => match settled {
+                    Some(generation) => self.settled(generation),
+                    None => self.runtime_gone = true,
+                },
             }
+        }
+    }
+
+    /// Apply one load. False when the tokio runtime is shutting down.
+    async fn load(&mut self, load: Load) -> bool {
+        let (version, tree) = match load {
+            Load::Unreadable { error, .. } => {
+                self.failed(None, ReloadProblem::Unreadable(error));
+                return true;
+            }
+            Load::Loaded { version, tree, .. } => (version, tree),
+        };
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(error) => {
+                self.failed(Some(version), ReloadProblem::Config(error));
+                return true;
+            }
+        };
+        let built = match tokio::task::spawn_blocking(move || build(&tree)).await {
+            Ok(built) => built,
+            Err(join) if join.is_panic() => std::panic::resume_unwind(join.into_panic()),
+            // The tokio runtime is shutting down
+            Err(_) => return false,
+        };
+        match built {
+            Ok(built) => self.apply(version, built).await,
+            Err(error) => self.failed(Some(version), ReloadProblem::Config(error)),
+        }
+        true
+    }
+
+    /// The show reported `generation` settled: SETTLED for the last RELOADED, if it is the
+    /// generation the show runs and that SETTLED is still to be sent.
+    fn settled(&mut self, generation: Generation) {
+        if generation < self.sent {
+            return;
+        }
+        if let Some(running) = self.unsettled.take() {
+            self.events.settled(running);
         }
     }
 
@@ -185,7 +234,12 @@ impl ReloadTask {
         graph: Arc<RunningGraph>,
         (ui, runtime): (UiSettings, RuntimeSettings),
     ) {
-        self.events.reloaded(version, summary, self.sent, graph);
+        self.events
+            .reloaded(version.clone(), summary, self.sent, graph);
+        self.unsettled = Some(version);
+        if !self.runtime_gone && self.updater.last_settled() >= self.sent {
+            self.settled(self.sent);
+        }
         for change in needs_restart((&self.ui, &self.runtime), (&ui, &runtime)) {
             tracing::warn!(change, "config_change_needs_restart");
         }

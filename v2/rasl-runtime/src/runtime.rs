@@ -204,6 +204,10 @@ pub(crate) struct Shared {
     /// When the scheduler last began running ticks, on the runtime's clock, as `f64` bits:
     /// 0.0 before the first run. Written by the control side ([`Shared::mark_run_started`]).
     run_started_at: AtomicU64,
+    /// Settled replies the control side took after its backstop wait ran out
+    /// ([`CONTROL_POLL`]) rather than being woken by them: a test hook (R2).
+    #[cfg(test)]
+    pub(crate) settled_by_backstop: AtomicU64,
 }
 
 impl Shared {
@@ -338,7 +342,7 @@ pub struct Runtime {
     pub start_retries: BTreeMap<String, StartRetry>,
     pub(crate) resources: Arc<ResourceRegistry>,
     clock: Arc<dyn Clock>,
-    shared: Arc<Shared>,
+    pub(crate) shared: Arc<Shared>,
     pub(crate) hub: Arc<PushHub>,
     /// The show's bell, which nodes' mailboxes and queues mark ([`rasl_graph::mailbox`]).
     bell: Bell,
@@ -346,6 +350,8 @@ pub struct Runtime {
     relay: Option<Arc<BellRelay>>,
     /// The generation the show runs: [`Generation::START`], then each applied update's.
     generation: Generation,
+    /// The newest generation the show reported settled, which the [`Updater`] reads.
+    settled: tokio::sync::watch::Sender<Generation>,
     /// The thread running the relay while the show runs on its own thread.
     relay_thread: Option<std::thread::JoinHandle<()>>,
     stats: Arc<Mutex<MailboxReader<Stats>>>,
@@ -385,6 +391,8 @@ impl std::fmt::Debug for Runtime {
 struct Flight {
     update: Option<InFlight>,
     stop_sent: bool,
+    /// Whether this side's last wait ended by running out, not by a wake-up.
+    by_backstop: bool,
 }
 
 struct InFlight {
@@ -486,7 +494,8 @@ impl Runtime {
         show.executor.clocks = show_clocks;
         show.executor.clock_inputs = plan.clock_inputs.clone();
         let shared: Arc<Shared> = Arc::default();
-        let updater = Updater::new(Arc::clone(&shared));
+        let (settled, settled_rx) = tokio::sync::watch::channel(Generation::START);
+        let updater = Updater::new(Arc::clone(&shared), settled_rx);
         let runtime = Self {
             show: Some(Box::new(show)),
             plan,
@@ -500,6 +509,7 @@ impl Runtime {
             relay: Some(Arc::new(relay)),
             relay_thread: None,
             generation: Generation::START,
+            settled,
             stats: Arc::new(Mutex::new(stats_rx)),
             trash: trash_bin,
             mode: options.show,
@@ -912,6 +922,7 @@ impl Runtime {
                 self.retry_starts().await;
             }
             self.show_mut().tick_due(target, &sinks, &mut due);
+            self.forward_settled();
             self.wake_marked();
             self.empty_trash();
             self.publish_events_due();
@@ -1047,11 +1058,14 @@ impl Runtime {
             } else {
                 QUEUED_RETRY
             };
+            // Biased, so a reply that is in when the wait runs out counts as waking this side
+            flight.by_backstop = false;
             tokio::select! {
+                biased;
                 () = self.shared.wake.notified() => {}
                 _ = replies_seen.next() => {}
                 () = self.trash.half_full() => {}
-                () = tokio::time::sleep(wait) => {}
+                () = tokio::time::sleep(wait) => flight.by_backstop = true,
             }
         }
         let joined = tokio::task::spawn_blocking(move || thread.join())
@@ -1093,11 +1107,16 @@ impl Runtime {
                 self.plan = Arc::clone(&show.plan);
                 // An update the show never swapped in is over: the clocks are the ones the
                 // show stopped on, and commands flow again
-                self.clocks
-                    .settle(show.executor.clocks.generation(), self.wall_now());
+                self.clocks.end_run(
+                    show.executor.clocks.clock_epoch(),
+                    self.wall_now(),
+                    self.generation,
+                );
                 let mut show = show;
                 show.reports = true;
                 self.show = Some(Box::new(show));
+                // A settled reply the show could not send before it stopped
+                self.forward_settled();
                 match panic {
                     None => Ok(()),
                     Some(message) => Err(RuntimeError::ShowThread(format!("panicked: {message}"))),
@@ -1142,7 +1161,12 @@ impl Runtime {
                 self.shared.mark_run_started(self.clock.now());
                 // The show took the swap, and its clocks: the update's rate edits and the
                 // commands held for it go now
-                self.clocks.commit(self.wall_now());
+                let generation = flight
+                    .update
+                    .as_ref()
+                    .and_then(|u| u.report.as_ref())
+                    .map_or(self.generation, |r| r.generation);
+                self.clocks.commit(self.wall_now(), generation);
                 self.apply_clock_commands();
                 self.retire(*retired).await;
                 if let Some(update) = flight.update.take() {
@@ -1159,6 +1183,34 @@ impl Runtime {
                 .await;
             }
             Ret::Reached => self.shared.stop.store(true, Ordering::SeqCst),
+            Ret::Settled(generation) => {
+                #[cfg(test)]
+                if flight.by_backstop {
+                    self.shared
+                        .settled_by_backstop
+                        .fetch_add(1, Ordering::SeqCst);
+                }
+                self.publish_settled(generation);
+            }
+        }
+    }
+
+    /// Tell the [`Updater`] the show reported `generation` settled (never going back).
+    fn publish_settled(&self, generation: Generation) {
+        self.settled.send_if_modified(|last| {
+            let newer = generation > *last;
+            if newer {
+                *last = generation;
+            }
+            newer
+        });
+    }
+
+    /// Inline, or after the show thread stopped: pass on the settled reply the show has
+    /// ready, if any.
+    fn forward_settled(&mut self) {
+        if let Some(generation) = self.show.as_mut().and_then(|show| show.settle.take_reply()) {
+            self.publish_settled(generation);
         }
     }
 
@@ -1192,15 +1244,18 @@ impl Runtime {
             }
             PrepareOutcome::Ready(prepared) => {
                 let (swap, report) = self.start_incoming(*prepared).await;
+                let generation = report.generation;
                 flight.report = Some(report);
                 let retired = self.show_mut().swap(swap);
                 self.shared.mark_run_started(self.clock.now());
-                self.clocks.commit(self.wall_now());
+                self.clocks.commit(self.wall_now(), generation);
                 self.retire(retired).await;
                 Ok(())
             }
         };
         self.finish_update(flight, result);
+        // A plan with no rate driver settles at the swap
+        self.forward_settled();
     }
 
     /// Answer the update in flight: applied (`Ok`: the show runs its generation now) or
@@ -1245,6 +1300,9 @@ impl Runtime {
             mut unstarted,
         } = prepared;
         let fades = Fades::new(update.transition, fades, self.fades_live, &update.plan);
+        // Updates are one at a time: the next number, which the show runs from the swap on
+        let generation = self.generation.next();
+        let mut clock_edits = false;
         // New show clocks are worked out now, from the clocks as commands have left them,
         // and published under a new generation that the show takes at the swap; kept clocks
         // change only once it has (their rate edits, and commands meanwhile, wait for the
@@ -1263,6 +1321,7 @@ impl Runtime {
                 update.transition,
                 at,
             );
+            clock_edits = next.edits_rates();
             self.clocks.install(next, &update.plan.clock_inputs)
         });
         let plan = Arc::new(std::mem::take(&mut update.plan));
@@ -1340,9 +1399,8 @@ impl Runtime {
             rerouted: update.rerouted,
             fade_seconds: update.transition,
         };
-        // Updates are one at a time: the next number, which the show runs from the swap on
         let report = UpdateReport {
-            generation: self.generation.next(),
+            generation,
             summary,
         };
         let swap = Swap {
@@ -1359,6 +1417,8 @@ impl Runtime {
             new_slots: self.hub.take_new(),
             fades,
             clocks,
+            generation,
+            clock_edits,
         };
         (swap, report)
     }
@@ -1474,6 +1534,7 @@ impl Runtime {
             self.retry_starts().await;
         }
         self.show_mut().tick(tick, sinks);
+        self.forward_settled();
         self.wake_marked();
         self.publish_events_due();
     }
@@ -1489,9 +1550,10 @@ impl Runtime {
         show.tick_due(target, sinks, due);
     }
 
-    /// The control side's turn after a tick: wake the readers the tick marked and send the
-    /// node events due ([`Runtime::tick`] does both).
+    /// The control side's turn after a tick: pass on a settled reply, wake the readers the
+    /// tick marked and send the node events due ([`Runtime::tick`] does all three).
     pub fn control_turn(&mut self) {
+        self.forward_settled();
         self.wake_marked();
         self.publish_events_due();
     }

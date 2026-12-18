@@ -251,6 +251,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         last_reload: None,
         restart_changes: Vec::new(),
         graph,
+        settled: true,
     };
     let (runtime, updater) = match engine.into_runtime(None, rasl_runtime::ShowMode::default()) {
         Ok(r) => r,

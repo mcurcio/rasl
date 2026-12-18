@@ -176,15 +176,16 @@ impl State {
     }
 }
 
-/// The reload task's writer: the running version, the running graph, the last reload and
-/// (from 3c and 3d) settled and the restart set. Never writes the files version. Not `Clone`.
+/// The reload task's writer: the running version, the running graph, the last reload,
+/// settled and (from 3d) the restart set. Never writes the files version. Not `Clone`.
 pub struct RunningWriter {
     inner: Arc<Inner>,
 }
 
 impl RunningWriter {
     /// The show runs `running` now, as update generation `generation`: STATUS `running`,
-    /// `graph` and `last_reload` (succeeded, now) change; sends RELOADED.
+    /// `graph` and `last_reload` (succeeded, now) change, and `settled` becomes false;
+    /// sends RELOADED.
     pub fn reloaded(
         &self,
         running: FilesVersion,
@@ -201,6 +202,7 @@ impl RunningWriter {
             |status| {
                 status.running = running;
                 status.graph = graph;
+                status.settled = false;
                 status.last_reload = Some(ReloadEnd {
                     at: SystemTime::now(),
                     problem: None,
@@ -227,7 +229,16 @@ impl RunningWriter {
         });
         state.send(event);
     }
-    // 3c: pub fn settled(&self, running: FilesVersion)
+
+    /// The show has finished easing into `running`, the version of the last RELOADED:
+    /// STATUS `settled` becomes true; sends SETTLED. Called once per RELOADED at most, by
+    /// the reload task only, and never for a version a newer RELOADED replaced.
+    pub fn settled(&self, running: FilesVersion) {
+        self.inner.publish(
+            |status| status.settled = true,
+            ChangeEvent::Settled { running },
+        );
+    }
     // 3d: pub fn needs_restart(&self, files: FilesVersion, changes: Vec<String>)
 }
 
@@ -338,6 +349,7 @@ mod tests {
             last_reload: None,
             restart_changes: Vec::new(),
             graph: Arc::default(),
+            settled: true,
         }
     }
 
@@ -371,6 +383,34 @@ mod tests {
         assert_eq!(changes.status().running, version("b"));
         drop((files, running));
         assert_eq!(stream.next().await, None);
+    }
+
+    /// STATUS `settled` is false from a RELOADED until its SETTLED, which says so.
+    #[tokio::test]
+    async fn settled_is_false_from_reloaded_until_settled() {
+        let (_files, running, changes) = publisher(start());
+        assert!(changes.status().settled, "true at start");
+        let mut stream = changes.subscribe();
+        running.reloaded(
+            version("b"),
+            UpdateSummary::default(),
+            Generation(1),
+            Arc::default(),
+        );
+        assert!(!changes.status().settled);
+        running.settled(version("b"));
+        assert!(changes.status().settled);
+        assert!(matches!(stream.next().await, Some(ChangeEvent::Status(s)) if s.settled));
+        assert!(matches!(
+            stream.next().await,
+            Some(ChangeEvent::Reloaded { .. })
+        ));
+        assert_eq!(
+            stream.next().await,
+            Some(ChangeEvent::Settled {
+                running: version("b")
+            })
+        );
     }
 
     #[tokio::test]

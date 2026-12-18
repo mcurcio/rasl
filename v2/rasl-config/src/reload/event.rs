@@ -61,7 +61,10 @@ pub enum ChangeEvent {
         /// `changed <block> <setting>`, as `settings::needs_restart` words them.
         changes: Arc<[String]>,
     },
-    /// Slice 3c. Every ease the latest update started has finished.
+    /// Every ease a plan update started has ended, and every running sink has shown the
+    /// result: the lights show `running` at rest, but for live input and live clock
+    /// commands. (Q1, option B; under option A it would read: "every ease the latest
+    /// update started has ended, and every running sink has shown it".)
     Settled {
         /// The version running, the newest the reload task sent.
         running: FilesVersion,
@@ -86,8 +89,10 @@ pub struct Status {
     pub restart_changes: Vec<String>,
     /// The graph running and its rate drivers, for the web views and `/health`.
     pub graph: Arc<RunningGraph>,
-    // 3c adds `settled` (with the settle reply that makes it true); unit 4 adds `overrides`:
-    // the clocks a live command holds, read from the runtime.
+    /// Whether the show has finished easing into `running`: false from its RELOADED, true
+    /// from its SETTLED. True at start. Written only by the reload task (`RunningWriter`).
+    pub settled: bool,
+    // Unit 4 adds `overrides`: the clocks a live command holds, read from the runtime.
 }
 
 /// How one reload attempt ended.

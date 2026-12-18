@@ -253,6 +253,7 @@ impl Served {
             last_reload: None,
             restart_changes: Vec::new(),
             graph: Arc::new(engine.running().expect("rates")),
+            settled: true,
         };
         let (changes, writers) = if setup.watched {
             let (files, running, changes) = publisher(status);

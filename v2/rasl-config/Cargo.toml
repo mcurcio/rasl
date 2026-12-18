@@ -33,4 +33,5 @@ serde_json.workspace = true
 # The palette graph tests (tests/palette_graph.rs) run the shipped graph types on the runtime.
 rasl-color.workspace = true
 ndarray.workspace = true
-tokio.workspace = true
+# Paused time (tests/reload_task.rs: the reload task waits idle once the runtime is gone).
+tokio = { workspace = true, features = ["test-util"] }

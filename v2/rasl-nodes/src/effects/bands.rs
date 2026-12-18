@@ -318,6 +318,10 @@ impl Node for BandsNode {
         self.apply_settings(&c, seconds);
     }
 
+    fn fading(&self) -> bool {
+        self.blend.is_fading()
+    }
+
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         // Drift follows the node's show clock (time model): on the root clock show.dt is dt
         self.offset = mod_f64(self.offset + self.drift * tick.show.dt, self.count as f64);

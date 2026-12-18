@@ -82,12 +82,14 @@ static RGB: PayloadType = PayloadType {
 
 /// Adds one to the sum of its inputs (or fills ones), in place; a sink when it has a rate.
 /// One that fails does so every pull, with a static message (allocates nothing).
-struct Step {
+pub(crate) struct Step {
     hz: Option<f64>,
     names: Vec<&'static str>,
     fails: bool,
     /// Fails on five ticks, then succeeds on five, in turn.
     flaky: bool,
+    /// Says it is easing (`Node::fading`) whenever asked.
+    eases: bool,
     header: FrameHeader,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
@@ -95,7 +97,7 @@ struct Step {
 }
 
 impl Step {
-    fn new(id: &str, hz: Option<f64>) -> Self {
+    pub(crate) fn new(id: &str, hz: Option<f64>) -> Self {
         let base = NodeBase::new(&BaseNodeConfig {
             id: id.into(),
             metadata: Default::default(),
@@ -106,6 +108,7 @@ impl Step {
             names: vec!["in"],
             fails: false,
             flaky: false,
+            eases: false,
             header: FrameHeader {
                 topic: "x".into(),
                 timestamp: 0.0,
@@ -136,6 +139,9 @@ impl Node for Step {
     }
     fn pull_rate(&self, _: &Wiring) -> Option<f64> {
         self.hz
+    }
+    fn fading(&self) -> bool {
+        self.eases
     }
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         if self.fails || (self.flaky && (tick.tick / 5).is_multiple_of(2)) {
@@ -576,6 +582,122 @@ fn test_a_crossfade_after_a_plan_update_allocates_nothing() {
     let (first_cut, _, fading_cut, _) = crossfade_run(0.0);
     assert!(!fading_cut, "0 s cuts");
     assert_eq!(first, first_cut, "the fade's start allocates nothing");
+}
+
+/// Steps take settings in place; never built from them.
+static STEP: rasl_graph::NodeType = rasl_graph::NodeType::new(
+    "Step",
+    rasl_graph::NodeKind::Source,
+    |_| {
+        Err(rasl_graph::NodeConfigError::field(
+            "id",
+            "not built from settings",
+        ))
+    },
+    || serde_json::json!({}),
+)
+.with_update(|_, new| Ok(rasl_graph::UpdatePlan::InPlace(Box::new(new.clone()))));
+
+/// Settle (`crate::settle`) judges every tick while an update eases, and the tick it
+/// settles, without allocating: one update that crossfades a sink, takes settings in place
+/// on a node that says it is fading, and edits the rate of the clock that node runs on, all
+/// over 3 s. Of the 400 ticks after the swap at 100 Hz, the last 300 are measured (the first
+/// 100 allocate for the new source, as `test_a_crossfade_after_a_plan_update_allocates_nothing`
+/// says); the update is pending into them and settles among them.
+#[test]
+fn test_ticks_while_an_update_settles_allocate_nothing() {
+    let tokio = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let clock = SimClock::new();
+    let shape = |half: rasl_graph::ClockId, plan: RunPlan| {
+        let mut plan = plan
+            .connect(Edge::new("eases", "out", "slow", "in"))
+            .on_clock("eases", half);
+        plan.settings.insert(
+            "eases".into(),
+            crate::plan::NodeSettings {
+                node_type: &STEP,
+                config: serde_json::json!({"id": "eases", "level": 1}),
+            },
+        );
+        plan
+    };
+    let (before, half) = RunPlan::new(["a", "sink", "eases", "slow"]).with_clock("half", None, 0.5);
+    let before = shape(half, before.connect(Edge::new("a", "out", "sink", "in")));
+    let mut eases = Step::shaped("eases", None, &[]);
+    eases.eases = true;
+    let nodes: Vec<(String, Box<dyn Node>)> = vec![
+        ("a".into(), Box::new(Step::shaped("a", None, &[]))),
+        (
+            "sink".into(),
+            Box::new(Step::shaped("sink", Some(100.0), &[("in", ROWS, false)])),
+        ),
+        ("eases".into(), Box::new(eases)),
+        (
+            "slow".into(),
+            Box::new(Step::shaped("slow", Some(100.0), &[("in", ROWS, false)])),
+        ),
+    ];
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(clock.clone()) as Arc<dyn Clock>),
+        show: ShowMode::Inline,
+        ..RuntimeOptions::default()
+    };
+    let (mut rt, mut updater) = Runtime::new(before, nodes, options).unwrap();
+    tokio.block_on(rt.start_nodes()).unwrap();
+    rt.show_mut().on_own_thread();
+    let mut due = rt.show_mut().due_times(false);
+    let mut sinks = crate::timing::DueSinks::default();
+    let mut run = |show: &mut crate::show::Show, ticks: usize| {
+        for _ in 0..ticks {
+            let target = due.next_into(&mut sinks).expect("a driver");
+            clock.advance(target - clock.now());
+            show.tick_due(target, sinks.as_slice(), &mut due);
+        }
+    };
+    run(rt.show_mut(), 50);
+
+    let (after, half) = RunPlan::new(["b", "sink", "eases", "slow"]).with_clock("half", None, 1.0);
+    let mut update = crate::plan::PlanUpdate::new(shape(
+        half,
+        after.connect(Edge::new("b", "out", "sink", "in")),
+    ));
+    update.nodes = vec![("b".into(), Box::new(Step::shaped("b", None, &[])))];
+    update.added = vec!["b".into()];
+    update.removed = vec!["a".into()];
+    update.rerouted = vec!["sink".into()];
+    update.updated = vec![crate::plan::NewSettings {
+        id: "eases".into(),
+        node_type: &STEP,
+        config: serde_json::json!({"id": "eases", "level": 2}),
+    }];
+    update.transition = 3.0;
+    let report = tokio.block_on(updater.update_now(&mut rt, update)).unwrap();
+    rt.empty_trash();
+
+    run(rt.show_mut(), 100);
+    rt.control_turn();
+    assert!(rt.show_mut().executor.fades.running > 0, "the sink fades");
+    assert_eq!(
+        updater.last_settled(),
+        crate::update::Generation::START,
+        "pending"
+    );
+    let show = rt.show_mut();
+    let calls = allocations(|| run(show, 300));
+    rt.control_turn();
+    assert_eq!(
+        calls, 0,
+        "allocator calls in 300 ticks while the update settles"
+    );
+    assert_eq!(
+        updater.last_settled(),
+        report.generation,
+        "it settled among them"
+    );
+    tokio.block_on(rt.stop_nodes());
 }
 
 /// The swap's part of a fade, `FadeSet::swap`, allocates and frees nothing in each of its

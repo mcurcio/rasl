@@ -146,6 +146,10 @@ impl Node for CycleNode {
         self.phase.retarget(c.frequency_hz, seconds);
     }
 
+    fn fading(&self) -> bool {
+        self.phase.is_fading()
+    }
+
     /// Fills the output's buffer in place: nothing allocates.
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let s = tick.show.t;
@@ -274,6 +278,10 @@ impl Node for CycleBlendNode {
             .downcast::<CycleBlendConfig>()
             .expect("the reload check gives a CycleBlendConfig");
         self.mix.retarget(c.mix, seconds);
+    }
+
+    fn fading(&self) -> bool {
+        self.mix.is_fading()
     }
 
     /// Allocates nothing, except when the channel count changes.
