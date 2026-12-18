@@ -345,3 +345,20 @@ what the code shows, how it is resolved, and the cost.
   `Allocate`: `count`, `seed`; `Bands`: `count`). Before, the node raised from `update_config`, the runtime only
   logged it, and the session committed the new config as applied while the old node ran on. Tested by
   `TestRestartOnChange` (`tests/config/test_reload.py`).
+
+## E22. Graph-owned clocks, slice S5 (2026-12-18): "load linear" cannot pass inside S5's owned files
+
+- **Criterion 2** (`rasl-app/tests/load_cost.rs`, 2000 nested graphs <= 2.5 x 1000) measures 2.60, 2.65, 2.60
+  (release, medians of 7) after S5's expansion and checks are linear. Callgrind on the load names two quadratics
+  outside S5's files (`expand.rs`, `structure.rs`):
+  - `v2/rasl-config/src/load.rs:228-256` `Columns::position` counts characters from the start of the file for
+    every span (`chars(0..offset)`): O(spans x file bytes). 73% of a 2000-type chain's load, 16% of the
+    test's shape at 4000.
+  - `v2/rasl-graph/src/plan.rs:230` `ExecutionPlan::wiring` scans every node and edge per call, and
+    `v2/rasl-config/src/build.rs:157` calls it once per node: O(nodes x edges), 20% at 4000.
+- **Depth is not linear in bytes**: a plan id spells its whole path (`String`), so a chain of n nested types
+  holds O(n^2) bytes of ids (and `NodeOfType::inner` repeats the ids below each level). A 1000/2000-deep chain
+  loads 3.19x; expansion alone 4.3x per doubling. Linear load at any depth needs a shared path
+  representation: a public type change S5's page forbids ("No public signature changes").
+- Needed: the owner of `load.rs` and `plan.rs`/`build.rs` to make both linear (a line-start index per file; a
+  wiring index built once), and a decision on whether "load linear in the number of graphs" covers depth.

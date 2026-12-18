@@ -18,7 +18,7 @@
 //!
 //! It also holds the grammar of the names a graph line writes ([`ID_PATTERN`], [`PortRef`]).
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 use rasl_graph::{get_node_type, NodeType, Slice};
@@ -340,36 +340,80 @@ impl<'t> GraphLines<'t> {
     }
 
     /// The running graph's ids of the nodes of graph type `name`, at any depth, in order.
+    /// Each type is walked once, with an explicit stack: linear in the type lines, at any
+    /// depth.
     pub fn used_by(&self, name: &str) -> Vec<String> {
-        let mut holds: HashMap<String, bool> = HashMap::new();
-        fn reaches(
-            types: &[GraphType<'_>],
-            type_name: &str,
-            name: &str,
-            holds: &mut HashMap<String, bool>,
-        ) -> bool {
-            if type_name == name {
-                return true;
-            }
-            let Some(graph_type) = find_type(types, type_name) else {
-                return false;
-            };
-            if let Some(&known) = holds.get(type_name) {
-                return known;
-            }
-            holds.insert(type_name.to_string(), false);
+        let index = TypeIndex::new(&self.types);
+        let mut holds: HashMap<&str, bool> = HashMap::new();
+        self.nodes
+            .iter()
+            .filter(|line| reaches(&index, &line.type_name, name, &mut holds))
+            .map(|line| line.id.clone())
+            .collect()
+    }
+}
+
+/// Whether a node of type `type_name` holds a node of type `name` at any depth (or is one).
+/// `holds` remembers each graph type's answer; a type met again while its own answer is still
+/// open (only in a cycle) counts as not holding it.
+fn reaches<'a>(
+    index: &TypeIndex<'a, '_>,
+    type_name: &'a str,
+    name: &str,
+    holds: &mut HashMap<&'a str, bool>,
+) -> bool {
+    // Post-order: a type is decided once every type its lines use is
+    let known = |type_name: &str, holds: &HashMap<&'a str, bool>| {
+        type_name == name || holds.get(type_name).copied().unwrap_or(false)
+    };
+    if type_name == name || index.get(type_name).is_none() {
+        return type_name == name;
+    }
+    let mut stack: Vec<(&'a str, bool)> = vec![(type_name, false)];
+    while let Some((current, children_done)) = stack.pop() {
+        let Some(graph_type) = index.get(current) else {
+            continue;
+        };
+        if children_done {
             let found = graph_type
                 .nodes
                 .iter()
-                .any(|line| reaches(types, &line.type_name, name, holds));
-            holds.insert(type_name.to_string(), found);
-            found
+                .any(|line| known(&line.type_name, holds));
+            holds.insert(current, found);
+            continue;
         }
-        self.nodes
-            .iter()
-            .filter(|line| reaches(&self.types, &line.type_name, name, &mut holds))
-            .map(|line| line.id.clone())
-            .collect()
+        if current == name || holds.contains_key(current) {
+            continue;
+        }
+        holds.insert(current, false);
+        stack.push((current, true));
+        for line in graph_type.nodes.iter().rev() {
+            let used = line.type_name.as_str();
+            if used != name && index.get(used).is_some() && !holds.contains_key(used) {
+                stack.push((used, false));
+            }
+        }
+    }
+    known(type_name, holds)
+}
+
+/// The graph types by name, built once: each lookup is constant time. A name written twice
+/// finds the first, as reading order does.
+pub(crate) struct TypeIndex<'a, 't>(HashMap<&'a str, &'a GraphType<'t>>);
+
+impl<'a, 't> TypeIndex<'a, 't> {
+    /// The index of `types`.
+    pub(crate) fn new(types: &'a [GraphType<'t>]) -> Self {
+        let mut index = HashMap::with_capacity(types.len());
+        for graph_type in types {
+            index.entry(graph_type.name.as_str()).or_insert(graph_type);
+        }
+        Self(index)
+    }
+
+    /// The graph type named `name`.
+    pub(crate) fn get(&self, name: &str) -> Option<&'a GraphType<'t>> {
+        self.0.get(name).copied()
     }
 }
 
@@ -440,6 +484,8 @@ pub fn read_graph_lines(tree: &Rendered) -> Result<GraphLines<'_>, ConfigError> 
     };
     let mut blocks = Vec::new();
     let mut named: Vec<(String, Directive<'_>)> = Vec::new();
+    // Each name in `named`, by its index there
+    let mut named_at: HashMap<String, usize> = HashMap::new();
     for directive in tree.block().iter() {
         if directive.name() != GRAPH {
             continue;
@@ -468,7 +514,7 @@ pub fn read_graph_lines(tree: &Rendered) -> Result<GraphLines<'_>, ConfigError> 
                 );
                 continue;
             }
-            if let Some((_, earlier)) = named.iter().find(|(n, _)| *n == name) {
+            if let Some((_, earlier)) = named_at.get(&name).map(|&at| &named[at]) {
                 if earlier.origin().place == directive.origin().place {
                     problems.add(
                         &directive,
@@ -486,6 +532,7 @@ pub fn read_graph_lines(tree: &Rendered) -> Result<GraphLines<'_>, ConfigError> 
                 }
                 continue;
             }
+            named_at.insert(name.clone(), named.len());
             named.push((name, directive));
         } else {
             blocks.push(directive);
@@ -595,36 +642,104 @@ pub fn registered_required(ty: &NodeType) -> BTreeSet<String> {
 /// `param` lines with any target that feeds a setting its inner node's type requires and the
 /// inner node's own line does not give. An unknown type has none (the build reports it).
 pub fn required_settings(type_name: &str, types: &[GraphType<'_>]) -> BTreeSet<String> {
-    fn of(
-        name: &str,
-        types: &[GraphType<'_>],
-        found: &mut HashMap<String, BTreeSet<String>>,
-    ) -> BTreeSet<String> {
-        if let Some(known) = found.get(name) {
-            return known.clone();
+    RequiredSettings::new(types).of(type_name).clone()
+}
+
+/// [`required_settings`] for many types of one config: each type is worked out once, walking
+/// the nesting with an explicit stack (linear in the type lines, at any depth), and kept.
+pub(crate) struct RequiredSettings<'a, 't> {
+    index: TypeIndex<'a, 't>,
+    found: HashMap<String, BTreeSet<String>>,
+}
+
+impl<'a, 't> RequiredSettings<'a, 't> {
+    /// Nothing worked out yet, for the types `types`.
+    pub(crate) fn new(types: &'a [GraphType<'t>]) -> Self {
+        Self {
+            index: TypeIndex::new(types),
+            found: HashMap::new(),
         }
-        let result = match find_type(types, name) {
-            None => get_node_type(name)
-                .map(registered_required)
-                .unwrap_or_default(),
-            Some(graph_type) => graph_type
-                .params
-                .iter()
-                .filter(|param| {
-                    param.targets.iter().any(|target| {
-                        graph_type.node(&target.node).is_some_and(|inner| {
-                            of(&inner.type_name, types, found).contains(&target.key)
-                                && !written_settings(inner).contains(&target.key)
+    }
+
+    /// The settings a node of type `type_name` must write ([`required_settings`]).
+    pub(crate) fn of(&mut self, type_name: &str) -> &BTreeSet<String> {
+        if !self.found.contains_key(type_name) {
+            self.work_out(type_name);
+        }
+        &self.found[type_name]
+    }
+
+    /// The inner node lines a graph type's `param` lines target, with the setting each feeds.
+    fn targets(graph_type: &'a GraphType<'t>) -> impl Iterator<Item = (&'a NodeLine<'t>, &'a str)> {
+        graph_type.params.iter().flat_map(move |param| {
+            param.targets.iter().filter_map(move |target| {
+                graph_type
+                    .node(&target.node)
+                    .map(|inner| (inner, target.key.as_str()))
+            })
+        })
+    }
+
+    /// Work out `type_name` and every type below it not yet known, children before parents.
+    /// A type met again while its own answer is open (only in a cycle, which the reader
+    /// refuses) counts as requiring nothing.
+    fn work_out(&mut self, type_name: &str) {
+        let Some(root) = self.index.get(type_name) else {
+            self.found
+                .insert(type_name.to_owned(), registered_required_of(type_name));
+            return;
+        };
+        let mut open: HashSet<&'a str> = HashSet::new();
+        let mut stack: Vec<(&'a GraphType<'t>, bool)> = vec![(root, false)];
+        while let Some((graph_type, children_done)) = stack.pop() {
+            let name = graph_type.name.as_str();
+            if children_done {
+                let required: BTreeSet<String> = graph_type
+                    .params
+                    .iter()
+                    .filter(|param| {
+                        param.targets.iter().any(|target| {
+                            graph_type.node(&target.node).is_some_and(|inner| {
+                                self.found
+                                    .get(&inner.type_name)
+                                    .is_some_and(|r| r.contains(&target.key))
+                                    && !written_settings(inner).contains(&target.key)
+                            })
                         })
                     })
-                })
-                .map(|param| param.name.clone())
-                .collect(),
-        };
-        found.insert(name.to_string(), result.clone());
-        result
+                    .map(|param| param.name.clone())
+                    .collect();
+                open.remove(name);
+                self.found.insert(name.to_owned(), required);
+                continue;
+            }
+            if self.found.contains_key(name) || !open.insert(name) {
+                continue;
+            }
+            stack.push((graph_type, true));
+            for (inner, _) in Self::targets(graph_type) {
+                let used = inner.type_name.as_str();
+                if self.found.contains_key(used) || open.contains(used) {
+                    continue;
+                }
+                match self.index.get(used) {
+                    Some(nested) => stack.push((nested, false)),
+                    None => {
+                        self.found
+                            .insert(used.to_owned(), registered_required_of(used));
+                    }
+                }
+            }
+        }
     }
-    of(type_name, types, &mut HashMap::new())
+}
+
+/// A registered node type's required settings ([`registered_required`]); none for a name no
+/// type is registered under.
+fn registered_required_of(type_name: &str) -> BTreeSet<String> {
+    get_node_type(type_name)
+        .map(registered_required)
+        .unwrap_or_default()
 }
 
 /// Check that no node type written as a graph has the name of a registered node type, aliases
@@ -901,10 +1016,11 @@ fn check_clock_places<'t>(
     running: &[NodeLine<'t>],
     problems: &mut Problems<'t>,
 ) {
+    let index = TypeIndex::new(types);
     let lines = running.iter().chain(types.iter().flat_map(|t| &t.nodes));
     for line in lines {
         let Some(clock) = &line.clock else { continue };
-        if find_type(types, &line.type_name).is_none() && built_in_type(&line.type_name).is_some() {
+        if index.get(&line.type_name).is_none() && built_in_type(&line.type_name).is_some() {
             problems.add(
                 &clock.directive,
                 &format!(
@@ -1170,12 +1286,13 @@ fn read_type<'t>(
 }
 
 fn check_types_inside_types(types: &[GraphType<'_>], problems: &mut Problems<'_>) {
+    let index = TypeIndex::new(types);
     for graph_type in types {
         for param in &graph_type.params {
             for target in &param.targets {
                 let used = graph_type
                     .node(&target.node)
-                    .and_then(|inner| find_type(types, &inner.type_name));
+                    .and_then(|inner| index.get(&inner.type_name));
                 if let Some(used) = used {
                     if used.params.iter().all(|p| p.name != target.key) {
                         let settings: Vec<&str> =
@@ -1200,7 +1317,7 @@ fn check_types_inside_types(types: &[GraphType<'_>], problems: &mut Problems<'_>
         for output in &graph_type.outputs {
             let Some(used) = graph_type
                 .node(&output.node)
-                .and_then(|inner| find_type(types, &inner.type_name))
+                .and_then(|inner| index.get(&inner.type_name))
             else {
                 continue;
             };
@@ -1231,81 +1348,89 @@ fn check_types_inside_types(types: &[GraphType<'_>], problems: &mut Problems<'_>
     }
 }
 
+/// Each cycle of types using each other, reported once on the line of its earliest-read type,
+/// as `rasl/graph-type-cycle`. A depth-first walk in reading order, with an explicit stack:
+/// linear in the type lines, at any depth.
 fn check_cycles(types: &[GraphType<'_>], problems: &mut Problems<'_>) {
-    let names: Vec<&str> = types.iter().map(|t| t.name.as_str()).collect();
-    let order: BTreeMap<&str, usize> = names.iter().enumerate().map(|(i, n)| (*n, i)).collect();
-    let uses: BTreeMap<&str, Vec<&str>> = types
+    let order: HashMap<&str, usize> = types
+        .iter()
+        .enumerate()
+        .map(|(i, t)| (t.name.as_str(), i))
+        .collect();
+    // Each type's uses of other types: the types it uses, by their index in reading order
+    let uses: Vec<Vec<usize>> = types
         .iter()
         .map(|t| {
-            (
-                t.name.as_str(),
-                t.nodes
-                    .iter()
-                    .map(|line| line.type_name.as_str())
-                    .filter(|ty| order.contains_key(ty))
-                    .collect(),
-            )
+            t.nodes
+                .iter()
+                .filter_map(|line| order.get(line.type_name.as_str()).copied())
+                .collect()
         })
         .collect();
-    let mut done: HashSet<&str> = HashSet::new();
-    let mut reported: HashSet<&str> = HashSet::new();
+    let mut done = vec![false; types.len()];
+    let mut reported = vec![false; types.len()];
+    // The walk's path from its root, each type with the next of its uses to follow, and
+    // where each type on the path sits in it
+    let mut path: Vec<(usize, usize)> = Vec::new();
+    let mut on_path: HashMap<usize, usize> = HashMap::new();
 
-    #[allow(clippy::too_many_arguments)]
-    fn visit<'a>(
-        name: &'a str,
-        path: &mut Vec<&'a str>,
-        uses: &BTreeMap<&'a str, Vec<&'a str>>,
-        order: &BTreeMap<&'a str, usize>,
-        done: &mut HashSet<&'a str>,
-        reported: &mut HashSet<&'a str>,
-        types: &[GraphType<'_>],
-        problems: &mut Problems<'_>,
-    ) {
-        if let Some(at) = path.iter().position(|p| *p == name) {
-            let cycle = &path[at..];
-            let start = (0..cycle.len())
-                .min_by_key(|&i| order[cycle[i]])
-                .expect("a cycle has a type");
-            let cycle: Vec<&str> = cycle[start..]
-                .iter()
-                .chain(&cycle[..start])
-                .copied()
-                .collect();
-            if !cycle.iter().any(|c| reported.contains(c)) {
-                reported.extend(cycle.iter().copied());
-                let first = cycle[0];
-                let mut chain = cycle.clone();
-                chain.push(first);
-                let graph_type = find_type(types, first).expect("a known type");
-                problems.add(
-                    &graph_type.directive,
-                    &format!("graph {first} uses itself: {}", chain.join(" -> ")),
-                    "rasl/graph-type-cycle",
-                );
+    for root in 0..types.len() {
+        if done[root] {
+            continue;
+        }
+        path.push((root, 0));
+        on_path.insert(root, 0);
+        while let Some((current, next)) = path.last_mut() {
+            let current = *current;
+            let Some(&used) = uses[current].get(*next) else {
+                path.pop();
+                on_path.remove(&current);
+                done[current] = true;
+                continue;
+            };
+            *next += 1;
+            if let Some(&at) = on_path.get(&used) {
+                let cycle: Vec<usize> = path[at..].iter().map(|(t, _)| *t).collect();
+                report_cycle(&cycle, types, &mut reported, problems);
+            } else if !done[used] {
+                on_path.insert(used, path.len());
+                path.push((used, 0));
             }
-            return;
         }
-        if done.contains(name) {
-            return;
-        }
-        path.push(name);
-        for used in &uses[name] {
-            visit(used, path, uses, order, done, reported, types, problems);
-        }
-        path.pop();
-        done.insert(name);
     }
+}
 
-    for name in &names {
-        visit(
-            name,
-            &mut Vec::new(),
-            &uses,
-            &order,
-            &mut done,
-            &mut reported,
-            types,
-            problems,
-        );
+/// Report the cycle `cycle` (type indexes, in the order the walk met them) from its
+/// earliest-read type, unless a type in it is in a cycle already reported.
+fn report_cycle(
+    cycle: &[usize],
+    types: &[GraphType<'_>],
+    reported: &mut [bool],
+    problems: &mut Problems<'_>,
+) {
+    if cycle.iter().any(|&t| reported[t]) {
+        return;
     }
+    let start = (0..cycle.len())
+        .min_by_key(|&i| cycle[i])
+        .expect("a cycle has a type");
+    let cycle: Vec<usize> = cycle[start..]
+        .iter()
+        .chain(&cycle[..start])
+        .copied()
+        .collect();
+    for &t in &cycle {
+        reported[t] = true;
+    }
+    let first = &types[cycle[0]];
+    let chain: Vec<&str> = cycle
+        .iter()
+        .chain(std::iter::once(&cycle[0]))
+        .map(|&t| types[t].name.as_str())
+        .collect();
+    problems.add(
+        &first.directive,
+        &format!("graph {} uses itself: {}", first.name, chain.join(" -> ")),
+        "rasl/graph-type-cycle",
+    );
 }
