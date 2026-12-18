@@ -12,6 +12,7 @@ use async_graphql::{
 use futures_util::Stream;
 use rasl_runtime::{ClockCommand, ClockError, ClockRead, ClockReads, NodeEvent as Event};
 use tokio::sync::broadcast::{self, error::RecvError};
+use tokio::sync::watch;
 
 use super::schema::state;
 
@@ -271,11 +272,17 @@ impl LiveMutation {
             Ok(()) => None,
             Err(ClockError::NoSuchClock(_)) => Some(ClockRefusal::NoSuchClock),
             Err(ClockError::Command(_)) => Some(ClockRefusal::NotFinite),
-            Err(other) => {
-                // A command is refused only for these two
-                tracing::error!(error = %other, "clock_command_refusal_unmapped");
-                Some(ClockRefusal::NoSuchClock)
-            }
+            // A plan's errors: `RuntimeHandle::clock` checks a command only for the two above
+            // (listed one by one, so a new error fails to build here until it is mapped)
+            Err(
+                e @ (ClockError::Show(_)
+                | ClockError::Duplicate(_)
+                | ClockError::Parent(_)
+                | ClockError::Rate { .. }
+                | ClockError::Unknown { .. }
+                | ClockError::InputClock(_)
+                | ClockError::InputNode { .. }),
+            ) => unreachable!("a clock command refused with a plan's error: {e}"),
         };
         ClockReply {
             accepted: refusal.is_none(),
@@ -311,6 +318,25 @@ fn node_event_stream(
     )
 }
 
+/// The clocks `reads` reads now, then again each time `changes` bumps; ends when its sender
+/// (the runtime's control side) is dropped.
+fn clock_stream(
+    mut changes: watch::Receiver<u64>,
+    reads: impl Fn() -> ClockReads + Send + 'static,
+) -> impl Stream<Item = Vec<Clock>> {
+    changes.mark_unchanged();
+    futures_util::stream::unfold(
+        (reads, changes, true),
+        |(reads, mut changes, first)| async move {
+            if !first {
+                // Marks the value seen; an error is the runtime gone
+                changes.changed().await.ok()?;
+            }
+            Some((clocks(reads()), (reads, changes, false)))
+        },
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct LiveSubscription;
 
@@ -327,20 +353,11 @@ impl LiveSubscription {
 
     /// Every clock first; again on a command, a reload's clocks, the end of a command, and
     /// at the statistics interval (0.1 s) while any clock eases or follows a live input.
+    /// Ends when the runtime does.
     async fn clocks(&self, ctx: &Context<'_>) -> impl Stream<Item = Vec<Clock>> {
         let handle = state(ctx).runtime().clone();
-        let mut changes = handle.clock_changes();
-        changes.mark_unchanged();
-        futures_util::stream::unfold(
-            (handle, changes, true),
-            |(handle, mut changes, first)| async move {
-                if !first {
-                    changes.changed().await.ok()?;
-                    changes.mark_unchanged();
-                }
-                Some((clocks(handle.clocks()), (handle, changes, false)))
-            },
-        )
+        let changes = handle.clock_changes();
+        clock_stream(changes, move || handle.clocks())
     }
 }
 
@@ -392,6 +409,31 @@ mod tests {
         );
         assert_eq!(seq(stream.next().await), 3);
         assert_eq!(seq(stream.next().await), 4);
+        drop(sender);
+        assert!(stream.next().await.is_none(), "ends with the runtime");
+    }
+
+    #[tokio::test]
+    async fn test_clocks_sends_the_clocks_then_each_change_and_ends_with_the_runtime() {
+        let (sender, changes) = watch::channel(0u64);
+        let reads = Arc::new(Mutex::new(0.0));
+        let read = {
+            let reads = Arc::clone(&reads);
+            move || ClockReads {
+                at: *reads.lock().unwrap(),
+                clocks: Vec::new(),
+            }
+        };
+        // A bump before the subscription is not news to it
+        sender.send_modify(|n| *n += 1);
+        let stream = clock_stream(changes, read);
+        futures_util::pin_mut!(stream);
+        assert!(stream.next().await.is_some(), "the clocks first");
+        let pending = futures_util::poll!(stream.next());
+        assert!(pending.is_pending(), "nothing more until a bump");
+        *reads.lock().unwrap() = 1.0;
+        sender.send_modify(|n| *n += 1);
+        assert!(stream.next().await.is_some(), "again on a bump");
         drop(sender);
         assert!(stream.next().await.is_none(), "ends with the runtime");
     }

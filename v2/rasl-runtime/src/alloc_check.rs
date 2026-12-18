@@ -16,7 +16,8 @@
 //! message, so a runtime that copied the message on every failure would be caught.
 //!
 //! The steady check also reads the show's clock table from another thread all along, and
-//! ticks while yet another holds the readers' lock: the show takes no lock to publish it.
+//! ticks while yet another holds the readers' lock: the show takes no lock to publish it. It
+//! counts each table into the mailbox that wakes the control side on the show thread, too.
 //!
 //! The third check runs nodes that fail and recover in turn: the events they write for the
 //! control side (`crate::ledger`) cost the tick no allocation either; draining them does,
@@ -486,6 +487,10 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     };
 
     let show = rt.show_mut();
+    // Each table also counts into the mailbox that wakes the control side, as on the show
+    // thread, on the show's relayed bell
+    let (published, mut tables) = rasl_graph::mailbox::mailbox(0u64, &show.bell);
+    drop(show.executor.clocks.signal_publishes(Some(published)));
     let mut due = show.due_times(false);
     let mut sinks = crate::timing::DueSinks::default();
     let run = |show: &mut crate::show::Show,
@@ -501,6 +506,7 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     };
     // Warm up: buffers, maps and statistics reach their size
     run(show, &mut due, &mut sinks, 50);
+    tables.latest();
     let calls = allocations(|| run(show, &mut due, &mut sinks, 300));
     // The clocks' readers wait on nothing the show holds: with one reading all along, and
     // the readers' lock held by another thread, the show still ticks and allocates nothing
@@ -537,6 +543,11 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     );
     assert!(held, "the show ticked while the readers' lock was held");
     assert!(reads > 0, "the reader read published clock tables");
+    assert!(
+        tables.latest().1,
+        "the show counted the tables it published"
+    );
+    drop(rt.show_mut().executor.clocks.signal_publishes(None));
     let live = handle.clocks();
     let live = live.clocks.iter().find(|c| &*c.name == "live").unwrap();
     assert!(live.live && live.show_time > 0.0, "{live:?}");

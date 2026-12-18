@@ -97,7 +97,7 @@ async fn test_a_clock_under_a_live_clock_reads_its_time() {
     });
     let clock = SimClock::new();
     let (mut rt, _updater) = started(plan, &clock).await;
-    let changes = rt.handle().clock_changes();
+    let mut changes = rt.handle().clock_changes();
     ticks(&mut rt, &clock, 0, 21).await;
     let reads = rt.handle().clocks();
     let (live, inner) = (read(&reads, "live"), read(&reads, "live/inner"));
@@ -107,9 +107,92 @@ async fn test_a_clock_under_a_live_clock_reads_its_time() {
     assert!(live.show_time > 10.0, "{reads:?}");
     assert!(approx(inner.show_time, live.show_time), "{reads:?}");
     assert!(approx(inner.wall_rate, live.wall_rate) && inner.rate == 1.0);
-    // A live clock moves on its own: the watch bumps with every table
-    assert!(changes.has_changed().unwrap());
+    // A live clock moves on its own: the watch bumps with every table, for as long as it
+    // follows its input
+    let bumped = bumps(&mut rt, &clock, &mut changes, 21, 41).await;
+    assert!(bumped.len() >= 15, "{bumped:?}");
+    assert!(bumped.iter().any(|&n| n >= 38), "{bumped:?}");
     rt.stop_nodes().await;
+}
+
+/// Tick by hand from tick `from` to `to` (exclusive), as [`ticks`], and return the ticks
+/// after which the clock watch had bumped.
+async fn bumps(
+    rt: &mut Runtime,
+    clock: &SimClock,
+    changes: &mut tokio::sync::watch::Receiver<u64>,
+    from: u64,
+    to: u64,
+) -> Vec<u64> {
+    changes.borrow_and_update();
+    let mut bumped = Vec::new();
+    for n in from..to {
+        ticks(rt, clock, n, n + 1).await;
+        if changes.has_changed().unwrap() {
+            changes.borrow_and_update();
+            bumped.push(n);
+        }
+    }
+    bumped
+}
+
+/// An eased command bumps the watch with each table the show publishes while it eases, and
+/// with the first table after its end; then the watch stays still. Never more than one bump
+/// per table: at most the ease's length over the statistics interval, plus the command's
+/// and the end's.
+#[tokio::test]
+async fn test_an_ease_bumps_the_watch_with_each_table_until_the_first_after_its_end() {
+    let (plan, _) = feed_sink().with_clock("a", None, 1.0);
+    let clock = SimClock::new();
+    let (mut rt, _updater) = started(plan, &clock).await;
+    let mut changes = rt.handle().clock_changes();
+    // The first table is news; after it nothing moves, so nothing bumps
+    ticks(&mut rt, &clock, 0, 1).await;
+    let idle = bumps(&mut rt, &clock, &mut changes, 1, 10).await;
+    assert_eq!(idle, [] as [u64; 0], "nothing moves: no bump");
+    // At 1.0 s (tick 10), over 1 s: the ease ends at tick 20
+    clock.set(1.0);
+    rt.clock_command(
+        "a",
+        ClockCommand::SetRate {
+            rate: 3.0,
+            seconds: 1.0,
+        },
+    )
+    .unwrap();
+    assert!(changes.has_changed().unwrap(), "the command bumps it");
+    let bumped = bumps(&mut rt, &clock, &mut changes, 10, 40).await;
+    // A table goes out every 0.1 s of ticks, give or take a rounding that skips one
+    let during = bumped.iter().filter(|&&n| n < 20).count();
+    assert!(
+        during >= 6,
+        "a bump with each table of the ease: {bumped:?}"
+    );
+    let last = *bumped.last().unwrap();
+    assert!(
+        (20..=21).contains(&last),
+        "the first table after the end bumps, then nothing: {bumped:?}"
+    );
+    assert!(
+        bumped.len() <= 12,
+        "no more than one bump a table: {bumped:?}"
+    );
+    assert_eq!(read(&rt.handle().clocks(), "a").rate, 3.0);
+    rt.stop_nodes().await;
+}
+
+/// The clock watch's sender is the runtime's: a subscriber's wait ends when it is dropped,
+/// though a handle (which subscribers hold) lives on.
+#[tokio::test]
+async fn test_the_clock_watch_closes_when_the_runtime_is_dropped() {
+    let clock = SimClock::new();
+    let (mut rt, _updater) = started(feed_sink(), &clock).await;
+    let handle = rt.handle();
+    let mut changes = handle.clock_changes();
+    rt.stop_nodes().await;
+    drop(rt);
+    assert!(changes.changed().await.is_err());
+    drop(handle);
 }
 
 /// A clock under a paused parent reports its own rate, never its wall rate over its parent's.

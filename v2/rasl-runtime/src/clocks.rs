@@ -65,14 +65,18 @@
 //!   (and at a swap) the show copies its table (each clock's show time, its rate against the
 //!   wall clock and its own rate) into a triple buffer the control side sized for the plan's
 //!   clocks and handed over in the swap ([`ClockSwap`]), tagged with the clock epoch: one
-//!   fixed-size write, no lock, no allocation. A reader joins it with the names, the running
-//!   plan's rates, the live inputs and which clocks a command has set ("commanded"), which
-//!   the control side keeps for the same clock epoch. A clock's own rate is read from its
-//!   schedule or its anchor, never derived from its parent's: under a paused parent it is
-//!   still the rate it would run at. The control side bumps a watch
+//!   fixed-size write, no lock, no allocation. The buffer is made on the runtime's relayed
+//!   bell, so its writes only mark it: the show never wakes a task. A reader joins it with
+//!   the names, the running plan's rates, the live inputs and which clocks a command has set
+//!   ("commanded"), which the control side keeps for the same clock epoch. A clock's own
+//!   rate is read from its schedule or its anchor, never derived from its parent's: under a
+//!   paused parent it is still the rate it would run at. The control side bumps a watch
 //!   ([`crate::RuntimeHandle::clock_changes`]) on a command, on an update's clocks taken or
 //!   dropped, and, while a clock eases (until the first table after the ease ends) or
-//!   follows a live input, for each table the show publishes.
+//!   follows a live input, for each table the show publishes. On the show thread each
+//!   publish also counts into a mailbox on the relayed bell ([`ShowClocks::signal_publishes`])
+//!   that the control side waits on, so that bump follows the table, not a poll. The watch
+//!   closes when the runtime is dropped (its sender is the control side's).
 //!
 //! A command takes effect from a wall time a little ahead of now ([`ClockControl::lead`]),
 //! so the show normally holds the new schedule before it starts and show time stays
@@ -633,7 +637,9 @@ struct Shown {
 /// show never touches it.
 pub(crate) struct ClockHub {
     state: Mutex<HubState>,
-    changes: tokio::sync::watch::Sender<u64>,
+    /// A receiver of the control side's clock watch ([`ClockControl::bump`]), cloned for each
+    /// subscriber: the sender stays with the control side, so the watch closes with it.
+    changes: tokio::sync::watch::Receiver<u64>,
 }
 
 struct HubState {
@@ -720,13 +726,11 @@ impl ClockHub {
         self.state()
     }
 
-    /// A receiver of the clock watch.
+    /// A receiver of the clock watch, with its value now seen.
     pub(crate) fn subscribe(&self) -> tokio::sync::watch::Receiver<u64> {
-        self.changes.subscribe()
-    }
-
-    fn bump(&self) {
-        self.changes.send_modify(|n| *n = n.wrapping_add(1));
+        let mut changes = self.changes.clone();
+        changes.mark_unchanged();
+        changes
     }
 }
 
@@ -794,6 +798,9 @@ pub(crate) struct ClockControl {
     commanded: Vec<bool>,
     /// What the handles read: the clocks the show runs.
     hub: Arc<ClockHub>,
+    /// The clock watch the handles subscribe to through `hub`; dropped with this side, which
+    /// ends every subscriber's wait.
+    changes: tokio::sync::watch::Sender<u64>,
     /// An installed update's table reader and names, until the show takes them.
     pending: Option<Shown>,
     /// The latest wall time (as `tick.t`) a change applied eases until.
@@ -841,8 +848,10 @@ impl ClockControl {
     /// The clocks of a plan starting at wall time 0, with its live rate inputs, and the
     /// show's end; a clock whose live input goes absent eases back to its own rate over
     /// `release` wall seconds (the config's `transition`). `specs` and `inputs` must have
-    /// passed [`check_clocks`] and [`check_clock_inputs`].
+    /// passed [`check_clocks`] and [`check_clock_inputs`]. The show's table is published on
+    /// `bell`: the runtime's relayed bell, so the show never wakes a task.
     pub(crate) fn new(
+        bell: &Bell,
         specs: &[ClockSpec],
         inputs: &[ClockInput],
         release: f64,
@@ -879,7 +888,8 @@ impl ClockControl {
                 ..TableEntry::root(0.0)
             }))
             .collect();
-        let (out, table_reader) = mailbox(ClockTable::of(0, specs), &Bell::immediate());
+        let (out, table_reader) = mailbox(ClockTable::of(0, specs), bell);
+        let (changes, watched) = tokio::sync::watch::channel(0);
         let index = index_of(specs);
         let commanded = vec![false; parents.len()];
         let hub = Arc::new(ClockHub {
@@ -895,7 +905,7 @@ impl ClockControl {
                 },
                 accepts: index.keys().cloned().collect(),
             }),
-            changes: tokio::sync::watch::Sender::new(0),
+            changes: watched,
         });
         let control = Self {
             index,
@@ -922,6 +932,7 @@ impl ClockControl {
             release,
             commanded,
             hub,
+            changes,
             pending: None,
             moves_until: f64::NEG_INFINITY,
             seen: (0, f64::NEG_INFINITY),
@@ -939,6 +950,7 @@ impl ClockControl {
             out,
             wall: 0.0,
             published_at: f64::NEG_INFINITY,
+            published: None,
         };
         (control, show)
     }
@@ -1001,7 +1013,7 @@ impl ClockControl {
             self.cut_edit(id, now);
             self.apply(&[Change::Command { id, command }], now);
         }
-        self.hub.bump();
+        self.bump();
     }
 
     /// Apply `changes`, in order, to the clocks' own rate curves from wall time
@@ -1111,7 +1123,7 @@ impl ClockControl {
         // before it
         let before = std::mem::replace(&mut self.seen, seen).1;
         if live || before <= self.moves_until {
-            self.hub.bump();
+            self.bump();
         }
     }
 
@@ -1209,12 +1221,14 @@ impl ClockControl {
 
     /// Take the clocks `reconfigured` worked out, with the live rate inputs `inputs`
     /// (checked by [`check_clock_inputs`]): publish their schedules under a new clock epoch,
-    /// and give back the show's tables for them, for the swap. The clocks they replace are
-    /// kept until [`ClockControl::commit`] or [`ClockControl::rollback`].
+    /// and give back the show's tables for them, for the swap, their table published on
+    /// `bell` (the runtime's relayed bell). The clocks they replace are kept until
+    /// [`ClockControl::commit`] or [`ClockControl::rollback`].
     pub(crate) fn install(
         &mut self,
         reconfigured: Reconfigured,
         inputs: &[ClockInput],
+        bell: &Bell,
     ) -> ClockSwap {
         let Reconfigured {
             specs,
@@ -1240,7 +1254,7 @@ impl ClockControl {
             .map(|(&i, &f)| i && !f)
             .collect();
         let live = Live::of(&followed, &released);
-        let (out, reader) = mailbox(ClockTable::of(set.clock_epoch, &specs), &Bell::immediate());
+        let (out, reader) = mailbox(ClockTable::of(set.clock_epoch, &specs), bell);
         self.pending = Some(Shown {
             reader,
             names: Arc::new(ClockNames {
@@ -1325,7 +1339,7 @@ impl ClockControl {
         if !changes.is_empty() {
             self.apply(&changes, now);
         }
-        self.hub.bump();
+        self.bump();
     }
 
     /// At the end of a run at wall time `now`, with the clock epoch of the clocks the show
@@ -1375,7 +1389,12 @@ impl ClockControl {
         self.publish(saved.set);
         self.pending = None;
         self.share_names();
-        self.hub.bump();
+        self.bump();
+    }
+
+    /// Tell every subscriber of the clock watch the reads have news.
+    fn bump(&self) {
+        self.changes.send_modify(|n| *n = n.wrapping_add(1));
     }
 
     fn publish(&mut self, set: Arc<ClockSet>) {
@@ -1431,6 +1450,9 @@ pub(crate) struct ShowClocks {
     wall: f64,
     /// The wall time the table was last published.
     published_at: f64,
+    /// On the show thread, counts each table published, for the control side to wake on
+    /// ([`ShowClocks::signal_publishes`]).
+    published: Option<Mailbox<u64>>,
 }
 
 /// A clock's live rate input (T7), as the show last read it.
@@ -1501,7 +1523,7 @@ impl std::fmt::Debug for ShowClocks {
 impl Default for ShowClocks {
     /// The show's clock alone, at rate 1.
     fn default() -> Self {
-        ClockControl::new(&[ClockSpec::show(1.0)], &[], 0.0).1
+        ClockControl::new(&Bell::immediate(), &[ClockSpec::show(1.0)], &[], 0.0).1
     }
 }
 
@@ -1691,6 +1713,22 @@ impl ShowClocks {
                 };
             }
         });
+        // The table first, then the count the control side wakes on: it reads this table
+        if let Some(published) = &mut self.published {
+            published.put(|n| *n = n.wrapping_add(1));
+        }
+    }
+
+    /// Count each table published into `published` from now on (`None` stops it), and give
+    /// back the mailbox counted into before. The runtime sets one, on its relayed bell, for
+    /// a run on the show thread: its reader wakes the control side, which bumps the clock
+    /// watch from the table ([`ClockControl::watch_due`]). Control side, while the show is
+    /// not running.
+    pub(crate) fn signal_publishes(
+        &mut self,
+        published: Option<Mailbox<u64>>,
+    ) -> Option<Mailbox<u64>> {
+        std::mem::replace(&mut self.published, published)
     }
 
     /// The clock epoch of the clocks this show runs.
@@ -1867,7 +1905,7 @@ mod tests {
         for depth in 1..50u32 {
             specs.push(spec(&format!("g{depth}"), depth, 1.0));
         }
-        let (control, mut show) = ClockControl::new(&specs, &[], 0.0);
+        let (control, mut show) = ClockControl::new(&Bell::immediate(), &specs, &[], 0.0);
         for t in [0.0, 0.1, 0.30000000000000004, 12345.678, 1e7 + 0.1] {
             show.begin_tick(t);
             let entry = show.entry(ClockId(50));
@@ -1893,12 +1931,16 @@ mod tests {
     fn test_a_command_held_for_an_update_shows_once_committed_and_never_once_rolled_back() {
         let stop = ClockCommand::Stop { seconds: 0.0 };
         for commit in [true, false] {
-            let (mut control, _show) =
-                ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[], 0.0);
+            let (mut control, _show) = ClockControl::new(
+                &Bell::immediate(),
+                &with_show(&[spec("a", 1, 1.0)]),
+                &[],
+                0.0,
+            );
             let hub = Arc::clone(control.hub());
             let mut changes = hub.subscribe();
             let next = control.reconfigure(&with_show(&[spec("a", 1, 0.5)]), &[], 0.0, 0.0);
-            let _swap = control.install(next, &[]);
+            let _swap = control.install(next, &[], &Bell::immediate());
             let a = control.id("a").unwrap();
             control.command(a, stop, 0.0);
             assert_eq!(commanded(&hub, "a"), (false, 1.0), "held, not applied");
@@ -1920,14 +1962,18 @@ mod tests {
     #[test]
     fn test_a_command_before_an_update_survives_its_rollback_and_ends_at_its_rate_edit() {
         for commit in [true, false] {
-            let (mut control, _show) =
-                ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[], 0.0);
+            let (mut control, _show) = ClockControl::new(
+                &Bell::immediate(),
+                &with_show(&[spec("a", 1, 1.0)]),
+                &[],
+                0.0,
+            );
             let hub = Arc::clone(control.hub());
             let a = control.id("a").unwrap();
             control.command(a, ClockCommand::Stop { seconds: 0.0 }, 0.0);
             assert_eq!(commanded(&hub, "a"), (true, 1.0));
             let next = control.reconfigure(&with_show(&[spec("a", 1, 0.5)]), &[], 0.0, 0.0);
-            let _swap = control.install(next, &[]);
+            let _swap = control.install(next, &[], &Bell::immediate());
             if commit {
                 control.commit(0.0, Generation::START.next());
                 assert_eq!(commanded(&hub, "a"), (false, 0.5));
@@ -1943,12 +1989,12 @@ mod tests {
     #[test]
     fn test_a_rollback_of_an_update_that_removed_a_clock_keeps_each_clock_its_flag() {
         let both = with_show(&[spec("a", 1, 1.0), spec("b", 1, 1.0)]);
-        let (mut control, _show) = ClockControl::new(&both, &[], 0.0);
+        let (mut control, _show) = ClockControl::new(&Bell::immediate(), &both, &[], 0.0);
         let hub = Arc::clone(control.hub());
         let (a, b) = (control.id("a").unwrap(), control.id("b").unwrap());
         control.command(b, ClockCommand::Stop { seconds: 0.0 }, 0.0);
         let next = control.reconfigure(&with_show(&[spec("b", 1, 1.0)]), &[], 0.0, 0.0);
-        let _swap = control.install(next, &[]);
+        let _swap = control.install(next, &[], &Bell::immediate());
         control.rollback();
         // A command at the plan's rate: shares the flags again, sets none
         let plan = ClockCommand::SetRate {
@@ -1962,7 +2008,12 @@ mod tests {
 
     #[test]
     fn test_start_runs_a_clock_configured_paused_and_returns_to_the_last_rate_set() {
-        let (mut control, mut show) = ClockControl::new(&with_show(&[spec("a", 1, 0.0)]), &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(
+            &Bell::immediate(),
+            &with_show(&[spec("a", 1, 0.0)]),
+            &[],
+            0.0,
+        );
         let a = control.id("a").unwrap();
         control.command(a, ClockCommand::Start { seconds: 0.0 }, 1.0);
         assert_eq!(tick(&mut show, 2.0, 2), time(1.0, 1.0));
@@ -1981,7 +2032,12 @@ mod tests {
 
     #[test]
     fn test_a_command_reaches_the_show_and_old_sets_are_freed_on_the_control_side() {
-        let (mut control, mut show) = ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(
+            &Bell::immediate(),
+            &with_show(&[spec("a", 1, 1.0)]),
+            &[],
+            0.0,
+        );
         let a = control.id("a").unwrap();
         assert_eq!(tick(&mut show, 1.0, 2), time(1.0, 1.0));
         control.command(a, ClockCommand::Stop { seconds: 1.0 }, 1.0);
@@ -2018,7 +2074,7 @@ mod tests {
     #[test]
     fn test_a_command_on_a_parent_moves_its_children() {
         let specs = with_show(&[spec("a", 1, 1.0), spec("a/b", 2, 0.5), spec("a/c", 2, 1.0)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(&Bell::immediate(), &specs, &[], 0.0);
         let a = control.id("a").unwrap();
         control.command(
             a,
@@ -2047,7 +2103,7 @@ mod tests {
         // The child eases from 1 to 0.5 over [1, 3]; the parent stops at 2, mid-ease. The
         // child's easing piece must carry the parent's new rate: its time holds from 2
         let specs = with_show(&[spec("a", 1, 1.0), spec("a/b", 2, 1.0)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(&Bell::immediate(), &specs, &[], 0.0);
         let (a, b) = (control.id("a").unwrap(), control.id("a/b").unwrap());
         control.command(
             b,
@@ -2072,7 +2128,7 @@ mod tests {
             spec("b", 1, 0.25),
             spec("b/y", 4, 3.0),
         ]);
-        let (mut control, _show) = ClockControl::new(&specs, &[], 0.0);
+        let (mut control, _show) = ClockControl::new(&Bell::immediate(), &specs, &[], 0.0);
         let before = Arc::clone(control.current());
         let a = control.id("a").unwrap();
         control.command(
@@ -2106,7 +2162,7 @@ mod tests {
             specs.push(spec(&format!("g{i}"), parent, rate));
         }
         let inputs = [input(1001), input(251)];
-        let (mut control, mut show) = ClockControl::new(&specs, &inputs, 0.0);
+        let (mut control, mut show) = ClockControl::new(&Bell::immediate(), &specs, &inputs, 0.0);
         assert!(control.is_integrated(ClockId(501)));
         show.begin_tick(0.0);
         show.feed(ClockId(251), Some(0.5));
@@ -2125,7 +2181,7 @@ mod tests {
         next.push(spec("g499/new", 501, 0.5));
         let inputs = [input(251)];
         let ready = control.reconfigure(&next, &inputs, 1.0, 5.0);
-        let mut swap = control.install(ready, &inputs);
+        let mut swap = control.install(ready, &inputs, &Bell::immediate());
         let calls = rasl_graph::testing::alloc::allocations(|| {
             show.swap(&mut swap);
             show.begin_tick(5.05);
@@ -2143,8 +2199,12 @@ mod tests {
 
     #[test]
     fn test_a_live_clock_integrates_its_input_holds_bad_values_and_falls_back_when_absent() {
-        let (_, mut show) =
-            ClockControl::new(&with_show(&[spec("live", 1, 0.5)]), &[input(2)], 0.0);
+        let (_, mut show) = ClockControl::new(
+            &Bell::immediate(),
+            &with_show(&[spec("live", 1, 0.5)]),
+            &[input(2)],
+            0.0,
+        );
         // The first tick takes the schedule's time; with no input, the config's rate
         assert_eq!(tick(&mut show, 1.0, 2), time(0.5, 0.5));
         assert_eq!(tick(&mut show, 2.0, 2), time(1.0, 0.5));
@@ -2164,7 +2224,7 @@ mod tests {
     #[test]
     fn test_a_live_clock_eases_back_over_the_release_when_its_input_goes_absent() {
         let specs = with_show(&[spec("live", 1, 0.5)]);
-        let (_, mut show) = ClockControl::new(&specs, &[input(2)], 2.0);
+        let (_, mut show) = ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 2.0);
         assert_eq!(tick(&mut show, 1.0, 2), time(0.5, 0.5));
         show.feed(ClockId(2), Some(2.0));
         assert_eq!(tick(&mut show, 2.0, 2), time(1.75, 2.0));
@@ -2183,7 +2243,7 @@ mod tests {
     #[test]
     fn test_an_input_that_comes_back_during_the_release_takes_over_at_once() {
         let specs = with_show(&[spec("live", 1, 0.5)]);
-        let (_, mut show) = ClockControl::new(&specs, &[input(2)], 4.0);
+        let (_, mut show) = ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 4.0);
         tick(&mut show, 1.0, 2);
         show.feed(ClockId(2), Some(2.0));
         assert_eq!(tick(&mut show, 2.0, 2), time(1.75, 2.0));
@@ -2201,7 +2261,8 @@ mod tests {
     #[test]
     fn test_a_clock_whose_input_an_update_removes_eases_back_over_its_transition() {
         let specs = with_show(&[spec("live", 1, 0.5)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[input(2)], 0.0);
+        let (mut control, mut show) =
+            ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 0.0);
         tick(&mut show, 1.0, 2);
         show.feed(ClockId(2), Some(2.0));
         assert_eq!(tick(&mut show, 2.0, 2).rate, 2.0);
@@ -2217,7 +2278,8 @@ mod tests {
     #[test]
     fn test_a_release_goes_on_across_a_later_update() {
         let specs = with_show(&[spec("live", 1, 0.5)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[input(2)], 0.0);
+        let (mut control, mut show) =
+            ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 0.0);
         tick(&mut show, 1.0, 2);
         show.feed(ClockId(2), Some(2.0));
         tick(&mut show, 2.0, 2);
@@ -2234,7 +2296,8 @@ mod tests {
     #[test]
     fn test_a_new_transition_leaves_a_release_under_way_as_it_started() {
         let specs = with_show(&[spec("live", 1, 0.5)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[input(2)], 4.0);
+        let (mut control, mut show) =
+            ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 4.0);
         tick(&mut show, 1.0, 2);
         show.feed(ClockId(2), Some(2.0));
         tick(&mut show, 2.0, 2);
@@ -2253,7 +2316,7 @@ mod tests {
     #[test]
     fn test_with_no_release_an_absent_input_steps_to_the_curve() {
         let specs = with_show(&[spec("live", 1, 0.5)]);
-        let (_, mut show) = ClockControl::new(&specs, &[input(2)], 0.0);
+        let (_, mut show) = ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 0.0);
         tick(&mut show, 1.0, 2);
         show.feed(ClockId(2), Some(2.0));
         tick(&mut show, 2.0, 2);
@@ -2264,7 +2327,8 @@ mod tests {
     #[test]
     fn test_an_update_installs_its_transition_as_the_release() {
         let specs = with_show(&[spec("live", 1, 0.5)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[input(2)], 0.0);
+        let (mut control, mut show) =
+            ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 0.0);
         tick(&mut show, 1.0, 2);
         reload(&mut control, &mut show, &specs, &[input(2)], 2.0, 1.0);
         assert_eq!(control.release(), 2.0);
@@ -2285,7 +2349,7 @@ mod tests {
         now: f64,
     ) {
         let next = control.reconfigure(specs, inputs, transition, now);
-        let mut swap = control.install(next, inputs);
+        let mut swap = control.install(next, inputs, &Bell::immediate());
         show.swap(&mut swap);
         control.commit(now, Generation(1));
     }
@@ -2293,7 +2357,8 @@ mod tests {
     #[test]
     fn test_a_kept_live_clock_keeps_integrating_across_an_update() {
         let specs = with_show(&[spec("live", 1, 1.0)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[input(2)], 0.0);
+        let (mut control, mut show) =
+            ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 0.0);
         assert_eq!(tick(&mut show, 1.0, 2), time(1.0, 1.0));
         show.feed(ClockId(2), Some(2.0));
         assert_eq!(tick(&mut show, 2.0, 2), time(2.5, 2.0));
@@ -2306,7 +2371,8 @@ mod tests {
     #[test]
     fn test_a_clock_whose_live_input_is_removed_keeps_its_integrated_time() {
         let specs = with_show(&[spec("live", 1, 1.0)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[input(2)], 0.0);
+        let (mut control, mut show) =
+            ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 0.0);
         tick(&mut show, 1.0, 2);
         show.feed(ClockId(2), Some(3.0));
         assert_eq!(tick(&mut show, 2.0, 2), time(3.0, 3.0));
@@ -2352,7 +2418,7 @@ mod tests {
             spec("live/inner/deep", 3, 0.5),
         ]);
         let inputs = [input(2)];
-        let (mut control, mut show) = ClockControl::new(&specs, &inputs, 0.0);
+        let (mut control, mut show) = ClockControl::new(&Bell::immediate(), &specs, &inputs, 0.0);
         let (inner, deep) = (ClockId(3), ClockId(4));
         assert!(control.is_integrated(inner) && control.is_integrated(deep));
         let dt = 0.1;
@@ -2402,7 +2468,8 @@ mod tests {
     #[test]
     fn test_a_command_on_a_clock_whose_input_went_keeps_it_integrating_continuously() {
         let specs = with_show(&[spec("live", 1, 1.0), spec("live/inner", 2, 1.0)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[input(2)], 0.0);
+        let (mut control, mut show) =
+            ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 0.0);
         tick(&mut show, 0.0, 2);
         show.feed(ClockId(2), Some(3.0));
         let mut last = tick(&mut show, 1.0, 2);
@@ -2430,7 +2497,7 @@ mod tests {
     #[test]
     fn test_a_scheduled_clock_that_starts_following_a_live_input_starts_from_its_time() {
         let specs = with_show(&[spec("a", 1, 0.5)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(&Bell::immediate(), &specs, &[], 0.0);
         assert_eq!(tick(&mut show, 4.0, 2), time(2.0, 0.5));
         reload(&mut control, &mut show, &specs, &[input(2)], 0.0, 4.0);
         assert_eq!(tick(&mut show, 5.0, 2), time(2.5, 0.5));
@@ -2440,7 +2507,12 @@ mod tests {
 
     #[test]
     fn test_a_new_clock_inherits_or_starts_at_its_parents_time() {
-        let (mut control, mut show) = ClockControl::new(&with_show(&[spec("a", 1, 2.0)]), &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(
+            &Bell::immediate(),
+            &with_show(&[spec("a", 1, 2.0)]),
+            &[],
+            0.0,
+        );
         tick(&mut show, 3.0, 2);
         let next = with_show(&[
             spec("a", 1, 2.0),
@@ -2458,7 +2530,12 @@ mod tests {
     #[test]
     fn test_a_config_rate_edit_after_a_stop_runs_the_clock_again() {
         // Decision 9 to the letter: the edit ends the stop's hold, easing from 0
-        let (mut control, mut show) = ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(
+            &Bell::immediate(),
+            &with_show(&[spec("a", 1, 1.0)]),
+            &[],
+            0.0,
+        );
         let a = ClockId(2);
         control.command(a, ClockCommand::Stop { seconds: 0.0 }, 1.0);
         assert_eq!(tick(&mut show, 5.0, 2), time(1.0, 0.0));
@@ -2481,7 +2558,7 @@ mod tests {
     #[test]
     fn test_a_rate_edit_on_a_parent_rebuilds_a_kept_child_easing_under_it() {
         let specs = with_show(&[spec("a", 1, 1.0), spec("a/b", 2, 1.0)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(&Bell::immediate(), &specs, &[], 0.0);
         let b = ClockId(3);
         control.command(
             b,
@@ -2506,15 +2583,15 @@ mod tests {
         let specs = with_show(&[spec("b", 1, 1.0), spec("a", 1, 0.5)]);
         let one = with_show(&[spec("a", 1, 1.0)]);
         // The show never took the swap (it failed with the swap in its queue): back
-        let (mut control, show) = ClockControl::new(&one, &[], 0.0);
+        let (mut control, show) = ClockControl::new(&Bell::immediate(), &one, &[], 0.0);
         let next = control.reconfigure(&specs, &[], 0.0, 1.0);
-        let _lost = control.install(next, &[]);
+        let _lost = control.install(next, &[], &Bell::immediate());
         control.end_run(show.clock_epoch(), 1.0, Generation::START);
         assert_eq!(control.id("b"), None);
         // It took it: kept
-        let (mut control, mut show) = ClockControl::new(&one, &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(&Bell::immediate(), &one, &[], 0.0);
         let next = control.reconfigure(&specs, &[], 0.0, 1.0);
-        let mut swap = control.install(next, &[]);
+        let mut swap = control.install(next, &[], &Bell::immediate());
         show.swap(&mut swap);
         control.end_run(show.clock_epoch(), 1.0, Generation::START);
         assert_eq!(control.id("b"), Some(ClockId(2)));
@@ -2523,11 +2600,16 @@ mod tests {
 
     #[test]
     fn test_clocks_installed_but_never_swapped_in_are_rolled_back() {
-        let (mut control, mut show) = ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(
+            &Bell::immediate(),
+            &with_show(&[spec("a", 1, 1.0)]),
+            &[],
+            0.0,
+        );
         tick(&mut show, 1.0, 2);
         let specs = with_show(&[spec("b", 1, 1.0), spec("a", 1, 0.5)]);
         let next = control.reconfigure(&specs, &[], 0.0, 1.0);
-        let swap = control.install(next, &[]);
+        let swap = control.install(next, &[], &Bell::immediate());
         // Meanwhile the show runs the old clocks, which is what the runtime reports
         assert_eq!(control.shown().clock_epoch, 0);
         assert_eq!(control.id("b"), Some(ClockId(2)));
@@ -2544,11 +2626,16 @@ mod tests {
     fn test_a_reload_rate_edit_swapped_in_late_keeps_time_continuous() {
         // A reload pauses `a` from 0.5 (lead 0.02); the show takes the swap only at 0.8,
         // and the control side sees it then
-        let (mut control, mut show) = ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(
+            &Bell::immediate(),
+            &with_show(&[spec("a", 1, 1.0)]),
+            &[],
+            0.0,
+        );
         control.lead = 0.02;
         let mut last = tick(&mut show, 0.5, 2);
         let next = control.reconfigure(&with_show(&[spec("a", 1, 0.0)]), &[], 0.0, 0.52);
-        let mut swap = control.install(next, &[]);
+        let mut swap = control.install(next, &[], &Bell::immediate());
         for t in [0.6, 0.7, 0.8, 0.9, 1.0] {
             if t == 0.9 {
                 show.swap(&mut swap);
@@ -2564,13 +2651,18 @@ mod tests {
 
     #[test]
     fn test_a_command_while_an_update_waits_for_the_swap_is_held_until_the_show_takes_it() {
-        let (mut control, mut show) = ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(
+            &Bell::immediate(),
+            &with_show(&[spec("a", 1, 1.0)]),
+            &[],
+            0.0,
+        );
         control.lead = 0.02;
         let mut last = tick(&mut show, 0.5, 2);
         // An update adds a clock before `a`; a Stop for `a` comes before the show takes it
         let next = with_show(&[spec("b", 1, 1.0), spec("a", 1, 1.0)]);
         let ready = control.reconfigure(&next, &[], 0.0, 0.52);
-        let mut swap = control.install(ready, &[]);
+        let mut swap = control.install(ready, &[], &Bell::immediate());
         let a = control.id("a").unwrap();
         control.command(a, ClockCommand::Stop { seconds: 0.0 }, 0.6);
         let mut clock = 2;
@@ -2589,9 +2681,14 @@ mod tests {
 
     #[test]
     fn test_commands_held_for_an_update_the_show_never_takes_are_dropped() {
-        let (mut control, _show) = ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[], 0.0);
+        let (mut control, _show) = ClockControl::new(
+            &Bell::immediate(),
+            &with_show(&[spec("a", 1, 1.0)]),
+            &[],
+            0.0,
+        );
         let next = control.reconfigure(&with_show(&[spec("a", 1, 0.5)]), &[], 0.0, 1.0);
-        let _lost = control.install(next, &[]);
+        let _lost = control.install(next, &[], &Bell::immediate());
         control.command(ClockId(2), ClockCommand::Stop { seconds: 0.0 }, 1.5);
         let (subscriber, mut drain) =
             crate::events::event_rings(tracing::level_filters::LevelFilter::TRACE);
@@ -2613,7 +2710,7 @@ mod tests {
     fn test_an_inheriting_clock_that_becomes_integrated_at_a_reload_goes_on_from_its_time() {
         // `a` and `a/b` inherit; the show's clock is slowed so their time is not the wall's
         let specs = with_show(&[spec("a", 1, 1.0), spec("a/b", 2, 1.0)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[], 0.0);
+        let (mut control, mut show) = ClockControl::new(&Bell::immediate(), &specs, &[], 0.0);
         control.command(
             ClockId::SHOW,
             ClockCommand::SetRate {
@@ -2651,7 +2748,8 @@ mod tests {
     #[test]
     fn test_a_clock_whose_live_input_went_is_not_seekable_until_it_is_removed() {
         let specs = with_show(&[spec("live", 1, 1.0), spec("live/inner", 2, 1.0)]);
-        let (mut control, mut show) = ClockControl::new(&specs, &[input(2)], 0.0);
+        let (mut control, mut show) =
+            ClockControl::new(&Bell::immediate(), &specs, &[input(2)], 0.0);
         tick(&mut show, 1.0, 2);
         let seekable = |control: &ClockControl, id: u32| {
             let set = control.current();
@@ -2677,8 +2775,12 @@ mod tests {
 
     #[test]
     fn test_a_command_on_a_live_clock_takes_effect_when_its_input_goes_absent() {
-        let (mut control, mut show) =
-            ClockControl::new(&with_show(&[spec("live", 1, 1.0)]), &[input(2)], 0.0);
+        let (mut control, mut show) = ClockControl::new(
+            &Bell::immediate(),
+            &with_show(&[spec("live", 1, 1.0)]),
+            &[input(2)],
+            0.0,
+        );
         tick(&mut show, 1.0, 2);
         show.feed(ClockId(2), Some(2.0));
         assert_eq!(tick(&mut show, 2.0, 2), time(2.5, 2.0));
@@ -2694,5 +2796,91 @@ mod tests {
         show.feed(ClockId(2), None);
         assert_eq!(tick(&mut show, 4.0, 2), time(4.5 + 1.125, 0.25));
         assert_eq!(tick(&mut show, 5.0, 2), time(4.5 + 1.125 + 0.25, 0.25));
+    }
+}
+
+/// The clock watch on the show thread: what wakes the control side to bump it.
+#[cfg(test)]
+mod watch_on_the_show_thread {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    use rasl_graph::{Edge, Node};
+
+    use super::ClockCommand;
+    use crate::alloc_check::Step;
+    use crate::plan::RunPlan;
+    use crate::runtime::{Runtime, RuntimeOptions};
+    use crate::show::{Show, ShowMode, ShowThreadOptions};
+
+    /// R2, "It's all event driven": while a clock eases, each table the show publishes wakes
+    /// the control side, which bumps the watch; its backstop wait, set far longer than the
+    /// ease here, never has to. The first table after the ease's end bumps it once more, then
+    /// nothing does: at most one bump a table.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_ease_bumps_the_watch_with_each_table_never_by_the_backstop() {
+        let plan = RunPlan::new(["a", "sink"]).connect(Edge::new("a", "out", "sink", "in"));
+        let (plan, _) = plan.with_clock("a", None, 1.0);
+        let nodes: Vec<(String, Box<dyn Node>)> = vec![
+            ("a".into(), Box::new(Step::new("a", None))),
+            ("sink".into(), Box::new(Step::new("sink", Some(100.0)))),
+        ];
+        let options = RuntimeOptions {
+            show: ShowMode::Thread(ShowThreadOptions::default()),
+            ..RuntimeOptions::default()
+        };
+        let (mut rt, _updater) = Runtime::new(plan, nodes, options).unwrap();
+        rt.shared.control_poll_ms.store(10_000, Ordering::SeqCst);
+        let (handle, shared) = (rt.handle(), std::sync::Arc::clone(&rt.shared));
+        let ease = 1.0;
+        let driver = tokio::spawn(async move {
+            let mut changes = handle.clock_changes();
+            // The run starts and its first tables go out
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            changes.borrow_and_update();
+            let command = ClockCommand::SetRate {
+                rate: 3.0,
+                seconds: ease,
+            };
+            handle.clock("a", command).unwrap();
+            let start = Instant::now();
+            let until = tokio::time::Instant::from_std(start + Duration::from_millis(2000));
+            let mut bumps = Vec::new();
+            while let Ok(Ok(())) = tokio::time::timeout_at(until, changes.changed()).await {
+                bumps.push(start.elapsed().as_secs_f64());
+            }
+            let rate = handle
+                .clocks()
+                .clocks
+                .iter()
+                .find(|c| &*c.name == "a")
+                .map(|c| c.rate);
+            // The show thread's end is no event the control side waits on: the default backstop
+            // for the stop
+            shared.control_poll_ms.store(0, Ordering::SeqCst);
+            handle.stop();
+            (bumps, rate)
+        });
+        rt.run().await.unwrap();
+        let (bumps, rate) = driver.await.unwrap();
+        let during = bumps.iter().filter(|&&at| at < ease).count();
+        assert!(during >= 5, "a bump with each table of the ease: {bumps:?}");
+        assert!(
+            bumps.iter().any(|&at| (ease..ease + 0.5).contains(&at)),
+            "the first table after the end bumps: {bumps:?}"
+        );
+        assert!(
+            bumps.iter().all(|&at| at < ease + 0.5),
+            "then nothing: {bumps:?}"
+        );
+        // The command's, one a table of the ease, and the end's (give or take a table)
+        let most = (ease / Show::STATS_INTERVAL) as usize + 4;
+        assert!(
+            bumps.len() <= most,
+            "{} bumps, {most} at most: {bumps:?}",
+            bumps.len()
+        );
+        assert_eq!(rate, Some(3.0));
+        crate::testing::assert_released(&rt).await;
     }
 }

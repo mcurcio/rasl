@@ -104,7 +104,9 @@ import-linter does.
     statistics interval (0.1 s), sized by the control side and handed over with the plan,
     without a lock or an allocation. `RuntimeHandle::clock_changes()` (a tokio watch) bumps
     on a command, a reload's clocks, the end of an ease, and at the statistics interval while
-    any clock eases or follows a live input.
+    any clock eases or follows a live input: on the show thread each table published wakes
+    the control side through the relayed bell, which bumps it. It closes when the runtime
+    is dropped.
   - **Reloads**: clocks match by path. A kept clock keeps its time, a new one starts at its
     outer graph's time, a removed graph's clock goes with its nodes, and a config rate edit
     eases over the update's transition from the moment the show takes the update (commands
@@ -248,7 +250,7 @@ import-linter does.
   checkout it was built from. Its
   schema is Python's (`parity/schema.graphql`, checked by `rasl-app/tests/server.rs`) plus
   the live parts Python's lacks: the `clocks` subscription (every clock, then again on each
-  bump of `clock_changes`), the `clock(graph, command)` mutation (`accepted`, or refused
+  bump of `clock_changes`, until the runtime is dropped), the `clock(graph, command)` mutation (`accepted`, or refused
   `NO_SUCH_CLOCK` or `NOT_FINITE` at once), the `nodeEvents` subscription (every node's
   state, then each event, and every node again after falling behind), `clockSources` on
   `configGraph` (where each graph's rate is written: graph, node, type or nowhere), and the
