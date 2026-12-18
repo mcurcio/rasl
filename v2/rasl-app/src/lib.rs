@@ -5,10 +5,16 @@
 //!   settings. The one place the crates are put together: the parity tracer uses it too.
 //! - [`cli`]: the `rasl` command line (Python's `rasl.app.cli`).
 //! - [`reload`]: reloading the config when its files change.
+//! - [`session`]: what the app knows of the config while it runs (the graph now running, the
+//!   last reload), for the web server.
+//! - [`server`]: the web server (`/health`, the GraphQL API, the built web UI).
 //!
-//! Not ported yet: the web server (`/health`, the runtime GraphQL API, the editor API and the
-//! static UI) and profiling. The command line accepts their options and says so.
+//! Not ported yet: viewing and editing the config through the server (the editor's part of
+//! the GraphQL API answers as Python's does without a watched config), and profiling. The
+//! command line accepts `--profile` and says so.
 
 pub mod cli;
 pub mod engine;
 pub mod reload;
+pub mod server;
+pub mod session;

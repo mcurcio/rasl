@@ -184,9 +184,23 @@ import-linter does.
 - **App** (`rasl-app`): `engine::Engine` loads a config and builds the runtime that runs it;
   it is the one place the crates are put together, and it links `rasl-nodes` and
   `rasl-devices` so their node types are registered. The `rasl` binary ports `rasl.app.cli`
-  and runs the show on its own thread (`ShowMode::Thread`). Not ported yet: the web server
-  (`/health`, the GraphQL APIs, the static UI), reload on change and profiling; asking for
-  the web server without `--headless` is refused, the others are accepted and say so.
+  and runs the show on its own thread (`ShowMode::Thread`); it reloads the config when its
+  files change (`reload`). Its web server (`server`, axum and async-graphql on the control
+  side's tokio tasks) serves what Python's does (`--api-port`/`--api-host` or the `ui`
+  block; [docs/web-api.md](../docs/web-api.md)): `GET /health`, `/graphql` (queries and
+  mutations by POST or GET, subscriptions over `graphql-transport-ws` only, no GraphiQL
+  page) and the built web UI from `src/rasl/app/ui` of the checkout it was built from. Its
+  schema is Python's (`parity/schema.graphql`, checked by `rasl-app/tests/server.rs`). It
+  reads only what the runtime publishes: the statistics (ticks run, the last pull of a rate
+  driver, per-node metrics), the node ledger (disabled and unstarted nodes) and when ticks
+  became due (`RuntimeHandle::run_started_at`). A subscriber that sends no
+  `connection_init` within 60 s is closed with 4408, as Python's. Not ported yet: viewing
+  and editing the config as written. Without a watched config the editor's part of the API
+  answers as Python's does (`configGraph` null, `configChanged` empty); with one,
+  `configGraph` is an error naming the file to edit, and `configChanged` reports each
+  reload's outcome as it ends, with `version` "". Edits are `refused` and `previewNode` has
+  an `error`; `nodeTypes` and `payloadTypes` come from the registries, with empty
+  summaries. Profiling is not ported either (`--profile` is accepted and says so).
 
 ## Run
 

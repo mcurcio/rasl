@@ -49,6 +49,7 @@ use rasl_graph::Edge;
 use rasl_runtime::{NewSettings, PlanUpdate, RunPlan, RuntimeHandle};
 
 use crate::engine::Engine;
+use crate::session::{ReloadOutcome, Session};
 
 /// Seconds between looks at the files.
 pub const INTERVAL: Duration = Duration::from_millis(500);
@@ -319,7 +320,9 @@ fn clock_changes(running: &RunPlan, new: &RunPlan) -> Vec<String> {
 
 /// Reload the config `started` was loaded from whenever its files change, until the task
 /// is dropped. A reload that fails or is refused is logged and printed, and changes nothing.
-pub async fn watch(started: Started, handle: RuntimeHandle) {
+/// Each reload's outcome goes into `session` (as Python's `ConfigSession.last_reload`), and
+/// once the runtime runs a reloaded graph, so does that graph.
+pub async fn watch(started: Started, handle: RuntimeHandle, session: Arc<Session>) {
     let Started {
         path,
         plan: mut running,
@@ -361,12 +364,12 @@ pub async fn watch(started: Started, handle: RuntimeHandle) {
                         }
                     }
                 }
-                fail(&e.to_string());
+                fail(&session, &e.to_string());
                 seen = settled(look(&documents).await, &now);
                 continue;
             }
             Err(e) => {
-                fail(&e.to_string());
+                fail(&session, &e.to_string());
                 seen = now;
                 continue;
             }
@@ -381,8 +384,17 @@ pub async fn watch(started: Started, handle: RuntimeHandle) {
         // Each such change is reported once: the next is against this load
         ui = engine.ui.clone();
         runtime = engine.runtime.clone();
+        // Worked out before the update takes the node objects
+        let reloaded = match engine.running() {
+            Ok(reloaded) => reloaded,
+            Err(e) => {
+                fail(&session, &e.to_string());
+                continue;
+            }
+        };
         let Some(update) = plan_update(&running, &mut engine) else {
             tracing::info!(changes = 0, "config_reloaded");
+            session.set_last_reload(ReloadOutcome::succeeded());
             continue;
         };
         let changes = update.changes.clone();
@@ -395,10 +407,12 @@ pub async fn watch(started: Started, handle: RuntimeHandle) {
         match outcome {
             Ok(Ok(())) => {
                 running = plan;
+                session.set_running(reloaded);
+                session.set_last_reload(ReloadOutcome::succeeded());
                 tracing::info!(changes = changes.len(), detail = ?changes, transition, "config_reloaded");
             }
-            Ok(Err(refused)) => fail(&refused.to_string()),
-            Err(e) => fail(&e),
+            Ok(Err(refused)) => fail(&session, &refused.to_string()),
+            Err(e) => fail(&session, &e),
         }
     }
 }
@@ -422,7 +436,8 @@ fn settled(mut fresh: Stamps, before: &Stamps) -> Stamps {
     fresh
 }
 
-fn fail(error: &str) {
+fn fail(session: &Session, error: &str) {
+    session.set_last_reload(ReloadOutcome::failed(error));
     tracing::error!(error, "config_reload_failed");
     eprintln!("Config reload failed; the graph keeps running as it was.\n{error}");
 }

@@ -1,6 +1,6 @@
 //! The `rasl` binary itself: `--validate` prints what Python prints for the shipped configs,
-//! a run stops cleanly on SIGTERM, and a run that asks for the web server is refused unless
-//! `--headless` says to run without it.
+//! a run stops cleanly on SIGTERM, and `--api-port` starts the web server (a port it cannot
+//! listen on ends the run).
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -51,17 +51,93 @@ fn test_a_missing_config_fails() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("Config file not found"));
 }
 
+/// A port nothing listens on now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|l| l.local_addr())
+        .map(|a| a.port())
+        .expect("a free port")
+}
+
 #[test]
-fn test_a_run_that_asks_for_the_web_server_is_refused_without_headless() {
-    // family_room.conf has a ui block
-    let out = rasl().arg("family_room.conf").output().expect("rasl runs");
-    assert_eq!(out.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&out.stderr).contains("--headless"));
+fn test_a_web_server_that_cannot_listen_ends_the_run() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = taken.local_addr().unwrap().port().to_string();
     let out = rasl()
-        .args(["virtual.conf", "--api-port", "8089"])
+        .args(["virtual.conf", "--api-port", &port])
         .output()
         .expect("rasl runs");
-    assert_eq!(out.status.code(), Some(2));
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("cannot listen"));
+}
+
+/// `GET /health` on `port`: the status line and body, once the server answers (within 10 s).
+#[cfg(unix)]
+fn health(port: u16) -> String {
+    http(
+        port,
+        "GET /health HTTP/1.1\r\nHost: rasl\r\nConnection: close\r\n\r\n",
+    )
+}
+
+/// A GraphQL query to `port` by POST: the status line and body, once the server answers
+/// (within 10 s).
+#[cfg(unix)]
+fn graphql(port: u16, query: &str) -> String {
+    let body = format!("{{\"query\": \"{query}\"}}");
+    http(
+        port,
+        &format!(
+            "POST /graphql HTTP/1.1\r\nHost: rasl\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        ),
+    )
+}
+
+/// `request` sent to `port`: the status line and body, once the server answers (within
+/// 10 s).
+#[cfg(unix)]
+fn http(port: u16, request: &str) -> String {
+    use std::io::{Read, Write};
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+            stream.write_all(request.as_bytes()).unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            return response;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no web server on {port} within 10 s"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_api_port_serves_health_until_sigterm() {
+    let port = free_port();
+    let child = rasl()
+        .args(["virtual.conf", "--api-port", &port.to_string()])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("rasl starts");
+    let response = health(port);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("\"status\":\"ok\""), "{response}");
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success());
+    let out = child.wait_with_output().expect("rasl stops");
+    assert_eq!(out.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&out.stdout)
+        .contains(&format!("Dashboard: http://127.0.0.1:{port}/")));
 }
 
 #[cfg(unix)]
@@ -100,7 +176,7 @@ fn run_then_sigterm(args: &[&str]) -> Option<i32> {
 fn test_a_run_stops_cleanly_on_sigterm() {
     assert_eq!(run_then_sigterm(&["virtual.conf"]), Some(0));
     assert_eq!(
-        run_then_sigterm(&["virtual.conf", "--api-port", "8089", "--headless"]),
+        run_then_sigterm(&["virtual.conf", "--api-port", &free_port().to_string()]),
         Some(0)
     );
 }
@@ -158,4 +234,74 @@ fn test_a_run_reloads_when_a_broken_new_include_is_fixed() {
         .status();
     let _ = child.wait();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The web server sees each reload: a broken config is reported by `/health` (the graph
+/// keeps running), and a fixed one that adds a node is in the `graph` query.
+#[cfg(unix)]
+#[test]
+fn test_the_web_server_reports_each_reload() {
+    let dir = std::env::temp_dir().join(format!("rasl-served-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.conf");
+    let graph = |extra: &str| {
+        format!(
+            "graph {{\n    node literal a matrix [[1.0]];\n{extra}    \
+             node ConsoleSink out {{ fps 20; connect a; }}\n}}\n"
+        )
+    };
+    std::fs::write(&main, graph("")).unwrap();
+    let port = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rasl"))
+        .arg(&main)
+        .args(["--api-port", &port.to_string()])
+        .env("RUST_LOG", "off")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("rasl starts");
+    let first = health(port);
+    assert!(first.contains("\"last_reload_ok\":null"), "{first}");
+    // A later write gets a later modification time
+    std::thread::sleep(Duration::from_millis(700));
+
+    std::fs::write(&main, "graph { node literal a matrix [[1.0]; }\n").unwrap();
+    let broken = until(|| health(port), |h| h.contains("\"last_reload_ok\":false"));
+    assert!(broken.starts_with("HTTP/1.1 200"), "{broken}");
+    assert!(broken.contains("\"status\":\"degraded\""), "{broken}");
+    assert!(!broken.contains("\"last_reload_error\":null"), "{broken}");
+    std::thread::sleep(Duration::from_millis(700));
+
+    std::fs::write(&main, graph("    node literal b matrix [[2.0]];\n")).unwrap();
+    let listed = until(
+        || graphql(port, "{ graph { topologicalOrder } }"),
+        |g| g.contains("\"b\""),
+    );
+    assert!(listed.contains("[\"a\",\"b\",\"out\"]"), "{listed}");
+    let fixed = health(port);
+    assert!(fixed.contains("\"last_reload_ok\":true"), "{fixed}");
+    assert!(fixed.contains("\"status\":\"ok\""), "{fixed}");
+
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let _ = child.wait();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Ask `get` again until `done` holds of its answer (within 10 s); the answer.
+#[cfg(unix)]
+fn until(get: impl Fn() -> String, done: impl Fn(&str) -> bool) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let answer = get();
+        if done(&answer) {
+            return answer;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "not within 10 s; last:\n{answer}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }

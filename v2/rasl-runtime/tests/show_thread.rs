@@ -80,8 +80,12 @@ async fn test_an_update_starts_the_new_node_before_it_stops_the_old_one() {
 
     let driver = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(50)).await;
+        let started = handle.run_started_at();
+        assert!(started > 0.0, "the run's start is published");
         let applied = handle.request_update(update).unwrap();
         applied.await.unwrap().unwrap();
+        // The swap's ticks are due from the swap on
+        assert!(handle.run_started_at() > started);
         tokio::time::sleep(Duration::from_millis(50)).await;
         handle.stop();
     });

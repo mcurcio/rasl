@@ -9,7 +9,7 @@
 //! ([`RuntimeHandle::request_update`]).
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -208,6 +208,9 @@ struct Shared {
     wake: Notify,
     /// Clock rate commands waiting for the control side, in order.
     clock_commands: Mutex<Vec<(String, ClockCommand)>>,
+    /// When the scheduler last began running ticks, on the runtime's clock, as `f64` bits:
+    /// 0.0 before the first run. Written by the control side ([`Shared::mark_run_started`]).
+    run_started_at: AtomicU64,
 }
 
 impl Shared {
@@ -218,6 +221,12 @@ impl Shared {
     fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
+
+    /// Note that ticks are due from `now` on: the run began, or a swap installed a new plan
+    /// (whose due times count from the swap).
+    fn mark_run_started(&self, now: f64) {
+        self.run_started_at.store(now.to_bits(), Ordering::SeqCst);
+    }
 }
 
 /// What another task holds to steer a running [`Runtime`] and read its statistics.
@@ -226,6 +235,7 @@ pub struct RuntimeHandle {
     shared: Arc<Shared>,
     stats: Arc<Mutex<MailboxReader<Stats>>>,
     ledger: Arc<Ledger>,
+    clock: Arc<dyn Clock>,
 }
 
 impl std::fmt::Debug for RuntimeHandle {
@@ -323,6 +333,21 @@ impl RuntimeHandle {
     /// as events with `coalesced` 0: what a client draws before the events that follow.
     pub fn node_states(&self) -> Vec<NodeEvent> {
         self.ledger.snapshot()
+    }
+
+    /// The runtime's clock now: the clock [`RuntimeHandle::run_started_at`] and the
+    /// statistics' times ([`TimingStats::sink_last_pull`]) are on.
+    pub fn now(&self) -> f64 {
+        self.clock.now()
+    }
+
+    /// When the scheduler last began running ticks, on the runtime's clock: once every node
+    /// has started at the beginning of a run, and again when a plan update is swapped in
+    /// (the new plan's ticks are due from then). 0.0 before the first run begins. Recorded
+    /// by the control side when it hands the show the run or sees the swap done, so it may
+    /// lead the show's own start by the time the show takes to begin.
+    pub fn run_started_at(&self) -> f64 {
+        f64::from_bits(self.shared.run_started_at.load(Ordering::SeqCst))
     }
 }
 
@@ -557,6 +582,7 @@ impl Runtime {
             shared: Arc::clone(&self.shared),
             stats: Arc::clone(&self.stats),
             ledger: Arc::clone(&self.ledger),
+            clock: Arc::clone(&self.clock),
         }
     }
 
@@ -832,6 +858,7 @@ impl Runtime {
         }
         self.stop_at = self.stop_after.map(|s| self.show().scheduler.t0 + s);
         self.t0 = self.show().scheduler.t0;
+        self.shared.mark_run_started(self.clock.now());
         self.clocks.lead = match self.mode {
             ShowMode::Inline => 0.0,
             ShowMode::Thread(_) => CLOCK_LEAD,
@@ -1140,6 +1167,7 @@ impl Runtime {
                 }
             },
             Ret::Retired(retired) => {
+                self.shared.mark_run_started(self.clock.now());
                 // The show took the swap, and its clocks: the update's rate edits and the
                 // commands held for it go now
                 self.clocks.commit(self.wall_now());
@@ -1199,6 +1227,7 @@ impl Runtime {
                 let (swap, summary) = self.start_incoming(*prepared).await;
                 flight.summary = Some(summary);
                 let retired = self.show_mut().swap(swap);
+                self.shared.mark_run_started(self.clock.now());
                 self.clocks.commit(self.wall_now());
                 self.retire(retired).await;
                 Ok(())

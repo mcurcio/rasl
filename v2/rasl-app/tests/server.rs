@@ -1,0 +1,736 @@
+//! The web server (Python's `tests/app/server/test_app.py` and `test_graphql_api.py`): its
+//! schema is the one Python serves (`v2/parity/schema.graphql`), and a server on an ephemeral
+//! port over a running graph answers `/health`, GraphQL queries and a `graphql-transport-ws`
+//! subscription.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use async_graphql::parser::types::{
+    InputValueDefinition, ServiceDocument, TypeKind, TypeSystemDefinition,
+};
+use futures_util::{SinkExt, StreamExt};
+use rasl_app::engine::Engine;
+use rasl_app::server::{self, AppState};
+use rasl_app::session::{ReloadOutcome, Session};
+use rasl_runtime::clock::Sleep;
+use rasl_runtime::{Clock, RuntimeHandle, ShowMode};
+use serde_json::{json, Value};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::Message;
+
+// -- the schema ------------------------------------------------------------------------
+
+/// An input value: `name: Type = default`.
+fn input_value(v: &InputValueDefinition) -> String {
+    let default = v
+        .default_value
+        .as_ref()
+        .map(|d| format!(" = {}", d.node))
+        .unwrap_or_default();
+    format!("{}: {}{default}", v.name.node, v.ty.node)
+}
+
+/// A schema as one line per type and directive, keyed by name: every field with its
+/// arguments and type in written order, every enum value, input field and default, the
+/// directives on each type, and the descriptions. The printer's choices are left out: the
+/// order types are printed in, whitespace, the `schema { ... }` block when its roots are named
+/// `Query`, `Mutation` and `Subscription`, and the definitions of the directives every
+/// GraphQL schema has (`@skip`, `@include`, `@deprecated`, `@specifiedBy`); a directive
+/// definition's description is left out too.
+fn canonical(sdl: &str) -> BTreeMap<String, String> {
+    let doc: ServiceDocument = async_graphql::parser::parse_schema(sdl).expect("SDL parses");
+    let mut out = BTreeMap::new();
+    for def in doc.definitions {
+        match def {
+            TypeSystemDefinition::Schema(schema) => {
+                let s = schema.node;
+                let named = |t: Option<async_graphql::Positioned<async_graphql::Name>>, want| {
+                    t.is_none_or(|n| n.node.as_str() == want)
+                };
+                assert!(
+                    named(s.query, "Query")
+                        && named(s.mutation, "Mutation")
+                        && named(s.subscription, "Subscription"),
+                    "the root types are named Query, Mutation and Subscription"
+                );
+            }
+            TypeSystemDefinition::Directive(d) => {
+                let d = d.node;
+                if ["skip", "include", "deprecated", "specifiedBy"].contains(&d.name.node.as_str())
+                {
+                    continue;
+                }
+                let args: Vec<String> = d.arguments.iter().map(|a| input_value(&a.node)).collect();
+                let locations: Vec<String> = d
+                    .locations
+                    .iter()
+                    .map(|l| format!("{:?}", l.node))
+                    .collect();
+                out.insert(
+                    format!("@{}", d.name.node),
+                    format!("({}) on {}", args.join(", "), locations.join(" | ")),
+                );
+            }
+            TypeSystemDefinition::Type(t) => {
+                let t = t.node;
+                let description = t.description.map(|d| d.node).unwrap_or_default();
+                let directives: Vec<String> = t
+                    .directives
+                    .iter()
+                    .map(|d| {
+                        let args: Vec<String> = d
+                            .node
+                            .arguments
+                            .iter()
+                            .map(|(n, v)| format!("{}: {}", n.node, v.node))
+                            .collect();
+                        format!("@{}({})", d.node.name.node, args.join(", "))
+                    })
+                    .collect();
+                let body = match t.kind {
+                    TypeKind::Scalar => "scalar".to_owned(),
+                    TypeKind::Object(o) => {
+                        let fields: Vec<String> = o
+                            .fields
+                            .iter()
+                            .map(|f| {
+                                let f = &f.node;
+                                let args: Vec<String> =
+                                    f.arguments.iter().map(|a| input_value(&a.node)).collect();
+                                let desc = f.description.as_ref().map(|d| d.node.as_str());
+                                format!(
+                                    "{}({}): {} {desc:?}",
+                                    f.name.node,
+                                    args.join(", "),
+                                    f.ty.node
+                                )
+                            })
+                            .collect();
+                        format!("type {{ {} }}", fields.join("; "))
+                    }
+                    TypeKind::InputObject(i) => {
+                        let fields: Vec<String> =
+                            i.fields.iter().map(|f| input_value(&f.node)).collect();
+                        format!("input {{ {} }}", fields.join("; "))
+                    }
+                    TypeKind::Enum(e) => {
+                        let values: Vec<String> = e
+                            .values
+                            .iter()
+                            .map(|v| v.node.value.node.to_string())
+                            .collect();
+                        format!("enum {{ {} }}", values.join(" "))
+                    }
+                    TypeKind::Interface(_) | TypeKind::Union(_) => format!("{:?}", t.kind),
+                };
+                out.insert(
+                    t.name.node.to_string(),
+                    format!("{body} {} {description:?}", directives.join(" ")),
+                );
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn test_the_schema_is_the_one_python_serves() {
+    let recorded_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/schema.graphql");
+    let recorded = std::fs::read_to_string(&recorded_path).expect("the recorded schema");
+    let (want, got) = (canonical(&recorded), canonical(&server::sdl()));
+    let names: std::collections::BTreeSet<&String> = want.keys().chain(got.keys()).collect();
+    let differences: Vec<String> = names
+        .into_iter()
+        .filter(|name| want.get(*name) != got.get(*name))
+        .map(|name| {
+            format!(
+                "{name}\n  recorded: {:?}\n  served:   {:?}",
+                want.get(name),
+                got.get(name)
+            )
+        })
+        .collect();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+// -- a server over a running graph -----------------------------------------------------
+
+const CONFIG: &str = "graph {\n    node literal a matrix [[1.0]];\n    \
+                      node ConsoleSink out { fps 20; connect a; }\n}\n";
+
+/// Real time from 1 s, which a test can stop (a sleep that starts while it is halted never
+/// ends: nothing ticks) and move on (as a show that hangs for that long would see it).
+#[derive(Debug)]
+struct Haltable {
+    start: Instant,
+    skipped: Mutex<f64>,
+    halted: AtomicBool,
+}
+
+impl Haltable {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            start: Instant::now(),
+            skipped: Mutex::new(0.0),
+            halted: AtomicBool::new(false),
+        })
+    }
+
+    fn halt(&self) {
+        self.halted.store(true, Ordering::SeqCst);
+    }
+
+    fn resume(&self) {
+        self.halted.store(false, Ordering::SeqCst);
+    }
+
+    fn skip(&self, seconds: f64) {
+        *self.skipped.lock().unwrap() += seconds;
+    }
+}
+
+impl Clock for Haltable {
+    fn now(&self) -> f64 {
+        1.0 + self.start.elapsed().as_secs_f64() + *self.skipped.lock().unwrap()
+    }
+
+    fn sleep_until(&self, deadline: f64) -> Sleep {
+        if self.halted.load(Ordering::SeqCst) {
+            return Box::pin(std::future::pending());
+        }
+        let wait = Duration::from_secs_f64((deadline - self.now()).max(0.0));
+        Box::pin(tokio::time::sleep(wait))
+    }
+}
+
+/// How a test server runs.
+#[derive(Default)]
+struct Setup {
+    /// The config is watched (the session names its file).
+    watched: bool,
+    /// The show runs inline on this clock, not on the show thread.
+    clock: Option<Arc<Haltable>>,
+}
+
+/// A server on an ephemeral port over `CONFIG` running on the show thread. Stop it with
+/// [`Served::stop`].
+struct Served {
+    addr: SocketAddr,
+    handle: RuntimeHandle,
+    session: Arc<Session>,
+    run: std::thread::JoinHandle<()>,
+    server: tokio::task::JoinHandle<std::io::Result<()>>,
+}
+
+impl Served {
+    async fn start(name: &str) -> Self {
+        Self::start_with(name, Setup::default()).await
+    }
+
+    async fn start_with(name: &str, setup: Setup) -> Self {
+        let dir = std::env::temp_dir().join(format!("rasl-server-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("c.conf");
+        std::fs::write(&path, CONFIG).unwrap();
+        let engine = Engine::load(&path).expect("the config loads");
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let session = Session::new(
+            engine.running().expect("rates"),
+            setup.watched.then_some(path),
+        );
+        let (clock, show) = match setup.clock {
+            Some(clock) => (Some(clock as Arc<dyn Clock>), ShowMode::Inline),
+            None => (None, ShowMode::default()),
+        };
+        let mut runtime = engine.into_runtime(clock, show).expect("a runtime");
+        let handle = runtime.handle();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = server::router(AppState::new(runtime.handle(), Arc::clone(&session)), None);
+        let server = tokio::spawn(server::serve(listener, router, std::future::pending()));
+        // The run's future is not Send: it gets a thread of its own, as `rasl` runs it on main
+        let run = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(runtime.run())
+                .expect("runs");
+        });
+        Self {
+            addr,
+            handle,
+            session,
+            run,
+            server,
+        }
+    }
+
+    async fn stop(self) {
+        self.handle.stop();
+        let run = self.run;
+        tokio::task::spawn_blocking(move || run.join())
+            .await
+            .unwrap()
+            .expect("the run ends");
+        self.server.abort();
+    }
+
+    /// Wait (up to 10 s) until the published statistics count `ticks` ticks.
+    async fn ticked(&self, ticks: u64) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while self.handle.stats().timing.total_ticks < ticks {
+            assert!(Instant::now() < deadline, "no {ticks} ticks within 10 s");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// One HTTP/1.1 request; the status code and body.
+    async fn http(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, String) {
+        let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
+        let body = body.map(Value::to_string).unwrap_or_default();
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            self.addr,
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        let (head, body) = response.split_once("\r\n\r\n").expect("a head and a body");
+        let code = head.split(' ').nth(1).unwrap().parse().unwrap();
+        (code, body.to_owned())
+    }
+
+    /// A GraphQL query by POST; its `data`, after checking it has no errors.
+    async fn query(&self, query: &str) -> Value {
+        let (code, body) = self
+            .http("POST", "/graphql", Some(&json!({ "query": query })))
+            .await;
+        assert_eq!(code, 200, "{body}");
+        let response: Value = serde_json::from_str(&body).unwrap();
+        assert!(response.get("errors").is_none(), "{response}");
+        response["data"].clone()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_health_and_graphql_are_served() {
+    let served = Served::start("served").await;
+    served.ticked(3).await;
+
+    let (code, body) = served.http("GET", "/health", None).await;
+    assert_eq!(code, 200, "{body}");
+    let health: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(health["status"], "ok");
+    assert!(health["tick_count"].as_u64().unwrap() >= 1, "{health}");
+    // One driver at 20 Hz: ten periods is under the minimum
+    assert_eq!(health["stall_after_seconds"], 5.0);
+    assert_eq!(health["disabled_nodes"], json!([]));
+    assert_eq!(health["last_reload_ok"], Value::Null);
+
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_health_reports_the_ticks_run() {
+    let served = Served::start("ticks").await;
+    served.ticked(3).await;
+    let data = served
+        .query("{ health { status tickCount uptimeSeconds lastTickAgeSeconds disabledNodes } }")
+        .await;
+    let health = &data["health"];
+    assert_eq!(health["status"], "ok");
+    assert!(health["tickCount"].as_i64().unwrap() > 0);
+    assert!(health["uptimeSeconds"].as_f64().unwrap() >= 0.0);
+    assert!(health["lastTickAgeSeconds"].as_f64().unwrap() < 5.0);
+    assert_eq!(health["disabledNodes"], json!([]));
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_graph_lists_the_nodes_and_edges_of_the_plan() {
+    let served = Served::start("graph").await;
+    let data = served
+        .query(
+            "{ graph { nodes { id type inputs outputs } \
+             edges { source sourcePort target targetPort } topologicalOrder } }",
+        )
+        .await;
+    let graph = &data["graph"];
+    assert_eq!(graph["topologicalOrder"], json!(["a", "out"]));
+    let ids: Vec<&str> = graph["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["a", "out"]);
+    assert_eq!(graph["nodes"][1]["type"], "ConsoleSinkNode");
+    assert_eq!(graph["nodes"][1]["inputs"], json!(["dmx"]));
+    assert_eq!(
+        graph["edges"],
+        json!([{ "source": "a", "sourcePort": "out", "target": "out", "targetPort": "dmx" }])
+    );
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_node_gives_one_node_with_its_edges_and_metrics() {
+    let served = Served::start("node").await;
+    served.ticked(2).await;
+    // The statistics are published every 0.1 s
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let data = served
+        .query(
+            "{ node(nodeId: \"a\") { id type outputs edges { target targetPort } \
+             metrics { nodeId handleCount successRate lastError } } }",
+        )
+        .await;
+    let node = &data["node"];
+    assert_eq!(node["id"], "a");
+    assert_eq!(
+        node["edges"],
+        json!([{ "target": "out", "targetPort": "dmx" }])
+    );
+    assert_eq!(node["metrics"]["nodeId"], "a");
+    assert!(node["metrics"]["handleCount"].as_i64().unwrap() >= 1);
+    assert_eq!(node["metrics"]["successRate"], 1.0);
+    assert_eq!(node["metrics"]["lastError"], Value::Null);
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_node_is_null_for_an_id_the_plan_does_not_have() {
+    let served = Served::start("no-node").await;
+    let data = served.query("{ node(nodeId: \"nope\") { id } }").await;
+    assert_eq!(data["node"], Value::Null);
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_metrics_cover_every_pulled_node_at_the_current_unix_time() {
+    let served = Served::start("metrics").await;
+    served.ticked(2).await;
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    let data = served
+        .query("{ metrics { timestamp nodes { nodeId handleCount } } }")
+        .await;
+    let timestamp = data["metrics"]["timestamp"].as_f64().unwrap();
+    assert!((timestamp - before).abs() < 5.0, "{timestamp} vs {before}");
+    let mut ids: Vec<&str> = data["metrics"]["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["nodeId"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["a", "out"]);
+    served.stop().await;
+}
+
+/// The editor's part answers as Python's does without a watched config, and the palette's
+/// lists come from the registries.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_without_a_watched_config_nothing_is_editable() {
+    let served = Served::start("editor").await;
+    let data = served
+        .query(
+            "{ configGraph { path } nodeTypes { name aliases } payloadTypes { name takes } \
+             previewNode(type: \"ConsoleSink\") { id type error planNodes } }",
+        )
+        .await;
+    assert_eq!(data["configGraph"], Value::Null);
+    let console = data["nodeTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "ConsoleSink")
+        .expect("ConsoleSink is listed by the name configs write");
+    assert_eq!(console["aliases"], json!(["ConsoleSinkNode"]));
+    let matrix = data["payloadTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "matrix")
+        .expect("matrix");
+    assert!(matrix["takes"].as_array().unwrap().contains(&json!("bool")));
+    assert_eq!(data["previewNode"]["planNodes"], json!(["preview"]));
+    assert!(data["previewNode"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("not available"));
+
+    let (code, body) = served
+        .http(
+            "POST",
+            "/graphql",
+            Some(&json!({
+                "query": "mutation { applyEdits(baseVersion: \"v1\", \
+                          edits: [{ removeNode: { id: \"a\" } }]) \
+                          { ok version saved refused { index message } } }"
+            })),
+        )
+        .await;
+    assert_eq!(code, 200);
+    let outcome = &serde_json::from_str::<Value>(&body).unwrap()["data"]["applyEdits"];
+    assert_eq!(outcome["ok"], false);
+    assert_eq!(outcome["version"], "v1");
+    assert_eq!(outcome["saved"], json!([]));
+    assert_eq!(outcome["refused"]["index"], 0);
+    served.stop().await;
+}
+
+/// A show that stops ticking is a stall: `GET /health` answers 503 once the graph's stall
+/// threshold has passed since the last tick.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_health_answers_503_once_ticks_stop() {
+    let clock = Haltable::new();
+    let served = Served::start_with(
+        "stall",
+        Setup {
+            clock: Some(Arc::clone(&clock)),
+            ..Setup::default()
+        },
+    )
+    .await;
+    served.ticked(3).await;
+    let (code, body) = served.http("GET", "/health", None).await;
+    assert_eq!(code, 200, "{body}");
+
+    clock.halt();
+    // The tick whose sleep had begun runs, and its statistics are published (every 0.1 s)
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    clock.skip(10.0);
+    let (code, body) = served.http("GET", "/health", None).await;
+    assert_eq!(code, 503, "{body}");
+    let health: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(health["status"], "stalled", "{health}");
+    assert_eq!(health["stall_after_seconds"], 5.0);
+    assert!(
+        health["last_tick_age_seconds"].as_f64().unwrap() >= 10.0,
+        "{health}"
+    );
+    let data = served.query("{ health { status } }").await;
+    assert_eq!(data["health"]["status"], "stalled");
+
+    clock.resume();
+    served.stop().await;
+}
+
+/// With a watched config, `configGraph` says the config cannot be shown here and which file
+/// to edit (not that the config is unwatched), and `configChanged` reports the last reload
+/// at once and again as each reload ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_watched_config_reports_each_reload() {
+    let served = Served::start_with(
+        "watched",
+        Setup {
+            watched: true,
+            ..Setup::default()
+        },
+    )
+    .await;
+    let (code, body) = served
+        .http(
+            "POST",
+            "/graphql",
+            Some(&json!({ "query": "{ configGraph { path } }" })),
+        )
+        .await;
+    assert_eq!(code, 200, "{body}");
+    let response: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(response["data"]["configGraph"], Value::Null, "{response}");
+    let message = response["errors"][0]["message"].as_str().unwrap();
+    assert!(message.contains("c.conf"), "{message}");
+    assert!(!message.contains("--no-watch"), "{message}");
+
+    let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
+    send(&mut socket, json!({ "type": "connection_init" })).await;
+    assert_eq!(receive(&mut socket).await["type"], "connection_ack");
+    send(
+        &mut socket,
+        json!({ "id": "1", "type": "subscribe", "payload": {
+            "query": "subscription { configChanged { version lastReloadOk lastReloadError } }"
+        }}),
+    )
+    .await;
+    let first = receive(&mut socket).await;
+    assert_eq!(
+        first["payload"]["data"]["configChanged"],
+        json!({ "version": "", "lastReloadOk": null, "lastReloadError": null }),
+        "{first}"
+    );
+    served
+        .session
+        .set_last_reload(ReloadOutcome::failed("line 2: no such node"));
+    let failed = receive(&mut socket).await;
+    assert_eq!(
+        failed["payload"]["data"]["configChanged"],
+        json!({ "version": "", "lastReloadOk": false, "lastReloadError": "line 2: no such node" }),
+        "{failed}"
+    );
+    served.session.set_last_reload(ReloadOutcome::succeeded());
+    let fixed = receive(&mut socket).await;
+    assert_eq!(
+        fixed["payload"]["data"]["configChanged"]["lastReloadOk"], true,
+        "{fixed}"
+    );
+    socket.close(None).await.unwrap();
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_fastapis_generated_api_pages_are_off() {
+    let served = Served::start("pages").await;
+    for path in ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"] {
+        assert_eq!(served.http("GET", path, None).await.0, 404, "{path}");
+    }
+    served.stop().await;
+}
+
+// -- the subscription ------------------------------------------------------------------
+
+type Socket =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+async fn connect(addr: SocketAddr, protocol: Option<&str>) -> Socket {
+    let mut request = format!("ws://{addr}/graphql")
+        .into_client_request()
+        .unwrap();
+    if let Some(protocol) = protocol {
+        request
+            .headers_mut()
+            .insert("Sec-WebSocket-Protocol", protocol.parse().unwrap());
+    }
+    tokio_tungstenite::connect_async(request).await.unwrap().0
+}
+
+async fn send(socket: &mut Socket, message: Value) {
+    socket
+        .send(Message::Text(message.to_string().into()))
+        .await
+        .unwrap();
+}
+
+/// The next text message, as JSON (pings skipped), within 10 s.
+async fn receive(socket: &mut Socket) -> Value {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+            .await
+            .expect("a message within 10 s")
+            .expect("the socket is open")
+            .expect("a message");
+        if let Message::Text(text) = message {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_the_metrics_stream_emits_a_snapshot_at_once() {
+    let served = Served::start("stream").await;
+    let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
+    send(&mut socket, json!({ "type": "connection_init" })).await;
+    assert_eq!(receive(&mut socket).await["type"], "connection_ack");
+
+    send(
+        &mut socket,
+        json!({ "id": "1", "type": "subscribe", "payload": {
+            "query": "subscription { metricsStream(intervalMs: 10) { timestamp nodes { nodeId } } }"
+        }}),
+    )
+    .await;
+    for _ in 0..2 {
+        let next = receive(&mut socket).await;
+        assert_eq!(next["type"], "next", "{next}");
+        assert_eq!(next["id"], "1");
+        assert!(next["payload"]["data"]["metricsStream"]["timestamp"].is_f64());
+    }
+    send(&mut socket, json!({ "id": "1", "type": "complete" })).await;
+
+    // configChanged yields nothing: the server completes it at once
+    send(
+        &mut socket,
+        json!({ "id": "2", "type": "subscribe", "payload": {
+            "query": "subscription { configChanged { version } }"
+        }}),
+    )
+    .await;
+    loop {
+        let message = receive(&mut socket).await;
+        if message["id"] == "2" {
+            assert_eq!(message["type"], "complete", "{message}");
+            break;
+        }
+        // A `next` of the first subscription sent before its complete arrived
+        assert_eq!(message["id"], "1", "{message}");
+    }
+    socket.close(None).await.unwrap();
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_only_graphql_transport_ws_is_spoken() {
+    let served = Served::start("subprotocol").await;
+    // A client that offers no subprotocol is closed with 4406
+    let mut socket = connect(served.addr, None).await;
+    let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
+        .await
+        .expect("an answer within 10 s");
+    match message {
+        Some(Ok(Message::Close(Some(frame)))) => assert_eq!(frame.code, CloseCode::from(4406)),
+        other => panic!("{other:?}"),
+    }
+    // The older graphql-ws is not agreed: the server names no subprotocol, which the client
+    // that asked for one refuses
+    let mut request = format!("ws://{}/graphql", served.addr)
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("Sec-WebSocket-Protocol", "graphql-ws".parse().unwrap());
+    let refused = tokio_tungstenite::connect_async(request).await;
+    assert!(
+        matches!(
+            refused,
+            Err(tokio_tungstenite::tungstenite::Error::Protocol(
+                tokio_tungstenite::tungstenite::error::ProtocolError::SecWebSocketSubProtocolError(
+                    _
+                )
+            ))
+        ),
+        "{refused:?}"
+    );
+    served.stop().await;
+}
+
+/// A subscriber that sends no `connection_init` within the wait is closed with 4408, as
+/// Python's (strawberry's default). Time is paused: the wait passes as soon as nothing else
+/// is left to do.
+#[tokio::test(start_paused = true)]
+async fn test_a_subscriber_that_never_initialises_is_closed() {
+    let served = Served::start("init-timeout").await;
+    let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
+    match socket.next().await {
+        Some(Ok(Message::Close(Some(frame)))) => {
+            assert_eq!(frame.code, CloseCode::from(4408));
+            assert_eq!(frame.reason, "Connection initialisation timeout");
+        }
+        other => panic!("{other:?}"),
+    }
+    served.stop().await;
+}

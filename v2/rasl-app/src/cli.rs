@@ -8,18 +8,19 @@
 //!
 //! `--api-port`, `--api-host`, `--no-watch` and `--profile` are accepted as Python accepts
 //! them. The config is reloaded when its files change ([`crate::reload`]) unless
-//! `--no-watch`. The web server and profiling are not ported yet. Because the web server is
-//! missing, a run that asks for it (`--api-port`, or a `ui` block) is refused unless
-//! `--headless` says to run without it, so the Rust binary cannot pass for a drop-in
-//! replacement of Python's. `--profile` logs a warning.
+//! `--no-watch`. The web server ([`crate::server`]) runs on `--api-host` and `--api-port`, or
+//! without `--api-port` on the config's `ui` block's host and port; with neither, none runs.
+//! Profiling is not ported yet: `--profile` logs a warning.
 //!
 //! On SIGINT or SIGTERM the run stops at the next tick boundary, then stops every node and
 //! closes every resource. Python cancels its task group instead, mid-tick if need be.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::engine::Engine;
+use crate::session::Session;
 
 /// The version `--version` prints.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -41,8 +42,6 @@ pub struct Args {
     pub no_watch: bool,
     /// Profile graph execution.
     pub profile: bool,
-    /// Run without the web server even if asked for one (Rust only, until it is ported).
-    pub headless: bool,
 }
 
 /// What parsing the command line asks for instead of a run.
@@ -56,7 +55,7 @@ pub enum Exit {
 
 const HELP: &str =
     "usage: rasl [-h] [-v] [--validate] [--describe] [--api-port PORT] [--api-host HOST]
-            [--no-watch] [--profile] [--headless]
+            [--no-watch] [--profile]
             [config]
 
 RASL - Real-time Async Streaming for Lighting
@@ -73,7 +72,6 @@ options:
   --api-host HOST  Host for web API server (default: 127.0.0.1)
   --no-watch       Do not reload the config when its files change
   --profile        Enable detailed profiling of graph execution
-  --headless       Run without the web server, which the Rust port does not have yet
 ";
 
 /// Parse the arguments after the program name.
@@ -114,7 +112,6 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Args, Exit> {
             "--describe" => out.describe = true,
             "--no-watch" => out.no_watch = true,
             "--profile" => out.profile = true,
-            "--headless" => out.headless = true,
             "--api-host" => out.api_host = value("--api-host HOST")?,
             "--api-port" => {
                 let v = value("--api-port PORT")?;
@@ -217,6 +214,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         return 0;
     }
 
+    // --api-port wins over the whole ui block; --api-host alone does nothing
     let api = args
         .api_port
         .map(|port| (args.api_host.clone(), port))
@@ -226,22 +224,17 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
                 .enabled
                 .then(|| (engine.ui.host.clone(), engine.ui.port))
         });
-    if let Some((host, port)) = &api {
-        if !args.headless {
-            eprintln!(
-                "Error: the web server (asked for at {host}:{port} by --api-port or the config's \
-                 ui block) is not ported to Rust yet. Pass --headless to run without it."
-            );
-            return 2;
-        }
-        tracing::warn!(
-            host,
-            port,
-            "running headless: the web server is not ported to Rust yet"
-        );
-    }
 
     let watch = (!args.no_watch).then(|| crate::reload::Started::of(&engine));
+    // Worked out while the engine still holds its node objects
+    let session = match engine.running() {
+        Ok(running) => Session::new(running, watch.as_ref().map(|w| w.path.clone())),
+        Err(e) => {
+            tracing::error!(error = %e, "config_error");
+            eprintln!("Error loading config: {e}");
+            return 1;
+        }
+    };
     let runtime = match engine.into_runtime(None, rasl_runtime::ShowMode::default()) {
         Ok(r) => r,
         Err(e) => {
@@ -277,7 +270,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
             return 1;
         }
     };
-    let code = rt.block_on(run_until_signal(runtime, watch));
+    let code = rt.block_on(run_until_signal(runtime, watch, session, api));
     // A device's host lookup runs getaddrinfo on a blocking thread that cannot be cancelled;
     // during a DNS outage it can hang for the resolver's timeout. Don't let it hold up exit.
     rt.shutdown_timeout(SHUTDOWN_WAIT);
@@ -290,14 +283,44 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
 const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Run until SIGINT or SIGTERM, then stop every node (at a tick boundary) and close every
-/// resource.
+/// resource. With `api`, serve the web server on that host and port meanwhile; one that
+/// cannot listen there ends the run before it starts (exit code 1).
 async fn run_until_signal(
     mut runtime: rasl_runtime::Runtime,
     watch: Option<crate::reload::Started>,
+    session: Arc<Session>,
+    api: Option<(String, u16)>,
 ) -> i32 {
     let handle = runtime.handle();
-    let watcher =
-        watch.map(|started| tokio::spawn(crate::reload::watch(started, runtime.handle())));
+    let server = match api {
+        Some((host, port)) => match tokio::net::TcpListener::bind((host.as_str(), port)).await {
+            Ok(listener) => {
+                let state = crate::server::AppState::new(runtime.handle(), Arc::clone(&session));
+                let ui = crate::server::default_ui_dir();
+                let router = crate::server::router(state, Some(&ui));
+                tracing::info!(host, port, "starting_api_server");
+                println!("Dashboard: http://{host}:{port}/");
+                Some(tokio::spawn(crate::server::serve(
+                    listener,
+                    router,
+                    std::future::pending(),
+                )))
+            }
+            Err(e) => {
+                tracing::error!(host, port, error = %e, "api_server_error");
+                eprintln!("Error: the web server cannot listen on {host}:{port}: {e}");
+                return 1;
+            }
+        },
+        None => None,
+    };
+    let watcher = watch.map(|started| {
+        tokio::spawn(crate::reload::watch(
+            started,
+            runtime.handle(),
+            Arc::clone(&session),
+        ))
+    });
     tokio::spawn(async move {
         wait_for_signal().await;
         handle.stop();
@@ -305,6 +328,9 @@ async fn run_until_signal(
     let result = runtime.run().await;
     if let Some(watcher) = watcher {
         watcher.abort();
+    }
+    if let Some(server) = server {
+        server.abort();
     }
     match result {
         Ok(()) => 0,
