@@ -345,7 +345,8 @@ async fn trace_on<W: Write>(
 
     let engine = Engine::load(run.config)?;
     let order = engine.order();
-    let mut runtime =
+    // Parity never reloads: the updater is dropped
+    let (mut runtime, _updater) =
         engine.into_runtime(Some(Arc::clone(&clock) as Arc<dyn Clock>), ShowMode::Inline)?;
     if calls.is_none() {
         runtime.executor_mut().observer = Some(Box::new(recorder.clone()));

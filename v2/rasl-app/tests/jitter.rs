@@ -62,7 +62,7 @@ async fn a_jitter_buffer_publishes_a_packet_one_delay_after_it_arrived() {
     rasl_devices::sacn::set_stamp_clock(Some(Arc::new(move || {
         rasl_runtime::Clock::now(&stamp_clock)
     })));
-    let mut runtime = engine
+    let (mut runtime, _updater) = engine
         .into_runtime(Some(Arc::new(clock.clone())), ShowMode::Inline)
         .unwrap();
     let seen: Seen = Arc::default();

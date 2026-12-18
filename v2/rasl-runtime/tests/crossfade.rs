@@ -162,12 +162,11 @@ async fn ticks(ticker: &mut Ticker<'_>, at: &[f64]) {
 #[tokio::test]
 async fn test_a_kept_sink_fades_to_the_new_source_over_the_transition() {
     let (p, nodes, log) = one_source("a", 0.0, 2);
-    let mut rt = runtime(p, nodes);
+    let (mut rt, mut updater) = runtime(p, nodes);
     let mut ticker = Ticker::start(&mut rt).await.unwrap();
     ticks(&mut ticker, &[0.0, 0.5]).await;
-    ticker
-        .runtime
-        .apply_update(replace("a", "b", 10.0, 2, 1.0))
+    updater
+        .update_now(ticker.runtime, replace("a", "b", 10.0, 2, 1.0))
         .await
         .unwrap();
     // The fade starts at the first tick after the swap (1.0) and ends a second later
@@ -192,12 +191,11 @@ async fn test_a_kept_sink_fades_to_the_new_source_over_the_transition() {
 #[tokio::test]
 async fn test_a_zero_transition_switches_at_once() {
     let (p, nodes, log) = one_source("a", 0.0, 2);
-    let mut rt = runtime(p, nodes);
+    let (mut rt, mut updater) = runtime(p, nodes);
     let mut ticker = Ticker::start(&mut rt).await.unwrap();
     ticks(&mut ticker, &[0.0]).await;
-    ticker
-        .runtime
-        .apply_update(replace("a", "b", 10.0, 2, 0.0))
+    updater
+        .update_now(ticker.runtime, replace("a", "b", 10.0, 2, 0.0))
         .await
         .unwrap();
     ticks(&mut ticker, &[0.02, 0.04]).await;
@@ -208,18 +206,16 @@ async fn test_a_zero_transition_switches_at_once() {
 #[tokio::test]
 async fn test_a_reload_mid_fade_fades_on_from_what_is_shown() {
     let (p, nodes, log) = one_source("a", 0.0, 1);
-    let mut rt = runtime(p, nodes);
+    let (mut rt, mut updater) = runtime(p, nodes);
     let mut ticker = Ticker::start(&mut rt).await.unwrap();
     ticks(&mut ticker, &[0.0]).await;
-    ticker
-        .runtime
-        .apply_update(replace("a", "b", 10.0, 1, 1.0))
+    updater
+        .update_now(ticker.runtime, replace("a", "b", 10.0, 1, 1.0))
         .await
         .unwrap();
     ticks(&mut ticker, &[1.0, 1.5]).await; // shows 5
-    ticker
-        .runtime
-        .apply_update(replace("b", "c", 20.0, 1, 1.0))
+    updater
+        .update_now(ticker.runtime, replace("b", "c", 20.0, 1, 1.0))
         .await
         .unwrap();
     ticks(&mut ticker, &[2.0, 2.5, 3.0]).await;
@@ -231,18 +227,16 @@ async fn test_a_reload_mid_fade_fades_on_from_what_is_shown() {
 #[tokio::test]
 async fn test_a_zero_transition_reload_cuts_a_fade_in_progress() {
     let (p, nodes, log) = one_source("a", 0.0, 1);
-    let mut rt = runtime(p, nodes);
+    let (mut rt, mut updater) = runtime(p, nodes);
     let mut ticker = Ticker::start(&mut rt).await.unwrap();
     ticks(&mut ticker, &[0.0]).await;
-    ticker
-        .runtime
-        .apply_update(replace("a", "b", 10.0, 1, 1.0))
+    updater
+        .update_now(ticker.runtime, replace("a", "b", 10.0, 1, 1.0))
         .await
         .unwrap();
     ticks(&mut ticker, &[1.0, 1.5]).await;
-    ticker
-        .runtime
-        .apply_update(replace("b", "c", 20.0, 1, 0.0))
+    updater
+        .update_now(ticker.runtime, replace("b", "c", 20.0, 1, 0.0))
         .await
         .unwrap();
     ticks(&mut ticker, &[1.6]).await;
@@ -257,12 +251,11 @@ async fn test_a_zero_transition_reload_cuts_a_fade_in_progress() {
 #[tokio::test]
 async fn test_a_shape_change_cuts() {
     let (p, nodes, log) = one_source("a", 0.0, 2);
-    let mut rt = runtime(p, nodes);
+    let (mut rt, mut updater) = runtime(p, nodes);
     let mut ticker = Ticker::start(&mut rt).await.unwrap();
     ticks(&mut ticker, &[0.0]).await;
-    ticker
-        .runtime
-        .apply_update(replace("a", "b", 10.0, 3, 1.0))
+    updater
+        .update_now(ticker.runtime, replace("a", "b", 10.0, 3, 1.0))
         .await
         .unwrap();
     ticks(&mut ticker, &[0.5, 1.0]).await;
@@ -273,7 +266,7 @@ async fn test_a_shape_change_cuts() {
 #[tokio::test]
 async fn test_a_restarted_sink_does_not_fade() {
     let (p, nodes, _) = one_source("a", 0.0, 1);
-    let mut rt = runtime(p, nodes);
+    let (mut rt, mut updater) = runtime(p, nodes);
     let mut ticker = Ticker::start(&mut rt).await.unwrap();
     ticks(&mut ticker, &[0.0]).await;
     let mut update = replace("a", "b", 10.0, 1, 1.0);
@@ -283,7 +276,7 @@ async fn test_a_restarted_sink_does_not_fade() {
     update.nodes.push((id.into(), node));
     update.rerouted.clear();
     update.restarted = vec!["sink".into()];
-    ticker.runtime.apply_update(update).await.unwrap();
+    updater.update_now(ticker.runtime, update).await.unwrap();
     ticks(&mut ticker, &[0.5]).await;
     ticker.finish().await;
     assert_eq!(seen(&log), vec![10.0]);
@@ -297,7 +290,7 @@ async fn test_a_sink_whose_upstream_is_unchanged_does_not_fade() {
         Probe::sink("two", 50.0).writes(Writes::Nothing),
     );
     let (one_log, two_log) = (one.log.clone(), two.log.clone());
-    let mut rt: Runtime = runtime(
+    let (mut rt, mut updater) = runtime(
         plan(&["a", "b", "one", "two"], &[("a", "one"), ("b", "two")]),
         vec![
             level("a", 0.0, 1),
@@ -318,7 +311,7 @@ async fn test_a_sink_whose_upstream_is_unchanged_does_not_fade() {
     update.removed = vec!["a".into()];
     update.rerouted = vec!["one".into()];
     update.transition = 1.0;
-    ticker.runtime.apply_update(update).await.unwrap();
+    updater.update_now(ticker.runtime, update).await.unwrap();
     ticks(&mut ticker, &[1.0, 1.5]).await;
     ticker.finish().await;
     assert!(
@@ -342,7 +335,7 @@ async fn test_a_change_further_upstream_fades_only_at_the_sink() {
     };
     let sink = Probe::sink("sink", 50.0).writes(Writes::Nothing);
     let sink_log = sink.log.clone();
-    let mut rt = runtime(
+    let (mut rt, mut updater) = runtime(
         plan(&["a", "mid", "sink"], &[("a", "mid"), ("mid", "sink")]),
         vec![
             level("a", 0.0, 1),
@@ -362,7 +355,7 @@ async fn test_a_change_further_upstream_fades_only_at_the_sink() {
     update.removed = vec!["a".into()];
     update.rerouted = vec!["mid".into()];
     update.transition = 1.0;
-    ticker.runtime.apply_update(update).await.unwrap();
+    updater.update_now(ticker.runtime, update).await.unwrap();
     ticks(&mut ticker, &[1.0, 1.5]).await;
     ticker.finish().await;
     // mid is not a sink: it sees the new source at once; the sink fades, once
@@ -378,11 +371,10 @@ async fn test_a_change_further_upstream_fades_only_at_the_sink() {
 async fn test_a_transition_outside_zero_to_an_hour_is_refused() {
     for transition in [-1.0, 3600.5, f64::INFINITY, f64::NAN] {
         let (p, nodes, _) = one_source("a", 0.0, 1);
-        let mut rt = runtime(p, nodes);
+        let (mut rt, mut updater) = runtime(p, nodes);
         let ticker = Ticker::start(&mut rt).await.unwrap();
-        let error = ticker
-            .runtime
-            .apply_update(replace("a", "b", 10.0, 1, transition))
+        let error = updater
+            .update_now(ticker.runtime, replace("a", "b", 10.0, 1, transition))
             .await
             .unwrap_err();
         assert!(error.to_string().contains("transition"), "{error}");
@@ -396,7 +388,7 @@ async fn test_a_transition_outside_zero_to_an_hour_is_refused() {
 async fn test_a_fade_through_the_handle_on_the_show_thread() {
     let sink = Probe::sink("sink", 100.0).writes(Writes::Nothing);
     let log = sink.log.clone();
-    let mut rt = Runtime::new(
+    let (mut rt, mut updater) = Runtime::new(
         plan(&["a", "sink"], &[("a", "sink")]),
         vec![level("a", 0.0, 4), sink.boxed()],
         rasl_runtime::RuntimeOptions::default(),
@@ -405,10 +397,10 @@ async fn test_a_fade_through_the_handle_on_the_show_thread() {
     let handle = rt.handle();
     let driver = tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        let applied = handle
-            .request_update(replace("a", "b", 10.0, 4, 0.2))
+        updater
+            .update(replace("a", "b", 10.0, 4, 0.2))
+            .await
             .unwrap();
-        applied.await.unwrap().unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(350)).await;
         handle.stop();
     });
@@ -448,7 +440,7 @@ fn hsl(id: &str, hue: f32) -> (String, Box<dyn Node>) {
 async fn test_a_colour_fades_in_its_model_with_hue_the_short_way() {
     let sink = Probe::sink("sink", 50.0).writes(Writes::Nothing);
     let log = sink.log.clone();
-    let mut rt = runtime(
+    let (mut rt, mut updater) = runtime(
         plan(&["a", "sink"], &[("a", "sink")]),
         vec![hsl("a", 0.9), sink.boxed()],
     );
@@ -461,7 +453,7 @@ async fn test_a_colour_fades_in_its_model_with_hue_the_short_way() {
     update.removed = vec!["a".into()];
     update.rerouted = vec!["sink".into()];
     update.transition = 1.0;
-    ticker.runtime.apply_update(update).await.unwrap();
+    updater.update_now(ticker.runtime, update).await.unwrap();
     ticks(&mut ticker, &[1.0, 1.5, 2.0]).await;
     ticker.finish().await;
     let read = log.lock().unwrap().read.clone();
@@ -506,7 +498,7 @@ async fn test_a_slow_sink_fades_from_the_tick_after_the_swap() {
         Probe::sink("slow", 10.0).writes(Writes::Nothing),
     );
     let slow_log = slow.log.clone();
-    let mut rt = runtime(
+    let (mut rt, mut updater) = runtime(
         plan(&["a", "b", "fast", "slow"], &[("b", "fast"), ("a", "slow")]),
         vec![
             level("a", 0.0, 1),
@@ -526,7 +518,7 @@ async fn test_a_slow_sink_fades_from_the_tick_after_the_swap() {
     update.added = vec!["c".into()];
     update.removed = vec!["a".into()];
     update.transition = 0.2;
-    rt.apply_update(update).await.unwrap();
+    updater.update_now(&mut rt, update).await.unwrap();
     // The first tick after the swap is 0.01; the slow sink is next due at 0.1
     for n in 1..10 {
         rt.tick(&tick_at(n, n as f64 * 0.01), &["fast"]).await;
@@ -545,7 +537,7 @@ async fn test_a_fade_runs_on_through_an_unrelated_reload() {
         Probe::sink("two", 50.0).writes(Writes::Nothing),
     );
     let (one_log, two_log) = (one.log.clone(), two.log.clone());
-    let mut rt = runtime(
+    let (mut rt, mut updater) = runtime(
         plan(&["a", "b", "one", "two"], &[("a", "one"), ("b", "two")]),
         vec![
             level("a", 0.0, 1),
@@ -566,7 +558,7 @@ async fn test_a_fade_runs_on_through_an_unrelated_reload() {
     update.added = vec!["c".into()];
     update.removed = vec!["a".into()];
     update.transition = 1.0;
-    ticker.runtime.apply_update(update).await.unwrap();
+    updater.update_now(ticker.runtime, update).await.unwrap();
     ticks(&mut ticker, &[1.0, 1.25]).await;
     // b -> d in front of two, cut: one's fade goes on
     let mut update = PlanUpdate::new(plan(
@@ -577,7 +569,7 @@ async fn test_a_fade_runs_on_through_an_unrelated_reload() {
     update.nodes = vec![(id.into(), node)];
     update.added = vec!["d".into()];
     update.removed = vec!["b".into()];
-    ticker.runtime.apply_update(update).await.unwrap();
+    updater.update_now(ticker.runtime, update).await.unwrap();
     ticks(&mut ticker, &[1.5, 2.0]).await;
     ticker.finish().await;
     let expected = [0.0, 0.0, 10.0 * ease(0.25), 5.0, 10.0];
@@ -594,7 +586,7 @@ async fn test_a_colour_of_another_model_cuts() {
     let log = sink.log.clone();
     let hsl = new_generic_color(Model::Hsl, ndarray::array![[0.5, 1.0, 0.5]], None).unwrap();
     let oklab = new_generic_color(Model::Oklab, ndarray::array![[0.7, 0.1, 0.1]], None).unwrap();
-    let mut rt = runtime(
+    let (mut rt, mut updater) = runtime(
         plan(&["a", "sink"], &[("a", "sink")]),
         vec![source("a", hsl, &COLOR), sink.boxed()],
     );
@@ -606,7 +598,7 @@ async fn test_a_colour_of_another_model_cuts() {
     update.added = vec!["b".into()];
     update.removed = vec!["a".into()];
     update.transition = 1.0;
-    ticker.runtime.apply_update(update).await.unwrap();
+    updater.update_now(ticker.runtime, update).await.unwrap();
     ticks(&mut ticker, &[0.5, 1.0]).await;
     ticker.finish().await;
     let read = log.lock().unwrap().read.clone();
@@ -631,7 +623,7 @@ async fn test_a_sliced_input_fades_as_a_whole() {
         eb.target_slice = Some(row(1));
         RunPlan::new([a, b, "sink"]).connect(ea).connect(eb)
     };
-    let mut rt = runtime(
+    let (mut rt, mut updater) = runtime(
         sliced("a", "b"),
         vec![level("a", 0.0, 1), level("b", 4.0, 1), sink.boxed()],
     );
@@ -643,7 +635,7 @@ async fn test_a_sliced_input_fades_as_a_whole() {
     update.added = vec!["c".into()];
     update.removed = vec!["a".into()];
     update.transition = 1.0;
-    ticker.runtime.apply_update(update).await.unwrap();
+    updater.update_now(ticker.runtime, update).await.unwrap();
     ticks(&mut ticker, &[1.0, 1.5, 2.0]).await;
     ticker.finish().await;
     let read = log.lock().unwrap().read.clone();
@@ -675,7 +667,7 @@ async fn test_a_sink_fed_by_a_fading_sink_is_not_faded_again() {
     let (one, one_log) = pass("one", 50.0);
     let two = Probe::sink("two", 50.0).writes(Writes::Nothing);
     let two_log = two.log.clone();
-    let mut rt = runtime(
+    let (mut rt, mut updater) = runtime(
         plan(&["a", "one", "two"], &[("a", "one"), ("one", "two")]),
         vec![
             level("a", 0.0, 1),
@@ -691,7 +683,7 @@ async fn test_a_sink_fed_by_a_fading_sink_is_not_faded_again() {
     update.added = vec!["b".into()];
     update.removed = vec!["a".into()];
     update.transition = 1.0;
-    ticker.runtime.apply_update(update).await.unwrap();
+    updater.update_now(ticker.runtime, update).await.unwrap();
     ticks(&mut ticker, &[1.0, 1.5]).await;
     ticker.finish().await;
     assert!(
@@ -724,7 +716,7 @@ async fn test_only_the_port_a_fading_sink_feeds_is_left_to_it() {
             .connect(edge("one", "two", "side"))
             .connect(edge(direct, "two", "in"))
     };
-    let mut rt = runtime(
+    let (mut rt, mut updater) = runtime(
         wired("a", "d"),
         vec![
             level("a", 0.0, 1),
@@ -742,7 +734,7 @@ async fn test_only_the_port_a_fading_sink_feeds_is_left_to_it() {
     update.added = vec!["b".into(), "e".into()];
     update.removed = vec!["a".into(), "d".into()];
     update.transition = 1.0;
-    ticker.runtime.apply_update(update).await.unwrap();
+    updater.update_now(ticker.runtime, update).await.unwrap();
     ticks(&mut ticker, &[1.0, 1.5]).await;
     ticker.finish().await;
     assert!(
@@ -764,7 +756,7 @@ async fn test_a_transition_shorter_than_the_sinks_period_is_stretched_to_two_per
             Probe::sink("slow", 10.0).writes(Writes::Nothing),
         );
         let slow_log = slow.log.clone();
-        let mut rt = runtime(
+        let (mut rt, mut updater) = runtime(
             plan(&["a", "b", "fast", "slow"], &[("b", "fast"), ("a", "slow")]),
             vec![
                 level("a", 0.0, 1),
@@ -785,7 +777,7 @@ async fn test_a_transition_shorter_than_the_sinks_period_is_stretched_to_two_per
                 update.added = vec!["c".into()];
                 update.removed = vec!["a".into()];
                 update.transition = 0.05;
-                rt.apply_update(update).await.unwrap();
+                updater.update_now(&mut rt, update).await.unwrap();
             }
             let due: &[&str] = if n % 10 == 0 {
                 &["fast", "slow"]

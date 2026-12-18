@@ -139,7 +139,7 @@ impl Timed {
         let engine = Engine::load(&path);
         std::fs::remove_dir_all(&dir).unwrap();
         let clock = SimClock::new();
-        let mut runtime = engine
+        let (mut runtime, _updater) = engine
             .unwrap()
             .into_runtime(Some(Arc::new(clock.clone())), ShowMode::Inline)
             .unwrap();

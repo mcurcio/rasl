@@ -12,7 +12,10 @@ use rasl_runtime::{
     PlanUpdate, Runtime, RuntimeError, RuntimeOptions, ShowMode, ShowThreadOptions, SimClock,
 };
 
-fn threaded(plan: rasl_runtime::RunPlan, nodes: Vec<(String, Box<dyn Node>)>) -> Runtime {
+fn threaded(
+    plan: rasl_runtime::RunPlan,
+    nodes: Vec<(String, Box<dyn Node>)>,
+) -> (Runtime, rasl_runtime::Updater) {
     Runtime::new(plan, nodes, RuntimeOptions::default()).unwrap()
 }
 
@@ -31,7 +34,7 @@ fn record_threads(probe: &Probe) -> Arc<Mutex<Vec<String>>> {
 async fn test_ticks_run_on_the_show_thread_at_the_sinks_rate() {
     let sink = Probe::sink("sink", 100.0);
     let (log, names) = (sink.log.clone(), record_threads(&sink));
-    let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
+    let (mut rt, _updater) = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
     rt.stop_after(0.3);
     rt.run().await.unwrap();
     rasl_runtime::testing::assert_released(&rt).await;
@@ -58,7 +61,7 @@ async fn test_ticks_run_on_the_show_thread_at_the_sinks_rate() {
 async fn test_an_update_starts_the_new_node_before_it_stops_the_old_one() {
     let (old, sink) = (Probe::new("old"), Probe::sink("sink", 100.0));
     let old_log = old.log.clone();
-    let mut rt = threaded(
+    let (mut rt, mut updater) = threaded(
         plan(&["old", "sink"], &[("old", "sink")]),
         vec![old.boxed(), sink.boxed()],
     );
@@ -82,8 +85,7 @@ async fn test_an_update_starts_the_new_node_before_it_stops_the_old_one() {
         tokio::time::sleep(Duration::from_millis(50)).await;
         let started = handle.run_started_at();
         assert!(started > 0.0, "the run's start is published");
-        let applied = handle.request_update(update).unwrap();
-        applied.await.unwrap().unwrap();
+        updater.update(update).await.unwrap();
         // The swap's ticks are due from the swap on
         assert!(handle.run_started_at() > started);
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -110,15 +112,15 @@ async fn test_an_update_starts_the_new_node_before_it_stops_the_old_one() {
 async fn test_a_refused_update_leaves_the_running_plan() {
     let sink = Probe::sink("sink", 100.0);
     let log = sink.log.clone();
-    let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
+    let (mut rt, mut updater) = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
     let handle = rt.handle();
     let driver = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(30)).await;
         // Names a node it brings no object for
-        let applied = handle
-            .request_update(PlanUpdate::new(plan(&["ghost", "sink"], &[])))
-            .unwrap();
-        let refused = applied.await.unwrap().is_err();
+        let refused = updater
+            .update(PlanUpdate::new(plan(&["ghost", "sink"], &[])))
+            .await
+            .is_err();
         tokio::time::sleep(Duration::from_millis(30)).await;
         handle.stop();
         refused
@@ -136,7 +138,7 @@ async fn test_pushes_and_statistics_cross_between_the_sides() {
     let pusher = Arc::clone(&src.pusher);
     let reader = Probe::sink("reader", 200.0).writes(Writes::Nothing);
     let log = reader.log.clone();
-    let mut rt = threaded(
+    let (mut rt, _updater) = threaded(
         plan(&["src", "reader"], &[("src", "reader")]),
         vec![src.boxed(), reader.boxed()],
     );
@@ -168,7 +170,7 @@ async fn test_pushes_and_statistics_cross_between_the_sides() {
 async fn test_a_push_source_an_update_adds_reaches_the_show() {
     let reader = Probe::sink("reader", 200.0).writes(Writes::Nothing);
     let log = reader.log.clone();
-    let mut rt = threaded(plan(&["reader"], &[]), vec![reader.boxed()]);
+    let (mut rt, mut updater) = threaded(plan(&["reader"], &[]), vec![reader.boxed()]);
     let handle = rt.handle();
     let src = Probe::push_source("src");
     let pusher = Arc::clone(&src.pusher);
@@ -177,12 +179,7 @@ async fn test_a_push_source_an_update_adds_reaches_the_show() {
     update.nodes = vec![("src".into(), src.boxed().1)];
     let driver = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(30)).await;
-        handle
-            .request_update(update)
-            .unwrap()
-            .await
-            .unwrap()
-            .unwrap();
+        updater.update(update).await.unwrap();
         let p = pusher.lock().unwrap().clone().unwrap();
         p.push(common::matrix_frame(9.0, 1));
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -197,7 +194,7 @@ async fn test_a_push_source_an_update_adds_reaches_the_show() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_a_node_whose_start_failed_joins_the_show_when_a_retry_starts_it() {
     let sink = Probe::sink("sink", 100.0);
-    let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
+    let (mut rt, mut updater) = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
     let handle = rt.handle();
     let mut late = Probe::new("late");
     late.start_failures = 1;
@@ -206,12 +203,7 @@ async fn test_a_node_whose_start_failed_joins_the_show_when_a_retry_starts_it() 
     update.added = vec!["late".into()];
     update.nodes = vec![("late".into(), late.boxed().1)];
     let driver = tokio::spawn(async move {
-        handle
-            .request_update(update)
-            .unwrap()
-            .await
-            .unwrap()
-            .unwrap();
+        updater.update(update).await.unwrap();
         // The retry is due a second after the failed start
         tokio::time::sleep(Duration::from_millis(1300)).await;
         handle.stop();
@@ -243,7 +235,7 @@ async fn test_real_time_settings_are_tried_and_logged_and_the_show_runs_either_w
         }),
         ..RuntimeOptions::default()
     };
-    let mut rt = Runtime::new(plan(&["sink"], &[]), [sink.boxed()], options).unwrap();
+    let (mut rt, _updater) = Runtime::new(plan(&["sink"], &[]), [sink.boxed()], options).unwrap();
     rt.stop_after(0.05);
     rt.run().await.unwrap();
     rasl_runtime::testing::assert_released(&rt).await;
@@ -284,7 +276,7 @@ fn test_a_show_thread_needs_a_real_time_clock() {
 async fn test_with_no_rate_driver_the_show_thread_waits_for_the_stop() {
     // No rate driver: the show thread parks until the stop
     let node = Probe::new("idle");
-    let mut rt = threaded(plan(&["idle"], &[]), vec![node.boxed()]);
+    let (mut rt, _updater) = threaded(plan(&["idle"], &[]), vec![node.boxed()]);
     let handle = rt.handle();
     let stopper = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -338,7 +330,7 @@ async fn test_the_show_threads_log_events_reach_the_applications_subscriber() {
     let seen: Arc<Mutex<Vec<String>>> = Arc::default();
     tracing::subscriber::set_global_default(Capture(Arc::clone(&seen))).unwrap();
     let sink = Probe::sink("sink", 100.0).broken();
-    let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
+    let (mut rt, _updater) = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
     rt.stop_after(0.05);
     rt.run().await.unwrap();
     rasl_runtime::testing::assert_released(&rt).await;
@@ -355,11 +347,10 @@ async fn test_the_show_threads_log_events_reach_the_applications_subscriber() {
 async fn test_a_stop_during_an_update_still_stops_the_nodes_it_replaced() {
     let (old, sink) = (Probe::new("old"), Probe::sink("sink", 100.0));
     let old_log = old.log.clone();
-    let mut rt = threaded(
+    let (mut rt, mut updater) = threaded(
         plan(&["old", "sink"], &[("old", "sink")]),
         vec![old.boxed(), sink.boxed()],
     );
-    let handle = rt.handle();
     let new = Probe::new("new");
     let new_log = new.log.clone();
     {
@@ -373,7 +364,7 @@ async fn test_a_stop_during_an_update_still_stops_the_nodes_it_replaced() {
     update.nodes = vec![("new".into(), new.boxed().1)];
     let driver = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(30)).await;
-        handle.request_update(update).unwrap().await.unwrap()
+        updater.update(update).await
     });
     rt.run().await.unwrap();
     rasl_runtime::testing::assert_released(&rt).await;
@@ -394,7 +385,7 @@ async fn test_a_stop_during_an_update_still_stops_the_nodes_it_replaced() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_more_retried_starts_than_the_queue_holds_all_join_the_show() {
     let sink = Probe::sink("sink", 100.0);
-    let mut rt = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
+    let (mut rt, mut updater) = threaded(plan(&["sink"], &[]), vec![sink.boxed()]);
     let handle = rt.handle();
     let ids: Vec<String> = (0..12).map(|n| format!("late{n}")).collect();
     let mut logs = Vec::new();
@@ -411,12 +402,7 @@ async fn test_more_retried_starts_than_the_queue_holds_all_join_the_show() {
     update.added = ids.iter().map(|id| id.as_str().into()).collect();
     update.nodes = nodes;
     let driver = tokio::spawn(async move {
-        handle
-            .request_update(update)
-            .unwrap()
-            .await
-            .unwrap()
-            .unwrap();
+        updater.update(update).await.unwrap();
         tokio::time::sleep(Duration::from_millis(1300)).await;
         handle.stop();
     });
@@ -436,7 +422,7 @@ async fn test_more_retried_starts_than_the_queue_holds_all_join_the_show() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_a_clock_command_sent_during_an_update_applies_to_the_clocks_it_installs() {
     let (p, one) = plan(&["sink"], &[]).with_clock("one", None, 1.0);
-    let mut rt = threaded(
+    let (mut rt, mut updater) = threaded(
         p.on_clock("sink", one),
         vec![Probe::sink("sink", 100.0).boxed()],
     );
@@ -463,7 +449,7 @@ async fn test_a_clock_command_sent_during_an_update_applies_to_the_clocks_it_ins
     update.nodes = vec![("new".into(), new.boxed().1)];
     let driver = tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(30)).await;
-        let applied = handle.request_update(update).unwrap().await.unwrap();
+        let applied = updater.update(update).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         handle.stop();
         applied

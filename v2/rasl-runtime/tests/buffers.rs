@@ -92,7 +92,7 @@ impl Fixture {
             outputs: PortSpecs::new([("out", OutputPortSpec::new(ty).count(CountSpec::Fixed(3)))]),
             base: test_base("fill"),
         };
-        let rt = Runtime::new(
+        let (rt, _updater) = Runtime::new(
             RunPlan::new(["fill"]),
             [("fill", Box::new(node) as Box<dyn Node>)],
             RuntimeOptions::default(),

@@ -10,6 +10,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
+use rasl_runtime::Generation;
 use tokio::sync::broadcast;
 
 use crate::load::FilesVersion;
@@ -182,12 +183,19 @@ pub struct RunningWriter {
 }
 
 impl RunningWriter {
-    /// The show runs `running` now: STATUS `running`, `graph` and `last_reload` (succeeded,
-    /// now) change; sends RELOADED.
-    pub fn reloaded(&self, running: FilesVersion, update: UpdateSummary, graph: Arc<RunningGraph>) {
+    /// The show runs `running` now, as update generation `generation`: STATUS `running`,
+    /// `graph` and `last_reload` (succeeded, now) change; sends RELOADED.
+    pub fn reloaded(
+        &self,
+        running: FilesVersion,
+        update: UpdateSummary,
+        generation: Generation,
+        graph: Arc<RunningGraph>,
+    ) {
         let event = ChangeEvent::Reloaded {
             running: running.clone(),
             update: Arc::new(update),
+            generation,
         };
         self.inner.publish(
             |status| {
@@ -339,7 +347,12 @@ mod tests {
         files.saved(version("a"));
         let mut stream = changes.subscribe();
         files.saved(version("b"));
-        running.reloaded(version("b"), UpdateSummary::default(), Arc::default());
+        running.reloaded(
+            version("b"),
+            UpdateSummary::default(),
+            Generation(1),
+            Arc::default(),
+        );
         let Some(ChangeEvent::Status(status)) = stream.next().await else {
             panic!("STATUS first");
         };
@@ -393,7 +406,7 @@ mod tests {
         let (files, running, changes) = publisher(start());
         files.saved(version("x"));
         let mut stream = changes.subscribe();
-        running.reload_failed(Some(version("x")), ReloadProblem::Busy);
+        running.reload_failed(Some(version("x")), ReloadProblem::RuntimeStopped);
         let status = changes.status();
         assert_eq!(status.files, Some(version("x")));
         assert_eq!(status.running, version("graph { }"));

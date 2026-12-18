@@ -264,7 +264,7 @@ impl Served {
             Some(clock) => (Some(clock as Arc<dyn Clock>), ShowMode::Inline),
             None => (None, ShowMode::default()),
         };
-        let mut runtime = engine.into_runtime(clock, show).expect("a runtime");
+        let (mut runtime, _updater) = engine.into_runtime(clock, show).expect("a runtime");
         let handle = runtime.handle();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -633,6 +633,7 @@ async fn test_a_watched_config_reports_each_reload() {
     running.reloaded(
         served.changes.status().running.clone(),
         rasl_config::reload::UpdateSummary::default(),
+        rasl_runtime::Generation::START,
         Arc::default(),
     );
     let fixed = receive(&mut socket).await;

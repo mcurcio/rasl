@@ -116,7 +116,7 @@ fn build(config: &str, node: &str, others: &[&str]) -> Built {
         show: ShowMode::Inline,
         ..RuntimeOptions::default()
     };
-    let runtime = Runtime::new(plan, nodes, options).expect("a runtime");
+    let runtime = Runtime::new(plan, nodes, options).expect("a runtime").0;
     Built {
         runtime,
         outputs,

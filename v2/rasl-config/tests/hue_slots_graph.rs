@@ -177,7 +177,7 @@ async fn test_slots_are_the_ones_a577c2b_decided() {
             show: ShowMode::Inline,
             ..RuntimeOptions::default()
         };
-        let mut runtime = Runtime::new(plan, nodes, options).expect("a runtime");
+        let mut runtime = Runtime::new(plan, nodes, options).expect("a runtime").0;
         let mut ticker = Ticker::start(&mut runtime).await.expect("starts");
         for n in 0..3 {
             ticker.tick(f64::from(n) / 40.0).await.expect("in order");

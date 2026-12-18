@@ -7,12 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rasl_config::reload::{
-    applying, plan_update, ChangeEvent, ChangeStream, NextPlan, ReloadProblem, RunningGraph,
-    Started,
+    applying, ChangeEvent, ChangeStream, ReloadProblem, RunningGraph, Started,
 };
 use rasl_config::{build, Built, FilesVersion, Load};
 use rasl_graph::GraphView;
-use rasl_runtime::{find_rate_drivers, RunPlan, Runtime, RuntimeOptions, ShowMode, SimClock};
+use rasl_runtime::{
+    find_rate_drivers, Generation, RunPlan, Runtime, RuntimeOptions, ShowMode, SimClock, Updater,
+};
 
 // The node types the configs name register through `inventory`, linked only when named
 use rasl_nodes as _;
@@ -65,7 +66,7 @@ async fn each_load_is_saved_then_reloaded_or_failed_in_order() {
         show: ShowMode::Inline,
         ..RuntimeOptions::default()
     };
-    let mut show = Runtime::new(plan, nodes, options).unwrap();
+    let (mut show, updater) = Runtime::new(plan, nodes, options).unwrap();
     let handle = show.handle();
     let run = std::thread::spawn(move || {
         tokio::runtime::Builder::new_current_thread()
@@ -76,7 +77,7 @@ async fn each_load_is_saved_then_reloaded_or_failed_in_order() {
             .expect("runs");
     });
 
-    let applying = applying(started, handle.clone());
+    let applying = applying(started, updater);
     let changes = applying.changes.clone();
     let mut stream = changes.subscribe();
     let reload = tokio::spawn(applying.reload);
@@ -91,18 +92,21 @@ async fn each_load_is_saved_then_reloaded_or_failed_in_order() {
         next(&mut stream).await,
         Some(ChangeEvent::Saved { files: v2.clone() })
     );
-    let Some(ChangeEvent::Reloaded { running, update }) = next(&mut stream).await else {
+    let Some(ChangeEvent::Reloaded {
+        running,
+        update,
+        generation,
+    }) = next(&mut stream).await
+    else {
         panic!("RELOADED");
     };
-    assert_eq!(running, v2);
+    assert_eq!((running, generation), (v2.clone(), Generation(1)));
+    // As the runtime applied it: a literal takes no setting in place, so it was rebuilt
     assert_eq!(
-        update
-            .updated_in_place
-            .iter()
-            .map(|i| &**i)
-            .collect::<Vec<_>>(),
+        update.restarted.iter().map(|i| &**i).collect::<Vec<_>>(),
         ["a"]
     );
+    assert!(update.updated_in_place.is_empty());
 
     // Files that do not build: SAVED (they have a version), then RELOAD_FAILED; the show
     // runs v2
@@ -157,9 +161,9 @@ async fn each_load_is_saved_then_reloaded_or_failed_in_order() {
         .expect("the run ends");
 }
 
-/// What the config `text` starts as, and a headless runtime's handle that takes updates
-/// and never applies them (the runtime is never run).
-fn started(text: &str) -> (Started, FilesVersion, Runtime) {
+/// What the config `text` starts as, and a runtime on a simulated clock with its updater:
+/// the runtime is never run, so an update sent waits for it.
+fn started(text: &str) -> (Started, FilesVersion, Runtime, Updater) {
     let first = load(text);
     let start = version(&first);
     let Load::Loaded { tree: Ok(tree), .. } = first else {
@@ -177,14 +181,19 @@ fn started(text: &str) -> (Started, FilesVersion, Runtime) {
         ui,
         runtime,
     };
-    let show = Runtime::headless(plan, nodes).unwrap();
-    (started, start, show)
+    let options = RuntimeOptions {
+        clock: Some(Arc::new(SimClock::new())),
+        show: ShowMode::Inline,
+        ..RuntimeOptions::default()
+    };
+    let (show, updater) = Runtime::new(plan, nodes, options).unwrap();
+    (started, start, show, updater)
 }
 
 #[tokio::test]
 async fn a_load_pushed_out_before_the_reload_task_takes_it_is_superseded() {
-    let (started, _, show) = started(&text("1.0"));
-    let applying = applying(started, show.handle());
+    let (started, _, show, updater) = started(&text("1.0"));
+    let applying = applying(started, updater);
     let mut stream = applying.changes.subscribe();
     assert!(matches!(
         next(&mut stream).await,
@@ -250,12 +259,10 @@ async fn a_load_pushed_out_before_the_reload_task_takes_it_is_superseded() {
 #[tokio::test]
 async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
     let start = text("1.0");
-    let (started, _, show) = started(&start);
-    let handle = show.handle();
-    // An update waits that the never-run runtime never takes: every update sent is Busy
-    let waiting = plan_update(&started.plan, next_plan(&text("5.0"))).expect("a node changes");
-    let _taken = handle.request_update(waiting).unwrap();
-    let applying = applying(started, handle);
+    let (started, _, show, updater) = started(&start);
+    // The runtime is gone: every update sent fails as RuntimeStopped
+    drop(show);
+    let applying = applying(started, updater);
     let mut stream = applying.changes.subscribe();
     let warned = Warned::default();
     let _logs = tracing::subscriber::set_default(warned.clone());
@@ -265,7 +272,7 @@ async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
         Some(ChangeEvent::Status(_))
     ));
 
-    // A ui change with a node change: the update is Busy, the reload failed
+    // A ui change with a node change: the update cannot be applied, the reload failed
     let failed = load(&format!("ui {{ port 9000; }}\n{}", text("2.0")));
     applying.watch.hand_over(failed);
     assert!(matches!(
@@ -274,7 +281,8 @@ async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
     ));
     assert!(matches!(
         next(&mut stream).await,
-        Some(ChangeEvent::ReloadFailed { problem, .. }) if *problem == ReloadProblem::Busy
+        Some(ChangeEvent::ReloadFailed { problem, .. })
+            if *problem == ReloadProblem::RuntimeStopped
     ));
     assert_eq!(
         warned.take(),
@@ -301,21 +309,6 @@ async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
 
     drop(applying.watch);
     reload.await.unwrap();
-    drop(show);
-}
-
-/// `text`'s plan as the next plan.
-fn next_plan(text: &str) -> NextPlan {
-    let Load::Loaded { tree: Ok(tree), .. } = load(text) else {
-        panic!("the config loads");
-    };
-    let Built { plan, runtime, .. } = build(&tree).unwrap();
-    let (plan, nodes) = RunPlan::from_execution_plan(plan);
-    NextPlan {
-        plan,
-        nodes,
-        transition: runtime.transition.seconds(),
-    }
 }
 
 /// The `change` of every `config_change_needs_restart` warning logged, until taken.

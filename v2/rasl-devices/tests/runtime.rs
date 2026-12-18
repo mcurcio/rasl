@@ -120,7 +120,7 @@ async fn received_sacn_leaves_as_sacn_and_ddp_through_the_show_thread_and_a_relo
     let stimulus = tokio::spawn(stimulus(Arc::clone(&port), Arc::clone(&level)));
 
     let (run_plan, nodes) = plan(first);
-    let mut rt = Runtime::new(run_plan, nodes, RuntimeOptions::default()).unwrap();
+    let (mut rt, mut updater) = Runtime::new(run_plan, nodes, RuntimeOptions::default()).unwrap();
     // The stimulus is the one task of the test's own alive now; the driver below ends
     // before the check. After the run, no more may be alive (sACN's own tasks included)
     let baseline = rasl_runtime::testing::alive_tasks();
@@ -138,11 +138,10 @@ async fn received_sacn_leaves_as_sacn_and_ddp_through_the_show_thread_and_a_relo
             node_type: get_node_type("SacnUniverse").unwrap(),
             config: receiving(second),
         }];
-        let applied = handle.request_update(update).unwrap();
-        let applied = tokio::time::timeout(Duration::from_secs(5), applied).await;
+        let applied = tokio::time::timeout(Duration::from_secs(5), updater.update(update)).await;
         port.store(second, Ordering::Relaxed);
         level.store(40, Ordering::Relaxed);
-        if matches!(applied, Ok(Ok(Ok(())))) {
+        if matches!(applied, Ok(Ok(_))) {
             outputs_carry(&sacn_out, &ddp_out, 40).await;
         }
         handle.stop();
@@ -154,10 +153,7 @@ async fn received_sacn_leaves_as_sacn_and_ddp_through_the_show_thread_and_a_relo
     ran.expect("the runtime stopped in time").unwrap();
     // The universe's receiver, the sACN sender, the DDP sink's task and every mailbox are gone
     rasl_runtime::testing::assert_released_since(&rt, baseline).await;
-    applied
-        .expect("the update was applied in time")
-        .unwrap()
-        .unwrap();
+    applied.expect("the update was applied in time").unwrap();
 }
 
 /// A DDP sink and a Govee light whose hosts do not resolve (`.invalid`, RFC 6761) neither
@@ -195,7 +191,7 @@ async fn a_device_whose_host_does_not_resolve_leaves_the_show_running() {
         plan.set_node_info(&id, ty, config);
     }
     let (run_plan, nodes) = RunPlan::from_execution_plan(plan);
-    let mut rt = Runtime::new(run_plan, nodes, RuntimeOptions::default()).unwrap();
+    let (mut rt, _updater) = Runtime::new(run_plan, nodes, RuntimeOptions::default()).unwrap();
     rt.stop_after(0.5);
     let ran = tokio::time::timeout(Duration::from_secs(10), rt.run()).await;
     stimulus.abort();

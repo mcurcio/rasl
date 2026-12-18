@@ -363,7 +363,7 @@ fn test_a_builder_made_plan_with_back_edges_rates_failures_and_late_ticks_alloca
         max_consecutive_errors: None,
         transition: 0.0,
     };
-    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    let (mut rt, _updater) = Runtime::new(plan, nodes, options).unwrap();
     tokio.block_on(rt.start_nodes()).unwrap();
     let stop = Arc::new(AtomicBool::new(false));
     let pushing = push_until(&stop, pusher.lock().unwrap().clone().unwrap());
@@ -456,7 +456,7 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
         show: ShowMode::Inline,
         ..RuntimeOptions::default()
     };
-    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    let (mut rt, _updater) = Runtime::new(plan, nodes, options).unwrap();
     tokio.block_on(rt.start_nodes()).unwrap();
 
     // Another thread pushes all along, as an I/O task would
@@ -521,7 +521,7 @@ fn crossfade_run(transition: f64) -> (u64, u64, bool, bool) {
         show: ShowMode::Inline,
         ..RuntimeOptions::default()
     };
-    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    let (mut rt, mut updater) = Runtime::new(plan, nodes, options).unwrap();
     tokio.block_on(rt.start_nodes()).unwrap();
     // As on its own thread: the control side writes the timing report
     rt.show_mut().on_own_thread();
@@ -544,7 +544,7 @@ fn crossfade_run(transition: f64) -> (u64, u64, bool, bool) {
     update.removed = vec!["a".into()];
     update.rerouted = vec!["sink".into()];
     update.transition = transition;
-    tokio.block_on(rt.apply_update(update)).unwrap();
+    tokio.block_on(updater.update_now(&mut rt, update)).unwrap();
     rt.empty_trash();
 
     let show = rt.show_mut();
@@ -603,7 +603,7 @@ fn test_a_fades_swap_allocates_nothing() {
         show: ShowMode::Inline,
         ..RuntimeOptions::default()
     };
-    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    let (mut rt, _updater) = Runtime::new(plan, nodes, options).unwrap();
     tokio.block_on(rt.start_nodes()).unwrap();
     let show = rt.show_mut();
     let tick = |show: &mut crate::show::Show, n: u64| {
@@ -689,7 +689,7 @@ fn test_events_of_nodes_failing_and_recovering_allocate_nothing_on_the_tick() {
         show: ShowMode::Inline,
         ..RuntimeOptions::default()
     };
-    let mut rt = Runtime::new(plan, nodes, options).unwrap();
+    let (mut rt, _updater) = Runtime::new(plan, nodes, options).unwrap();
     let mut rx = rt.events();
     tokio.block_on(rt.start_nodes()).unwrap();
     let show = rt.show_mut();

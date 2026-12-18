@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use rasl_graph::handoff::{HandoffReader, HandoffWriter};
 use rasl_graph::GraphView;
-use rasl_runtime::{find_rate_drivers, RunPlan, RuntimeHandle};
+use rasl_runtime::{find_rate_drivers, Generation, RunPlan, Updater};
 
 use crate::build::{build, Built};
 use crate::error::ConfigError;
@@ -81,28 +81,31 @@ pub struct ReloadTask {
     /// such change is reported once, and a failed load reports none).
     ui: UiSettings,
     runtime: RuntimeSettings,
-    handle: RuntimeHandle,
+    /// The runtime's one sender of plan updates.
+    updater: Updater,
     events: RunningWriter,
+    /// The update generation the show runs, as last reported.
+    sent: Generation,
 }
 
 impl ReloadTask {
     /// A reload task for a config that started as `started`, sending updates through
-    /// `handle` and reporting on `events`. 3b: `handle` becomes the runtime's `Updater`; 3c
-    /// adds its settle replies.
-    pub fn new(started: Started, handle: RuntimeHandle, events: RunningWriter) -> Self {
+    /// `updater` (so the only sender) and reporting on `events`.
+    pub fn new(started: Started, updater: Updater, events: RunningWriter) -> Self {
         Self {
             plan: started.plan,
             ui: started.ui,
             runtime: started.runtime,
-            handle,
+            updater,
             events,
+            sent: Generation::START,
         }
     }
 
     /// Take each load from `loads` and apply it, one at a time, until the slot closes:
-    /// build, diff, send, then RELOADED or RELOAD_FAILED. Never waits for anything but the
-    /// next load and the runtime's answer to the update in flight; a build runs on a
-    /// blocking thread.
+    /// build, diff, send through the updater, then RELOADED (with the generation the show
+    /// runs) or RELOAD_FAILED. Never waits for anything but the next load and the runtime's
+    /// answer to the update in flight; a build runs on a blocking thread.
     pub async fn run(mut self, mut loads: HandoffReader<Load>) {
         while let Some(load) = loads.take().await {
             let (version, tree) = match load {
@@ -157,25 +160,17 @@ impl ReloadTask {
             self.reloaded(version, UpdateSummary::default(), graph, (ui, runtime));
             return;
         };
-        let summary = UpdateSummary::of(&update);
         let changes = update.changes.clone();
         let plan = update.plan.clone();
         let transition = update.transition;
-        let answer = match self.handle.request_update(update) {
-            Ok(answer) => answer,
-            Err(_) => {
-                self.failed(Some(version), ReloadProblem::Busy);
-                return;
-            }
-        };
-        match answer.await {
-            Ok(Ok(())) => {
-                tracing::info!(changes = changes.len(), detail = ?changes, transition, "config_reloaded");
+        match self.updater.update(update).await {
+            Ok(report) => {
+                tracing::info!(changes = changes.len(), detail = ?changes, transition, generation = report.generation.0, "config_reloaded");
                 self.plan = plan;
-                self.reloaded(version, summary, graph, (ui, runtime));
+                self.sent = report.generation;
+                self.reloaded(version, report.summary, graph, (ui, runtime));
             }
-            Ok(Err(refused)) => self.failed(Some(version), ReloadProblem::Refused(refused)),
-            Err(_) => self.failed(Some(version), ReloadProblem::RuntimeStopped),
+            Err(error) => self.failed(Some(version), error.into()),
         }
     }
 
@@ -190,7 +185,7 @@ impl ReloadTask {
         graph: Arc<RunningGraph>,
         (ui, runtime): (UiSettings, RuntimeSettings),
     ) {
-        self.events.reloaded(version, summary, graph);
+        self.events.reloaded(version, summary, self.sent, graph);
         for change in needs_restart((&self.ui, &self.runtime), (&ui, &runtime)) {
             tracing::warn!(change, "config_change_needs_restart");
         }

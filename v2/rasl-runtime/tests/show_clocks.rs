@@ -32,7 +32,7 @@ async fn run(
     let (slow, wall) = (Probe::sink("slow", 10.0), Probe::sink("wall", 10.0));
     let (slow_log, wall_log) = (slow.log.clone(), wall.log.clone());
     let clock = SimClock::new();
-    let mut rt = sim_runtime(plan, vec![slow.boxed(), wall.boxed()], &clock, None);
+    let (mut rt, _updater) = sim_runtime(plan, vec![slow.boxed(), wall.boxed()], &clock, None);
     rt.start_nodes().await.unwrap();
     for n in 0..ticks {
         let t = n as f64 * 0.1;
@@ -125,7 +125,7 @@ async fn test_bad_clocks_are_refused() {
     ));
     let (plan, _) = two_sinks();
     let clock = SimClock::new();
-    let mut rt = sim_runtime(
+    let (mut rt, _updater) = sim_runtime(
         plan,
         vec![
             Probe::sink("slow", 10.0).boxed(),
@@ -141,7 +141,7 @@ async fn test_bad_clocks_are_refused() {
 }
 
 /// Run both sinks of `plan` for 5 ticks, offer `update`, then run 5 more. Returns what
-/// `apply_update` said and the two logs.
+/// `update_now` said and the two logs.
 async fn update_after_five(
     plan: RunPlan,
     update: rasl_runtime::PlanUpdate,
@@ -149,7 +149,7 @@ async fn update_after_five(
     let (slow, wall) = (Probe::sink("slow", 10.0), Probe::sink("wall", 10.0));
     let (slow_log, wall_log) = (slow.log.clone(), wall.log.clone());
     let clock = SimClock::new();
-    let mut rt = sim_runtime(plan, vec![slow.boxed(), wall.boxed()], &clock, None);
+    let (mut rt, mut updater) = sim_runtime(plan, vec![slow.boxed(), wall.boxed()], &clock, None);
     rt.start_nodes().await.unwrap();
     let mut update = Some(update);
     let mut result = Ok(());
@@ -157,7 +157,10 @@ async fn update_after_five(
         let t = n as f64 * 0.1;
         clock.set(t);
         if n == 5 {
-            result = rt.apply_update(update.take().unwrap()).await;
+            result = updater
+                .update_now(&mut rt, update.take().unwrap())
+                .await
+                .map(drop);
         }
         rt.tick(&TickContext::new(n, t, 0.0, t), &["slow", "wall"])
             .await;
@@ -235,13 +238,14 @@ async fn updated(old: RunPlan, new: RunPlan) -> SharedLog {
     let probe = Probe::sink("n", 10.0);
     let log = probe.log.clone();
     let clock = SimClock::new();
-    let mut rt = sim_runtime(old, vec![probe.boxed()], &clock, None);
+    let (mut rt, mut updater) = sim_runtime(old, vec![probe.boxed()], &clock, None);
     rt.start_nodes().await.unwrap();
     for k in 0..7 {
         let t = k as f64 * 0.1;
         clock.set(t);
         if k == 5 {
-            rt.apply_update(rasl_runtime::PlanUpdate::new(new.clone()))
+            updater
+                .update_now(&mut rt, rasl_runtime::PlanUpdate::new(new.clone()))
                 .await
                 .unwrap();
         }
