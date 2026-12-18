@@ -10,7 +10,11 @@ so the socket is where another site could reach the editor's mutations. Two rule
 - An upgrade whose ``Origin`` names another host than ``Host`` is refused with 403. A page of
   this server's own UI names this server; a client that is not a browser sends no ``Origin``.
 
-The Rust server (``v2/rasl-app/src/server/mod.rs``) keeps the same rules.
+The Rust server gets the same rules with its editor API (rasl PR 56).
+
+The socket rule overrides Strawberry's handler internals (``run_operation``, ``run``); the
+live-server tests in ``tests/app/server/test_graphql_transport.py`` fail if a Strawberry
+upgrade changes them.
 """
 
 from __future__ import annotations
