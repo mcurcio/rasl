@@ -527,3 +527,46 @@ second update at 2.625 s instead of 11.125 s). Where the build differs from the 
   is applying g+1, an interleaving a test cannot force without a hook. Covered by an
   invariant test (each SETTLED names the RELOADED before it, once) over quick successive
   saves against a running show.
+
+## E26. Editor API unit 5 (2026-12-18): the editor in Rust, and what it found outside its files
+
+Unit 5 ports `configGraph`, `previewEdits`, `applyEdits` and `previewNode` (Python's
+`edit.py`, `view.py`, `locks.py`, `editor_api.py`) to rasl-config and rasl-app, on knobly
+4afbd91. Where it differs from the design pages, and what it found that is not its to fix:
+
+- **The saved version.** The pages say `applyEdits` answers "ok with the new version".
+  knobly's `graph.version` is fixed at load, and a save does not give the new one, so
+  `ConfigEditor::apply` loads the files again and answers that load's version when it reads
+  every changed file as saved; when something else wrote meanwhile it answers "" (no files
+  have it), so the next batch made against it is a conflict, never a lost write. A knobly
+  `save()` that returned the saved graph's version would remove the second load.
+- **Authoring's look-now comes from the watch.** `Watching::authoring()` builds the
+  Authoring with a closure over knobly's `WatchHandle::check`; the server holds an
+  `Option<Authoring>` (None under `--no-watch`) set at the composition root. Nothing in the
+  pages names where Authoring is built.
+- **A third knobly module.** `written.rs` (the written graph, its handles, locks, the saved
+  version) names knobly beside `load.rs` and `reload/watch.rs`; `view.rs` and `edit.rs` use
+  its re-exports (and `knobly::Error` for text knobly refuses).
+- **Reload restarts every graph type's input node** (rasl-config `reload/diff.rs`,
+  `plan_update`: a graph input has no settings, so `running.settings.get(id)` is `None` and
+  the node lands in `restarted`), even for unchanged files. Python's
+  `test_renaming_rewrites_every_node_line_and_restarts_nothing` fails on it; the Rust port
+  compares the rename's update with the update of unchanged files instead. Needs a fix in
+  the reload stream.
+- **cron's output declares a width of 1** (rasl-nodes `effects/cron.rs`: `.components(1)`),
+  where Python's declares none, so `configGraph` shows `components: 1` for it, not null
+  (`test_the_graph_as_written` asserts Rust's value, citing this).
+- **Node settings errors are worded by serde** (`missing field \`level\``, `unknown variant`)
+  where Python's are pydantic's (`level: Field required`, `Input should be`), and a missing
+  field's `NodeConfigError::field` is `None`. The view finds a missing field in the message,
+  as `parse_node_config` does for an unknown one; two view tests assert serde's words.
+- **A colour model's name.** Python lists a payload class by the name registered first; Rust's
+  registrations have no order, so `type_name` prefers the model's name (`color:srgb`, not
+  `color:rgb`).
+- **GET's operation name.** async-graphql reads `operation_name`, not `operationName`, from a
+  GET URL; the CSRF check reads the same field execution does, so a named mutation by GET is
+  still refused.
+- **Not ported:** three `test_shipped.py::TestEdits` tests need a shipped file with nodes of
+  its own or a monkeypatched lock rule (`v2/parity/test-map/unit5.exemptions.txt`); the
+  editor's own shipped-file check (`changed_shipped`) behind the lock rule has no test that
+  reaches it (a probe removing it survives).

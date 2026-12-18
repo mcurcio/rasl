@@ -284,3 +284,72 @@ fn events_that_end_end_the_feed_without_a_fault() {
     assert_eq!(handled, [1, 2]);
     assert!(!stopped);
 }
+
+/// An edit saved through the watch's Authoring is seen at once: the watch looks only once
+/// an hour, and the test never calls `look_now`, so SAVED and RELOADED of the saved
+/// version come from Authoring's own look after its save (unit 5's acceptance). The show
+/// runs, so the update the reload sends is taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_applied_edit_is_saved_and_reloaded_without_waiting_for_a_look() {
+    use crate::edit::Edit;
+
+    let file = ConfigFile::new("authoring", &text("1.0"));
+    let (started, start, show, updater, watch) = watched(&file);
+    let applying = applying(started, updater);
+    let mut stream = applying.changes.subscribe();
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Status(_))
+    ));
+    let reload = tokio::spawn(applying.reload);
+    let watching = watch.feed(applying.watch);
+    let handle = show.handle();
+    let run = std::thread::spawn(move || {
+        let mut show = show;
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(show.run())
+            .expect("runs");
+    });
+
+    let authoring = watching.authoring();
+    let base = start.to_string();
+    let result = tokio::task::spawn_blocking(move || {
+        authoring.apply(
+            &[Edit::SetSetting {
+                node: "out".into(),
+                key: "fps".into(),
+                values: "10".into(),
+                index: 0,
+                scope: "line".into(),
+            }],
+            &base,
+            None,
+        )
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(result.ok, "{:?}", result.error);
+    let saved = version(&load_files(&file.path));
+    assert_eq!(result.version, saved.to_string());
+    assert_eq!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Saved {
+            files: saved.clone()
+        })
+    );
+    assert!(matches!(
+        next(&mut stream).await,
+        Some(ChangeEvent::Reloaded { running, .. }) if running == saved
+    ));
+
+    handle.stop();
+    tokio::task::spawn_blocking(move || run.join().unwrap())
+        .await
+        .unwrap();
+    drop(watching);
+    reload.await.unwrap();
+}

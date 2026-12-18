@@ -7,9 +7,7 @@
 //!   starts the runtime, the config reload (`rasl_config::reload`) and the web server.
 //! - [`server`]: the web server (`/health`, the GraphQL API, the built web UI).
 //!
-//! Not ported yet: viewing and editing the config through the server (the editor's part of
-//! the GraphQL API answers as Python's does without a watched config), and profiling. The
-//! command line accepts `--profile` and says so.
+//! Not ported yet: profiling. The command line accepts `--profile` and says so.
 
 pub mod cli;
 pub mod engine;

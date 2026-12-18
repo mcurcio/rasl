@@ -3,6 +3,8 @@
 //! port over a running graph answers `/health`, GraphQL queries and a `graphql-transport-ws`
 //! subscription.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -21,7 +23,6 @@ use rasl_config::{ConfigError, Load};
 use rasl_runtime::clock::Sleep;
 use rasl_runtime::{Clock, RuntimeHandle, ShowMode};
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::Message;
@@ -309,22 +310,10 @@ impl Served {
         }
     }
 
-    /// One HTTP/1.1 request; the status code and body.
+    /// One HTTP/1.1 request with a JSON body; the status code and body.
     async fn http(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, String) {
-        let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
         let body = body.map(Value::to_string).unwrap_or_default();
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            self.addr,
-            body.len()
-        );
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).await.unwrap();
-        let (head, body) = response.split_once("\r\n\r\n").expect("a head and a body");
-        let code = head.split(' ').nth(1).unwrap().parse().unwrap();
-        (code, body.to_owned())
+        common::request(self.addr, method, path, "application/json", &body).await
     }
 
     /// A GraphQL query by POST; its `data`, after checking it has no errors.
@@ -484,11 +473,9 @@ async fn test_without_a_watched_config_nothing_is_editable() {
         .find(|t| t["name"] == "matrix")
         .expect("matrix");
     assert!(matrix["takes"].as_array().unwrap().contains(&json!("bool")));
+    // Built on its own, as Python's: no watched config is needed
     assert_eq!(data["previewNode"]["planNodes"], json!(["preview"]));
-    assert!(data["previewNode"]["error"]
-        .as_str()
-        .unwrap()
-        .contains("not available"));
+    assert_eq!(data["previewNode"]["error"], Value::Null);
 
     let (code, body) = served
         .http(
@@ -506,7 +493,10 @@ async fn test_without_a_watched_config_nothing_is_editable() {
     assert_eq!(outcome["ok"], false);
     assert_eq!(outcome["version"], "v1");
     assert_eq!(outcome["saved"], json!([]));
-    assert_eq!(outcome["refused"]["index"], 0);
+    assert_eq!(
+        outcome["refused"],
+        json!({ "index": 0, "message": "Editing needs a watched config: rasl runs with --no-watch" })
+    );
     served.stop().await;
 }
 
@@ -547,9 +537,8 @@ async fn test_health_answers_503_once_ticks_stop() {
     served.stop().await;
 }
 
-/// With a watched config, `configGraph` says the config cannot be shown here and which file
-/// to edit (not that the config is unwatched), and `configChanged` reports the last reload
-/// at once and again as each reload ends.
+/// With a watched config, `configChanged` reports the last reload at once and again as each
+/// reload ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_watched_config_reports_each_reload() {
     let served = Served::start_with(
@@ -560,20 +549,6 @@ async fn test_a_watched_config_reports_each_reload() {
         },
     )
     .await;
-    let (code, body) = served
-        .http(
-            "POST",
-            "/graphql",
-            Some(&json!({ "query": "{ configGraph { path } }" })),
-        )
-        .await;
-    assert_eq!(code, 200, "{body}");
-    let response: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(response["data"]["configGraph"], Value::Null, "{response}");
-    let message = response["errors"][0]["message"].as_str().unwrap();
-    assert!(message.contains("c.conf"), "{message}");
-    assert!(!message.contains("--no-watch"), "{message}");
-
     let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
     send(&mut socket, json!({ "type": "connection_init" })).await;
     assert_eq!(receive(&mut socket).await["type"], "connection_ack");

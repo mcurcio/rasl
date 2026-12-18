@@ -192,7 +192,13 @@ import-linter does.
   plan (`plan_update`, pure) and sends the update to the runtime, then publishes RELOADED or
   RELOAD_FAILED. The publisher keeps STATUS (files and running version, last reload, the
   running graph and its rates) and the event stream (`Changes::subscribe`: STATUS first).
-  Not ported yet: locks and the editor (edit, view).
+  The editor (`edit`, `view`, `written`; Python's `edit.py`, `view.py`, `locks.py`):
+  `view::describe_config` is the config as written (nodes, edges, graph types, frames, each
+  line's lock), and `edit::ConfigEditor` applies a batch of edits to the files through knobly
+  (comments and layout kept), builds the result as a dry run, and saves it only when it
+  builds; a batch made against a files version (`graph.version`) that is no longer on disk is
+  a conflict. `edit::Authoring` (from `Watching::authoring`) is the one writer of a watched
+  config: after a save it has the watch look at once, so the reload starts without waiting.
 - **Parity**: Python's behavior, recorded as golden traces under `parity/`, is the reference.
   Until cutover the reference is Python on x86_64 with glibc 2.39 and numpy on its baseline
   kernels only (`NPY_DISABLE_CPU_FEATURES`), and Rust calls the C library's maths; after
@@ -225,13 +231,16 @@ import-linter does.
   driver, per-node metrics), the node ledger (disabled and unstarted nodes) and when ticks
   became due (`RuntimeHandle::run_started_at`), and the config reload's STATUS (the running
   graph, the last reload, which `/health` reports). A subscriber that sends no
-  `connection_init` within 60 s is closed with 4408, as Python's. Not ported yet: viewing
-  and editing the config as written. Without a watched config the editor's part of the API
-  answers as Python's does (`configGraph` null, `configChanged` empty); with one,
-  `configGraph` is an error naming the file to edit, and `configChanged` reports each
-  reload's outcome as it ends, with `version` the files version ("" when the root file
-  cannot be read). Edits are `refused` and `previewNode` has
-  an `error`; `nodeTypes` and `payloadTypes` come from the registries, with empty
+  `connection_init` within 60 s is closed with 4408, as Python's. A mutation by GET, or a
+  POST whose body is not JSON (a form, multipart, plain text), is refused with 400, as
+  Python's, so no page on another site can change the config. The editor's part of the API
+  is Python's: with a watched config, `configGraph` is the config as written,
+  `previewEdits` and `applyEdits` check and save a batch through `rasl_config`'s Authoring
+  (on blocking threads of the server's runtime, never the show's), and `configChanged`
+  reports each reload's outcome as it ends, with `version` the files version ("" when the
+  root file cannot be read); without one (`--no-watch`), `configGraph` is null, edits are
+  `refused` and `configChanged` yields nothing. `nodeTypes` and `payloadTypes` come from the
+  registries, with empty
   summaries. Profiling is not ported either (`--profile` is accepted and says so).
 
 ## Run
