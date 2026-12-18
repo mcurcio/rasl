@@ -7,8 +7,9 @@
 //!   accepted and closed with code 4406, and one that sends no `connection_init` within
 //!   [`CONNECTION_INIT_WAIT`] is closed with 4408, as Python's (strawberry's defaults). No
 //!   GraphiQL page.
-//! - Everything else: the built web UI's files, from [`default_ui_dir`] when it exists (as
-//!   Python serves `rasl/app/ui` when it is there).
+//! - Everything else: the built web UI's files, from the directory the command line names
+//!   (`RASL_UI_DIR`, else [`default_ui_dir`]) when it exists (as Python serves `rasl/app/ui`
+//!   when it is there).
 //!
 //! The server runs on the control side's tokio tasks, never on the show thread, and reads
 //! only what the runtime publishes ([`AppState`]). The editor's part of the schema answers as

@@ -6,6 +6,8 @@
 //! - [`cli`]: the `rasl` command line (Python's `rasl.app.cli`): the composition root, which
 //!   starts the runtime, the config reload (`rasl_config::reload`) and the web server.
 //! - [`server`]: the web server (`/health`, the GraphQL API, the built web UI).
+//! - [`healthcheck`]: the container's health check (`rasl-healthcheck`), which asks the
+//!   server's `/health`.
 //!
 //! Not ported yet: viewing and editing the config through the server (the editor's part of
 //! the GraphQL API answers as Python's does without a watched config), and profiling. The
@@ -13,4 +15,5 @@
 
 pub mod cli;
 pub mod engine;
+pub mod healthcheck;
 pub mod server;

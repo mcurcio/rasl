@@ -1,6 +1,7 @@
 //! The `rasl` binary itself: `--validate` prints what Python prints for the shipped configs,
 //! a run stops cleanly on SIGTERM, and `--api-port` starts the web server (a port it cannot
-//! listen on ends the run).
+//! listen on ends the run), `rasl-healthcheck` asks it for its health, the web UI is served
+//! from `RASL_UI_DIR`, and log lines carry no colours when not on a terminal.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -304,4 +305,60 @@ fn until(get: impl Fn() -> String, done: impl Fn(&str) -> bool) -> String {
         );
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// `rasl-healthcheck` with `RASL_PORT` set to `port`: its exit code and stderr.
+fn healthcheck(port: u16) -> (Option<i32>, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_rasl-healthcheck"))
+        .env("RASL_PORT", port.to_string())
+        .output()
+        .expect("rasl-healthcheck runs");
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// The health check passes against a running server and fails with nothing listening; the
+/// server serves the web UI from `RASL_UI_DIR`; log lines on a pipe are plain text.
+#[cfg(unix)]
+#[test]
+fn test_the_container_settings() {
+    let (code, stderr) = healthcheck(free_port());
+    assert_eq!(code, Some(1));
+    assert!(
+        stderr.starts_with("rasl-healthcheck: http://127.0.0.1:"),
+        "{stderr}"
+    );
+
+    let ui = std::env::temp_dir().join(format!("rasl-ui-dir-{}", std::process::id()));
+    std::fs::create_dir_all(&ui).unwrap();
+    std::fs::write(ui.join("index.html"), "<div id=\"root\"></div>\n").unwrap();
+    let port = free_port();
+    let child = rasl()
+        .args(["virtual.conf", "--api-port", &port.to_string()])
+        .env("RUST_LOG", "info")
+        .env_remove("NO_COLOR")
+        .env("RASL_UI_DIR", &ui)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("rasl starts");
+    let page = http(
+        port,
+        "GET / HTTP/1.1\r\nHost: rasl\r\nConnection: close\r\n\r\n",
+    );
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("<div id=\"root\">"), "{page}");
+    assert_eq!(healthcheck(port), (Some(0), String::new()));
+    let killed = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .expect("kill runs");
+    assert!(killed.success());
+    let out = child.wait_with_output().expect("rasl stops");
+    std::fs::remove_dir_all(&ui).unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("starting_scheduler"), "{stdout}");
+    assert!(!stdout.contains('\x1b'), "colours on a pipe: {stdout:?}");
 }
