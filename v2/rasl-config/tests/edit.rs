@@ -4,10 +4,11 @@
 mod common;
 
 use std::path::Path;
+use std::sync::{Arc, Barrier};
 
 use common::Dir;
 use rasl_config::build::load_config;
-use rasl_config::edit::{ConfigEditor, Edit, EditError, EditResult};
+use rasl_config::edit::{Authoring, ConfigEditor, Edit, EditError, EditResult};
 use rasl_config::view::describe_config;
 use rasl_nodes as _;
 
@@ -876,4 +877,47 @@ fn test_nodes_of_every_block_are_described_with_their_use_and_edges() {
         .map(|e| (e.source_node.clone(), e.target.clone()))
         .collect();
     assert_eq!(edges, [(Some("a".to_string()), "s".to_string())]);
+}
+
+/// Not in Python, whose server applies one batch at a time on its event loop: two batches
+/// applied at once against one version through Authoring (two clones, as two requests hold)
+/// give one save and one conflict, and the saved file has exactly the saved batch's node.
+#[test]
+fn concurrent_batches_on_one_version_save_one_and_refuse_the_other() {
+    let (_dir, path) = config("edit-concurrent");
+    let authoring = Authoring::new(&path, Arc::new(|| {}));
+    let editor = ConfigEditor::new(&path);
+    for round in 0..40 {
+        std::fs::write(&path, BASE).unwrap();
+        let version = editor.version().unwrap();
+        let barrier = Arc::new(Barrier::new(2));
+        let threads: Vec<_> = ["na", "nb"]
+            .into_iter()
+            .map(|id| {
+                let (authoring, barrier, version) =
+                    (authoring.clone(), Arc::clone(&barrier), version.clone());
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let result = authoring.apply(&[add_node("Waveform", id)], &version, None);
+                    (id, result)
+                })
+            })
+            .collect();
+        let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        let saved: Vec<&str> = results
+            .iter()
+            .filter_map(|(id, r)| match r {
+                Ok(result) if result.ok && !result.saved.is_empty() => Some(*id),
+                Ok(result) => panic!("round {round}: {id} not saved: {:?}", result.error),
+                Err(EditError::Conflict(_)) => None,
+                Err(other) => panic!("round {round}: {id}: {other:?}"),
+            })
+            .collect();
+        assert_eq!(saved.len(), 1, "round {round}: saved {saved:?}");
+        let text = read(&path);
+        for (id, _) in &results {
+            let written = text.contains(&format!("node Waveform {id}"));
+            assert_eq!(written, saved.contains(id), "round {round}, {id}:\n{text}");
+        }
+    }
 }

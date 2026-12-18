@@ -225,7 +225,8 @@ import-linter does.
   side's tokio tasks) serves what Python's does (`--api-port`/`--api-host` or the `ui`
   block; [docs/web-api.md](../docs/web-api.md)): `GET /health`, `/graphql` (queries and
   mutations by POST or GET, subscriptions over `graphql-transport-ws` only, no GraphiQL
-  page) and the built web UI from `src/rasl/app/ui` of the checkout it was built from. Its
+  page; unlike Python's, the socket runs subscriptions only and refuses an upgrade from
+  another origin) and the built web UI from `src/rasl/app/ui` of the checkout it was built from. Its
   schema is Python's (`parity/schema.graphql`, checked by `rasl-app/tests/server.rs`). It
   reads only what the runtime publishes: the statistics (ticks run, the last pull of a rate
   driver, per-node metrics), the node ledger (disabled and unstarted nodes) and when ticks

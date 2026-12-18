@@ -2,7 +2,8 @@
 //! render with each line's written statement, the lock rule, and saving. With [`crate::load`]
 //! and the watch adapter, the only modules of rasl that name knobly (Python keeps the same in
 //! `rasl.config.document` and `rasl.config.locks`); the editor's modules ([`crate::view`],
-//! [`crate::edit`]) reach knobly's written handles only through the names this module gives.
+//! [`crate::edit`]) reach knobly's written handles and its error only through the names this
+//! module gives.
 //!
 //! A line in a graph file shipped with rasl is locked: rasl never writes those files. A line
 //! read more than once (a file included twice) or written in a `@snippet` is locked: an edit
@@ -11,9 +12,10 @@
 use std::path::{Path, PathBuf};
 
 pub(crate) use knobly::written::{
-    text as config_text, Resolution, Resolved, Statement, StatementView, VariableView, WrittenValue,
+    text as config_text, Resolution, Resolved, Statement, StatementView, Variable, VariableView,
+    WrittenValue,
 };
-pub(crate) use knobly::{StatementKind, ValueKind as WrittenKind};
+pub(crate) use knobly::{Error as WrittenError, StatementKind, ValueKind as WrittenKind};
 
 use knobly::written::DocumentGraph;
 

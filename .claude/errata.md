@@ -570,3 +570,35 @@ Unit 5 ports `configGraph`, `previewEdits`, `applyEdits` and `previewNode` (Pyth
   its own or a monkeypatched lock rule (`v2/parity/test-map/unit5.exemptions.txt`); the
   editor's own shipped-file check (`changed_shipped`) behind the lock rule has no test that
   reaches it (a probe removing it survives).
+- **Correction to "A third knobly module" (review follow-up):** `edit.rs` no longer names
+  `knobly::Error` or `knobly::written::Variable`; `written.rs` re-exports them
+  (`WrittenError`, `Variable`), so its header ("the editor's modules reach knobly ... only
+  through the names this module gives") is true.
+- **Concurrent `applyEdits` lost a write (review follow-up).** Two batches against one
+  version could both pass the version check and both save, the later overwriting the earlier
+  (a reviewer saw a node lost in 19 of 40 rounds). `Authoring` now holds one `Mutex` across
+  load, version check, apply and save, shared by its clones, and `Watching::authoring()`
+  hands out clones of one Authoring, so every writer in a run is the same one. Of two
+  batches on one version, one saves and the other is a conflict
+  (`concurrent_batches_on_one_version_save_one_and_refuse_the_other`). `ConfigEditor::apply`
+  on its own is still unserialized (its doc says so); only tests call it directly. Python
+  differs: its server applies batches on its one event loop, so it needs no lock.
+- **The WebSocket is subscriptions-only and same-origin (review follow-up).** The Rust
+  socket answers a query or mutation sent as `subscribe` with one error and runs nothing,
+  and refuses with 403 an upgrade whose `Origin` names another host and port than `Host`
+  (`null` or another scheme refused; no `Origin`, as from a non-browser client, is served).
+  The web UI sends only its two subscriptions over the socket (`subscribe` in
+  `js/packages/web/src/api.ts`), and `pnpm dev`'s proxy keeps `Host`, so neither changes for
+  it. **Python differs on both:** strawberry 0.287.3's `graphql-transport-ws` handler runs a
+  query or mutation sent as `subscribe` (`schema.execute`), and `app.py` checks no `Origin`,
+  so a page on another site can open a socket to Python's server and run `applyEdits`. A
+  reverse proxy that rewrites `Host` without the `Origin` would be refused by Rust's check.
+- **Follow-ups, not filed as beads:** `bd` is installed, but this unit's agent may not create
+  beads, so they wait here for the main session to file:
+  1. Every reload restarts each graph type's input node (rasl-config `reload/diff.rs`,
+     `plan_update`; above), pre-existing on alpha.
+  2. `changed_shipped` (the editor's own shipped-file check behind the lock rule) is
+     unreachable by tests (above).
+  3. knobly's `save()` does not return the saved graph's version, so `ConfigEditor::apply`
+     loads the files again for it (above).
+  4. Python's server runs mutations over the WebSocket and checks no `Origin` (above).

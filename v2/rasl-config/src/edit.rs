@@ -27,7 +27,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use regex::Regex;
 
@@ -42,8 +42,8 @@ use crate::structure::{
 use crate::tree::Directive;
 use crate::written::{
     config_text, outermost_use, statement_lock, FileChange, Resolution, Resolved, SaveRefused,
-    Snapshot, Statement, StatementKind, StatementView, UseStep, VariableView, WrittenConfig,
-    WrittenKind, WrittenValue,
+    Snapshot, Statement, StatementKind, StatementView, UseStep, Variable, VariableView,
+    WrittenConfig, WrittenError, WrittenKind, WrittenValue,
 };
 use crate::ReadError;
 
@@ -313,7 +313,9 @@ impl ConfigEditor {
     }
 
     /// Apply `edits`, check the result, and save the files when it builds; nothing is
-    /// written when it does not (`ok` false, `error` says why).
+    /// written when it does not (`ok` false, `error` says why). Two calls at once can both
+    /// pass the version check and the later save overwrite the earlier: [`Authoring::apply`]
+    /// runs them one at a time.
     ///
     /// # Errors
     /// [`EditError::Conflict`] when the files are no longer at `base_version`, or changed on
@@ -381,11 +383,14 @@ fn saved_version(root: &Path, changes: &[FileChange]) -> String {
 
 /// Authoring: edit batches on the watched config, and after a save the config's watch looks
 /// at once, so the saved files go live without waiting for its next look. The editor's one
-/// writer of the files.
+/// writer of the files: an Authoring and its clones apply one batch at a time (load, version
+/// check, apply, save under one lock), so of two batches made against one version, one saves
+/// and the other is a conflict; neither write is lost.
 #[derive(Clone)]
 pub struct Authoring {
     editor: ConfigEditor,
     look_now: Arc<dyn Fn() + Send + Sync>,
+    writer: Arc<Mutex<()>>,
 }
 
 impl std::fmt::Debug for Authoring {
@@ -403,6 +408,7 @@ impl Authoring {
         Self {
             editor: ConfigEditor::new(root),
             look_now,
+            writer: Arc::new(Mutex::new(())),
         }
     }
 
@@ -424,7 +430,9 @@ impl Authoring {
         self.editor.preview(edits, base_version, graph_type)
     }
 
-    /// [`ConfigEditor::apply`]; when it saved, the config's watch looks at once.
+    /// [`ConfigEditor::apply`], one batch at a time across this Authoring and its clones; when
+    /// it saved, the config's watch looks at once. Blocks the calling thread while another
+    /// batch applies.
     ///
     /// # Errors
     /// As [`ConfigEditor::apply`].
@@ -434,6 +442,12 @@ impl Authoring {
         base_version: &str,
         graph_type: Option<&str>,
     ) -> Result<EditResult, EditError> {
+        // The lock guards no data: each batch loads the files again and checks their version,
+        // so a batch that panicked holding it leaves nothing to clear.
+        let _writer = self
+            .writer
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let result = self.editor.apply(edits, base_version, graph_type)?;
         if !result.saved.is_empty() {
             (self.look_now)();
@@ -536,9 +550,9 @@ fn line_name(line: &Directive<'_>) -> String {
 
 /// The message for text knobly refused where an edit put it: its first diagnostic, quoting
 /// the text the edit was given (Python's `edit_error`).
-fn bad_text(error: &knobly::Error, what: &str) -> String {
+fn bad_text(error: &WrittenError, what: &str) -> String {
     match error {
-        knobly::Error::BadText(bad) => match bad.diagnostics().first() {
+        WrittenError::BadText(bad) => match bad.diagnostics().first() {
             Some(first) => format!("{} in {}", first.message(), repr(what)),
             None => format!("{bad} in {}", repr(what)),
         },
@@ -546,7 +560,7 @@ fn bad_text(error: &knobly::Error, what: &str) -> String {
     }
 }
 
-fn set_statement(statement: &Statement, text: &str) -> Result<(), knobly::Error> {
+fn set_statement(statement: &Statement, text: &str) -> Result<(), WrittenError> {
     // Every line an edit sets is a rasl directive: a directive of knobly's written tree
     let StatementView::Directive(directive) = statement.view() else {
         unreachable!("a rendered directive is written as a directive")
@@ -557,7 +571,7 @@ fn set_statement(statement: &Statement, text: &str) -> Result<(), knobly::Error>
 /// Give a directive written without a block one holding `line`: the directive is written
 /// again with `{ line }` in place of its `;`; the comments it owns stay (a trailing comment
 /// moves after the `}`).
-fn add_block(statement: &Statement, line: &str) -> Result<(), knobly::Error> {
+fn add_block(statement: &Statement, line: &str) -> Result<(), WrittenError> {
     let text = statement.text();
     let semicolon = final_semicolon(&text).unwrap_or(text.len());
     let head = text[..semicolon].trim_end();
@@ -783,7 +797,7 @@ impl<'a, 't> Batch<'a, 't> {
         Ok(())
     }
 
-    fn text_refused(&self, error: &knobly::Error, what: &str) -> EditError {
+    fn text_refused(&self, error: &WrittenError, what: &str) -> EditError {
         self.refuse(&bad_text(error, what))
     }
 
@@ -1100,7 +1114,7 @@ impl<'a, 't> Batch<'a, 't> {
             Some(Resolved::Variable(variable)) => Some(variable),
             _ => None,
         };
-        let view = winner.as_ref().map(knobly::written::Variable::view);
+        let view = winner.as_ref().map(Variable::view);
         match view {
             Some(VariableView::Set(set)) => {
                 let name = set.as_variable().name();
@@ -1145,7 +1159,7 @@ impl<'a, 't> Batch<'a, 't> {
                     })
                     .unwrap_or_default()
                     .iter()
-                    .map(knobly::written::Variable::name)
+                    .map(Variable::name)
                     .collect();
                 let Some(position) = names.iter().position(|n| *n == name) else {
                     return Err(self.refuse(&format!(

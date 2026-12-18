@@ -5,7 +5,12 @@
 //! - `/graphql`: queries and mutations by `POST` with a JSON body, queries by `GET` too (a
 //!   mutation by `GET`, or a `POST` of any other body, is refused with 400, as Python's:
 //!   no page on another site can change the config), and subscriptions over a
-//!   WebSocket that speaks `graphql-transport-ws` only; a client that does not offer it is
+//!   WebSocket that speaks `graphql-transport-ws` only. The socket runs subscriptions and
+//!   nothing else (a query or mutation sent as `subscribe` is answered with an error), and an
+//!   upgrade whose `Origin` names another host than `Host` is refused with 403, so a page on
+//!   another site can neither change the config nor read it through the socket (Python's
+//!   strawberry does neither: it runs any operation sent there and checks no `Origin`).
+//!   A client that does not offer `graphql-transport-ws` is
 //!   accepted and closed with code 4406, and one that sends no `connection_init` within
 //!   [`CONNECTION_INIT_WAIT`] is closed with 4408, as Python's (strawberry's defaults). No
 //!   GraphiQL page.
@@ -26,15 +31,17 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use async_graphql::parser::types::{DocumentOperations, OperationType};
 use async_graphql_axum::{
     rejection, GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket,
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocketUpgrade};
 use axum::extract::{FromRequest, FromRequestParts, Request, State};
-use axum::http::header::{CONTENT_TYPE, SEC_WEBSOCKET_PROTOCOL};
+use axum::http::header::{CONTENT_TYPE, HOST, ORIGIN, SEC_WEBSOCKET_PROTOCOL};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use futures_util::stream::BoxStream;
 use futures_util::{SinkExt, StreamExt};
 
 pub use state::AppState;
@@ -142,22 +149,24 @@ fn bad_request(reason: &'static str) -> Response {
     (axum::http::StatusCode::BAD_REQUEST, reason).into_response()
 }
 
-/// Whether `request` runs a mutation: its selected operation (by `operationName`, else
-/// the only one) is one. A query that does not parse is left to the schema to report.
-fn is_mutation(request: &async_graphql::Request) -> bool {
-    use async_graphql::parser::types::{DocumentOperations, OperationType};
-    let Ok(document) = async_graphql::parser::parse_query(&request.query) else {
-        return false;
-    };
-    let ty = match (&document.operations, request.operation_name.as_deref()) {
+/// The type of `request`'s selected operation (by `operationName`, else the only one);
+/// `None` when the query does not parse or selects no operation.
+fn operation_type(request: &async_graphql::Request) -> Option<OperationType> {
+    let document = async_graphql::parser::parse_query(&request.query).ok()?;
+    match (&document.operations, request.operation_name.as_deref()) {
         (DocumentOperations::Single(op), _) => Some(op.node.ty),
         (DocumentOperations::Multiple(ops), Some(name)) => ops.get(name).map(|op| op.node.ty),
         (DocumentOperations::Multiple(ops), None) if ops.len() == 1 => {
             ops.values().next().map(|op| op.node.ty)
         }
         (DocumentOperations::Multiple(_), None) => None,
-    };
-    ty == Some(OperationType::Mutation)
+    }
+}
+
+/// Whether `request` runs a mutation. A query that does not parse is left to the schema to
+/// report.
+fn is_mutation(request: &async_graphql::Request) -> bool {
+    operation_type(request) == Some(OperationType::Mutation)
 }
 
 /// A `GET`: a WebSocket upgrade for subscriptions, else a query in the URL. A mutation in
@@ -167,6 +176,11 @@ async fn graphql_get(State(Served { schema, .. }): State<Served>, request: Reque
     let (mut parts, body) = request.into_parts();
     let upgrade = WebSocketUpgrade::from_request_parts(&mut parts, &()).await;
     match upgrade {
+        Ok(_) if !same_origin(&parts.headers) => (
+            axum::http::StatusCode::FORBIDDEN,
+            "the WebSocket is served only to pages of this server",
+        )
+            .into_response(),
         Ok(ws) => subscribe(schema, ws, offers_subprotocol(&parts.headers)).await,
         Err(_) => match GraphQLRequest::<rejection::GraphQLRejection>::from_request(
             Request::from_parts(parts, body),
@@ -184,6 +198,36 @@ async fn graphql_get(State(Served { schema, .. }): State<Served>, request: Reque
             Err(rejection) => rejection.into_response(),
         },
     }
+}
+
+/// Whether a WebSocket upgrade may be served: it has no `Origin` (not a browser), or its
+/// `Origin` names the host and port of `Host`. A browser lets any page open a socket to any
+/// server and sends the page's origin; a page of this server's own UI names this server.
+/// The scheme's default port is the same as none. A `null` or unparsable `Origin` is refused.
+fn same_origin(headers: &axum::http::HeaderMap) -> bool {
+    let Some(origin) = headers.get(ORIGIN) else {
+        return true;
+    };
+    let (Ok(origin), Some(Ok(host))) = (origin.to_str(), headers.get(HOST).map(|h| h.to_str()))
+    else {
+        return false;
+    };
+    let Some((scheme, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    let default_port = match scheme.to_ascii_lowercase().as_str() {
+        "http" => ":80",
+        "https" => ":443",
+        _ => return false,
+    };
+    let bare = |a: &str| {
+        let a = a.to_ascii_lowercase();
+        match a.strip_suffix(default_port) {
+            Some(stripped) => stripped.to_string(),
+            None => a,
+        }
+    };
+    !authority.is_empty() && !authority.contains('/') && bare(authority) == bare(host)
 }
 
 fn offers_subprotocol(headers: &axum::http::HeaderMap) -> bool {
@@ -211,7 +255,9 @@ async fn subscribe(schema: RaslSchema, ws: WebSocketUpgrade, offered: bool) -> R
     let protocol = if offered { transport_ws().await } else { None };
     let ws = ws.protocols([SUBPROTOCOL]);
     match protocol {
-        Some(protocol) => ws.on_upgrade(move |socket| serve_subscriber(socket, schema, protocol)),
+        Some(protocol) => ws.on_upgrade(move |socket| {
+            serve_subscriber(socket, SubscriptionsOnly(schema), protocol)
+        }),
         None => ws.on_upgrade(|mut socket| async move {
             let close = CloseFrame {
                 code: SUBPROTOCOL_NOT_ACCEPTABLE,
@@ -222,11 +268,48 @@ async fn subscribe(schema: RaslSchema, ws: WebSocketUpgrade, offered: bool) -> R
     }
 }
 
+/// The schema as the WebSocket serves it: subscriptions only. A query or mutation sent as
+/// `subscribe` is answered with one error and runs nothing; queries and mutations go by
+/// `POST` (or a query by `GET`), where the CSRF checks are. The UI sends only subscriptions
+/// over the socket (`subscribe` in `js/packages/web/src/api.ts`).
+#[derive(Clone)]
+struct SubscriptionsOnly(RaslSchema);
+
+/// The error a non-subscription operation on the socket gets.
+const SUBSCRIPTIONS_ONLY: &str =
+    "only subscriptions are served over the WebSocket; send queries and mutations by POST";
+
+impl async_graphql::Executor for SubscriptionsOnly {
+    async fn execute(&self, _request: async_graphql::Request) -> async_graphql::Response {
+        // The socket runs every operation as a stream (`execute_stream`); nothing calls this
+        refused_on_socket()
+    }
+
+    fn execute_stream(
+        &self,
+        request: async_graphql::Request,
+        session_data: Option<std::sync::Arc<async_graphql::Data>>,
+    ) -> BoxStream<'static, async_graphql::Response> {
+        if operation_type(&request) == Some(OperationType::Subscription) {
+            async_graphql::Executor::execute_stream(&self.0, request, session_data)
+        } else {
+            futures_util::stream::once(std::future::ready(refused_on_socket())).boxed()
+        }
+    }
+}
+
+fn refused_on_socket() -> async_graphql::Response {
+    async_graphql::Response::from_errors(vec![async_graphql::ServerError::new(
+        SUBSCRIPTIONS_ONLY,
+        None,
+    )])
+}
+
 /// Serve one `graphql-transport-ws` subscriber until it leaves, closing it with 4408 if it
 /// sends no `connection_init` within [`CONNECTION_INIT_WAIT`].
 async fn serve_subscriber(
     socket: axum::extract::ws::WebSocket,
-    schema: RaslSchema,
+    schema: SubscriptionsOnly,
     protocol: GraphQLProtocol,
 ) {
     let (mut sink, stream) = socket.split();
