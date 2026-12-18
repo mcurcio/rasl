@@ -93,6 +93,30 @@ jobs:
             - name: Test
               run: cargo test --workspace --locked
 
+    rust-cost:
+        # What nesting graphs costs, in instructions counted by Valgrind (timing is too noisy
+        # on shared runners): nesting adds at most 2% to a tick, and a chain of graph types
+        # twice as deep loads in at most 4x (v2/tools/cost_check.py).
+        name: Rust nesting cost
+        runs-on: ubuntu-24.04
+        defaults:
+            run:
+                working-directory: v2
+        steps:
+            - uses: actions/checkout@v4
+            - name: Toolchain
+              run: |
+                  rustup toolchain install 1.97.0 --profile minimal
+                  rustup default 1.97.0
+            - uses: Swatinem/rust-cache@v2
+              with:
+                  workspaces: v2
+            - name: Valgrind
+              # Ubuntu 24.04's package: 3.22
+              run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+            - name: Count nesting and deep-load instructions
+              run: python3 tools/cost_check.py
+
     rust-parity:
         # The Rust runtime traced by the same rules as Python (rasl_parity::tracer: the tick
         # body inline, devices offline) and compared with every golden: the shipped configs,

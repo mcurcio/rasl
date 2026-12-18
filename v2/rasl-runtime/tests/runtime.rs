@@ -290,6 +290,7 @@ mod test_failures {
                 max_consecutive_errors: max,
                 clock: None,
                 show: rasl_runtime::ShowMode::Inline,
+                transition: 0.0,
             },
         )
         .unwrap()

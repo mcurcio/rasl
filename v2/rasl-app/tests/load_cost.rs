@@ -3,12 +3,22 @@
 //! building walk the nesting once, each type worked out once and looked up by name, so twice
 //! the graphs may cost at most 2.5 times as much.
 //!
+//! A chain nested deep (each graph type holds the next) costs more than that: every plan id
+//! spells its path, so the work grows with the length of the ids as well (owner,
+//! 2026-12-18, accepting it: "Accept, keep path names"). What must not come back is work
+//! that walks the chain again for each level.
+//!
 //! A timed test, not a benchmark, and ignored: timing is too noisy for CI. Run it in a
 //! release build:
 //!
 //! ```text
 //! cargo test --release -p rasl-app --test load_cost -- --ignored --nocapture
 //! ```
+//!
+//! CI counts instructions instead (`tools/cost_check.py`, under Valgrind's callgrind): the
+//! ignored test `counted` loads a chain [`DEEP`] levels deep in [`load_deep`] and one twice
+//! as deep in [`load_deeper`], and the check holds the deeper to at most 4 times the
+//! instructions: the square of the depth is 4, walking the chain per level was 5.1 (alpha before rasl-5u93).
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -40,6 +50,28 @@ fn config(graphs: usize) -> String {
     text
 }
 
+/// A chain of graphs `depth` deep: each type holds the next and a Smooth reading the type's
+/// input, which an outer `connect` fills through every level, the last a Waveform.
+fn deep(depth: usize) -> String {
+    let mut text = String::from(
+        "graph T0 { input a; param channels w.output_channels; node Waveform w; \
+         node Smooth s { connect a input; } output out w; }\n",
+    );
+    for i in 1..depth {
+        text += &format!(
+            "graph T{i} {{ input a; param channels c.channels; node T{} c {{ connect a; }} \
+             node Smooth s {{ connect a input; }} output out c; }}\n",
+            i - 1
+        );
+    }
+    text += &format!(
+        "graph {{ node Waveform src {{ output_channels 1; }} \
+         node T{} top {{ channels 1; connect src; }} }}\n",
+        depth - 1
+    );
+    text
+}
+
 /// A config of `graphs` nested graphs, written to a file of its own.
 struct Config {
     dir: PathBuf,
@@ -48,11 +80,16 @@ struct Config {
 
 impl Config {
     fn new(graphs: usize) -> Self {
+        Self::written(&format!("{graphs}"), &config(graphs))
+    }
+
+    /// `text` in a file of its own, named for `name`.
+    fn written(name: &str, text: &str) -> Self {
         let dir =
-            std::env::temp_dir().join(format!("rasl-load-cost-{}-{graphs}", std::process::id()));
+            std::env::temp_dir().join(format!("rasl-load-cost-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("cost.conf");
-        std::fs::write(&path, config(graphs)).unwrap();
+        std::fs::write(&path, text).unwrap();
         Self { dir, path }
     }
 
@@ -97,4 +134,39 @@ fn a_load_of_twice_the_nested_graphs_costs_at_most_two_and_a_half_times_as_much(
         2 * GRAPHS
     );
     assert!(ratio <= MAX_RATIO, "twice the graphs cost {ratio:.3}x");
+}
+
+/// How deep the shallower chain CI counts is; the other is twice as deep.
+const DEEP: usize = 250;
+
+/// The shallower chain's load: what CI counts for it.
+#[inline(never)]
+fn load_deep(path: &Path) -> Engine {
+    // Distinct bodies, so the two are not folded into one function
+    std::hint::black_box(1);
+    load(path)
+}
+
+/// The deeper chain's load: what CI counts for it.
+#[inline(never)]
+fn load_deeper(path: &Path) -> Engine {
+    std::hint::black_box(2);
+    load(path)
+}
+
+/// The loads CI counts: a chain [`DEEP`] levels deep in [`load_deep`], one twice as deep
+/// in [`load_deeper`] (`tools/cost_check.py` reads their instructions).
+#[test]
+#[ignore = "counted under callgrind by tools/cost_check.py"]
+fn counted() {
+    let (small, large) = (
+        Config::written("deep", &deep(DEEP)),
+        Config::written("deeper", &deep(2 * DEEP)),
+    );
+    let engine = load_deep(&small.path);
+    assert_eq!(engine.plan.clocks.len(), DEEP + 1);
+    drop(engine);
+    drop(load_deeper(&large.path));
+    std::fs::remove_dir_all(&small.dir).unwrap();
+    std::fs::remove_dir_all(&large.dir).unwrap();
 }

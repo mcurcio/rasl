@@ -128,8 +128,11 @@ pub struct NodeOfType<'t> {
     pub type_name: String,
     /// Its node line.
     pub line: NodeLine<'t>,
-    /// Every plan id it runs as, at every depth, in its type's reading order.
-    pub inner: Vec<String>,
+    /// The plan nodes it runs as, at every depth, in its type's reading order: their
+    /// indexes in [`Expansion::nodes`], which holds a nested graph's plan nodes together.
+    /// Kept as a range so a chain of nested graphs costs space linear in its nodes, not the
+    /// square of its depth.
+    pub inner: std::ops::Range<usize>,
     /// Its output ports by name, in written order; the first is the default.
     pub outputs: Vec<(String, OutputTarget)>,
     /// Its input ports by name, each the path id of the input's plan node, in written order;
@@ -336,7 +339,10 @@ impl<'t> Expansion<'t> {
     pub fn plan_ids(&self, node_id: &str) -> Vec<String> {
         match self.of_type(node_id) {
             None => vec![node_id.to_string()],
-            Some(found) => found.inner.clone(),
+            Some(found) => self.nodes[found.inner.clone()]
+                .iter()
+                .map(|n| n.path_id.clone())
+                .collect(),
         }
     }
 
@@ -736,10 +742,7 @@ impl<'l, 't> Expander<'l, 't> {
             id: open.node_id.clone(),
             type_name: open.graph_type.name.clone(),
             line: open.line.clone(),
-            inner: self.nodes[open.start..]
-                .iter()
-                .map(|n| n.path_id.clone())
-                .collect(),
+            inner: open.start..self.nodes.len(),
             outputs,
             inputs: open.inputs,
             missing: open.missing,

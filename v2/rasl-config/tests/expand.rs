@@ -81,7 +81,7 @@ fn test_a_node_of_a_graph_type_runs_as_its_types_nodes() {
             ]
         );
         let left = expansion.of_type("left").unwrap();
-        assert_eq!(left.inner, ["left/receive", "left/smooth"]);
+        assert_eq!(expansion.plan_ids("left"), ["left/receive", "left/smooth"]);
         assert_eq!(
             left.outputs,
             [
@@ -209,7 +209,7 @@ mod inputs {
         with_expansion(BLEND, |expansion| {
             let tint = expansion.of_type("tint").unwrap();
             assert_eq!(pairs(&tint.inputs), [("a", "tint/a"), ("b", "tint/b")]);
-            assert_eq!(tint.inner, ["tint/a", "tint/b", "tint/mix"]);
+            assert_eq!(expansion.plan_ids("tint"), ["tint/a", "tint/b", "tint/mix"]);
             let found = expansion.node("tint/a").unwrap();
             assert_eq!(
                 (found.kind, found.type_name.as_str(), found.owner.as_str()),

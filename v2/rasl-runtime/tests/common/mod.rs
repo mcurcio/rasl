@@ -380,6 +380,7 @@ pub fn sim_runtime(
             max_consecutive_errors: max_errors,
             clock: Some(Arc::new(clock.clone())),
             show: ShowMode::Inline,
+            transition: 0.0,
         },
     )
     .unwrap()
