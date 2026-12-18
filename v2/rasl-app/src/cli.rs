@@ -228,7 +228,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
     let watch = (!args.no_watch).then(|| crate::reload::Started::of(&engine));
     // Worked out while the engine still holds its node objects
     let session = match engine.running() {
-        Ok(running) => Session::new(running),
+        Ok(running) => Session::new(running, watch.as_ref().map(|w| w.path.clone())),
         Err(e) => {
             tracing::error!(error = %e, "config_error");
             eprintln!("Error loading config: {e}");

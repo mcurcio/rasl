@@ -4,14 +4,16 @@
 //! - `GET /health`: the health report as JSON ([`health`]); 503 when the graph has stalled.
 //! - `/graphql`: queries and mutations by `POST` (or `GET`), and subscriptions over a
 //!   WebSocket that speaks `graphql-transport-ws` only; a client that does not offer it is
-//!   closed with code 4406. No GraphiQL page.
+//!   accepted and closed with code 4406, and one that sends no `connection_init` within
+//!   [`CONNECTION_INIT_WAIT`] is closed with 4408, as Python's (strawberry's defaults). No
+//!   GraphiQL page.
 //! - Everything else: the built web UI's files, from [`default_ui_dir`] when it exists (as
 //!   Python serves `rasl/app/ui` when it is there).
 //!
 //! The server runs on the control side's tokio tasks, never on the show thread, and reads
 //! only what the runtime publishes ([`AppState`]). The editor's part of the schema answers as
-//! Python's does without a watched config: viewing and editing the config files is not ported
-//! yet.
+//! Python's does without a watched config, or says why it cannot: viewing and editing the
+//! config files is not ported yet.
 
 pub mod health;
 pub mod state;
@@ -21,6 +23,7 @@ mod schema;
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use async_graphql_axum::{
     rejection, GraphQLProtocol, GraphQLRequest, GraphQLResponse, GraphQLWebSocket,
@@ -31,6 +34,7 @@ use axum::http::header::{CONTENT_TYPE, SEC_WEBSOCKET_PROTOCOL};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::Router;
+use futures_util::{SinkExt, StreamExt};
 
 pub use state::AppState;
 
@@ -41,6 +45,13 @@ pub const SUBPROTOCOL: &str = "graphql-transport-ws";
 
 /// The close code for a client that offers no subprotocol the server speaks.
 const SUBPROTOCOL_NOT_ACCEPTABLE: u16 = 4406;
+
+/// How long a subscriber has to send `connection_init` (strawberry's default, which
+/// Python's server keeps).
+pub const CONNECTION_INIT_WAIT: Duration = Duration::from_secs(60);
+
+/// The close code for a subscriber that sent no `connection_init` in time.
+const CONNECTION_INIT_TIMEOUT: u16 = 4408;
 
 /// The schema `/graphql` serves, in GraphQL's schema language (SDL).
 pub fn sdl() -> String {
@@ -145,9 +156,7 @@ async fn subscribe(schema: RaslSchema, ws: WebSocketUpgrade, offered: bool) -> R
     let protocol = if offered { transport_ws().await } else { None };
     let ws = ws.protocols([SUBPROTOCOL]);
     match protocol {
-        Some(protocol) => {
-            ws.on_upgrade(move |socket| GraphQLWebSocket::new(socket, schema, protocol).serve())
-        }
+        Some(protocol) => ws.on_upgrade(move |socket| serve_subscriber(socket, schema, protocol)),
         None => ws.on_upgrade(|mut socket| async move {
             let close = CloseFrame {
                 code: SUBPROTOCOL_NOT_ACCEPTABLE,
@@ -155,5 +164,44 @@ async fn subscribe(schema: RaslSchema, ws: WebSocketUpgrade, offered: bool) -> R
             };
             let _ = socket.send(Message::Close(Some(close))).await;
         }),
+    }
+}
+
+/// Serve one `graphql-transport-ws` subscriber until it leaves, closing it with 4408 if it
+/// sends no `connection_init` within [`CONNECTION_INIT_WAIT`].
+async fn serve_subscriber(
+    socket: axum::extract::ws::WebSocket,
+    schema: RaslSchema,
+    protocol: GraphQLProtocol,
+) {
+    let (mut sink, stream) = socket.split();
+    let (initialised, init) = tokio::sync::oneshot::channel::<()>();
+    let timed_out = {
+        let served = GraphQLWebSocket::new_with_pair(&mut sink, stream, schema, protocol)
+            .on_connection_init(move |_| async move {
+                let _ = initialised.send(());
+                Ok(async_graphql::Data::default())
+            })
+            .serve();
+        let unacknowledged = async {
+            if tokio::time::timeout(CONNECTION_INIT_WAIT, init)
+                .await
+                .is_ok()
+            {
+                // Initialised (or gone): the subscriber is served until it leaves
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            () = served => false,
+            () = unacknowledged => true,
+        }
+    };
+    if timed_out {
+        let close = CloseFrame {
+            code: CONNECTION_INIT_TIMEOUT,
+            reason: "Connection initialisation timeout".into(),
+        };
+        let _ = sink.send(Message::Close(Some(close))).await;
     }
 }

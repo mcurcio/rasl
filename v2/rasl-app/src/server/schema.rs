@@ -160,7 +160,7 @@ pub(crate) struct Node {
     metrics: Option<NodeMetrics>,
 }
 
-fn state<'a>(ctx: &Context<'a>) -> &'a AppState {
+pub(crate) fn state<'a>(ctx: &Context<'a>) -> &'a AppState {
     ctx.data_unchecked::<AppState>()
 }
 

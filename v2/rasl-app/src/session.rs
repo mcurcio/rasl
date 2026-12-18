@@ -4,13 +4,16 @@
 //!
 //! [`crate::cli`] makes one [`Session`] from the config it starts; the watcher
 //! ([`crate::reload::watch`]) replaces [`Session::running`] when the runtime has swapped in a
-//! reloaded plan, and records each reload's outcome. The web server only reads it.
+//! reloaded plan, and records each reload's outcome. The web server only reads it, and can
+//! wait for the next outcome ([`Session::reloads`]).
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rasl_graph::ExecutionPlan;
 use rasl_runtime::Rates;
+use tokio::sync::watch;
 
 /// One node as the graph lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,16 +148,25 @@ pub fn unix_now() -> f64 {
 #[derive(Debug)]
 pub struct Session {
     running: Mutex<Arc<Running>>,
-    last_reload: Mutex<Option<ReloadOutcome>>,
+    watched: Option<PathBuf>,
+    last_reload: watch::Sender<Option<ReloadOutcome>>,
 }
 
 impl Session {
-    /// A session whose graph is `running`, with no reload attempted yet.
-    pub fn new(running: Running) -> Arc<Self> {
+    /// A session whose graph is `running`, with no reload attempted yet. `watched` is the
+    /// config file the watcher reloads; `None` when the config is not watched (Python's
+    /// server then has no session).
+    pub fn new(running: Running, watched: Option<PathBuf>) -> Arc<Self> {
         Arc::new(Self {
             running: Mutex::new(Arc::new(running)),
-            last_reload: Mutex::new(None),
+            watched,
+            last_reload: watch::Sender::new(None),
         })
+    }
+
+    /// The config file the watcher reloads; `None` when the config is not watched.
+    pub fn watched(&self) -> Option<&Path> {
+        self.watched.as_deref()
     }
 
     /// The graph running now.
@@ -165,10 +177,13 @@ impl Session {
     /// How the last reload ended; `None` before one is attempted (and always when the config
     /// is not watched).
     pub fn last_reload(&self) -> Option<ReloadOutcome> {
-        self.last_reload
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.last_reload.borrow().clone()
+    }
+
+    /// How the last reload ended now, and each time a reload ends from now on: the
+    /// receiver sees a change at every [`Session::set_last_reload`].
+    pub fn reloads(&self) -> watch::Receiver<Option<ReloadOutcome>> {
+        self.last_reload.subscribe()
     }
 
     /// The runtime now runs `running`.
@@ -178,9 +193,6 @@ impl Session {
 
     /// Record how a reload ended.
     pub fn set_last_reload(&self, outcome: ReloadOutcome) {
-        *self
-            .last_reload
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(outcome);
+        self.last_reload.send_replace(Some(outcome));
     }
 }

@@ -2,12 +2,17 @@
 // the config as written, and edits to it.
 //
 // The types are the recorded schema's (`v2/parity/schema.graphql`), so the web UI's queries
-// stay valid against this server. Viewing and editing the config files is not ported yet,
-// so the server answers as Python does when it runs without a watched config, saying why:
+// stay valid against this server. Viewing and editing the config files is not ported yet
+// (Python's `configGraph` is the config as written, `rasl.config.view`, and its version is
+// the editor's), so the server says why where Python would answer with them:
 //
-// - `configGraph` is null;
+// - `configGraph` is null without a watched config, as Python's; with one it is an error
+//   ([`not_shown`]) naming the file to edit, not a null the web UI would read as "no
+//   watched config";
 // - `previewEdits` and `applyEdits` answer an outcome with `refused` (index 0, [`NOT_YET`]);
-// - `configChanged` yields nothing;
+// - `configChanged` yields nothing without a watched config, as Python's; with one it yields
+//   the last reload's outcome at once and again each time a reload ends, with `version` "",
+//   what Python sends when it cannot read the files' version;
 // - `previewNode` answers a node whose `error` is [`NOT_YET`].
 //
 // `nodeTypes` and `payloadTypes` are answered from the registries the config layer builds
@@ -23,6 +28,7 @@
 
 use std::collections::BTreeMap;
 
+use async_graphql::Context;
 use async_graphql::{
     Enum, InputObject, InputValueError, InputValueResult, Object, OneofObject, Scalar, ScalarType,
     SimpleObject, Subscription, Value,
@@ -35,6 +41,15 @@ use rasl_signal::{payload_registry, PayloadType as Payload};
 // Why the editor's queries and mutations answer as they do.
 pub(crate) const NOT_YET: &str = "Editing is not available in the Rust server yet: it cannot \
                                   read or write the config files";
+
+// Why `configGraph` has no graph while the config is watched: the file to edit instead.
+fn not_shown(watched: &std::path::Path) -> String {
+    format!(
+        "The Rust server cannot show or edit the config here yet. It runs {} and reloads it \
+         when the file changes: edit the file, and this page reports each reload.",
+        watched.display()
+    )
+}
 
 // A JSON value (a node type's settings schema).
 pub(crate) struct Json(serde_json::Value);
@@ -511,9 +526,13 @@ pub(crate) struct EditorQuery;
 
 #[Object]
 impl EditorQuery {
-    // The graph as the config files write it: null, as Python's without a watched config.
-    async fn config_graph(&self) -> Option<ConfigGraph> {
-        None
+    // The graph as the config files write it: null without a watched config, as Python's;
+    // with one, an error saying what to do instead (not ported yet).
+    async fn config_graph(&self, ctx: &Context<'_>) -> async_graphql::Result<Option<ConfigGraph>> {
+        match super::schema::state(ctx).session().watched() {
+            None => Ok(None),
+            Some(watched) => Err(async_graphql::Error::new(not_shown(watched))),
+        }
     }
 
     async fn node_types(&self) -> Vec<NodeType> {
@@ -586,12 +605,30 @@ pub(crate) struct EditorSubscription;
 
 #[Subscription]
 impl EditorSubscription {
-    // Nothing, as Python's when the config is not watched.
+    // Nothing when the config is not watched, as Python's. Otherwise the last reload's
+    // outcome now, then each time a reload ends (Python checks every `intervalMs`; this
+    // waits for the reload itself, so the argument changes nothing).
     async fn config_changed(
         &self,
+        ctx: &Context<'_>,
         #[graphql(default = 1000)] interval_ms: i32,
     ) -> impl Stream<Item = ConfigChange> {
         let _ = interval_ms;
-        futures_util::stream::empty()
+        let session = super::schema::state(ctx).session();
+        let reloads = session.watched().map(|_| session.reloads());
+        futures_util::stream::unfold((reloads, true), |(reloads, first)| async move {
+            let mut reloads = reloads?;
+            if !first {
+                // The session is gone: the server is stopping
+                reloads.changed().await.ok()?;
+            }
+            let outcome = reloads.borrow_and_update().clone();
+            let change = ConfigChange {
+                version: String::new(),
+                last_reload_ok: outcome.as_ref().map(|r| r.ok),
+                last_reload_error: outcome.and_then(|r| r.error),
+            };
+            Some((change, (Some(reloads), false)))
+        })
     }
 }

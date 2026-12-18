@@ -6,7 +6,8 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_graphql::parser::types::{
@@ -15,8 +16,9 @@ use async_graphql::parser::types::{
 use futures_util::{SinkExt, StreamExt};
 use rasl_app::engine::Engine;
 use rasl_app::server::{self, AppState};
-use rasl_app::session::Session;
-use rasl_runtime::{RuntimeHandle, ShowMode};
+use rasl_app::session::{ReloadOutcome, Session};
+use rasl_runtime::clock::Sleep;
+use rasl_runtime::{Clock, RuntimeHandle, ShowMode};
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -163,17 +165,76 @@ fn test_the_schema_is_the_one_python_serves() {
 const CONFIG: &str = "graph {\n    node literal a matrix [[1.0]];\n    \
                       node ConsoleSink out { fps 20; connect a; }\n}\n";
 
+/// Real time from 1 s, which a test can stop (a sleep that starts while it is halted never
+/// ends: nothing ticks) and move on (as a show that hangs for that long would see it).
+#[derive(Debug)]
+struct Haltable {
+    start: Instant,
+    skipped: Mutex<f64>,
+    halted: AtomicBool,
+}
+
+impl Haltable {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            start: Instant::now(),
+            skipped: Mutex::new(0.0),
+            halted: AtomicBool::new(false),
+        })
+    }
+
+    fn halt(&self) {
+        self.halted.store(true, Ordering::SeqCst);
+    }
+
+    fn resume(&self) {
+        self.halted.store(false, Ordering::SeqCst);
+    }
+
+    fn skip(&self, seconds: f64) {
+        *self.skipped.lock().unwrap() += seconds;
+    }
+}
+
+impl Clock for Haltable {
+    fn now(&self) -> f64 {
+        1.0 + self.start.elapsed().as_secs_f64() + *self.skipped.lock().unwrap()
+    }
+
+    fn sleep_until(&self, deadline: f64) -> Sleep {
+        if self.halted.load(Ordering::SeqCst) {
+            return Box::pin(std::future::pending());
+        }
+        let wait = Duration::from_secs_f64((deadline - self.now()).max(0.0));
+        Box::pin(tokio::time::sleep(wait))
+    }
+}
+
+/// How a test server runs.
+#[derive(Default)]
+struct Setup {
+    /// The config is watched (the session names its file).
+    watched: bool,
+    /// The show runs inline on this clock, not on the show thread.
+    clock: Option<Arc<Haltable>>,
+}
+
 /// A server on an ephemeral port over `CONFIG` running on the show thread. Stop it with
 /// [`Served::stop`].
 struct Served {
     addr: SocketAddr,
     handle: RuntimeHandle,
+    session: Arc<Session>,
     run: std::thread::JoinHandle<()>,
     server: tokio::task::JoinHandle<std::io::Result<()>>,
 }
 
 impl Served {
     async fn start(name: &str) -> Self {
+        Self::start_with(name, Setup::default()).await
+    }
+
+    async fn start_with(name: &str, setup: Setup) -> Self {
         let dir = std::env::temp_dir().join(format!("rasl-server-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("c.conf");
@@ -181,10 +242,15 @@ impl Served {
         let engine = Engine::load(&path).expect("the config loads");
         std::fs::remove_dir_all(&dir).unwrap();
 
-        let session = Session::new(engine.running().expect("rates"));
-        let mut runtime = engine
-            .into_runtime(None, ShowMode::default())
-            .expect("a runtime");
+        let session = Session::new(
+            engine.running().expect("rates"),
+            setup.watched.then_some(path),
+        );
+        let (clock, show) = match setup.clock {
+            Some(clock) => (Some(clock as Arc<dyn Clock>), ShowMode::Inline),
+            None => (None, ShowMode::default()),
+        };
+        let mut runtime = engine.into_runtime(clock, show).expect("a runtime");
         let handle = runtime.handle();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -202,6 +268,7 @@ impl Served {
         Self {
             addr,
             handle,
+            session,
             run,
             server,
         }
@@ -427,6 +494,105 @@ async fn test_without_a_watched_config_nothing_is_editable() {
     served.stop().await;
 }
 
+/// A show that stops ticking is a stall: `GET /health` answers 503 once the graph's stall
+/// threshold has passed since the last tick.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_health_answers_503_once_ticks_stop() {
+    let clock = Haltable::new();
+    let served = Served::start_with(
+        "stall",
+        Setup {
+            clock: Some(Arc::clone(&clock)),
+            ..Setup::default()
+        },
+    )
+    .await;
+    served.ticked(3).await;
+    let (code, body) = served.http("GET", "/health", None).await;
+    assert_eq!(code, 200, "{body}");
+
+    clock.halt();
+    // The tick whose sleep had begun runs, and its statistics are published (every 0.1 s)
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    clock.skip(10.0);
+    let (code, body) = served.http("GET", "/health", None).await;
+    assert_eq!(code, 503, "{body}");
+    let health: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(health["status"], "stalled", "{health}");
+    assert_eq!(health["stall_after_seconds"], 5.0);
+    assert!(
+        health["last_tick_age_seconds"].as_f64().unwrap() >= 10.0,
+        "{health}"
+    );
+    let data = served.query("{ health { status } }").await;
+    assert_eq!(data["health"]["status"], "stalled");
+
+    clock.resume();
+    served.stop().await;
+}
+
+/// With a watched config, `configGraph` says the config cannot be shown here and which file
+/// to edit (not that the config is unwatched), and `configChanged` reports the last reload
+/// at once and again as each reload ends.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_watched_config_reports_each_reload() {
+    let served = Served::start_with(
+        "watched",
+        Setup {
+            watched: true,
+            ..Setup::default()
+        },
+    )
+    .await;
+    let (code, body) = served
+        .http(
+            "POST",
+            "/graphql",
+            Some(&json!({ "query": "{ configGraph { path } }" })),
+        )
+        .await;
+    assert_eq!(code, 200, "{body}");
+    let response: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(response["data"]["configGraph"], Value::Null, "{response}");
+    let message = response["errors"][0]["message"].as_str().unwrap();
+    assert!(message.contains("c.conf"), "{message}");
+    assert!(!message.contains("--no-watch"), "{message}");
+
+    let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
+    send(&mut socket, json!({ "type": "connection_init" })).await;
+    assert_eq!(receive(&mut socket).await["type"], "connection_ack");
+    send(
+        &mut socket,
+        json!({ "id": "1", "type": "subscribe", "payload": {
+            "query": "subscription { configChanged { version lastReloadOk lastReloadError } }"
+        }}),
+    )
+    .await;
+    let first = receive(&mut socket).await;
+    assert_eq!(
+        first["payload"]["data"]["configChanged"],
+        json!({ "version": "", "lastReloadOk": null, "lastReloadError": null }),
+        "{first}"
+    );
+    served
+        .session
+        .set_last_reload(ReloadOutcome::failed("line 2: no such node"));
+    let failed = receive(&mut socket).await;
+    assert_eq!(
+        failed["payload"]["data"]["configChanged"],
+        json!({ "version": "", "lastReloadOk": false, "lastReloadError": "line 2: no such node" }),
+        "{failed}"
+    );
+    served.session.set_last_reload(ReloadOutcome::succeeded());
+    let fixed = receive(&mut socket).await;
+    assert_eq!(
+        fixed["payload"]["data"]["configChanged"]["lastReloadOk"], true,
+        "{fixed}"
+    );
+    socket.close(None).await.unwrap();
+    served.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_fastapis_generated_api_pages_are_off() {
     let served = Served::start("pages").await;
@@ -549,5 +715,22 @@ async fn test_only_graphql_transport_ws_is_spoken() {
         ),
         "{refused:?}"
     );
+    served.stop().await;
+}
+
+/// A subscriber that sends no `connection_init` within the wait is closed with 4408, as
+/// Python's (strawberry's default). Time is paused: the wait passes as soon as nothing else
+/// is left to do.
+#[tokio::test(start_paused = true)]
+async fn test_a_subscriber_that_never_initialises_is_closed() {
+    let served = Served::start("init-timeout").await;
+    let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
+    match socket.next().await {
+        Some(Ok(Message::Close(Some(frame)))) => {
+            assert_eq!(frame.code, CloseCode::from(4408));
+            assert_eq!(frame.reason, "Connection initialisation timeout");
+        }
+        other => panic!("{other:?}"),
+    }
     served.stop().await;
 }

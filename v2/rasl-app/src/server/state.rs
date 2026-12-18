@@ -38,6 +38,11 @@ impl AppState {
         self.session.running()
     }
 
+    /// The config's state while it runs: the graph running, and the reloads.
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
     /// The statistics the show last published.
     pub fn stats(&self) -> Stats {
         self.handle.stats()

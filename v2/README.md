@@ -193,11 +193,14 @@ import-linter does.
   schema is Python's (`parity/schema.graphql`, checked by `rasl-app/tests/server.rs`). It
   reads only what the runtime publishes: the statistics (ticks run, the last pull of a rate
   driver, per-node metrics), the node ledger (disabled and unstarted nodes) and when ticks
-  became due (`RuntimeHandle::run_started_at`). Not ported yet: the editor's part of the
-  API, which answers as Python's does without a watched config (`configGraph` null, edits
-  `refused`, `configChanged` empty, `previewNode` with an `error`; `nodeTypes` and
-  `payloadTypes` come from the registries, with empty summaries), and profiling
-  (`--profile` is accepted and says so).
+  became due (`RuntimeHandle::run_started_at`). A subscriber that sends no
+  `connection_init` within 60 s is closed with 4408, as Python's. Not ported yet: viewing
+  and editing the config as written. Without a watched config the editor's part of the API
+  answers as Python's does (`configGraph` null, `configChanged` empty); with one,
+  `configGraph` is an error naming the file to edit, and `configChanged` reports each
+  reload's outcome as it ends, with `version` "". Edits are `refused` and `previewNode` has
+  an `error`; `nodeTypes` and `payloadTypes` come from the registries, with empty
+  summaries. Profiling is not ported either (`--profile` is accepted and says so).
 
 ## Run
 
