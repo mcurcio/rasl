@@ -57,9 +57,9 @@ GRAPH: Final = "graph"
 """The keyword of a graph block: unnamed, the running graph; named, a node type."""
 
 CLOCK: Final[str] = "clock"
-"""The keyword of a show clock's block. Only the Rust runtime runs show clocks: Python reads
-the line so that it can refuse it as ``rasl/clock-unsupported``, never run a config at the wrong
-speed."""
+"""The keyword of a clock settings block, written in a graph's body or in a node's block. Only
+the Rust runtime runs show clocks: Python reads the line wherever it is written so that it can
+refuse it as ``rasl/clock-unsupported``, never run a config at the wrong speed."""
 
 RUNNING_GRAPH_DIRECTIVES: Final[frozenset[str]] = frozenset({"node", CLOCK})
 """What a running graph block may hold; anything else is ``rasl/unknown-directive``."""
@@ -422,8 +422,8 @@ def read_graph_lines(tree: Rendered) -> GraphLines:
               with the name of a registered node type (``ensure_type_names_free``);
             - ``rasl/unknown-directive``: a directive a block may not hold
               (``RUNNING_GRAPH_DIRECTIVES``, ``TYPE_GRAPH_DIRECTIVES``);
-            - ``rasl/clock-unsupported``: a ``clock`` block, which only the Rust runtime
-              runs;
+            - ``rasl/clock-unsupported``: a ``clock`` block in a graph's body (the running
+              graph's or a type's) or in a node's block, which only the Rust runtime runs;
             - ``rasl/graph-type-line``: a ``param``, ``input`` or ``output`` line that does
               not read (``_read_type``), or that names a setting or output port a node of
               a graph type in the type's graph does not have;
@@ -633,9 +633,20 @@ def _read_nodes(
     A named ``graph`` among them is ``rasl/graph-type-place``; any other directive not in
     ``allowed`` is ``rasl/unknown-directive`` (``where`` says what holds it); a directive
     in ``allowed`` other than ``node`` is skipped, for the caller to read. A written id
-    holding ``/`` is ``rasl/node-id``. A ``clock`` block is ``rasl/clock-unsupported``: only
-    the Rust runtime runs show clocks.
+    holding ``/`` is ``rasl/node-id``. A ``clock`` block, among ``directives`` or in a node
+    line's block, is ``rasl/clock-unsupported`` (placed on the ``clock`` line): only the Rust
+    runtime runs show clocks. The node line is still read, so its ``clock`` key is reported
+    only here, never as an unknown setting.
     """
+
+    def refuse_clock(directive: Directive) -> None:
+        problem(
+            directive,
+            "A 'clock' block (a show clock) runs only in the Rust runtime (rasl v2); the "
+            "Python runtime does not run show clocks, so it cannot run this config",
+            "rasl/clock-unsupported",
+        )
+
     nodes: list[NodeLine] = []
     first: dict[str, NodeLine] = {}
     for directive in directives:
@@ -655,15 +666,12 @@ def _read_nodes(
             )
             continue
         if directive.name == CLOCK:
-            problem(
-                directive,
-                "A 'clock' block (a show clock) runs only in the Rust runtime (rasl v2); the "
-                "Python runtime does not run show clocks, so it cannot run this config",
-                "rasl/clock-unsupported",
-            )
+            refuse_clock(directive)
             continue
         if directive.name != "node":
             continue
+        for clock in children(directive, CLOCK):
+            refuse_clock(clock)
         try:
             node_type, node_id = node_spec(directive, tree)
         except ConfigError as error:
