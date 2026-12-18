@@ -220,7 +220,8 @@ enum Ran {
 
 /// One job: the draft, built, cut, run headless at each sample time, its captures read.
 /// Before each tick it stops if `cancelled`; after each, with [`PreviewError::TooLarge`]
-/// once the frames kept pass [`MAX_FRAME_BYTES`].
+/// once the frames kept pass [`MAX_FRAME_BYTES`] (so by at most one tick's frames). The
+/// draft's load and build, the cut and the nodes' start are not interrupted.
 fn run(
     request: &PreviewRequest,
     drafts: &dyn DraftSource,
@@ -319,6 +320,59 @@ fn run_job(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    use crate::draft::SavedFiles;
+    use crate::request::{parse_output, ShowSpan};
+
+    // The node types the config names register through `inventory`, linked only when named
+    use rasl_nodes as _;
+
+    /// The check between ticks: a caller that leaves after the third tick stops the job
+    /// there, with every node stopped, and the executor runs the next job.
+    #[test]
+    fn a_job_stops_at_the_first_tick_after_its_caller_left() {
+        let dir = std::env::temp_dir().join(format!("rasl-preview-ticks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.join("c.conf");
+        std::fs::write(
+            &root,
+            "graph {\n    node Waveform wave { output_channels 3; fps 10; frequency_hz 0.3; }\n}\n",
+        )
+        .unwrap();
+        let version = match rasl_config::load_files(&root) {
+            rasl_config::Load::Loaded { version, .. } => version,
+            rasl_config::Load::Unreadable { error, .. } => panic!("{error}"),
+        };
+        let drafts = SavedFiles { root };
+        let request = PreviewRequest::new(
+            version.to_string(),
+            vec![parse_output("wave.out").unwrap()],
+            ShowSpan::new(0.0, 10.0).unwrap(),
+            50,
+        )
+        .unwrap();
+        let executor = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        // Asked once after the draft, then once before each tick: gone from the fifth ask
+        let asked = Cell::new(0);
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 4
+        };
+        assert!(matches!(
+            run(&request, &drafts, &executor, &cancelled),
+            Ran::Cancelled { ticks: 3 }
+        ));
+        let whole = run(&request, &drafts, &executor, &|| false);
+        let Ran::Answer(Ok(answer)) = whole else {
+            panic!("the next job is answered");
+        };
+        assert_eq!(answer.outputs[0].frames.as_ref().unwrap().len(), 50);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn the_workers_executor_runs_the_next_job_after_one_panicked_inside_it() {

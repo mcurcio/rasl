@@ -469,18 +469,32 @@ async fn an_unsaved_batch_is_previewed_without_touching_the_files() {
 }
 
 /// The draft source's conformance: an empty batch gives the same config, and version, as
-/// the files as saved.
+/// the files as saved, `ui` and `runtime` blocks included; files that load with a problem
+/// give it as `saved` does, whatever the batch; files no longer at the base are a conflict
+/// naming their version now.
 #[test]
 fn an_empty_batch_drafts_the_files_as_saved() {
-    let (path, version) = saved("empty-batch", CONFIG);
+    let text = format!("ui {{ port 9000; }}\nruntime {{ transition 2; }}\n{CONFIG}");
+    let (path, version) = saved("empty-batch", &text);
     let files = SavedFiles { root: path.clone() };
     let saved = files.saved(version.as_str()).unwrap();
     let edited = files.edited(version.as_str(), &[]).unwrap();
     assert_eq!(edited.version, saved.version);
-    // Compared through what they build: a rendered tree has no equality of its own
-    let view = |tree: &rasl_config::Rendered| {
-        rasl_graph::GraphView::of(&rasl_config::build(tree).unwrap().plan)
-    };
-    assert_eq!(view(&edited.tree), view(&saved.tree));
+    // A rendered tree has no equality of its own: compared whole, through Debug
+    assert_eq!(format!("{:?}", edited.tree), format!("{:?}", saved.tree));
+
+    std::fs::write(&path, "graph {\n    node Waveform wave {\n").unwrap();
+    let broken = version_of(&path);
+    let problem = files.saved(broken.as_str()).unwrap_err();
+    assert!(matches!(problem, DraftError::Config(_)), "{problem}");
+    for batch in [vec![], vec![set_frequency("0.6")]] {
+        assert_eq!(files.edited(broken.as_str(), &batch).unwrap_err(), problem);
+    }
+    assert_eq!(
+        files
+            .edited(version.as_str(), &[set_frequency("0.6")])
+            .unwrap_err(),
+        DraftError::Conflict { now: broken }
+    );
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }

@@ -80,9 +80,13 @@ impl WatchThread {
 pub struct ReloadTask {
     /// The plan the show runs, as last sent.
     plan: RunPlan,
-    /// The start-time settings rasl started with: each load that runs is compared with them.
+    /// The start-time settings rasl started with: the restart set is each load that runs
+    /// compared with them.
     ui: UiSettings,
     runtime: RuntimeSettings,
+    /// The start-time settings of the last load that ran: each change against them is
+    /// logged once (`config_change_needs_restart`, as Python's reload logs it).
+    last: (UiSettings, RuntimeSettings),
     /// The restart set as last published: the changes against `ui` and `runtime` of the
     /// last load that ran.
     restart: Vec<String>,
@@ -104,6 +108,7 @@ impl ReloadTask {
     pub fn new(started: Started, updater: Updater, events: RunningWriter) -> Self {
         Self {
             plan: started.plan,
+            last: (started.ui.clone(), started.runtime.clone()),
             ui: started.ui,
             runtime: started.runtime,
             restart: Vec::new(),
@@ -251,9 +256,10 @@ impl ReloadTask {
         self.runtime_gone
     }
 
-    /// The show runs `version` now: report it, then NEEDS_RESTART when the restart set (its
-    /// start-time settings against those rasl started with) differs from the last load that
-    /// ran, so a revert empties it again. A failed load moves neither.
+    /// The show runs `version` now: report it, log each start-time setting it changes against
+    /// the last load that ran, then NEEDS_RESTART when the restart set (its start-time
+    /// settings against those rasl started with) differs from the last load's, so a revert
+    /// empties it again. A failed load moves neither.
     fn reloaded(
         &mut self,
         version: FilesVersion,
@@ -263,11 +269,12 @@ impl ReloadTask {
     ) {
         self.events
             .reloaded(version.clone(), summary, self.sent, graph);
+        for change in needs_restart((&self.last.0, &self.last.1), (&ui, &runtime)) {
+            tracing::warn!(change, "config_change_needs_restart");
+        }
         let restart = needs_restart((&self.ui, &self.runtime), (&ui, &runtime));
+        self.last = (ui, runtime);
         if restart != self.restart {
-            for change in restart.iter().filter(|c| !self.restart.contains(c)) {
-                tracing::warn!(change, "config_change_needs_restart");
-            }
             self.restart.clone_from(&restart);
             self.events.needs_restart(version.clone(), restart);
         }

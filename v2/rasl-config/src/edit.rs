@@ -263,6 +263,26 @@ impl EditResult {
     }
 }
 
+/// What [`ConfigEditor::edited`] made.
+// Made once per preview and taken apart at once: never stored, so its size costs nothing
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone)]
+pub enum Edited {
+    /// The files were at the base version: the config with the batch applied, or the
+    /// problem it loads with.
+    Ready {
+        /// The files' version (the base).
+        version: FilesVersion,
+        /// The edited config, rendered.
+        tree: Result<Rendered, ConfigError>,
+    },
+    /// The files are no longer at the base version.
+    Changed {
+        /// Their version now.
+        now: FilesVersion,
+    },
+}
+
 /// Applies edit batches to the config files at one path. Holds no state but the path: every
 /// call loads the files again. Blocking file I/O.
 #[derive(Debug, Clone)]
@@ -313,23 +333,30 @@ impl ConfigEditor {
         })
     }
 
-    /// The config the running graph's `edits` would make, rendered in memory, for the
-    /// editor's preview, with the version of the files it was made from (`base_version`);
-    /// writes nothing and builds nothing. An empty batch gives the files as saved.
+    /// The config the running graph's `edits` would make of the files at `base_version`,
+    /// rendered in memory, for the editor's preview; writes nothing and builds nothing. An
+    /// empty batch gives the files as saved. Files no longer at `base_version` are
+    /// [`Edited::Changed`], with their version now, whatever the batch; files that load with
+    /// a problem are `Edited::Ready` with that problem, before any edit is tried.
     ///
     /// # Errors
-    /// [`EditError::Conflict`] when the files are no longer at `base_version`;
     /// [`EditError::Refused`] when an edit cannot be made; [`EditError::Read`] when the root
-    /// file cannot be read. `Ok(Err(_))` when the edited files load with a problem.
-    pub fn edited(
-        &self,
-        edits: &[Edit],
-        base_version: &str,
-    ) -> Result<(FilesVersion, Result<Rendered, ConfigError>), EditError> {
-        let written = self.load(base_version)?;
+    /// file cannot be read.
+    pub fn edited(&self, edits: &[Edit], base_version: &str) -> Result<Edited, EditError> {
+        let written = WrittenConfig::load(&self.path)?;
+        let version = written.version();
+        if version.as_str() != base_version {
+            return Ok(Edited::Changed { now: version });
+        }
+        if let Err(problem) = written.snapshot() {
+            return Ok(Edited::Ready {
+                version,
+                tree: Err(problem),
+            });
+        }
         apply_edits(&written, edits, None)?;
         let tree = written.snapshot().map(|s| s.tree().clone());
-        Ok((written.version(), tree))
+        Ok(Edited::Ready { version, tree })
     }
 
     /// Apply `edits`, check the result, and save the files when it builds; nothing is

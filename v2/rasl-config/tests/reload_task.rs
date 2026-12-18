@@ -340,8 +340,9 @@ async fn a_failed_reload_does_not_swallow_the_next_loads_restart_changes() {
 }
 
 /// The restart set is against the settings rasl started with: a `ui` edit gives
-/// NEEDS_RESTART after its RELOADED, a second load with the same set sends none, and a
-/// revert gives NEEDS_RESTART with the set empty again. STATUS follows each.
+/// NEEDS_RESTART after its RELOADED, a later load with the same set sends none (though a
+/// changed port is still logged), and a revert gives NEEDS_RESTART with the set empty
+/// again. STATUS follows each.
 #[tokio::test]
 async fn a_start_time_edit_needs_a_restart_until_it_is_reverted() {
     let start = text("1.0");
@@ -349,8 +350,7 @@ async fn a_start_time_edit_needs_a_restart_until_it_is_reverted() {
     let (started, _, _show, updater) = started(&start);
     let applying = applying(started, updater);
     let mut stream = applying.changes.subscribe();
-    // A subscriber of its own: a log line's callsite hit first on a thread with none would
-    // be cached as never logged, for the test above too
+    // A subscriber of its own, for the log lines this test checks
     let warned = Warned::default();
     let _logs = tracing::subscriber::set_default(warned.clone());
     let reload = tokio::spawn(applying.reload);
@@ -397,11 +397,12 @@ async fn a_start_time_edit_needs_a_restart_until_it_is_reverted() {
             Some(ChangeEvent::Settled { running: files }),
             "{text}"
         );
-        // Each change logged once, when it joins the set
-        let logged = if text.starts_with("ui { port 9000") {
-            port.clone()
-        } else {
-            Vec::new()
+        // Each change against the last load that ran is logged, as Python's reload logs it
+        let logged: &[&str] = match text.lines().next() {
+            Some("ui { port 9000; }") => &["changed ui", "changed ui port"],
+            Some("ui { port 9001; }") => &["changed ui port"],
+            Some("graph {") => &["changed ui", "changed ui port"],
+            _ => &[],
         };
         assert_eq!(warned.take(), logged, "{text}");
         let expected = restart.map_or(port.clone(), <[String]>::to_vec);

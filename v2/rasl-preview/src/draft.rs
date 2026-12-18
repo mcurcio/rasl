@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use rasl_config::edit::{ConfigEditor, Edit, EditError};
+use rasl_config::edit::{ConfigEditor, Edit, EditError, Edited};
 use rasl_config::{ConfigError, FilesVersion, Load, ReadError, Rendered};
 
 /// A config to preview, and the files version it came from.
@@ -82,23 +82,19 @@ impl DraftSource for SavedFiles {
     }
 
     fn edited(&self, base: &str, edits: &[Edit]) -> Result<Draft, DraftError> {
-        let editor = ConfigEditor::new(&self.root);
-        match editor.edited(edits, base) {
-            Ok((version, tree)) => Ok(Draft {
+        match ConfigEditor::new(&self.root).edited(edits, base) {
+            Ok(Edited::Ready { version, tree }) => Ok(Draft {
                 version,
                 tree: tree?,
             }),
+            Ok(Edited::Changed { now }) => Err(DraftError::Conflict { now }),
             Err(EditError::Refused { index, message }) => {
                 Err(DraftError::Refused { index, message })
             }
             Err(EditError::Read(error)) => Err(DraftError::Unreadable(error)),
-            // The files are no longer at `base`: their version now, as `saved` says it
-            Err(EditError::Conflict(_)) => match self.saved(base) {
-                Err(error) => Err(error),
-                // Back at `base` since: the client may ask again
-                Ok(draft) => Err(DraftError::Conflict { now: draft.version }),
-            },
-            Err(EditError::Save(_)) => unreachable!("an edited draft saves nothing"),
+            Err(error @ (EditError::Conflict(_) | EditError::Save(_))) => {
+                unreachable!("an edited draft checks its version itself and saves nothing: {error}")
+            }
         }
     }
 }
