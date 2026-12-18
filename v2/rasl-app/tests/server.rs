@@ -3,6 +3,8 @@
 //! port over a running graph answers `/health`, GraphQL queries and a `graphql-transport-ws`
 //! subscription.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -21,7 +23,6 @@ use rasl_config::{ConfigError, Load};
 use rasl_runtime::clock::Sleep;
 use rasl_runtime::{Clock, RuntimeHandle, ShowMode};
 use serde_json::{json, Value};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::Message;
@@ -309,22 +310,10 @@ impl Served {
         }
     }
 
-    /// One HTTP/1.1 request; the status code and body.
+    /// One HTTP/1.1 request with a JSON body; the status code and body.
     async fn http(&self, method: &str, path: &str, body: Option<&Value>) -> (u16, String) {
-        let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
         let body = body.map(Value::to_string).unwrap_or_default();
-        let request = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            self.addr,
-            body.len()
-        );
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut response = String::new();
-        stream.read_to_string(&mut response).await.unwrap();
-        let (head, body) = response.split_once("\r\n\r\n").expect("a head and a body");
-        let code = head.split(' ').nth(1).unwrap().parse().unwrap();
-        (code, body.to_owned())
+        common::request(self.addr, method, path, "application/json", &body).await
     }
 
     /// A GraphQL query by POST; its `data`, after checking it has no errors.
@@ -484,11 +473,9 @@ async fn test_without_a_watched_config_nothing_is_editable() {
         .find(|t| t["name"] == "matrix")
         .expect("matrix");
     assert!(matrix["takes"].as_array().unwrap().contains(&json!("bool")));
+    // Built on its own, as Python's: no watched config is needed
     assert_eq!(data["previewNode"]["planNodes"], json!(["preview"]));
-    assert!(data["previewNode"]["error"]
-        .as_str()
-        .unwrap()
-        .contains("not available"));
+    assert_eq!(data["previewNode"]["error"], Value::Null);
 
     let (code, body) = served
         .http(
@@ -506,7 +493,10 @@ async fn test_without_a_watched_config_nothing_is_editable() {
     assert_eq!(outcome["ok"], false);
     assert_eq!(outcome["version"], "v1");
     assert_eq!(outcome["saved"], json!([]));
-    assert_eq!(outcome["refused"]["index"], 0);
+    assert_eq!(
+        outcome["refused"],
+        json!({ "index": 0, "message": "Editing needs a watched config: rasl runs with --no-watch" })
+    );
     served.stop().await;
 }
 
@@ -547,9 +537,8 @@ async fn test_health_answers_503_once_ticks_stop() {
     served.stop().await;
 }
 
-/// With a watched config, `configGraph` says the config cannot be shown here and which file
-/// to edit (not that the config is unwatched), and `configChanged` reports the last reload
-/// at once and again as each reload ends.
+/// With a watched config, `configChanged` reports the last reload at once and again as each
+/// reload ends.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_a_watched_config_reports_each_reload() {
     let served = Served::start_with(
@@ -560,20 +549,6 @@ async fn test_a_watched_config_reports_each_reload() {
         },
     )
     .await;
-    let (code, body) = served
-        .http(
-            "POST",
-            "/graphql",
-            Some(&json!({ "query": "{ configGraph { path } }" })),
-        )
-        .await;
-    assert_eq!(code, 200, "{body}");
-    let response: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!(response["data"]["configGraph"], Value::Null, "{response}");
-    let message = response["errors"][0]["message"].as_str().unwrap();
-    assert!(message.contains("c.conf"), "{message}");
-    assert!(!message.contains("--no-watch"), "{message}");
-
     let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
     send(&mut socket, json!({ "type": "connection_init" })).await;
     assert_eq!(receive(&mut socket).await["type"], "connection_ack");
@@ -772,6 +747,125 @@ async fn test_only_graphql_transport_ws_is_spoken() {
         ),
         "{refused:?}"
     );
+    served.stop().await;
+}
+
+/// Not in Python, whose strawberry runs any operation sent as `subscribe`: the socket runs
+/// subscriptions only, so a page that opens one cannot change the config through it. A
+/// mutation or query sent there gets an error and runs nothing; the UI's own subscriptions
+/// (`js/packages/web/src/api.ts`) still stream on the same socket.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_the_socket_runs_subscriptions_only() {
+    let served = Served::start("socket-subscriptions-only").await;
+    let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
+    send(&mut socket, json!({ "type": "connection_init" })).await;
+    assert_eq!(receive(&mut socket).await["type"], "connection_ack");
+
+    let refused = [
+        ("m", "mutation { applyEdits(baseVersion: \"v1\", edits: [{ removeNode: { id: \"a\" } }]) { ok } }"),
+        ("q", "{ __typename }"),
+    ];
+    for (id, query) in refused {
+        send(
+            &mut socket,
+            json!({ "id": id, "type": "subscribe", "payload": { "query": query } }),
+        )
+        .await;
+        let next = receive(&mut socket).await;
+        assert_eq!(
+            (&next["id"], &next["type"]),
+            (&json!(id), &json!("next")),
+            "{next}"
+        );
+        assert_eq!(next["payload"]["data"], Value::Null, "{next}");
+        let message = &next["payload"]["errors"][0]["message"];
+        assert!(
+            message
+                .as_str()
+                .unwrap()
+                .starts_with("only subscriptions are served"),
+            "{next}"
+        );
+        assert_eq!(
+            receive(&mut socket).await,
+            json!({ "id": id, "type": "complete" })
+        );
+    }
+
+    // The UI's two subscriptions
+    send(
+        &mut socket,
+        json!({ "id": "1", "type": "subscribe", "payload": {
+            "query": "subscription { metricsStream(intervalMs: 1000) { nodes { nodeId successRate avgExecutionTimeMs lastError handleCount } } }"
+        }}),
+    )
+    .await;
+    let next = receive(&mut socket).await;
+    assert_eq!(
+        (&next["id"], &next["type"]),
+        (&json!("1"), &json!("next")),
+        "{next}"
+    );
+    assert!(
+        next["payload"]["data"]["metricsStream"]["nodes"].is_array(),
+        "{next}"
+    );
+    send(
+        &mut socket,
+        json!({ "id": "2", "type": "subscribe", "payload": {
+            "query": "subscription { configChanged { version lastReloadOk lastReloadError } }"
+        }}),
+    )
+    .await;
+    loop {
+        let message = receive(&mut socket).await;
+        if message["id"] == "2" {
+            assert_eq!(message["type"], "complete", "{message}");
+            break;
+        }
+        assert_eq!(message["id"], "1", "{message}");
+    }
+    socket.close(None).await.unwrap();
+    served.stop().await;
+}
+
+/// Not in Python, which checks no `Origin`: an upgrade from a page of another site is
+/// refused with 403 (a browser lets any page open a socket to any server); one whose
+/// `Origin` is this server, or that sends none, is served.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_an_upgrade_from_another_origin_is_refused() {
+    let served = Served::start("socket-origin").await;
+    let upgrade = |origin: String| {
+        let mut request = format!("ws://{}/graphql", served.addr)
+            .into_client_request()
+            .unwrap();
+        let headers = request.headers_mut();
+        headers.insert(
+            "Sec-WebSocket-Protocol",
+            "graphql-transport-ws".parse().unwrap(),
+        );
+        headers.insert("Origin", origin.parse().unwrap());
+        tokio_tungstenite::connect_async(request)
+    };
+    for origin in [
+        "http://evil.example".to_string(),
+        format!("http://{}.evil.example", served.addr.ip()),
+        format!("http://127.0.0.2:{}", served.addr.port()),
+        "null".to_string(),
+    ] {
+        match upgrade(origin.clone()).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status(), 403, "{origin}");
+            }
+            other => panic!("{origin}: {other:?}"),
+        }
+    }
+    let (mut socket, _) = upgrade(format!("http://{}", served.addr))
+        .await
+        .expect("the server's own origin is served");
+    send(&mut socket, json!({ "type": "connection_init" })).await;
+    assert_eq!(receive(&mut socket).await["type"], "connection_ack");
+    socket.close(None).await.unwrap();
     served.stop().await;
 }
 

@@ -9,9 +9,7 @@
 //! - [`healthcheck`]: the container's health check (`rasl-healthcheck`), which asks the
 //!   server's `/health`.
 //!
-//! Not ported yet: viewing and editing the config through the server (the editor's part of
-//! the GraphQL API answers as Python's does without a watched config), and profiling. The
-//! command line accepts `--profile` and says so.
+//! Not ported yet: profiling. The command line accepts `--profile` and says so.
 
 pub mod cli;
 pub mod engine;

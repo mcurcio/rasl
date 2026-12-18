@@ -3,8 +3,9 @@
 //!
 //! Python reads the shipped files from a package folder, which its tests point elsewhere;
 //! Rust compiles them in, so these tests hand `shipped_source` their own set. The tests of
-//! the folder (`TestIsShipped`, `test_the_folder_is_read_when_called`) are exempt, and the
-//! editor's (`TestSave`, `TestLocks`, `TestEdits`) wait for the editor API.
+//! the folder (`TestIsShipped`, `test_the_folder_is_read_when_called`) are exempt. The
+//! editor's are elsewhere: `TestSave` and `TestLocks` in `src/written.rs`, the view's and
+//! `TestEdits` in `tests/view.rs`.
 
 mod common;
 

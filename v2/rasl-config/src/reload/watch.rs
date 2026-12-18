@@ -11,12 +11,14 @@
 //! (`Started` is built from it).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use knobly::written::{Watch, WatchEvent, WatchHandle, WatchOptions};
 use knobly::WatchEventKind;
 use rasl_runtime::panic::catch;
 
+use crate::edit::Authoring;
 use crate::load::{files_processor, Load, ReadError};
 use crate::reload::task::WatchThread;
 
@@ -76,6 +78,7 @@ impl ConfigWatch {
     pub fn feed(self, watch: WatchThread) -> Watching {
         let handle = self.events.handle();
         let ConfigWatch { root, events } = self;
+        let watched = root.clone();
         let thread = std::thread::Builder::new()
             .name("rasl-config-watch".to_string())
             .spawn(move || {
@@ -92,7 +95,9 @@ impl ConfigWatch {
                 );
             })
             .expect("rasl: cannot start the config watch's thread");
+        let look = handle.clone();
         Watching {
+            authoring: Authoring::new(watched, Arc::new(move || look.check())),
             handle,
             thread: Some(thread),
         }
@@ -128,6 +133,7 @@ fn feed_each<E>(
 /// finishes and is not handed over, then the watch step is dropped, which ends the reload
 /// task once it has handled the last load.
 pub struct Watching {
+    authoring: Authoring,
     handle: WatchHandle,
     thread: Option<JoinHandle<()>>,
 }
@@ -138,6 +144,15 @@ impl Watching {
     /// save rasl made itself, finished when this is called.
     pub fn look_now(&self) {
         self.handle.check();
+    }
+
+    /// Edits of the files this watch watches: after each save it looks at once
+    /// ([`Watching::look_now`]), so the saved files go live without waiting for its next
+    /// look. Usable from any thread; after the watch closes, a save is no longer seen. Every
+    /// call gives the same writer (clones of one [`Authoring`]), so batches from all of them
+    /// apply one at a time.
+    pub fn authoring(&self) -> Authoring {
+        self.authoring.clone()
     }
 
     /// Close knobly's watch without waiting for its thread (for exit): a thread blocked in a

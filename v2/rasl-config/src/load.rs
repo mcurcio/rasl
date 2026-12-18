@@ -413,6 +413,39 @@ fn convert(tree: &knobly::rendered::Rendered, root: &str) -> Rendered {
     )
 }
 
+/// `graph` rendered and converted as a load does ([`Load`]), with knobly's rendered
+/// directives in the converted tree's order (a directive's [`crate::tree::DirectiveId`] is
+/// its index): what the editor ([`crate::written`]) reads and edits the lines through.
+///
+/// # Errors
+/// knobly's errors in the files, as one [`ConfigError`] (its warnings are logged).
+pub(crate) fn render_with_handles(
+    graph: &DocumentGraph,
+    root: &str,
+) -> Result<
+    (
+        Rendered,
+        knobly::rendered::Rendered,
+        Vec<knobly::rendered::Directive>,
+    ),
+    ConfigError,
+> {
+    fn walk(directive: knobly::rendered::Directive, into: &mut Vec<knobly::rendered::Directive>) {
+        let block = directive.block();
+        into.push(directive);
+        for child in block.iter().flat_map(knobly::rendered::RenderedBlock::iter) {
+            walk(child, into);
+        }
+    }
+    let rendered = knobly::rendered::render(graph);
+    let tree = check_rendered(convert(&rendered, root))?;
+    let mut handles = Vec::new();
+    for directive in rendered.block().iter() {
+        walk(directive, &mut handles);
+    }
+    Ok((tree, rendered, handles))
+}
+
 /// A fingerprint of the saved files one load read: knobly's `graph.version`, the sha-256 (64
 /// lower-case hex digits) of every question the load asked its source and the answer, so
 /// every file by path and text, and every include's resolved paths. Equal for two loads of
@@ -431,7 +464,7 @@ impl FilesVersion {
     }
 
     /// The version knobly gave `graph`.
-    fn of(graph: &DocumentGraph) -> Self {
+    pub(crate) fn of(graph: &DocumentGraph) -> Self {
         Self(Arc::from(graph.version()))
     }
 }

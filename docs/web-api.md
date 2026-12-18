@@ -52,7 +52,9 @@ The server has no authentication and no access control. Anyone who can reach the
 names, types and ports), the metrics, and the last config error, which quotes lines of the config file. When the
 config is watched, they can also **change the config files** through the graph editor's mutations
 ([Graph editor](#graph-editor)); the deployment puts the server behind the cluster's Keycloak sign-in for that
-(`rasl-6sr.8`). It binds `127.0.0.1` by default. Bind another address only on a trusted network, or put the server behind
+(`rasl-6sr.8`). Mutations are taken only by `POST` with a JSON body: a mutation by `GET`, and a `POST` of a form,
+multipart or plain text, are refused with 400, so a page on another site cannot change the config. It binds
+`127.0.0.1` by default. Bind another address only on a trusted network, or put the server behind
 a proxy that checks who is signing in. [SECURITY.md](../SECURITY.md) says more.
 
 ## Routes

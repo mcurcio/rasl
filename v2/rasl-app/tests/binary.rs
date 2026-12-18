@@ -307,6 +307,82 @@ fn until(get: impl Fn() -> String, done: impl Fn(&str) -> bool) -> String {
     }
 }
 
+/// The editor through the real binary: `applyEdits` saves the watched config, answers the
+/// saved files' version, and the run reloads them (Authoring has the watch look at once),
+/// so the `graph` query lists the added node and `configGraph` reads the saved version.
+#[cfg(unix)]
+#[test]
+fn test_an_applied_edit_is_saved_and_the_run_reloads_it() {
+    let dir = std::env::temp_dir().join(format!("rasl-served-edit-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = dir.join("main.conf");
+    std::fs::write(
+        &main,
+        "graph {\n    node literal a matrix [[1.0]];\n    node ConsoleSink out { fps 20; connect a; }\n}\n",
+    )
+    .unwrap();
+    let port = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rasl"))
+        .arg(&main)
+        .args(["--api-port", &port.to_string()])
+        .env("RUST_LOG", "off")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("rasl starts");
+    let version = || {
+        let answer = graphql(port, "{ configGraph { version } }");
+        let body: serde_json::Value =
+            serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap();
+        body["data"]["configGraph"]["version"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let before = version();
+    let request = serde_json::json!({
+        "query": "mutation($v: String!) { applyEdits(baseVersion: $v, edits: [\
+                  { addNode: { type: \"literal\", id: \"b\", values: \"matrix [[2.0]]\" } }]) \
+                  { ok version saved refused { message } } }",
+        "variables": { "v": before },
+    })
+    .to_string();
+    let answer = http(
+        port,
+        &format!(
+            "POST /graphql HTTP/1.1\r\nHost: rasl\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{request}",
+            request.len()
+        ),
+    );
+    let body: serde_json::Value =
+        serde_json::from_str(answer.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let outcome = &body["data"]["applyEdits"];
+    assert_eq!(outcome["ok"], true, "{body}");
+    assert_eq!(
+        outcome["saved"],
+        serde_json::json!([main.to_string_lossy()]),
+        "{body}"
+    );
+    assert_ne!(outcome["version"], serde_json::json!(before));
+    assert!(text(&main).contains("node literal b matrix [[2.0]];"));
+
+    let listed = until(
+        || graphql(port, "{ graph { topologicalOrder } }"),
+        |g| g.contains("\"b\""),
+    );
+    assert!(listed.contains("\"b\""), "{listed}");
+    assert_eq!(serde_json::json!(version()), outcome["version"]);
+    let health = health(port);
+    assert!(health.contains("\"last_reload_ok\":true"), "{health}");
+
+    let _ = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status();
+    let _ = child.wait();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `rasl-healthcheck` with `RASL_PORT` set to `port`: its exit code and stderr.
 fn healthcheck(port: u16) -> (Option<i32>, String) {
     let out = Command::new(env!("CARGO_BIN_EXE_rasl-healthcheck"))
