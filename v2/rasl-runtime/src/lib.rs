@@ -30,7 +30,7 @@ pub mod jitter;
 mod ledger;
 pub mod lifecycle;
 pub mod monitor;
-mod panic;
+pub mod panic;
 pub mod plan;
 mod prepare;
 mod push;

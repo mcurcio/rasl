@@ -588,7 +588,7 @@ async fn test_a_watched_config_reports_each_reload() {
         .as_str()
         .unwrap()
         .to_owned();
-    // The files version: Python's sha-256 of the files read, as 64 hex digits
+    // The files version: knobly's sha-256 of what the load read, as 64 hex digits
     assert_eq!(version.len(), 64, "{first}");
     assert!(version.bytes().all(|b| b.is_ascii_hexdigit()), "{first}");
     assert_eq!(

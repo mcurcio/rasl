@@ -1,5 +1,6 @@
-//! Loading config files through knobly: the one module of rasl that names knobly, as
-//! `rasl.config.document` is in Python.
+//! Loading config files through knobly: with the watch adapter ([`crate::reload`]'s
+//! `watch.rs`), the only module of rasl that names knobly, as `rasl.config.document` is in
+//! Python.
 //!
 //! knobly parses the files, works out variables (`@set`), snippets (`@snippet` / `@use`) and
 //! included files (`@include`), and gives back a rendered tree. This module loads that tree
@@ -8,7 +9,7 @@
 //! - [`load_document`] / [`parse_document`]: a file or a text as a [`Rendered`]; any error knobly
 //!   finds is a [`ConfigError`], and its warnings are logged.
 //! - [`load_files`] / [`Load::of_texts`]: one [`Load`] of a config's files, with their
-//!   [`FilesVersion`] and every file read (what the config reload hands on and watches).
+//!   [`FilesVersion`] (knobly's `graph.version`); knobly's watch hands over the same `Load`.
 //! - [`shipped_source`]: the graph files that ship with rasl, included as
 //!   `@include "rasl:<name>";`. They are compiled into the binary ([`SHIPPED`]), so a config
 //!   finds them wherever rasl runs; their resolved path is `rasl:<name>.conf`.
@@ -17,12 +18,12 @@
 //! (error messages, and the editor's columns, are in characters). The copy converts them.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use knobly::io::{memory_source, DocumentSource, LoadContext, PortError};
 use knobly::shared::{Place as KPlace, PlaceOrOverride, Step as KStep};
-use knobly::written::{ExpandedValue, Processor};
+use knobly::written::{DocumentGraph, ExpandedValue, Processor};
 use knobly::{SourcePosition, SourceSpan, StepKind as KStepKind, ValueKind as KValueKind};
 use regex::Regex;
 
@@ -139,8 +140,10 @@ pub fn shipped_source(
     })
 }
 
-fn processor(source: Arc<dyn DocumentSource>) -> Processor {
-    processor_with(source, SHIPPED)
+/// The processor that reads a config's files on disk, shipped ones too: what [`load_files`]
+/// loads with and knobly's watch watches with.
+pub(crate) fn files_processor() -> Processor {
+    processor_with(knobly::files::file_source(), SHIPPED)
 }
 
 fn processor_with(source: Arc<dyn DocumentSource>, shipped: &[(&str, &str)]) -> Processor {
@@ -201,26 +204,11 @@ fn texts_load(files: &[(&str, &str)], root: &str, shipped: &[(&str, &str)]) -> L
 /// One load of `root` through `processor`: knobly reads the files, rasl converts and checks
 /// the tree. A root knobly cannot read gives [`Load::Unreadable`].
 fn load_with(processor: Processor, root: &str) -> Load {
-    let graph = match processor.load(root) {
-        Ok(graph) => graph,
-        Err(e) => {
-            return Load::Unreadable {
-                error: ReadError::Read(e.to_string()),
-                paths: vec![PathBuf::from(root)],
-            }
-        }
-    };
-    let tree = convert(&knobly::rendered::render(&graph), root);
-    let version = FilesVersion::of(tree.documents());
-    let paths = tree
-        .documents()
-        .iter()
-        .map(|d| PathBuf::from(&d.path))
-        .collect();
-    Load::Loaded {
-        version,
-        tree: check_rendered(tree),
-        paths,
+    match processor.load(root) {
+        Ok(graph) => Load::of_graph(&graph, root),
+        Err(e) => Load::Unreadable {
+            error: ReadError::Read(e.to_string()),
+        },
     }
 }
 
@@ -425,13 +413,14 @@ fn convert(tree: &knobly::rendered::Rendered, root: &str) -> Rendered {
     )
 }
 
-/// A fingerprint of the saved files one load read: every file, by path and text (Python's
-/// `rasl.config.locks.version_of`). Equal for two loads of the same texts.
+/// A fingerprint of the saved files one load read: knobly's `graph.version`, the sha-256 (64
+/// lower-case hex digits) of every question the load asked its source and the answer, so
+/// every file by path and text, and every include's resolved paths. Equal for two loads of
+/// the same files; a plain load's equals the watch's of the same files.
 ///
-/// Made only by a load ([`load_files`], [`Load::of_texts`]), never from a client's text:
-/// a version a client sends back is a plain string, compared with [`FilesVersion::as_str`].
-/// Until knobly's own version lands (editor slice 3e) it is the sha-256 Python computes, as
-/// 64 lower-case hex digits; then it is knobly's `graph.version`.
+/// Made only by a load ([`load_files`], [`Load::of_texts`], knobly's watch), never from a
+/// client's text: a version a client sends back is a plain string, compared with
+/// [`FilesVersion::as_str`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FilesVersion(Arc<str>);
 
@@ -441,22 +430,9 @@ impl FilesVersion {
         &self.0
     }
 
-    /// The version of `documents`, in load order: each path, a NUL, its text, a NUL.
-    fn of(documents: &[Document]) -> Self {
-        use sha2::{Digest, Sha256};
-        use std::fmt::Write;
-        let mut digest = Sha256::new();
-        for document in documents {
-            digest.update(document.path.as_bytes());
-            digest.update(b"\0");
-            digest.update(document.text.as_bytes());
-            digest.update(b"\0");
-        }
-        let mut hex = String::with_capacity(64);
-        for byte in digest.finalize() {
-            let _ = write!(hex, "{byte:02x}");
-        }
-        Self(Arc::from(hex))
+    /// The version knobly gave `graph`.
+    fn of(graph: &DocumentGraph) -> Self {
+        Self(Arc::from(graph.version()))
     }
 }
 
@@ -486,8 +462,8 @@ impl From<ReadError> for LoadError {
     }
 }
 
-/// One load of a config's files, as knobly's watch hands it over (`WatchEvent`, editor
-/// slice 3e); until then made by [`load_files`].
+/// One load of a config's files, as knobly's watch hands it over (its `WatchEvent`, in
+/// rasl's words), or as [`load_files`] makes it.
 #[derive(Debug, Clone)]
 pub enum Load {
     /// knobly read the files. `tree` is `Err` when it or rasl found a problem in them: the
@@ -497,16 +473,11 @@ pub enum Load {
         version: FilesVersion,
         /// The rendered config, or the problem placed in the files.
         tree: Result<Rendered, ConfigError>,
-        /// Every file the load read, broken ones included (a shipped file by its `rasl:`
-        /// name, which no file on disk has): what to watch next.
-        paths: Vec<PathBuf>,
     },
     /// The root file could not be read: no version.
     Unreadable {
         /// Why.
         error: ReadError,
-        /// What to watch next: the root file.
-        paths: Vec<PathBuf>,
     },
 }
 
@@ -518,10 +489,27 @@ impl Load {
         texts_load(files, root, SHIPPED)
     }
 
-    /// The files the load read, or the root file when it read none.
-    pub(crate) fn paths(&self) -> &[PathBuf] {
-        match self {
-            Load::Loaded { paths, .. } | Load::Unreadable { paths, .. } => paths,
+    /// knobly's load of `root` as rasl's: its version, and its tree converted and checked.
+    fn of_graph(graph: &DocumentGraph, root: &str) -> Load {
+        Load::Loaded {
+            version: FilesVersion::of(graph),
+            tree: check_rendered(convert(&knobly::rendered::render(graph), root)),
+        }
+    }
+
+    /// One load of the config file at `path` (knobly's `graph`, or why it could not read
+    /// the root) as rasl's: an unreadable root that does not exist is
+    /// [`ReadError::NotFound`]. The one place a load of files on disk becomes a [`Load`],
+    /// for [`load_files`] and knobly's watch alike.
+    pub(crate) fn of_files(path: &Path, graph: Result<&DocumentGraph, String>) -> Load {
+        match graph {
+            Ok(graph) => Load::of_graph(graph, &path.to_string_lossy()),
+            Err(_) if !path.exists() => Load::Unreadable {
+                error: ReadError::NotFound(path.display().to_string()),
+            },
+            Err(message) => Load::Unreadable {
+                error: ReadError::Read(message),
+            },
         }
     }
 
@@ -537,14 +525,8 @@ impl Load {
 /// Load the config at `path` and every file it includes (shipped ones too), with their
 /// version. Blocking file I/O: run it off the runtime's worker threads (`spawn_blocking`).
 pub fn load_files(path: &Path) -> Load {
-    if !path.exists() {
-        return Load::Unreadable {
-            error: ReadError::NotFound(path.display().to_string()),
-            paths: vec![path.to_path_buf()],
-        };
+    match files_processor().load(&path.to_string_lossy()) {
+        Ok(graph) => Load::of_files(path, Ok(&graph)),
+        Err(e) => Load::of_files(path, Err(e.to_string())),
     }
-    load_with(
-        processor(knobly::files::file_source()),
-        &path.to_string_lossy(),
-    )
 }

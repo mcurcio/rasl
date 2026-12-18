@@ -19,7 +19,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rasl_config::reload::{applying, file_check, Applying, Changes, Status};
+use rasl_config::reload::{applying, watch_files, Applying, Changes, Status};
 
 use crate::engine::Engine;
 
@@ -169,7 +169,15 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
     }
 
     tracing::info!(path = %config.display(), "loading_config");
-    let engine = match Engine::load(&config) {
+    // The one decision point for --no-watch: a watched config starts from its watch's first
+    // load, so a save made after it is seen however soon it comes
+    let (first, watch) = if args.no_watch {
+        (rasl_config::load_files(&config), None)
+    } else {
+        let (first, watch) = watch_files(&config);
+        (first, Some(watch))
+    };
+    let engine = match Engine::of_load(&config, first) {
         Ok(e) => e,
         Err(e) => {
             tracing::error!(error = %e, "config_error");
@@ -235,7 +243,7 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
             return 1;
         }
     };
-    let started = (!args.no_watch).then(|| engine.started(Arc::clone(&graph)));
+    let started = watch.map(|watch| (engine.started(Arc::clone(&graph)), watch));
     let fixed = Status {
         watching: None,
         files: Some(engine.version.clone()),
@@ -244,7 +252,6 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         restart_changes: Vec::new(),
         graph,
     };
-    let documents = engine.documents.clone();
     let runtime = match engine.into_runtime(None, rasl_runtime::ShowMode::default()) {
         Ok(r) => r,
         Err(e) => {
@@ -253,23 +260,19 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
             return 1;
         }
     };
-    // The one decision point for --no-watch: Applying, or a STATUS that never changes
-    let (applying, changes) = match started {
-        Some(started) => {
-            let root = started.root.clone();
-            let applying = applying(started, runtime.handle());
-            let changes = applying.changes.clone();
-            (
-                Some(Watched {
-                    applying,
-                    root,
-                    documents,
-                }),
+    // Applying fed by the config's watch, or a STATUS that never changes
+    let (watched, changes) = match started {
+        Some((started, watch)) => {
+            let Applying {
                 changes,
-            )
+                watch: step,
+                reload,
+            } = applying(started, runtime.handle());
+            (Some((reload, watch.feed(step))), changes)
         }
         None => (None, Changes::fixed(fixed)),
     };
+    let (reload, watching) = watched.unzip();
 
     if args.profile {
         tracing::warn!(
@@ -297,7 +300,12 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
             return 1;
         }
     };
-    let code = rt.block_on(run_until_signal(runtime, applying, changes, api));
+    let code = rt.block_on(run_until_signal(runtime, reload, changes, api));
+    // Closes knobly's watch without waiting for its thread, which may be blocked reading a
+    // hung network share
+    if let Some(watching) = watching {
+        watching.close();
+    }
     // A device's host lookup runs getaddrinfo on a blocking thread that cannot be cancelled;
     // during a DNS outage it can hang for the resolver's timeout. Don't let it hold up exit.
     rt.shutdown_timeout(SHUTDOWN_WAIT);
@@ -309,21 +317,16 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
 /// node has stopped.
 const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// A watched config's Applying, with what its file check follows: the root file and every
-/// file the starting load read.
-struct Watched {
-    applying: Applying,
-    root: PathBuf,
-    documents: Vec<PathBuf>,
-}
+/// The reload task of a watched config ([`Applying`]'s `reload`).
+type Reload = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;
 
 /// Run until SIGINT or SIGTERM, then stop every node (at a tick boundary) and close every
-/// resource. With `watched`, reload the config when its files change meanwhile; with `api`,
+/// resource. With `reload`, apply each load the config's watch hands over; with `api`,
 /// serve the web server on that host and port, reading `changes`; one that cannot listen
 /// there ends the run before it starts (exit code 1).
 async fn run_until_signal(
     mut runtime: rasl_runtime::Runtime,
-    watched: Option<Watched>,
+    reload: Option<Reload>,
     changes: Changes,
     api: Option<(String, u16)>,
 ) -> i32 {
@@ -350,20 +353,13 @@ async fn run_until_signal(
         },
         None => None,
     };
-    let watcher = watched.map(|watched| {
-        let Applying { watch, reload, .. } = watched.applying;
-        (
-            tokio::spawn(reload),
-            tokio::spawn(file_check(watched.root, watched.documents, watch)),
-        )
-    });
+    let reload = reload.map(tokio::spawn);
     tokio::spawn(async move {
         wait_for_signal().await;
         handle.stop();
     });
     let result = runtime.run().await;
-    if let Some((reload, check)) = watcher {
-        check.abort();
+    if let Some(reload) = reload {
         reload.abort();
     }
     if let Some(server) = server {
