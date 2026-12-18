@@ -328,3 +328,16 @@ fn test_a_graph_input_node_is_pure() {
         &TIMES,
     );
 }
+
+#[test]
+fn test_a_tick_made_by_new_is_on_the_show_s_clock_as_the_executor_stamps_it() {
+    assert_eq!(
+        TickContext::new(3, 1.5, 0.1, 1.5).show,
+        rasl_graph::ShowTime {
+            t: 1.5,
+            dt: 0.1,
+            rate: 1.0,
+            clock: rasl_graph::ClockId::SHOW,
+        }
+    );
+}

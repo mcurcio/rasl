@@ -440,7 +440,7 @@ pub enum ClockPiece {
 
 impl ClockPiece {
     /// Wall seconds where it starts.
-    pub fn w0(&self) -> f64 {
+    fn w0(&self) -> f64 {
         match *self {
             Self::Scaled { w0, .. } | Self::Easing { w0, .. } => w0,
         }
@@ -485,18 +485,36 @@ pub trait ParentClock {
     fn rate_from(&mut self, w: f64, eases: &mut Vec<Ease>) -> (f64, f64);
 }
 
-/// The root clock as a parent: wall time, rate 1, never changing.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Root;
-
-impl ParentClock for Root {
-    fn time(&mut self, w: f64) -> ClockTime {
-        ClockTime::root(w)
+/// The rate against the wall clock, from wall time `w` on, of a clock whose ancestors'
+/// schedules are `above` (its parent's first, up to the root's child; none under the root):
+/// a constant, times the eases running above at `w` (appended to `eases`); and the wall
+/// time that form ends (the next start of a piece above; infinite when nothing changes).
+/// What [`ParentClock::rate_from`] answers, from schedules [`ClockSchedule::build`] made:
+/// a held piece multiplies the constant, and an easing piece's form already holds every
+/// ease above it, so the walk stops there. A clock with no pieces (inheriting, or
+/// integrated on the show) adds nothing. Linear in the clocks above.
+pub fn rate_above<'a>(
+    above: impl IntoIterator<Item = &'a ClockSchedule>,
+    w: f64,
+    eases: &mut Vec<Ease>,
+) -> (f64, f64) {
+    let (mut c, mut until) = (1.0, f64::INFINITY);
+    for schedule in above {
+        let Some((piece, next)) = schedule.piece_at(w) else {
+            continue;
+        };
+        until = until.min(next);
+        match piece {
+            ClockPiece::Scaled { k, .. } => c *= k,
+            ClockPiece::Easing {
+                c: own, factors, ..
+            } => {
+                eases.extend(factors.iter().copied());
+                return (c * own, until);
+            }
+        }
     }
-
-    fn rate_from(&mut self, _: f64, _: &mut Vec<Ease>) -> (f64, f64) {
-        (1.0, f64::INFINITY)
-    }
+    (c, until)
 }
 
 /// A clock's show time over wall time, chosen on the control side whenever a rate changes.
@@ -536,9 +554,20 @@ impl ClockSchedule {
         matches!(self, Self::Inherits)
     }
 
+    /// A clock that starts at wall time `w0`, at its parent's time `parent_s` there, with
+    /// own rate `k` held: one piece.
+    pub fn starting(w0: f64, parent_s: f64, k: f64) -> Self {
+        Self::Pieces(Box::new([ClockPiece::Scaled {
+            w0,
+            s0: parent_s,
+            parent_s0: parent_s,
+            k,
+        }]))
+    }
+
     /// The piece that applies at wall time `w`, and the wall time the next one starts
     /// (infinite for the last); `None` for a kind without pieces.
-    pub fn piece_at(&self, w: f64) -> Option<(&ClockPiece, f64)> {
+    fn piece_at(&self, w: f64) -> Option<(&ClockPiece, f64)> {
         let Self::Pieces(pieces) = self else {
             return None;
         };
@@ -636,10 +665,13 @@ impl ClockSchedule {
     /// On the show, at a tick at wall time `w` with its parent's time then: the clock's
     /// time. A closed-form kind gives [`ClockSchedule::at`]'s value and leaves `anchor` at
     /// it; [`ClockSchedule::OnShow`] goes on from `anchor` (the clock's and its parent's
-    /// time at its last tick): a held own rate `k` adds `k` times the parent's advance since
-    /// the segment's anchor, exactly, re-anchored at the first tick of each new segment (or
-    /// of a new rate on the same start); an easing one adds the trapezoid of its own rate
-    /// over the parent's advance since the last tick. Never moves back. Allocates nothing.
+    /// time at its last tick) by the trapezoid rule per tick, as the C++ TWarp did: the
+    /// mean of its own rate at the last tick and now, times the parent's advance since the
+    /// last tick, a step of its own rate included. A held own rate `k` is then anchored
+    /// where its first tick lands, so its later ticks add `k` times the parent's advance
+    /// since that anchor, exactly (the trapezoid of a constant, with no sum of rounding);
+    /// it re-anchors at the first tick of each new segment (or of a new rate on the same
+    /// start). Never moves back. Allocates nothing.
     pub fn step(&self, w: f64, parent: ClockTime, anchor: &mut Anchor) -> ClockTime {
         let Self::OnShow(curve) = self else {
             let time = self.at(w, parent).expect("a closed-form schedule");
@@ -652,21 +684,20 @@ impl ClockSchedule {
             return time;
         };
         match curve.own_piece(w) {
-            (OwnRate::Held(k), start) => {
-                // `!=` also re-anchors a fresh anchor (NaN)
-                if anchor.segment != start || anchor.rel != k {
-                    anchor.segment = start;
-                    anchor.s0 = anchor.s;
-                    anchor.parent_s0 = anchor.parent_s;
-                }
+            // `==` is false for a fresh anchor (NaN) too
+            (OwnRate::Held(k), start) if anchor.segment == start && anchor.rel == k => {
                 let s = (anchor.s0 + k * (parent.s - anchor.parent_s0).max(0.0)).max(anchor.s);
                 anchor.s = s;
                 anchor.parent_s = parent.s;
-                anchor.rel = k;
                 ClockTime {
                     s,
                     rate: k * parent.rate,
                 }
+            }
+            (OwnRate::Held(k), start) => {
+                let time = anchor.trapezoid(k, parent);
+                anchor.segment = start;
+                time
             }
             (OwnRate::Easing(ease), _) => anchor.trapezoid(ease.rate_at(w), parent),
         }
@@ -706,11 +737,6 @@ impl Anchor {
             parent_s,
             rel,
         }
-    }
-
-    /// Its show time at its last tick.
-    pub const fn time(&self) -> f64 {
-        self.s
     }
 
     /// Its own rate (relative to its parent) at its last tick.
@@ -776,23 +802,7 @@ mod tests {
         }
 
         fn rate_from(&mut self, w: f64, eases: &mut Vec<Ease>) -> (f64, f64) {
-            let (mut c, mut until) = (1.0, f64::INFINITY);
-            for schedule in self.chain.schedules[..self.depth].iter().rev() {
-                let Some((piece, next)) = schedule.piece_at(w) else {
-                    continue;
-                };
-                until = until.min(next);
-                match piece {
-                    ClockPiece::Scaled { k, .. } => c *= k,
-                    ClockPiece::Easing {
-                        c: own, factors, ..
-                    } => {
-                        eases.extend(factors.iter().copied());
-                        return (c * own, until);
-                    }
-                }
-            }
-            (c, until)
+            rate_above(self.chain.schedules[..self.depth].iter().rev(), w, eases)
         }
     }
 
@@ -1135,7 +1145,7 @@ mod tests {
         let time = scaled.step(4.0, parent, &mut anchor);
         assert_eq!(Some(time), scaled.at(4.0, parent));
         assert_eq!(
-            (anchor.time(), anchor.parent_s, anchor.own_rate()),
+            (anchor.s, anchor.parent_s, anchor.own_rate()),
             (4.0, 8.0, 0.5)
         );
         assert_eq!(
@@ -1143,7 +1153,7 @@ mod tests {
             parent
         );
         assert_eq!(
-            (anchor.time(), anchor.parent_s, anchor.own_rate()),
+            (anchor.s, anchor.parent_s, anchor.own_rate()),
             (8.0, 8.0, 1.0)
         );
     }
@@ -1162,16 +1172,20 @@ mod tests {
             assert_eq!(time.s, 10.0 + 0.5 * w * w);
             assert_eq!(time.rate, 0.5 * parent(w).rate);
         }
-        // A new segment from 3.5: re-anchored at the first tick in it, so no jump
+        // A step to 2 from 3.5: its first tick takes the trapezoid of the two rates over
+        // the parent's advance, so no jump, and anchors there
         curve.ease_to(3.5, 2.0, 0.0);
-        let at3 = anchor.time();
+        let at3 = anchor.s;
         let time = ClockSchedule::OnShow(curve.clone()).step(4.0, parent(4.0), &mut anchor);
-        assert_eq!(time.s, at3 + 2.0 * (16.0 - 9.0));
+        assert_eq!(time.s, at3 + 0.5 * (0.5 + 2.0) * (16.0 - 9.0));
+        let at4 = anchor.s;
+        let time = ClockSchedule::OnShow(curve.clone()).step(5.0, parent(5.0), &mut anchor);
+        assert_eq!(time.s, at4 + 2.0 * (25.0 - 16.0));
         // A second command with the same start but another rate re-anchors too
         curve.ease_to(3.5, 1.0, 0.0);
-        let at4 = anchor.time();
-        let time = ClockSchedule::OnShow(curve.clone()).step(5.0, parent(5.0), &mut anchor);
-        assert_eq!(time.s, at4 + (25.0 - 16.0));
+        let at5 = anchor.s;
+        let time = ClockSchedule::OnShow(curve.clone()).step(6.0, parent(6.0), &mut anchor);
+        assert_eq!(time.s, at5 + 0.5 * (2.0 + 1.0) * (36.0 - 25.0));
     }
 
     #[test]
@@ -1204,13 +1218,24 @@ mod tests {
         assert_eq!((held.s, held.rate), (6.0, 3.0));
         let clamped = anchor.follow(-1.0, ClockTime::root(4.0));
         assert_eq!((clamped.s, clamped.rate), (7.5, 0.0));
-        // Then its own curve again, from where it was
-        let time = ClockSchedule::OnShow(RateCurve::hold(0.0, 2.0)).step(
-            5.0,
-            ClockTime::root(5.0),
-            &mut anchor,
-        );
-        assert_eq!(time.s, 9.5);
+        // Then its own curve again, from where it was: the trapezoid from 0 to 2 over the
+        // first tick, then 2 times the parent's advance
+        let curve = ClockSchedule::OnShow(RateCurve::hold(0.0, 2.0));
+        assert_eq!(curve.step(5.0, ClockTime::root(5.0), &mut anchor).s, 8.5);
+        assert_eq!(curve.step(6.0, ClockTime::root(6.0), &mut anchor).s, 10.5);
+    }
+
+    /// The root clock as a parent: wall time, rate 1, never changing.
+    struct Root;
+
+    impl ParentClock for Root {
+        fn time(&mut self, w: f64) -> ClockTime {
+            ClockTime::root(w)
+        }
+
+        fn rate_from(&mut self, w: f64, eases: &mut Vec<Ease>) -> (f64, f64) {
+            rate_above([], w, eases)
+        }
     }
 
     /// A parent frozen at one time and rate.

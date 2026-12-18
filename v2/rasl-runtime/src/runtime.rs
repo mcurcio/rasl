@@ -264,17 +264,17 @@ impl RuntimeHandle {
     /// Move the clock of the graph at path `clock` ([`ClockCommand`]; `""` is the show's,
     /// a nested graph's is its path id, `left` or `left/inner`): set its rate, start it or
     /// stop it, each eased over wall seconds; every graph inside it follows. Applied by the
-    /// control side at its next turn (to the clocks of an update it has installed, if one is
-    /// in flight),
-    /// from a moment just ahead of now (20 ms on the show thread), so show time stays
-    /// continuous unless the control side is late by more than that lead: then a stepped
-    /// `SetRate` or `Stop` jumps show time by the rate change times the lateness (eased
-    /// commands start at the rate showing, so their error is tiny). A command holds until
-    /// a plan update changes that clock.
+    /// control side at its next turn (while a plan update is in flight, once the show has
+    /// taken it), from a moment just ahead of now (20 ms on the show thread), so show time
+    /// stays continuous unless the control side is late by more than that lead: then a
+    /// stepped `SetRate` or `Stop` jumps show time by the rate change times the lateness
+    /// (eased commands start at the rate showing, so their error is tiny). A command holds
+    /// until a plan update edits that clock's config rate (decision 9).
     ///
-    /// # Errors
-    /// [`ClockError::NoSuchClock`] when the running plan declares no such clock (checked
-    /// when the command is applied, so it is only logged; this call does not fail).
+    /// This call does not fail: the command is checked when it is applied, and refused
+    /// with a logged `clock_command_refused` when the running plan declares no such clock
+    /// ([`ClockError::NoSuchClock`]) or its rate or seconds is not a finite number
+    /// ([`ClockError::Command`]).
     pub fn clock(&self, clock: &str, command: ClockCommand) {
         self.shared
             .clock_commands
@@ -609,12 +609,16 @@ impl Runtime {
     /// themselves.
     ///
     /// # Errors
-    /// [`ClockError::NoSuchClock`] when the plan has no graph at path `name`.
+    /// [`ClockError::NoSuchClock`] when the plan has no graph at path `name`;
+    /// [`ClockError::Command`] when the command's rate or seconds is not a finite number.
     pub fn clock_command(&mut self, name: &str, command: ClockCommand) -> Result<(), ClockError> {
         let id = self
             .clocks
             .id(name)
             .ok_or_else(|| ClockError::NoSuchClock(name.to_owned()))?;
+        if !command.is_valid() {
+            return Err(ClockError::Command(name.to_owned()));
+        }
         let now = self.wall_now();
         self.clocks.command(id, command, now);
         Ok(())
@@ -1089,7 +1093,8 @@ impl Runtime {
                 self.plan = Arc::clone(&show.plan);
                 // An update the show never swapped in is over: the clocks are the ones the
                 // show stopped on, and commands flow again
-                self.clocks.settle(show.executor.clocks.generation());
+                self.clocks
+                    .settle(show.executor.clocks.generation(), self.wall_now());
                 self.shared.applying.store(false, Ordering::SeqCst);
                 let mut show = show;
                 show.reports = true;
@@ -1135,8 +1140,9 @@ impl Runtime {
                 }
             },
             Ret::Retired(retired) => {
-                // The show took the swap, and its clocks: commands held for it go now
-                self.clocks.commit();
+                // The show took the swap, and its clocks: the update's rate edits and the
+                // commands held for it go now
+                self.clocks.commit(self.wall_now());
                 self.apply_clock_commands();
                 self.retire(*retired).await;
                 if let Some(update) = flight.update.take() {
@@ -1193,7 +1199,7 @@ impl Runtime {
                 let (swap, summary) = self.start_incoming(*prepared).await;
                 flight.summary = Some(summary);
                 let retired = self.show_mut().swap(swap);
-                self.clocks.commit();
+                self.clocks.commit(self.wall_now());
                 self.retire(retired).await;
                 Ok(())
             }
@@ -1231,18 +1237,18 @@ impl Runtime {
         } = prepared;
         let fades = Fades::new(update.transition, fades, self.fades_live, &update.plan);
         // New show clocks are worked out now, from the clocks as commands have left them,
-        // and published under a new generation that the show takes at the swap
+        // and published under a new generation that the show takes at the swap; kept clocks
+        // change only once it has (their rate edits, and commands meanwhile, wait for the
+        // commit), so the swap may come however late
         let clocks = (update.plan.clocks != self.plan.clocks
             || update.plan.clock_inputs != self.plan.clock_inputs)
             .then(|| {
-                let now = self.wall_now();
-                let at = now + self.clocks.lead();
+                let at = self.wall_now() + self.clocks.lead();
                 let next = self.clocks.reconfigure(
                     &update.plan.clocks,
                     &update.plan.clock_inputs,
                     update.transition,
                     at,
-                    now,
                 );
                 self.clocks.install(next, &update.plan.clock_inputs)
             });

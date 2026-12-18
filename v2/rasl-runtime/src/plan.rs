@@ -204,7 +204,9 @@ impl Default for RunPlan {
             output_types: BTreeMap::new(),
             input_programs: BTreeMap::new(),
             settings: BTreeMap::new(),
-            clocks: vec![crate::clocks::ClockSpec::show(1.0)],
+            clocks: vec![crate::clocks::ClockSpec::show(
+                crate::clocks::ClockSpec::DEFAULT_RATE,
+            )],
             node_clocks: BTreeMap::new(),
             clock_inputs: Vec::new(),
         }

@@ -266,3 +266,42 @@ async fn test_a_node_on_a_clock_whose_id_changes_keeps_its_show_dt() {
     }
     assert!(approx(log.ticks[6].show.t, 0.3));
 }
+
+#[tokio::test]
+async fn test_a_command_whose_rate_or_seconds_is_not_a_number_is_refused() {
+    let (plan, _) = two_sinks();
+    let mut refused = Vec::new();
+    let (slow, _) = run(plan, 10, |n, rt| {
+        if n == 5 {
+            for command in [
+                ClockCommand::SetRate {
+                    rate: f64::NAN,
+                    seconds: 0.0,
+                },
+                ClockCommand::SetRate {
+                    rate: f64::INFINITY,
+                    seconds: 0.0,
+                },
+                ClockCommand::SetRate {
+                    rate: 1.0,
+                    seconds: f64::NAN,
+                },
+                ClockCommand::Stop {
+                    seconds: f64::INFINITY,
+                },
+                ClockCommand::Start { seconds: f64::NAN },
+            ] {
+                refused.push(rt.clock_command("half", command));
+            }
+        }
+    })
+    .await;
+    assert!(
+        refused
+            .iter()
+            .all(|r| *r == Err(ClockError::Command("half".into()))),
+        "{refused:?}"
+    );
+    // The clock runs on at half speed
+    assert!(shows(&slow).iter().all(|(_, _, rate)| *rate == 0.5));
+}

@@ -45,10 +45,14 @@
 //!   update ([`crate::UpdateRefused::ClockMoved`], [`crate::UpdateRefused::ClockReparented`]).
 //!   The control side builds the new schedules and the show's table, publishes the
 //!   schedules under a new generation (which the show ignores until the swap), and hands the
-//!   table to the show in the swap; the old one comes back to be freed. The control side
-//!   keeps the clocks it replaced until the show has taken the new ones
-//!   ([`ClockControl::commit`]), and goes back to them if it never does
-//!   ([`ClockControl::rollback`]).
+//!   table to the show in the swap; the old one comes back to be freed. A kept clock's
+//!   schedule is the one the show runs (or, when it becomes integrated, one the show
+//!   anchors at the swap), so however late the show takes the swap, no kept clock moves.
+//!   Its config rate edit, and every command that comes meanwhile, wait until the show has
+//!   taken the update ([`ClockControl::commit`]) and then apply from a moment just ahead,
+//!   like any command. The control side keeps the clocks it replaced until then, and goes
+//!   back to them if the show never takes the update ([`ClockControl::rollback`]: the held
+//!   commands are dropped and logged).
 //! - **Integrated clocks across an update:** a kept integrated clock carries its anchor
 //!   through the swap, so its time goes on from the last tick; one whose input the update
 //!   removes keeps integrating at its own rate curve, continuously. A kept clock that
@@ -65,9 +69,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use rasl_graph::mailbox::{mailbox, Bell, Mailbox, MailboxReader};
-use rasl_graph::{ClockId, ClockInput};
+use rasl_graph::{followed_clocks, integrated_clocks, ClockId, ClockInput};
 use rasl_signal::timewarp::{
-    Anchor, ClockPiece, ClockSchedule, ClockTime, Ease, GaussRules, ParentClock, RateCurve,
+    rate_above, Anchor, ClockSchedule, ClockTime, Ease, GaussRules, ParentClock, RateCurve,
 };
 
 pub use rasl_graph::ClockSpec;
@@ -123,6 +127,9 @@ pub enum ClockError {
     /// A command named a clock the plan does not declare.
     #[error("no clock named '{0}'")]
     NoSuchClock(String),
+    /// A command whose rate or seconds is not a finite number.
+    #[error("clock '{0}': a command's rate and seconds must be finite numbers")]
+    Command(String),
 }
 
 /// Check a plan's clocks and node placements, in time linear in their number.
@@ -187,17 +194,6 @@ pub fn check_clock_inputs(clocks: &[ClockSpec], inputs: &[ClockInput]) -> Result
     Ok(())
 }
 
-/// Per clock of `clocks` by id (0 the root): whether a live rate input of `inputs` drives it.
-fn followed(clocks: usize, inputs: &[ClockInput]) -> Vec<bool> {
-    let mut followed = vec![false; clocks + 1];
-    for input in inputs {
-        if let Some(slot) = followed.get_mut(input.clock.index()) {
-            *slot = true;
-        }
-    }
-    followed
-}
-
 /// Every clock's schedule, by [`ClockId`] (index 0 is the root). Immutable once published;
 /// a schedule a command or update did not change is the same allocation as in the set
 /// before.
@@ -234,8 +230,19 @@ impl ClockSet {
         Some(time)
     }
 
+    /// Whether `clock`'s time has a closed form, so it and every node on it can be sought:
+    /// `false` for an unknown clock and for one integrated on the show (it follows a live
+    /// rate input, has followed one in this run, or sits in such a clock), exactly when
+    /// [`ClockSet::at`] gives `None`. The running show's answer: a clock stays forward-only
+    /// after an update removes its live input, though the new plan alone
+    /// ([`rasl_graph::ExecutionPlan::seekability`]) would call it seekable.
+    pub fn is_seekable(&self, clock: ClockId) -> bool {
+        self.at(clock, 0.0).is_some()
+    }
+
     /// `clock`'s schedule, the root's (index 0) included.
-    pub fn schedule(&self, clock: ClockId) -> Option<&Arc<ClockSchedule>> {
+    #[cfg(test)]
+    pub(crate) fn schedule(&self, clock: ClockId) -> Option<&Arc<ClockSchedule>> {
         self.schedules.get(clock.index())
     }
 
@@ -283,8 +290,19 @@ impl Times {
         };
         for &id in chain.iter().rev() {
             // Only clocks with closed forms are asked for: an integrated clock holds only
-            // integrated clocks, whose schedules are never built from their parent's
-            time = schedules[id].at(w, time).unwrap_or(time);
+            // integrated clocks ([`integrated_clocks`]), whose schedules are never built
+            // from their parent's
+            time = match schedules[id].at(w, time) {
+                Some(time) => time,
+                None => {
+                    debug_assert!(
+                        false,
+                        "clock {id} is integrated: no closed form to build on"
+                    );
+                    tracing::error!(clock = id, "clock_schedule_built_on_an_integrated_clock");
+                    time
+                }
+            };
             self.memo.insert((id, key), time);
         }
         time
@@ -311,37 +329,34 @@ impl ParentClock for Above<'_> {
     }
 
     fn rate_from(&mut self, w: f64, eases: &mut Vec<Ease>) -> (f64, f64) {
-        let (mut c, mut until) = (1.0, f64::INFINITY);
-        let mut id = self.parent;
-        while id != 0 {
-            if let Some((piece, next)) = self.schedules[id].piece_at(w) {
-                until = until.min(next);
-                match piece {
-                    ClockPiece::Scaled { k, .. } => c *= k,
-                    ClockPiece::Easing {
-                        c: own, factors, ..
-                    } => {
-                        // Its form already holds every ease above it
-                        eases.extend(factors.iter().copied());
-                        return (c * own, until);
-                    }
-                }
-            }
-            id = self.parents[id].index();
-        }
-        (c, until)
+        let (schedules, parents) = (self.schedules, self.parents);
+        // Its parent, then each clock above it, up to the root's child
+        let above = std::iter::successors(Some(self.parent), |&id| {
+            (id != 0).then(|| parents[id].index())
+        })
+        .take_while(|&id| id != 0)
+        .map(|id| &*schedules[id]);
+        rate_above(above, w, eases)
     }
 }
 
-/// A schedule that starts at wall time `w0`, at its parent's time `parent_s` there, with
-/// own rate `k`.
-fn starting(w0: f64, parent_s: f64, k: f64) -> ClockSchedule {
-    ClockSchedule::Pieces(Box::new([ClockPiece::Scaled {
-        w0,
-        s0: parent_s,
-        parent_s0: parent_s,
-        k,
-    }]))
+/// The schedule of a clock that starts at wall time `at` at its config rate `rate`:
+/// integrated on the show when `on_show` (rule 2: it starts at its parent's time, which
+/// the show takes); else, at [`ClockSpec::DEFAULT_RATE`] (no live input, nobody has slowed
+/// it), its parent's time copied; else its parent's time then (`parent_s`) at `rate`.
+fn first_schedule(
+    rate: f64,
+    on_show: bool,
+    at: f64,
+    parent_s: impl FnOnce() -> f64,
+) -> ClockSchedule {
+    if on_show {
+        ClockSchedule::OnShow(RateCurve::hold(at, rate))
+    } else if rate == ClockSpec::DEFAULT_RATE {
+        ClockSchedule::Inherits
+    } else {
+        ClockSchedule::starting(at, parent_s(), rate)
+    }
 }
 
 /// `clock`'s schedule rebuilt from wall time `from` for its own rate `curve`, under the
@@ -377,15 +392,6 @@ fn rebuild(
     Arc::new(schedule)
 }
 
-/// Each clock's children, by id, from each clock's parent.
-fn children_of(parents: &[ClockId]) -> Vec<Vec<usize>> {
-    let mut children = vec![Vec::new(); parents.len()];
-    for (id, parent) in parents.iter().enumerate().skip(1) {
-        children[parent.index()].push(id);
-    }
-    children
-}
-
 /// Each clock's id by name.
 fn index_of(specs: &[ClockSpec]) -> HashMap<Arc<str>, ClockId> {
     specs
@@ -408,6 +414,11 @@ pub(crate) struct Reconfigured {
     carried: Vec<Option<usize>>,
     /// Per new clock (by id), whether its time is integrated on the show.
     integrated: Vec<bool>,
+    /// The kept clocks whose config rate the update edits, by new id, with the new rate:
+    /// applied when the show has taken the update ([`ClockControl::commit`]).
+    edits: Vec<(usize, f64)>,
+    /// Wall seconds a config rate edit eases over.
+    transition: f64,
     pub(crate) set: Arc<ClockSet>,
 }
 
@@ -422,6 +433,12 @@ struct Saved {
     parents: Vec<ClockId>,
     generation: u64,
     set: Arc<ClockSet>,
+    /// The installed update's config rate edits and their transition, applied at the commit.
+    edits: Vec<(usize, f64)>,
+    transition: f64,
+    /// Commands that came while the show had not taken the update, in order, for the
+    /// installed clocks: applied at the commit.
+    held: Vec<(ClockId, ClockCommand)>,
 }
 
 /// One clock's entry in the show's table at a tick.
@@ -496,8 +513,6 @@ pub(crate) struct ClockControl {
     index: HashMap<Arc<str>, ClockId>,
     /// Each clock's parent, by id (the root's is itself).
     parents: Vec<ClockId>,
-    /// Each clock's children, by id.
-    children: Vec<Vec<usize>>,
     /// Own rate curve per clock, by id; index 0 (the root) unused.
     curves: Vec<RateCurve>,
     current: Arc<ClockSet>,
@@ -510,8 +525,9 @@ pub(crate) struct ClockControl {
     running: Vec<f64>,
     /// The generation of the clocks published.
     generation: u64,
-    /// Per clock by id: whether its time is integrated on the show (a live rate input, one
-    /// it had before an update removed it, or a clock above it that is integrated).
+    /// Per clock by id: whether its time is integrated on the show
+    /// ([`integrated_clocks`]: a live rate input, one it had in this run, or a clock above
+    /// it that is integrated).
     integrated: Vec<bool>,
     /// The Gauss rules built so far, by point count.
     rules: GaussRules,
@@ -527,35 +543,45 @@ impl std::fmt::Debug for ClockControl {
     }
 }
 
+/// One change to a clock's own rate, applied by [`ClockControl::apply`].
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    /// A plan update's config rate edit to `rate`, eased over `seconds` (decision 9).
+    Edit { id: usize, rate: f64, seconds: f64 },
+    /// A rate command.
+    Command { id: usize, command: ClockCommand },
+}
+
+impl ClockCommand {
+    /// Whether its rate and seconds are finite numbers. A negative rate is taken as 0, and
+    /// negative seconds as 0 (a step).
+    pub fn is_valid(&self) -> bool {
+        match *self {
+            Self::SetRate { rate, seconds } => rate.is_finite() && seconds.is_finite(),
+            Self::Start { seconds } | Self::Stop { seconds } => seconds.is_finite(),
+        }
+    }
+}
+
 impl ClockControl {
     /// The clocks of a plan starting at wall time 0, with its live rate inputs, and the
     /// show's end. `specs` and `inputs` must have passed [`check_clocks`] and
     /// [`check_clock_inputs`].
     pub(crate) fn new(specs: &[ClockSpec], inputs: &[ClockInput]) -> (Self, ShowClocks) {
-        let followed = followed(specs.len(), inputs);
         let parents: Vec<ClockId> = std::iter::once(ClockId::ROOT)
             .chain(specs.iter().map(|s| s.parent))
             .collect();
         let curves: Vec<RateCurve> = std::iter::once(RateCurve::hold(0.0, 1.0))
             .chain(specs.iter().map(|s| RateCurve::hold(0.0, s.rate)))
             .collect();
-        // At or below a live input, parents first
-        let mut integrated = followed.clone();
-        for id in 1..integrated.len() {
-            integrated[id] |= integrated[parents[id].index()];
-        }
+        let integrated = integrated_clocks(specs, inputs, |_| false);
         let mut times = Times::default();
         let mut schedules = vec![Arc::new(ClockSchedule::Inherits)];
         for (i, spec) in specs.iter().enumerate() {
             let id = i + 1;
-            let schedule = if integrated[id] {
-                ClockSchedule::OnShow(curves[id].clone())
-            } else if spec.rate == 1.0 {
-                ClockSchedule::Inherits
-            } else {
-                let parent = times.of(&schedules, &parents, spec.parent.index(), 0.0);
-                starting(0.0, parent.s, spec.rate)
-            };
+            let schedule = first_schedule(spec.rate, integrated[id], 0.0, || {
+                times.of(&schedules, &parents, spec.parent.index(), 0.0).s
+            });
             schedules.push(Arc::new(schedule));
         }
         let set = Arc::new(ClockSet {
@@ -573,7 +599,6 @@ impl ClockControl {
             .collect();
         let control = Self {
             index: index_of(specs),
-            children: children_of(&parents),
             specs: specs.to_vec(),
             curves,
             current: Arc::clone(&set),
@@ -600,7 +625,7 @@ impl ClockControl {
             table,
             t: 0.0,
             parents,
-            live: Live::of(&followed),
+            live: Live::of(&followed_clocks(specs.len(), inputs)),
         };
         (control, show)
     }
@@ -611,7 +636,7 @@ impl ClockControl {
     }
 
     /// The schedules now published.
-    #[cfg_attr(not(test), allow(dead_code, reason = "only the tests read it today"))]
+    #[cfg(test)]
     pub(crate) fn current(&self) -> &Arc<ClockSet> {
         &self.current
     }
@@ -625,7 +650,7 @@ impl ClockControl {
     }
 
     /// Whether `clock`'s time is integrated on the show.
-    #[cfg_attr(not(test), allow(dead_code, reason = "only the tests read it today"))]
+    #[cfg(test)]
     pub(crate) fn is_integrated(&self, clock: ClockId) -> bool {
         self.integrated.get(clock.index()).copied().unwrap_or(false)
     }
@@ -636,71 +661,81 @@ impl ClockControl {
     }
 
     /// Apply `command` to `clock` (any but the root) from wall time `now + lead` and
-    /// publish the new schedules: the clock's, and those of the clocks below it whose own
-    /// rate eases then (a held or inherited rate follows its parent by itself, and an
-    /// integrated clock steps from its parent on the show). An integrated clock takes the
-    /// new rate curve as it is: the show re-anchors it where the new segment starts. `now`
-    /// is the wall clock (`tick.t`) now. Linear in the clocks below it.
+    /// publish the new schedules; `now` is the wall clock (`tick.t`) now. While an
+    /// installed update waits for the show to take it, the command is held and applied at
+    /// the commit ([`ClockControl::commit`]), so the clocks the show runs never change under
+    /// it. A command that is not [valid](ClockCommand::is_valid) changes nothing (the
+    /// runtime refuses it first). See [`ClockControl::apply`] for the cost.
     pub(crate) fn command(&mut self, clock: ClockId, command: ClockCommand, now: f64) {
         let id = clock.index();
-        if id == 0 || id >= self.curves.len() {
+        debug_assert!(command.is_valid(), "the runtime refuses {command:?}");
+        if id == 0 || id >= self.curves.len() || !command.is_valid() {
             return;
         }
-        let at = now + self.lead;
-        let (rate, seconds) = match command {
-            ClockCommand::SetRate { rate, seconds } => (rate.max(0.0), seconds),
-            ClockCommand::Start { seconds } => (self.running[id], seconds),
-            ClockCommand::Stop { seconds } => (0.0, seconds),
-        };
-        let seconds = if seconds.is_finite() {
-            seconds.max(0.0)
-        } else {
-            0.0
-        };
-        let rate = if rate.is_finite() { rate } else { return };
-        if rate > 0.0 {
-            self.running[id] = rate;
+        if let Some(saved) = &mut self.saved {
+            saved.held.push((clock, command));
+            return;
         }
-        self.curves[id].ease_to(at, rate, seconds);
-        self.curves[id].compact(now);
+        self.apply(&[Change::Command { id, command }], now);
+    }
+
+    /// Apply `changes`, in order, to the clocks' own rate curves from wall time
+    /// `now + lead`, and publish the new schedules: those of the clocks changed, and of the
+    /// clocks below them whose own rate eases then (a held or inherited rate follows its
+    /// parent by itself, and an integrated clock steps from its parent on the show). An
+    /// integrated clock takes its new rate curve as it is: the show re-anchors it where the
+    /// new segment starts. One pass over the clocks, parents first: linear in the number of
+    /// clocks (the published set is a new table of every clock's schedule, sharing those
+    /// that did not change), plus the cost of each schedule rebuilt.
+    fn apply(&mut self, changes: &[Change], now: f64) {
+        let at = now + self.lead;
+        let mut touched = vec![false; self.curves.len()];
+        for &change in changes {
+            let (id, rate, seconds) = match change {
+                Change::Edit { id, rate, seconds } => (id, rate, seconds),
+                Change::Command { id, command } => match command {
+                    ClockCommand::SetRate { rate, seconds } => (id, rate.max(0.0), seconds),
+                    ClockCommand::Start { seconds } => (id, self.running[id], seconds),
+                    ClockCommand::Stop { seconds } => (id, 0.0, seconds),
+                },
+            };
+            if rate > 0.0 {
+                // A config rate edit ends a command's hold too (decision 9)
+                self.running[id] = rate;
+            }
+            self.curves[id].ease_to(at, rate, seconds.max(0.0));
+            self.curves[id].compact(now);
+            touched[id] = true;
+        }
         let mut schedules = self.current.schedules.clone();
-        if self.integrated[id] {
-            schedules[id] = Arc::new(ClockSchedule::OnShow(self.curves[id].clone()));
-        } else {
-            let mut times = Times::default();
-            schedules[id] = rebuild(
-                &schedules,
-                &self.parents,
-                &mut times,
-                &mut self.rules,
-                id,
-                &self.curves[id],
-                at,
-                now,
-            );
-            // Below it, parents first; an integrated clock and every clock below it step
-            // from their parents on the show
-            let mut below: Vec<usize> = self.children[id].iter().rev().copied().collect();
-            while let Some(d) = below.pop() {
-                if self.integrated[d] {
-                    continue;
+        // Whether a clock's schedule, or one above it, changes from `at` on
+        let mut changed = vec![false; schedules.len()];
+        let mut times = Times::default();
+        for id in 1..schedules.len() {
+            if self.integrated[id] {
+                // It and every clock below it step from their parents on the show
+                if touched[id] {
+                    schedules[id] = Arc::new(ClockSchedule::OnShow(self.curves[id].clone()));
                 }
-                below.extend(self.children[d].iter().rev());
-                if schedules[d].inherits() || !self.curves[d].eases_after(at) {
-                    continue;
-                }
-                self.curves[d].compact(now);
-                schedules[d] = rebuild(
+                continue;
+            }
+            let parent = self.parents[id].index();
+            let follows =
+                changed[parent] && !schedules[id].inherits() && self.curves[id].eases_after(at);
+            if touched[id] || follows {
+                self.curves[id].compact(now);
+                schedules[id] = rebuild(
                     &schedules,
                     &self.parents,
                     &mut times,
                     &mut self.rules,
-                    d,
-                    &self.curves[d],
+                    id,
+                    &self.curves[id],
                     at,
                     now,
                 );
             }
+            changed[id] = touched[id] || changed[parent];
         }
         let set = ClockSet {
             schedules,
@@ -711,104 +746,67 @@ impl ClockControl {
     }
 
     /// The clocks `specs` (checked by [`check_clocks`]), with the live rate inputs `inputs`
-    /// (checked by [`check_clock_inputs`]), would have from wall time `at` if a plan update
-    /// brought them now, with a config rate edit eased over `transition` wall seconds: see
-    /// the module docs. A kept clock keeps its parent (a plan update that moves one is
-    /// refused before this). A clock is integrated when it follows a live input, was
-    /// integrated, or sits in an integrated clock. Publishes nothing;
-    /// [`ClockControl::install`] applies it. Linear in the number of clocks.
+    /// (checked by [`check_clock_inputs`]), as a plan update brings them, new clocks
+    /// starting from wall time `at`: see the module docs. A kept clock keeps its schedule
+    /// (a new one when it becomes integrated, which the show anchors where it is at the
+    /// swap) and its parent (a plan update that moves one is refused before this); a config
+    /// rate edit, eased over `transition` wall seconds, waits for the show to take the
+    /// update ([`ClockControl::commit`]), so a swap however late never moves a kept clock.
+    /// Integrated clocks follow [`integrated_clocks`], this run's record included.
+    /// Publishes nothing; [`ClockControl::install`] applies it. Linear in the number of
+    /// clocks.
     pub(crate) fn reconfigure(
         &mut self,
         specs: &[ClockSpec],
         inputs: &[ClockInput],
         transition: f64,
         at: f64,
-        now: f64,
     ) -> Reconfigured {
-        let transition = transition.max(0.0);
         let parents: Vec<ClockId> = std::iter::once(ClockId::ROOT)
             .chain(specs.iter().map(|s| s.parent))
             .collect();
-        let followed = followed(specs.len(), inputs);
+        let kept: Vec<Option<usize>> = specs
+            .iter()
+            .map(|spec| self.id(&spec.name).map(ClockId::index))
+            .collect();
+        // Once integrated, until the clock is removed or the show restarts (rule 3)
+        let integrated = integrated_clocks(specs, inputs, |id| {
+            kept[id - 1].is_some_and(|j| self.integrated[j])
+        });
         let mut curves = vec![RateCurve::hold(0.0, 1.0)];
         let mut running = vec![1.0];
         let mut carried = vec![Some(0)];
-        let mut integrated = vec![false];
-        // Whether a clock's schedule, or one above it, changes from `at` on
-        let mut changed = vec![false];
+        let mut edits = Vec::new();
         let mut schedules = vec![Arc::new(ClockSchedule::Inherits)];
         let mut times = Times::default();
         for (i, spec) in specs.iter().enumerate() {
             let id = i + 1;
-            let parent = spec.parent.index();
-            let old = self.id(&spec.name).map(ClockId::index);
-            // Once integrated, until the clock is removed or the show restarts (rule 3)
-            let on_show =
-                followed[id] || integrated[parent] || old.is_some_and(|j| self.integrated[j]);
-            let (curve, run) = match old {
+            let (curve, run, schedule) = match kept[i] {
                 Some(j) => {
-                    let mut curve = self.curves[j].clone();
-                    let mut run = self.running[j];
-                    let edited = spec.rate != self.specs[j - 1].rate;
-                    if edited {
-                        // A config rate edit ends a command's hold (decision 9)
-                        if spec.rate > 0.0 {
-                            run = spec.rate;
-                        }
-                        curve.ease_to(at, spec.rate, transition);
+                    if spec.rate != self.specs[j - 1].rate {
+                        edits.push((id, spec.rate));
                     }
-                    let kept = Arc::clone(&self.current.schedules[j]);
-                    if on_show {
-                        let was_on_show = matches!(*kept, ClockSchedule::OnShow(_));
-                        if edited || !was_on_show {
-                            curve.compact(now);
-                            schedules.push(Arc::new(ClockSchedule::OnShow(curve.clone())));
+                    let schedule = &self.current.schedules[j];
+                    let schedule =
+                        if integrated[id] && !matches!(**schedule, ClockSchedule::OnShow(_)) {
+                            Arc::new(ClockSchedule::OnShow(self.curves[j].clone()))
                         } else {
-                            schedules.push(kept);
-                        }
-                        changed.push(true);
-                    } else {
-                        schedules.push(kept);
-                        let follows =
-                            changed[parent] && !schedules[id].inherits() && curve.eases_after(at);
-                        if edited || follows {
-                            curve.compact(now);
-                            schedules[id] = rebuild(
-                                &schedules,
-                                &parents,
-                                &mut times,
-                                &mut self.rules,
-                                id,
-                                &curve,
-                                at,
-                                now,
-                            );
-                        }
-                        changed.push(edited || follows || changed[parent]);
-                    }
-                    (curve, run)
+                            Arc::clone(schedule)
+                        };
+                    (self.curves[j].clone(), self.running[j], schedule)
                 }
                 None => {
-                    let curve = RateCurve::hold(at, spec.rate);
-                    let schedule = if on_show {
-                        // Starts at its parent's time, which the show takes at the swap
-                        ClockSchedule::OnShow(curve.clone())
-                    } else if spec.rate == 1.0 {
-                        // Inherits from the moment it is added
-                        ClockSchedule::Inherits
-                    } else {
-                        let parent_s = times.of(&schedules, &parents, parent, at).s;
-                        starting(at, parent_s, spec.rate)
-                    };
-                    schedules.push(Arc::new(schedule));
-                    changed.push(true);
-                    (curve, if spec.rate > 0.0 { spec.rate } else { 1.0 })
+                    let schedule = first_schedule(spec.rate, integrated[id], at, || {
+                        times.of(&schedules, &parents, spec.parent.index(), at).s
+                    });
+                    let run = if spec.rate > 0.0 { spec.rate } else { 1.0 };
+                    (RateCurve::hold(at, spec.rate), run, Arc::new(schedule))
                 }
             };
-            integrated.push(on_show);
+            schedules.push(schedule);
             curves.push(curve);
             running.push(run);
-            carried.push(old);
+            carried.push(kept[i]);
         }
         Reconfigured {
             specs: specs.to_vec(),
@@ -822,6 +820,8 @@ impl ClockControl {
             parents,
             carried,
             integrated,
+            edits,
+            transition: transition.max(0.0),
         }
     }
 
@@ -841,6 +841,8 @@ impl ClockControl {
             parents,
             carried,
             integrated,
+            edits,
+            transition,
             set,
         } = reconfigured;
         let saved = Saved {
@@ -851,9 +853,11 @@ impl ClockControl {
             parents: std::mem::replace(&mut self.parents, parents),
             generation: self.generation,
             set: Arc::clone(&self.current),
+            edits,
+            transition,
+            held: Vec::new(),
         };
         self.index = index_of(&self.specs);
-        self.children = children_of(&self.parents);
         // Updates are serialized: each install is committed or rolled back before the next
         debug_assert!(self.saved.is_none(), "an install waits for the last swap");
         self.saved = Some(saved);
@@ -864,42 +868,70 @@ impl ClockControl {
         ClockSwap {
             generation: self.generation,
             parents: self.parents.clone(),
-            live: Live::of(&followed(self.specs.len(), inputs)),
+            live: Live::of(&followed_clocks(self.specs.len(), inputs)),
             table: vec![TableEntry::root(0.0); self.parents.len()],
             carried,
             inputs: swap_inputs,
         }
     }
 
-    /// The show took the clocks last installed: forget the ones they replaced.
-    pub(crate) fn commit(&mut self) {
-        self.saved = None;
+    /// The show took the clocks last installed, at about wall time `now`: forget the ones
+    /// they replaced, then apply the update's config rate edits and the commands held for
+    /// it, in that order, from `now + lead`.
+    pub(crate) fn commit(&mut self, now: f64) {
+        let Some(saved) = self.saved.take() else {
+            return;
+        };
+        let changes: Vec<Change> = saved
+            .edits
+            .iter()
+            .map(|&(id, rate)| Change::Edit {
+                id,
+                rate,
+                seconds: saved.transition,
+            })
+            .chain(saved.held.iter().map(|&(clock, command)| Change::Command {
+                id: clock.index(),
+                command,
+            }))
+            .collect();
+        if !changes.is_empty() {
+            self.apply(&changes, now);
+        }
     }
 
-    /// At the end of a run, with the generation of the clocks the show stopped on: keep the
-    /// installed clocks if it took them, else go back to the ones they replaced. Covers every
-    /// way a swap can be lost (never sent, or sent to a show that stopped or failed first).
-    pub(crate) fn settle(&mut self, shown: u64) {
+    /// At the end of a run at wall time `now`, with the generation of the clocks the show
+    /// stopped on: keep the installed clocks if it took them, else go back to the ones they
+    /// replaced. Covers every way a swap can be lost (never sent, or sent to a show that
+    /// stopped or failed first).
+    pub(crate) fn settle(&mut self, shown: u64, now: f64) {
         if self.saved.as_ref().is_some_and(|s| s.generation == shown) {
             self.rollback();
         }
-        self.commit();
+        self.commit(now);
     }
 
     /// The show will never take the clocks last installed (the run stopped with the swap
     /// unsent, or the show thread failed): go back to the ones they replaced and publish
-    /// those again, so commands reach the clocks the show runs.
+    /// those again, so commands reach the clocks the show runs. The update's rate edits and
+    /// the commands held for it are dropped, and logged.
     pub(crate) fn rollback(&mut self) {
         let Some(saved) = self.saved.take() else {
             return;
         };
+        for (clock, command) in &saved.held {
+            let name = self
+                .specs
+                .get(clock.index().wrapping_sub(1))
+                .map(|s| &*s.name);
+            tracing::warn!(clock = ?name, command = ?command, "clock_command_dropped");
+        }
         self.specs = saved.specs;
         self.curves = saved.curves;
         self.running = saved.running;
         self.integrated = saved.integrated;
         self.parents = saved.parents;
         self.index = index_of(&self.specs);
-        self.children = children_of(&self.parents);
         self.generation = saved.generation;
         self.publish(saved.set);
     }
@@ -979,7 +1011,7 @@ impl ShowClocks {
             self.current = Arc::clone(latest);
         }
         self.t = t;
-        let count = self.table.len().min(self.current.len());
+        let count = self.sized();
         if count == 0 {
             return;
         }
@@ -1035,7 +1067,7 @@ impl ShowClocks {
         };
         // `swap.live` and `swap.table` now hold the old states and the last tick's entries
         let t = self.t;
-        let count = self.table.len().min(self.current.len());
+        let count = self.sized();
         if count > 0 {
             self.table[0] = TableEntry::root(t);
         }
@@ -1118,10 +1150,32 @@ impl ShowClocks {
         }
     }
 
-    /// `clock`'s entry at this tick; the root's for a clock not in the table.
+    /// How many clocks the table and the schedules both hold: the same number, since the
+    /// control side sizes the table for the schedules of its generation. A mismatch is a bug:
+    /// it fails a debug build and is logged (the clocks past the shorter then stand still).
+    fn sized(&self) -> usize {
+        let (table, schedules) = (self.table.len(), self.current.len());
+        if table != schedules {
+            debug_assert_eq!(
+                table, schedules,
+                "the show's table is sized for its schedules"
+            );
+            tracing::error!(table, schedules, "clock_table_mismatch");
+        }
+        table.min(schedules)
+    }
+
+    /// `clock`'s entry at this tick. Every node's clock is in the table (the plan's clocks
+    /// were checked with its nodes, [`check_clocks`]); one that is not is a bug: it fails a
+    /// debug build, is logged, and the node runs on the show's clock.
     pub(crate) fn entry(&self, clock: ClockId) -> TableEntry {
+        if let Some(entry) = self.table.get(clock.index()) {
+            return *entry;
+        }
+        debug_assert!(false, "clock {} is not in the show's table", clock.0);
+        tracing::error!(clock = clock.0, "clock_not_in_table");
         self.table
-            .get(clock.index())
+            .get(ClockId::SHOW.index())
             .copied()
             .unwrap_or(TableEntry::root(self.t))
     }
@@ -1407,7 +1461,7 @@ mod tests {
         next.push(spec("new", 1, 0.5));
         next.push(spec("g499/new", 501, 0.5));
         let inputs = [input(251)];
-        let ready = control.reconfigure(&next, &inputs, 1.0, 5.0, 5.0);
+        let ready = control.reconfigure(&next, &inputs, 1.0, 5.0);
         let mut swap = control.install(ready, &inputs);
         let calls = rasl_graph::testing::alloc::allocations(|| {
             show.swap(&mut swap);
@@ -1436,9 +1490,11 @@ mod tests {
         assert_eq!(tick(&mut show, 4.0, 2), time(4.25, 2.0));
         show.feed(ClockId(2), Some(-3.0));
         assert_eq!(tick(&mut show, 5.0, 2), time(5.25, 0.0));
-        // Absent: its own rate curve's held 0.5, re-anchored at the last tick
+        // Absent: its own rate curve's held 0.5, from the last tick by the trapezoid of 0
+        // and 0.5, then 0.5 of the parent's advance
         show.feed(ClockId(2), None);
-        assert_eq!(tick(&mut show, 6.0, 2), time(5.75, 0.5));
+        assert_eq!(tick(&mut show, 6.0, 2), time(5.5, 0.5));
+        assert_eq!(tick(&mut show, 7.0, 2), time(6.0, 0.5));
     }
 
     /// Apply a plan update's clocks at wall time `now` (lead 0), as the runtime does: worked
@@ -1451,10 +1507,10 @@ mod tests {
         transition: f64,
         now: f64,
     ) {
-        let next = control.reconfigure(specs, inputs, transition, now, now);
+        let next = control.reconfigure(specs, inputs, transition, now);
         let mut swap = control.install(next, inputs);
         show.swap(&mut swap);
-        control.commit();
+        control.commit(now);
     }
 
     #[test]
@@ -1483,15 +1539,16 @@ mod tests {
         reload(&mut control, &mut show, &specs, &[], 0.0, 3.0);
         assert!(control.is_integrated(ClockId(2)));
         assert_eq!(control.current().at(ClockId(2), 3.0), None, "integrated");
-        assert_eq!(tick(&mut show, 4.0, 2), time(7.0, 1.0));
-        assert_eq!(tick(&mut show, 5.0, 2), time(8.0, 1.0));
+        // The step from 3 to 1 takes the trapezoid over its first tick, as the C++ TWarp did
+        assert_eq!(tick(&mut show, 4.0, 2), time(8.0, 1.0));
+        assert_eq!(tick(&mut show, 5.0, 2), time(9.0, 1.0));
         // A graph the update puts inside it starts at its integrated time, and it keeps
         // integrating (rule 3)
         let holding = with_show(&[spec("live", 1, 1.0), spec("live/inner", 2, 0.5)]);
         reload(&mut control, &mut show, &holding, &[], 0.0, 5.0);
         assert!(control.is_integrated(ClockId(2)) && control.is_integrated(ClockId(3)));
-        assert_eq!(tick(&mut show, 6.0, 2), time(9.0, 1.0));
-        assert_eq!(show.entry(ClockId(3)).time, time(8.5, 0.5));
+        assert_eq!(tick(&mut show, 6.0, 2), time(10.0, 1.0));
+        assert_eq!(show.entry(ClockId(3)).time, time(9.5, 0.5));
         assert_eq!(control.current().at(ClockId(3), 6.0), None, "forward-only");
     }
 
@@ -1673,16 +1730,16 @@ mod tests {
         let one = with_show(&[spec("a", 1, 1.0)]);
         // The show never took the swap (it failed with the swap in its queue): back
         let (mut control, show) = ClockControl::new(&one, &[]);
-        let next = control.reconfigure(&specs, &[], 0.0, 1.0, 1.0);
+        let next = control.reconfigure(&specs, &[], 0.0, 1.0);
         let _lost = control.install(next, &[]);
-        control.settle(show.generation());
+        control.settle(show.generation(), 1.0);
         assert_eq!(control.id("b"), None);
         // It took it: kept
         let (mut control, mut show) = ClockControl::new(&one, &[]);
-        let next = control.reconfigure(&specs, &[], 0.0, 1.0, 1.0);
+        let next = control.reconfigure(&specs, &[], 0.0, 1.0);
         let mut swap = control.install(next, &[]);
         show.swap(&mut swap);
-        control.settle(show.generation());
+        control.settle(show.generation(), 1.0);
         assert_eq!(control.id("b"), Some(ClockId(2)));
         assert_eq!(control.current().generation, show.generation());
     }
@@ -1692,7 +1749,7 @@ mod tests {
         let (mut control, mut show) = ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[]);
         tick(&mut show, 1.0, 2);
         let specs = with_show(&[spec("b", 1, 1.0), spec("a", 1, 0.5)]);
-        let next = control.reconfigure(&specs, &[], 0.0, 1.0, 1.0);
+        let next = control.reconfigure(&specs, &[], 0.0, 1.0);
         let swap = control.install(next, &[]);
         // Meanwhile the show runs the old clocks, which is what the runtime reports
         assert_eq!(control.shown().generation, 0);
@@ -1704,5 +1761,161 @@ mod tests {
         // Commands reach the clocks the show runs
         control.command(ClockId(2), ClockCommand::Stop { seconds: 0.0 }, 2.0);
         assert_eq!(tick(&mut show, 3.0, 2), time(2.0, 0.0));
+    }
+
+    #[test]
+    fn test_a_reload_rate_edit_swapped_in_late_keeps_time_continuous() {
+        // A reload pauses `a` from 0.5 (lead 0.02); the show takes the swap only at 0.8,
+        // and the control side sees it then
+        let (mut control, mut show) = ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[]);
+        control.lead = 0.02;
+        let mut last = tick(&mut show, 0.5, 2);
+        let next = control.reconfigure(&with_show(&[spec("a", 1, 0.0)]), &[], 0.0, 0.52);
+        let mut swap = control.install(next, &[]);
+        for t in [0.6, 0.7, 0.8, 0.9, 1.0] {
+            if t == 0.9 {
+                show.swap(&mut swap);
+                control.commit(0.8);
+            }
+            let now = tick(&mut show, t, 2);
+            assert_continuous(last, now, 0.1, &format!("{t}"));
+            last = now;
+        }
+        // The edit took, from the commit (0.8) plus the lead
+        assert_eq!(last, time(0.8 + 0.02, 0.0));
+    }
+
+    #[test]
+    fn test_a_command_while_an_update_waits_for_the_swap_is_held_until_the_show_takes_it() {
+        let (mut control, mut show) = ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[]);
+        control.lead = 0.02;
+        let mut last = tick(&mut show, 0.5, 2);
+        // An update adds a clock before `a`; a Stop for `a` comes before the show takes it
+        let next = with_show(&[spec("b", 1, 1.0), spec("a", 1, 1.0)]);
+        let ready = control.reconfigure(&next, &[], 0.0, 0.52);
+        let mut swap = control.install(ready, &[]);
+        let a = control.id("a").unwrap();
+        control.command(a, ClockCommand::Stop { seconds: 0.0 }, 0.6);
+        let mut clock = 2;
+        for t in [0.6, 0.7, 0.8, 0.9, 1.0] {
+            if t == 0.9 {
+                show.swap(&mut swap);
+                control.commit(0.8);
+                clock = 3;
+            }
+            let now = tick(&mut show, t, clock);
+            assert_continuous(last, now, 0.1, &format!("{t}"));
+            last = now;
+        }
+        assert_eq!(last, time(0.8 + 0.02, 0.0));
+    }
+
+    #[test]
+    fn test_commands_held_for_an_update_the_show_never_takes_are_dropped() {
+        let (mut control, _show) = ClockControl::new(&with_show(&[spec("a", 1, 1.0)]), &[]);
+        let next = control.reconfigure(&with_show(&[spec("a", 1, 0.5)]), &[], 0.0, 1.0);
+        let _lost = control.install(next, &[]);
+        control.command(ClockId(2), ClockCommand::Stop { seconds: 0.0 }, 1.5);
+        let (subscriber, mut drain) =
+            crate::events::event_rings(tracing::level_filters::LevelFilter::TRACE);
+        tracing::subscriber::with_default(subscriber, || control.rollback());
+        let logged = drain.texts();
+        assert!(
+            logged
+                .iter()
+                .any(|text| text.starts_with("clock_command_dropped")
+                    && text.contains("\"a\"")
+                    && text.contains("Stop")),
+            "{logged:?}"
+        );
+        // The clocks are the ones before the update, untouched by the command
+        assert_eq!(control.current().at(ClockId(2), 3.0), Some(time(3.0, 1.0)));
+    }
+
+    #[test]
+    fn test_an_inheriting_clock_that_becomes_integrated_at_a_reload_goes_on_from_its_time() {
+        // `a` and `a/b` inherit; the show's clock is slowed so their time is not the wall's
+        let specs = with_show(&[spec("a", 1, 1.0), spec("a/b", 2, 1.0)]);
+        let (mut control, mut show) = ClockControl::new(&specs, &[]);
+        control.command(
+            ClockId::SHOW,
+            ClockCommand::SetRate {
+                rate: 0.5,
+                seconds: 0.0,
+            },
+            1.0,
+        );
+        let dt = 0.25;
+        let mut last = (tick(&mut show, 2.0, 2), show.entry(ClockId(3)).time);
+        assert_eq!(last.0, time(1.5, 0.5));
+        // `a` follows a live input from 2 s: it and `a/b` are integrated from their times
+        reload(&mut control, &mut show, &specs, &[input(2)], 0.0, 2.0);
+        assert!(control.is_integrated(ClockId(2)) && control.is_integrated(ClockId(3)));
+        for n in 1..=8u32 {
+            if n == 4 {
+                show.feed(ClockId(2), Some(2.0));
+            }
+            let t = 2.0 + f64::from(n) * dt;
+            let now = (tick(&mut show, t, 2), show.entry(ClockId(3)).time);
+            assert_continuous(last.0, now.0, dt, &format!("a, tick {n}"));
+            assert_continuous(last.1, now.1, dt, &format!("a/b, tick {n}"));
+            last = now;
+        }
+        // 0.5 s of show time per wall second at own rate 1 for 1 s, the trapezoid to 2 over
+        // the next tick, then 2 for the rest
+        let a = 1.5 + 0.5 * 0.75 + 0.5 * (1.0 + 2.0) * 0.125 + 2.0 * 0.5;
+        assert!((last.0.s - a).abs() < 1e-12, "{last:?}");
+        assert!(
+            (last.1.s - a).abs() < 1e-12,
+            "a/b inherits its live parent's time"
+        );
+    }
+
+    #[test]
+    fn test_a_clock_whose_live_input_went_is_not_seekable_until_it_is_removed() {
+        let specs = with_show(&[spec("live", 1, 1.0), spec("live/inner", 2, 1.0)]);
+        let (mut control, mut show) = ClockControl::new(&specs, &[input(2)]);
+        tick(&mut show, 1.0, 2);
+        let seekable = |control: &ClockControl, id: u32| {
+            let set = control.current();
+            let id = ClockId(id);
+            assert_eq!(set.is_seekable(id), set.at(id, 1.0).is_some(), "one answer");
+            assert_eq!(set.is_seekable(id), !control.is_integrated(id), "one rule");
+            set.is_seekable(id)
+        };
+        assert!(seekable(&control, 1) && !seekable(&control, 2) && !seekable(&control, 3));
+        // The input goes: the plan alone would call the clocks seekable; the running show
+        // keeps them forward-only, and says so
+        reload(&mut control, &mut show, &specs, &[], 0.0, 1.0);
+        assert_eq!(
+            rasl_graph::integrated_clocks(&specs, &[], |_| false),
+            [false; 4]
+        );
+        assert!(!seekable(&control, 2) && !seekable(&control, 3));
+        // The graph removed and written again: a new clock, seekable
+        reload(&mut control, &mut show, &with_show(&[]), &[], 0.0, 2.0);
+        reload(&mut control, &mut show, &specs, &[], 0.0, 3.0);
+        assert!(seekable(&control, 2) && seekable(&control, 3));
+    }
+
+    #[test]
+    fn test_a_command_on_a_live_clock_takes_effect_when_its_input_goes_absent() {
+        let (mut control, mut show) =
+            ClockControl::new(&with_show(&[spec("live", 1, 1.0)]), &[input(2)]);
+        tick(&mut show, 1.0, 2);
+        show.feed(ClockId(2), Some(2.0));
+        assert_eq!(tick(&mut show, 2.0, 2), time(2.5, 2.0));
+        // Commanded while the input drives it: the input still rules
+        let rate = ClockCommand::SetRate {
+            rate: 0.25,
+            seconds: 0.0,
+        };
+        control.command(ClockId(2), rate, 2.0);
+        assert_eq!(tick(&mut show, 3.0, 2), time(4.5, 2.0));
+        // The input goes absent: the commanded rate, from the trapezoid of 2 and 0.25 over
+        // the first tick
+        show.feed(ClockId(2), None);
+        assert_eq!(tick(&mut show, 4.0, 2), time(4.5 + 1.125, 0.25));
+        assert_eq!(tick(&mut show, 5.0, 2), time(4.5 + 1.125 + 0.25, 0.25));
     }
 }

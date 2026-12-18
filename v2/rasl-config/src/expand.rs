@@ -86,7 +86,10 @@ pub struct ExpandedClock<'t> {
     pub input: Option<(String, Option<String>, Directive<'t>)>,
     /// The `clock` block that set its rate or input; `None` when none did.
     pub directive: Option<Directive<'t>>,
-    /// The running graph's node line the nested graph belongs to; `None` for the show's.
+    /// Where a problem with its live rate input is reported in place of its `connect`
+    /// line: the running graph's node line the nested graph belongs to, for a graph
+    /// written inside a graph type's body; `None` for the show's clock and for a graph
+    /// written in the running graph (its own `connect` line is there).
     pub place: Option<Directive<'t>>,
 }
 
@@ -97,7 +100,9 @@ impl<'t> ExpandedClock<'t> {
         Self {
             path_id: path_id.to_owned(),
             parent: None,
-            rate: settings.and_then(|c| c.rate).unwrap_or(1.0),
+            rate: settings
+                .and_then(|c| c.rate)
+                .unwrap_or(rasl_graph::ClockSpec::DEFAULT_RATE),
             input: None,
             directive: settings.map(|c| c.directive),
             place: None,
@@ -556,7 +561,7 @@ impl<'l, 't> Expander<'l, 't> {
         let rate = own
             .and_then(|c| c.rate)
             .or_else(|| default.and_then(|c| c.rate))
-            .unwrap_or(1.0);
+            .unwrap_or(rasl_graph::ClockSpec::DEFAULT_RATE);
         let input = own.and_then(|c| c.input.as_ref()).map(|source| {
             let node = match prefix {
                 None => source.node.clone(),
@@ -571,7 +576,7 @@ impl<'l, 't> Expander<'l, 't> {
             rate,
             input,
             directive: own.filter(set).or(default.filter(set)).map(|c| c.directive),
-            place: Some(owner.directive),
+            place: prefix.map(|_| owner.directive),
         });
     }
 

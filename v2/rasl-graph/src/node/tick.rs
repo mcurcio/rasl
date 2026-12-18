@@ -63,6 +63,11 @@ pub struct ClockSpec {
 }
 
 impl ClockSpec {
+    /// The rate of a graph whose config sets none: its clock runs as its outer graph's.
+    /// A clock at this rate with no live input, never commanded, inherits its parent's
+    /// time bit for bit.
+    pub const DEFAULT_RATE: f64 = 1.0;
+
     /// The show's clock at config rate `rate`: named `""`, inside the root.
     pub fn show(rate: f64) -> Self {
         Self {
@@ -71,6 +76,43 @@ impl ClockSpec {
             rate,
         }
     }
+}
+
+/// Per clock, by [`ClockId`] index (0 the root), of a plan with `count` clocks: whether one
+/// of `inputs` drives it live. Linear.
+pub fn followed_clocks(count: usize, inputs: &[ClockInput]) -> Vec<bool> {
+    let mut followed = vec![false; count + 1];
+    for input in inputs {
+        if let Some(slot) = followed.get_mut(input.clock.index()) {
+            *slot = true;
+        }
+    }
+    followed
+}
+
+/// Per clock of `clocks` (parents first), by [`ClockId`] index (0 the root): whether its
+/// time is integrated on the show (time model rules 2 and 3), so it and every node on it run
+/// only forward. A clock is integrated when one of `inputs` drives it, when `was` says it
+/// already was (a running show's record, by its index in `clocks` plus one: once
+/// integrated, a clock stays so until it is removed or the show restarts; a plan alone knows
+/// no history and passes `|_| false`), or when the clock it sits in is. The one home of this
+/// rule: the plan's seekability and the runtime's clocks both read it. Linear.
+pub fn integrated_clocks(
+    clocks: &[ClockSpec],
+    inputs: &[ClockInput],
+    was: impl Fn(usize) -> bool,
+) -> Vec<bool> {
+    let mut integrated = followed_clocks(clocks.len(), inputs);
+    // Parents come before the clocks they hold
+    for (i, clock) in clocks.iter().enumerate() {
+        let id = i + 1;
+        let parent = integrated
+            .get(clock.parent.index())
+            .copied()
+            .unwrap_or(false);
+        integrated[id] |= parent || was(id);
+    }
+    integrated
 }
 
 /// A node's show clock at one pull: the time content (phase, motion, envelopes) follows. It
@@ -94,13 +136,14 @@ pub struct ShowTime {
 }
 
 impl ShowTime {
-    /// The root clock at wall time `t`, `dt` since the node's last pull.
-    pub const fn root(t: f64, dt: f64) -> Self {
+    /// The show's clock while it runs as the wall clock (rate 1, never commanded): wall time
+    /// `t`, `dt` since the node's last pull, as the executor stamps a node on it.
+    pub const fn show(t: f64, dt: f64) -> Self {
         Self {
             t,
             dt,
             rate: 1.0,
-            clock: ClockId::ROOT,
+            clock: ClockId::SHOW,
         }
     }
 }
@@ -124,14 +167,15 @@ pub struct TickContext {
 }
 
 impl TickContext {
-    /// A tick on the root show clock: `show` equals `t` and `dt`.
+    /// A tick on the show's clock running as the wall clock ([`ShowTime::show`]): `show`
+    /// equals `t` and `dt`.
     pub const fn new(tick: u64, t: f64, dt: f64, wall_time: f64) -> Self {
         Self {
             tick,
             t,
             dt,
             wall_time,
-            show: ShowTime::root(t, dt),
+            show: ShowTime::show(t, dt),
         }
     }
 

@@ -66,6 +66,9 @@ pub struct ExecutionPlan {
     node_info: BTreeMap<Arc<str>, (String, ConfigValue)>,
     shapes: BTreeMap<Arc<str>, NodeShape>,
     seekability: BTreeMap<PortKey, Seekability>,
+    /// Each node's connected ports, worked out once from the edges; a node with none is
+    /// absent.
+    wirings: BTreeMap<Arc<str>, Wiring>,
     all_edges: Vec<Edge>,
 }
 
@@ -115,6 +118,7 @@ impl ExecutionPlan {
         let seekability = seekability(&shapes, &adjacency, &back_edges);
         Self {
             seekability,
+            wirings,
             shapes,
             all_edges,
             nodes,
@@ -126,7 +130,7 @@ impl ExecutionPlan {
             output_counts,
             output_types,
             cycle_warning,
-            clocks: vec![crate::ClockSpec::show(1.0)],
+            clocks: vec![crate::ClockSpec::show(crate::ClockSpec::DEFAULT_RATE)],
             node_clocks: BTreeMap::new(),
             clock_inputs: Vec::new(),
             node_info: BTreeMap::new(),
@@ -148,6 +152,8 @@ impl ExecutionPlan {
     /// [`TimeModel`] and the edges: an output is as little seekable as its node's own model
     /// allows, as anything that feeds its node over any edge, and [`Seekability::ForwardOnly`]
     /// at best when its node reads a back edge; a pushed output is [`Seekability::Live`].
+    /// For a show that starts with this plan: a running show keeps a clock that has had a
+    /// live input forward-only after an update removes it ([`Self::forward_only_clocks`]).
     pub fn seekability(&self) -> &BTreeMap<PortKey, Seekability> {
         &self.seekability
     }
@@ -167,28 +173,13 @@ impl ExecutionPlan {
     }
 
     /// Per clock, by [`crate::ClockId`] index (0 is the root): whether it is at or below a
-    /// clock that follows a live rate input. Such a clock's time is integrated on the show,
-    /// so it and every node on it run only forward. Linear in the clocks.
+    /// clock that follows a live rate input ([`crate::integrated_clocks`]), for a show that
+    /// starts with this plan. Such a clock's time is integrated on the show, so it and every
+    /// node on it run only forward. A running show that has had a live input keeps that
+    /// clock integrated after an update removes the input; the runtime's clocks answer for
+    /// it (`rasl_runtime::ClockSet::is_seekable`). Linear in the clocks.
     pub fn forward_only_clocks(&self) -> Vec<bool> {
-        let mut forward = self.live_clocks();
-        // Parents come before the clocks they hold
-        for (i, clock) in self.clocks.iter().enumerate() {
-            let parent = forward.get(clock.parent.index()).copied().unwrap_or(false);
-            forward[i + 1] |= parent;
-        }
-        forward
-    }
-
-    /// Per clock, by [`crate::ClockId`] index (0 is the root): whether it follows a live
-    /// rate input.
-    fn live_clocks(&self) -> Vec<bool> {
-        let mut live = vec![false; self.clocks.len() + 1];
-        for input in &self.clock_inputs {
-            if let Some(slot) = live.get_mut(input.clock.index()) {
-                *slot = true;
-            }
-        }
-        live
+        crate::integrated_clocks(&self.clocks, &self.clock_inputs, |_| false)
     }
 
     /// Hand the nodes to the runtime, in insertion order. Everything else the plan answers
@@ -226,23 +217,12 @@ impl ExecutionPlan {
     }
 
     /// Which of a node's ports have an edge in this plan; `None` if the plan has no such
-    /// node (Python's `KeyError`).
+    /// node (Python's `KeyError`). A lookup: the plan indexed every node's ports once.
     pub fn wiring(&self, node_id: &str) -> Option<Wiring> {
-        if !self.adjacency.iter().any(|(id, _)| &**id == node_id) {
+        if !self.shapes.contains_key(node_id) {
             return None;
         }
-        let mut wiring = Wiring::default();
-        for (source, edges) in &self.adjacency {
-            for edge in edges {
-                if &*edge.target == node_id {
-                    wiring.inputs.insert(Arc::clone(&edge.target_port));
-                }
-                if &**source == node_id {
-                    wiring.outputs.insert(Arc::clone(&edge.source_port));
-                }
-            }
-        }
-        Some(wiring)
+        Some(self.wirings.get(node_id).cloned().unwrap_or_default())
     }
 
     /// Record a node's registered type name and settings, for [`PlanView`] (the config
@@ -292,7 +272,8 @@ impl ExecutionPlan {
     /// `[{"path": "", "parent": null, "rate": 1.0, "live": false, "seekable": true}, ...]`.
     /// Rust only, like `time`.
     fn describe_clocks(&self) -> serde_json::Value {
-        let (live, forward) = (self.live_clocks(), self.forward_only_clocks());
+        let live = crate::followed_clocks(self.clocks.len(), &self.clock_inputs);
+        let forward = self.forward_only_clocks();
         let path = |id: crate::ClockId| {
             id.index()
                 .checked_sub(1)

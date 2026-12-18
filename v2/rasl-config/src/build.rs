@@ -26,7 +26,7 @@ use crate::error::{config_error, config_warning, ConfigError};
 use crate::expand::{expand, ConnectBlock, ExpandedNode, Expansion, PlanNodeKind};
 use crate::load::{is_program_code, load_document, parse_document, LoadError};
 use crate::node_directive::node_settings;
-use crate::structure::{parse_port_ref, read_graph_lines, PATH_SEPARATOR};
+use crate::structure::{parse_port_ref, read_graph_lines};
 use crate::tree::{Directive, Rendered};
 use crate::ConfigValue;
 
@@ -210,10 +210,7 @@ fn set_clocks(
         };
         // A nested graph's node in the running graph: on its `connect` line; deeper, on the
         // running graph's node line it belongs to
-        let place = match &clock.place {
-            Some(owner) if clock.path_id.contains(PATH_SEPARATOR) => owner,
-            _ => line,
-        };
+        let place = clock.place.as_ref().unwrap_or(line);
         let fail = |message: String| config_error(place, &message, "rasl/clock-input", tree);
         let (node_id, port) = match expansion.of_type(node) {
             Some(of_type) => {
