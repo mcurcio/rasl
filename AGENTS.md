@@ -47,12 +47,14 @@ publishes nothing.
 entrypoint, `docker/entrypoint.sh`, drops from root to `PUID`:`PGID`, applies `UMASK`, and seeds
 `/config/rasl.conf` with `docker/rasl.conf`, an empty graph, when the file is missing; its
 `HEALTHCHECK` runs `docker/healthcheck.py` against `GET /health`) and smoke-tests it on pull
-requests; on a push to `alpha` it pushes `ghcr.io/mcurcio/rasl:sha-<sha>`. The container's
+requests; on a push to `alpha` it pushes `ghcr.io/mcurcio/rasl:sha-<sha>`, and the Rust runtime's image
+(`Dockerfile.rust`) as `ghcr.io/mcurcio/rasl:rust-sha-<sha>`, for trials before the switch. The container's
 variables are listed in `README.md` (Installation, Container).
 mcurcio/iac (`workloads/rasl`) deploys it by tag and digest.
 
-`.github/workflows/release.yml` releases each channel with semantic-release (config
-`.releaserc.json`, tooling pinned in `.github/release/`): on a push to `alpha`, `beta` or `main` it
+The `release` and `release-image` jobs in `.github/workflows/ci.yml` release each channel with
+semantic-release (config `.releaserc.json`, tooling pinned in `.github/release/`): on a push to
+`alpha`, `beta` or `main`, once CI's blocking jobs pass, `release`
 computes the version from the Conventional Commits since that channel's last release, tags it
 (`vX.Y.Z`, `vX.Y.Z-alpha.N`, `vX.Y.Z-beta.N`), writes a GitHub Release, and pushes the container
 image with that version and the channel tag (`:alpha`, `:beta`, or `:latest` plus `:X.Y` and `:X`
@@ -77,7 +79,7 @@ releases. The CI release process and semantic releases should respect that.").
 | `beta`  | Takes merges from `alpha`. | beta prereleases (`-beta.N`) |
 | `main`  | Takes merges from `beta`. Never base work on it or push code to it. | stable releases |
 
-`.github/workflows/release.yml` follows this channel model (see CI above); any change to releases
+The release jobs in `.github/workflows/ci.yml` follow this channel model (see CI above); any change to releases
 must keep following it.
 
 - **Fork every branch and worktree from `alpha`**, and target `alpha` with pull requests. The
