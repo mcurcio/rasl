@@ -12,7 +12,7 @@
 //! select and a number, and a press that is true for one frame.
 //!
 //! - [`controlled`]: entities Home Assistant sets and rasl keeps ([`controlled::ControlledNode`]):
-//!   [`HassLightNode`] (`HassLight`: on/off, brightness, effect), [`HassSwitchNode`]
+//!   [`HassLightNode`] (`HassLight`: on/off, brightness, effect, colour), [`HassSwitchNode`]
 //!   (`HassSwitch`), [`HassSelectNode`] (`HassSelect`) and [`HassNumberNode`] (`HassNumber`),
 //!   the last three settable by the graph through `current`.
 //! - [`press`]: entities Home Assistant presses, true for one frame per press
@@ -22,7 +22,7 @@
 //! - [`HassEventNode`] (`HassEvent`): rising edges of bool inputs, as events.
 //! - [`entity`]: the entity settings, topic layout and broker link all share; [`ports`]: the
 //!   ports they share (names that become ports, 1-element payloads).
-//! - [`discovery`], [`light_state`] and each model's functions: the discovery configs and the
+//! - [`discovery`], [`light_state`], [`light_color`] and each model's functions: the discovery configs and the
 //!   messages (pure).
 //!
 //! All use Home Assistant's MQTT discovery and share rasl's one broker session
@@ -34,6 +34,7 @@ pub mod discovery;
 pub mod entity;
 pub mod event;
 pub mod light;
+pub mod light_color;
 pub mod light_state;
 pub mod number;
 pub mod ports;

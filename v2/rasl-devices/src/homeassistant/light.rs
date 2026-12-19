@@ -1,12 +1,13 @@
 //! [`HassLightNode`] (`HassLight`): a light in Home Assistant whose settings drive the graph.
 //! A port of `rasl/devices/homeassistant/light.py` (mcurcio/rasl PR 26).
 
-use rasl_graph::{
-    ports::names::names_of_block, register_node, Fps, NodeConfigError, NodeKind, NodeType,
-    OutputPortSpec, PortSpecs,
-};
+use rasl_color::COLOR;
 #[cfg(test)]
-use rasl_graph::{CountSpec, Node};
+use rasl_graph::Node;
+use rasl_graph::{
+    ports::names::names_of_block, register_node, CountSpec, Fps, NodeConfigError, NodeKind,
+    NodeType, OutputPortSpec, PortSpecs,
+};
 use rasl_signal::Payload;
 #[cfg(test)]
 use rasl_signal::{BOOL, MATRIX};
@@ -17,6 +18,7 @@ use super::discovery::light_discovery;
 #[cfg(test)]
 use super::entity::EntityConfig;
 use super::entity::{entity_conflicts, Component, EntityIdentity};
+use super::light_color::LightColors;
 use super::light_state::{apply_light_command, decode_light_state, encode_light_state, LightState};
 use super::ports::{
     check_port_names, flag, flag_output, level, level_output, push_selection_outputs,
@@ -25,6 +27,10 @@ use super::ports::{
 
 /// Output names an effect may not take.
 pub const RESERVED_PORTS: [&str; 2] = ["on", "brightness"];
+
+/// The colour output's name; an effect may not take it either when the light has colour
+/// modes.
+pub const COLOR_PORT: &str = "color";
 
 /// `HassLight`'s own settings, beside the base and entity settings. The schema's
 /// descriptions are Python's.
@@ -38,15 +44,35 @@ pub struct HassLightConfig {
         description = "Effect names, as a block: effects { movie; ambient; }. Each is an output and an entry in Home Assistant's effect list, in this order"
     )]
     pub effects: Vec<String>,
+    /// The colour modes Home Assistant may set, in the order it lists them; none is a
+    /// brightness-only light.
+    #[serde(default, deserialize_with = "names_of_block")]
+    #[schemars(
+        description = "Colour modes, as a block: color_modes { hs; color_temp; }, any of rgb, rgbw, hs, xy, color_temp. Adds the color output, whose model is the mode Home Assistant last used; unset, the light has no colour"
+    )]
+    pub color_modes: Vec<String>,
+    /// The warmest colour temperature, kelvin (with `color_temp`).
+    #[serde(default)]
+    #[schemars(
+        description = "The warmest colour temperature Home Assistant offers, in kelvin (1500 to 9000; default 2000). Needs color_temp in color_modes"
+    )]
+    pub min_kelvin: Option<u32>,
+    /// The coolest colour temperature, kelvin (with `color_temp`).
+    #[serde(default)]
+    #[schemars(
+        description = "The coolest colour temperature Home Assistant offers, in kelvin (1500 to 9000; default 6535). Needs color_temp in color_modes"
+    )]
+    pub max_kelvin: Option<u32>,
     /// A source's frame rate, accepted as every source's is; unused (the outputs are pushed).
     #[serde(default)]
     pub fps: Option<Fps>,
 }
 
-/// The light as a controlled entity: its effects.
+/// The light as a controlled entity: its effects and colours.
 #[derive(Debug, Clone)]
 pub struct Light {
     effects: Vec<String>,
+    colors: LightColors,
 }
 
 impl Controlled for Light {
@@ -54,23 +80,27 @@ impl Controlled for Light {
     type State = LightState;
     const COMPONENT: Component = Component::Light;
 
-    /// Refuse an effect that is not a port name, is named `on` or `brightness`, or is named
-    /// twice.
+    /// Refuse an effect that is not a port name, is named `on`, `brightness` (or `color`,
+    /// with colour modes), or is named twice; and colour settings [`LightColors`] refuses.
     fn from_settings(settings: HassLightConfig) -> Result<Self, NodeConfigError> {
-        check_port_names(
-            "effects",
-            "effect",
-            &settings.effects,
-            &RESERVED_PORTS,
-            false,
+        let colors = LightColors::from_settings(
+            &settings.color_modes,
+            settings.min_kelvin,
+            settings.max_kelvin,
         )?;
+        let mut reserved = RESERVED_PORTS.to_vec();
+        if !colors.is_empty() {
+            reserved.push(COLOR_PORT);
+        }
+        check_port_names("effects", "effect", &settings.effects, &reserved, false)?;
         Ok(Self {
             effects: settings.effects,
+            colors,
         })
     }
 
     fn discovery(&self, identity: &EntityIdentity) -> serde_json::Value {
-        light_discovery(identity, &self.effects)
+        light_discovery(identity, &self.effects, &self.colors)
     }
 
     fn outputs(&self) -> PortSpecs<OutputPortSpec> {
@@ -78,22 +108,33 @@ impl Controlled for Light {
             ("on", flag_output("Whether the light is on")),
             ("brightness", level_output("The level, 0 to 1; 0 while off")),
         ]);
+        if !self.colors.is_empty() {
+            outputs.push(
+                COLOR_PORT,
+                OutputPortSpec::new(&COLOR)
+                    .count(CountSpec::Fixed(1))
+                    .pushed()
+                    .describe(
+                        "The colour set, in the model of the mode Home Assistant last used: srgb, rgbw, hsv, xyy or hsbk",
+                    ),
+            );
+        }
         push_selection_outputs(&mut outputs, &self.effects);
         outputs
     }
 
     fn initial(&self) -> LightState {
-        LightState::initial(&self.effects)
+        LightState::initial(&self.effects, &self.colors)
     }
 
     fn command(&self, state: &LightState, payload: &[u8]) -> Result<Commanded<LightState>, String> {
-        apply_light_command(state, payload, &self.effects)
+        apply_light_command(state, payload, &self.effects, &self.colors)
             .map(Commanded::exact)
             .map_err(|e| e.to_string())
     }
 
     fn decode(&self, payload: &[u8]) -> Result<LightState, String> {
-        decode_light_state(payload, &self.effects).map_err(|e| e.to_string())
+        decode_light_state(payload, &self.effects, &self.colors).map_err(|e| e.to_string())
     }
 
     fn encode(&self, state: &LightState) -> Vec<u8> {
@@ -102,6 +143,7 @@ impl Controlled for Light {
 
     fn payloads(&self, state: &LightState) -> Vec<Payload> {
         let mut payloads = vec![flag(state.on), level(state.level() as f32)];
+        payloads.extend(state.color.as_ref().map(|c| c.payload()));
         payloads.extend(selection_flags(&self.effects, state.effect.as_deref()));
         payloads
     }
@@ -115,11 +157,16 @@ impl Controlled for Light {
 /// - `brightness`: matrix, 1 element, 1 column. The output level, 0 to 1: the level set
 ///   while on, 0 while off, so multiplying a look by it blacks the look out when the light
 ///   is off.
+/// - `color` (only with `color_modes`): a colour, 1 element, in the model of the mode Home
+///   Assistant last set it in, unconverted: rgb as `srgb`, rgbw as `rgbw`, hs as `hsv`
+///   (value 1), xy as `xyy` (Y 1), color_temp as `hsbk` white. Its model can change with
+///   each command, so the port is the generic colour type; a node that needs one model
+///   converts (a sink, `Color`).
 /// - one output per effect, named as the effect: bool, 1 element, true for the effect
 ///   selected and false for the others, whether the light is on or off. Each can drive a
 ///   `Crossfade` selector or mask a `Math`.
 ///
-/// Its initial state is on, full, in the first effect.
+/// Its initial state is on, full, in the first effect, white in the first colour mode.
 pub type HassLightNode = ControlledNode<Light>;
 
 register_node!(NodeType::new(

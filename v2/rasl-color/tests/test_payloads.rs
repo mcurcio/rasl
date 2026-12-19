@@ -4,12 +4,14 @@
 use ndarray::{array, Array2};
 use rasl_color::payloads::{channel, set_channel, ChannelValue};
 use rasl_color::{
-    as_model, convert, new_color, new_generic_color, ColorError, Model, COLOR, HSBK, HSL, LINEAR,
-    OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW,
+    as_model, convert, new_color, new_generic_color, ColorError, Model, COLOR, HSBK, HSL, HSV,
+    LINEAR, OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW, XYY,
 };
 use rasl_signal::{get_payload_type, MatrixPayload, Payload, PayloadType};
 
-const MODEL_TYPES: [&PayloadType; 10] = [
+const MODEL_TYPES: [&PayloadType; 12] = [
+    &HSV,
+    &XYY,
     &RGB,
     &LINEAR,
     &REC709_RGB_PRIME,

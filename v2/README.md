@@ -220,7 +220,7 @@ import-linter does.
   value on change: binary sensor, sensor, each a `Reported` model) and `PressNode` (a press is
   true for one pull: button, scene); `HassEvent` publishes rising edges. The Home Assistant
   topics, discovery JSON and each model's messages are pure (`homeassistant::discovery`,
-  `light_state`, the models' functions).
+  `light_state`, `light_color`, the models' functions).
   `mqtt::testing::FakeSession` is the in-memory broker the node tests use;
   `tests/mqtt_session.rs` runs one session contract against the fake and against the adapter
   on an in-process `rumqttd` broker (plain, with a login, and over TLS with a CA the test

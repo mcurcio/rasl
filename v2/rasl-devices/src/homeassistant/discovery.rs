@@ -16,6 +16,7 @@
 use serde_json::{json, Map, Value};
 
 use super::entity::{Component, EntityIdentity};
+use super::light_color::{ColorMode, LightColors};
 
 /// A binary sensor's state payload when true (Home Assistant's default `payload_on`).
 pub const PAYLOAD_ON: &[u8] = b"ON";
@@ -90,15 +91,31 @@ fn insert_some<T: serde::Serialize>(config: &mut Map<String, Value>, key: &str, 
 }
 
 /// The discovery config of a light: the JSON schema (`schema: json`), with `command_topic`,
-/// `supported_color_modes: ["brightness"]`, `brightness: true` and `brightness_scale` 255,
-/// and, when `effects` is not empty, `effect: true` and `effect_list` in the order given.
+/// `supported_color_modes` (`["brightness"]` for a light with no colour, else its colour
+/// modes in the order written), `brightness: true` and `brightness_scale` 255; with
+/// `color_temp`, `color_temp_kelvin: true`, `min_kelvin` and `max_kelvin`; and, when
+/// `effects` is not empty, `effect: true` and `effect_list` in the order given.
 ///
 /// # Panics
 /// If `identity` is not a light's: a programming error.
-pub fn light_discovery(identity: &EntityIdentity, effects: &[String]) -> Value {
+pub fn light_discovery(
+    identity: &EntityIdentity,
+    effects: &[String],
+    colors: &LightColors,
+) -> Value {
     let mut config = common_of(Component::Light, identity);
     config.insert("schema".into(), json!("json"));
-    config.insert("supported_color_modes".into(), json!(["brightness"]));
+    if colors.is_empty() {
+        config.insert("supported_color_modes".into(), json!(["brightness"]));
+    } else {
+        let modes: Vec<&str> = colors.modes().iter().map(|m| m.as_str()).collect();
+        config.insert("supported_color_modes".into(), json!(modes));
+        if colors.modes().contains(&ColorMode::ColorTemp) {
+            config.insert("color_temp_kelvin".into(), json!(true));
+            config.insert("min_kelvin".into(), json!(colors.min_kelvin()));
+            config.insert("max_kelvin".into(), json!(colors.max_kelvin()));
+        }
+    }
     config.insert("brightness".into(), json!(true));
     config.insert("brightness_scale".into(), json!(BRIGHTNESS_SCALE));
     if !effects.is_empty() {

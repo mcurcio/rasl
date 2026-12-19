@@ -279,8 +279,8 @@ node SacnUniverse wall_2 { universe 11; channels 510; sync 99; connect pattern[5
 The Rust runtime (`v2/`) only; the Python runtime does not have it.
 
 A light in Home Assistant whose settings drive the graph. It appears in Home Assistant through MQTT discovery
-as a light with on/off, brightness and an effect list (the JSON schema), and what Home Assistant sets comes out
-of its outputs. It needs Home Assistant's MQTT integration and a broker both can reach, which rasl's
+as a light with on/off, brightness, an effect list and, with `color_modes`, a colour (the JSON schema), and
+what Home Assistant sets comes out of its outputs. It needs Home Assistant's MQTT integration and a broker both can reach, which rasl's
 environment names (`MQTT_HOST` and the rest); see [Home Assistant over MQTT](#home-assistant-over-mqtt) for
 the variables, the topics and the shared connection.
 
@@ -288,21 +288,43 @@ the variables, the topics and the shared connection.
 |---|---|---|
 | `on` | bool, 1 element | Whether the light is on. |
 | `brightness` | matrix, 1 element, 1 column | The output level, 0 to 1: the level set while on, 0 while off. Multiply a look by it (`Math`) to dim it and black it out when the light is off. |
+| `color` | color, 1 element | Only with `color_modes`. The colour set, in the model of the mode Home Assistant last sent it in, unconverted (table below). Its model can change with each command, so feed it to a port that takes a color of any model: a sink converts it to its device's model, a `Color` node to one model. Kept while the light is off; `brightness` blacks it out. |
 | one per effect, named as the effect | bool, 1 element | True for the effect selected, false for the others, whether the light is on or off. Each can drive a `Crossfade` selector or mask a `Math`. |
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `effects` | block of names | none | The effects, in the order Home Assistant lists them: `effects { movie; ambient; }`. Each is an output, so each must be a port name (a letter or `_`, then letters, digits and `_`), not `on` or `brightness`, and not named twice. |
+| `effects` | block of names | none | The effects, in the order Home Assistant lists them: `effects { movie; ambient; }`. Each is an output, so each must be a port name (a letter or `_`, then letters, digits and `_`), not `on` or `brightness` (nor `color`, with `color_modes`), and not named twice. |
+| `color_modes` | block of names | none | The colour modes Home Assistant may set, any of `rgb`, `rgbw`, `hs`, `xy` and `color_temp`, each once: `color_modes { hs; color_temp; }` is a colour wheel plus white temperature. Discovery offers them in this order (`supported_color_modes`), and adds the `color` output. Unset, the light has no colour: its outputs, discovery and state messages are those of a brightness-only light. |
+| `min_kelvin`, `max_kelvin` | whole number | 2000, 6535 | The colour temperature range Home Assistant offers, in kelvin (Home Assistant's defaults). Only with `color_temp`; each 1500 to 9000 (what rasl's `hsbk` holds), and min below max. |
 | the entity settings | | | `name`, `object_id`, `icon` and the rest: see [Home Assistant over MQTT](#home-assistant-over-mqtt). |
 
 - **Starting.** Started with rasl, the light is on, at full brightness, in the first effect. Otherwise it
   starts as every entity Home Assistant controls does ([Entities Home Assistant
   controls](#entities-home-assistant-controls)): a live reload keeps its state, and a restart takes the
   broker's retained state.
-- **Commands.** Turned off, it keeps its brightness and effect for when it comes back. Turned on from off
-  without an effect named, it shows the first effect; already on, it keeps its effect. A brightness of 0
-  turns it off, as Home Assistant does. Transitions and colors are ignored. A command it cannot read (an
-  unknown effect, a brightness out of range) is logged and changes nothing.
+- **Commands.** Turned off, it keeps its brightness, effect and colour for when it comes back. Turned on from
+  off without an effect named, it shows the first effect; already on, it keeps its effect. A brightness of 0
+  turns it off, as Home Assistant does. A colour sets the colour whether the light is on or off (with
+  `"state": "OFF"` it is checked but not taken, as a brightness is). Transitions are ignored, and so are colours
+  on a light without `color_modes`. A command it cannot read (an unknown effect, a brightness or colour out of
+  range, a colour in a mode the light does not offer, both `color` and `color_temp`) is logged and changes
+  nothing.
+- **Colours.** Home Assistant sends the colour in the mode its user picked among those offered, and the
+  `color` output carries it in that mode's model, with no conversion:
+
+  | Mode | Command | `color` output |
+  |---|---|---|
+  | `rgb` | `"color": {"r", "g", "b"}`, whole numbers 0 to 255 | `srgb`: each / 255 |
+  | `rgbw` | `"color": {"r", "g", "b", "w"}`, whole numbers 0 to 255 | `rgbw`: each / 255 |
+  | `hs` | `"color": {"h", "s"}`, hue 0 to 360 degrees, saturation 0 to 100 percent | `hsv`: hue / 360 (360 is 0), saturation / 100, value 1 (`brightness` is its own output) |
+  | `xy` | `"color": {"x", "y"}`, 0 to 1 | `xyy`: x, y, Y 1 |
+  | `color_temp` | `"color_temp"`, whole kelvin, `min_kelvin` to `max_kelvin` | `hsbk` white: hue 0, saturation 0, brightness 1, kelvin on `hsbk`'s 0 to 1 scale (1500 to 9000 K) |
+
+  Before any command the colour is white in the first mode listed: 255, 255, 255 (rgbw: white 0), hue 0 and
+  saturation 0, D65's x 0.3127 and y 0.3290, or 6500 K within the range. The state message carries
+  `color_mode` and the colour in that mode (`color` or `color_temp`), as Home Assistant reads them. A restored
+  colour in a mode no longer offered, or a temperature outside the range now, becomes that initial white, as
+  an effect no longer listed becomes the first.
 - **Echo, pushed outputs and outages** as every entity Home Assistant controls
   ([Entities Home Assistant controls](#entities-home-assistant-controls)).
 
@@ -311,6 +333,22 @@ node HassLight living_room {
     name "Living Room";
     effects { movie; ambient; }
 }
+```
+
+A colour light: Home Assistant shows a colour wheel and a white temperature slider, and a LIFX bulb follows
+it. The `Color` node puts whichever model arrives (`hsv` from the wheel, `hsbk` from the slider) into sRGB, so
+`Math` can dim it by `brightness`; `LifxSink` converts that to HSBK. (`color` can also go straight to a sink,
+which converts any model itself.)
+
+```nginx
+node HassLight lamp {
+    name "Lamp";
+    color_modes { hs; color_temp; }
+    min_kelvin 2200;
+}
+node Color lamp_rgb srgb { connect lamp.color; }
+node Math lamp_dimmed { operation multiply; connect lamp_rgb a; connect lamp.brightness b; }
+node LifxSink bulb { target "192.0.2.10"; connect lamp_dimmed; }
 ```
 
 ### HassButton
@@ -421,7 +459,7 @@ matrix is labelled with the model as it is (raw sACN levels tagged `rec709_rgb_p
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `model` | `oklch`, `oklab`, `okhsl`, `okhsv`, `hsbk`, `srgb`, `rgbw`, `rgb`, `hsl`, `linear`, `rec709`, `rec709_rgb_prime` | required | Output color model. |
+| `model` | `oklch`, `oklab`, `okhsl`, `okhsv`, `hsbk`, `srgb`, `rgbw`, `rgb`, `hsl`, `linear`, `rec709`, `rec709_rgb_prime`; in the Rust runtime also `hsv` and `xyy` | required | Output color model. |
 
 ```nginx
 node Color rgb rgb { connect hsl; }
@@ -1642,7 +1680,7 @@ The Home Assistant nodes (the Rust runtime only) are entities in Home Assistant 
 
 | Node | Home Assistant entity | Direction |
 |---|---|---|
-| [HassLight](#hasslight) | light | Home Assistant sets on/off, brightness and effect; the graph reads them |
+| [HassLight](#hasslight) | light | Home Assistant sets on/off, brightness, effect and colour; the graph reads them |
 | [HassSwitch](#hassswitch) | switch | Home Assistant or the graph (`current`) sets it; the graph reads it |
 | [HassSelect](#hassselect) | select | Home Assistant or the graph (`current`) chooses an option; the graph reads it |
 | [HassNumber](#hassnumber) | number | Home Assistant or the graph (`current`) sets it; the graph reads it |

@@ -8,6 +8,7 @@ use crate::homeassistant::discovery::{
     binary_sensor_discovery, binary_state_payload, light_discovery,
 };
 use crate::homeassistant::entity::{entity_identity, Component, EntitySettings};
+use crate::homeassistant::light_color::LightColors;
 use crate::mqtt::BrokerConfig;
 
 fn effects() -> Vec<String> {
@@ -19,20 +20,30 @@ fn state(on: bool, brightness: f64, effect: Option<&str>) -> LightState {
         on,
         brightness,
         effect: effect.map(Into::into),
+        color: None,
     }
 }
 
 fn command(current: &LightState, message: serde_json::Value) -> LightState {
-    apply_light_command(current, message.to_string().as_bytes(), &effects()).unwrap()
+    apply_light_command(
+        current,
+        message.to_string().as_bytes(),
+        &effects(),
+        &LightColors::none(),
+    )
+    .unwrap()
 }
 
 #[test]
 fn test_initial_state_is_on_full_and_the_first_effect() {
     assert_eq!(
-        LightState::initial(&effects()),
+        LightState::initial(&effects(), &LightColors::none()),
         state(true, 1.0, Some("movie"))
     );
-    assert_eq!(LightState::initial(&[]), state(true, 1.0, None));
+    assert_eq!(
+        LightState::initial(&[], &LightColors::none()),
+        state(true, 1.0, None)
+    );
 }
 
 #[test]
@@ -119,9 +130,9 @@ fn test_a_command_rasl_cannot_read_is_refused() {
         deep.as_bytes(),
     ];
     payloads.extend(UNREADABLE_NUMBERS);
-    let initial = LightState::initial(&effects());
+    let initial = LightState::initial(&effects(), &LightColors::none());
     for payload in payloads {
-        let refused = apply_light_command(&initial, payload, &effects());
+        let refused = apply_light_command(&initial, payload, &effects(), &LightColors::none());
         assert!(refused.is_err(), "{}", String::from_utf8_lossy(payload));
     }
 }
@@ -130,7 +141,7 @@ fn test_a_command_rasl_cannot_read_is_refused() {
 fn test_a_state_message_rasl_cannot_read_is_refused() {
     let deep = "[".repeat(100_000);
     for payload in UNREADABLE_NUMBERS.into_iter().chain([deep.as_bytes()]) {
-        assert!(decode_light_state(payload, &effects()).is_err());
+        assert!(decode_light_state(payload, &effects(), &LightColors::none()).is_err());
     }
 }
 
@@ -142,7 +153,8 @@ fn test_state_round_trips_and_keeps_brightness_while_off() {
         message,
         json!({"state": "OFF", "brightness": 51, "color_mode": "brightness", "effect": "ambient"})
     );
-    let restored = decode_light_state(&encode_light_state(&off), &effects()).unwrap();
+    let restored =
+        decode_light_state(&encode_light_state(&off), &effects(), &LightColors::none()).unwrap();
     assert_eq!(restored.on, off.on);
     assert_eq!(restored.effect, off.effect);
     assert!((restored.brightness - off.brightness).abs() < 1e-12);
@@ -158,11 +170,16 @@ fn test_state_round_trips_and_keeps_brightness_while_off() {
 fn test_a_restored_effect_no_longer_listed_becomes_the_first() {
     let gone = br#"{"state": "ON", "effect": "gone"}"#;
     assert_eq!(
-        decode_light_state(gone, &effects()).unwrap(),
+        decode_light_state(gone, &effects(), &LightColors::none()).unwrap(),
         state(true, 1.0, Some("movie"))
     );
-    assert_eq!(decode_light_state(gone, &[]).unwrap().effect, None);
-    assert!(decode_light_state(br#"{"brightness": 3}"#, &effects()).is_err());
+    assert_eq!(
+        decode_light_state(gone, &[], &LightColors::none())
+            .unwrap()
+            .effect,
+        None
+    );
+    assert!(decode_light_state(br#"{"brightness": 3}"#, &effects(), &LightColors::none()).is_err());
 }
 
 fn broker() -> BrokerConfig {
@@ -182,7 +199,7 @@ fn test_light_discovery_is_the_json_schema_with_brightness_and_effects() {
         &entity(json!({"name": "Living Room"})),
         "living",
     );
-    let config = light_discovery(&identity, &effects());
+    let config = light_discovery(&identity, &effects(), &LightColors::none());
     assert_eq!(config["schema"], "json");
     assert_eq!(config["name"], "Living Room");
     assert_eq!(config["unique_id"], "rasl_living");
@@ -201,7 +218,7 @@ fn test_light_discovery_is_the_json_schema_with_brightness_and_effects() {
         json!({"identifiers": ["rasl_rasl"], "name": "rasl"})
     );
     assert_eq!(config["origin"]["name"], "rasl");
-    let plain = light_discovery(&identity, &[]);
+    let plain = light_discovery(&identity, &[], &LightColors::none());
     assert!(plain.get("effect_list").is_none() && plain.get("effect").is_none());
 }
 
@@ -209,7 +226,7 @@ fn test_light_discovery_is_the_json_schema_with_brightness_and_effects() {
 #[should_panic(expected = "not a light")]
 fn test_a_sensor_has_no_light_discovery() {
     let identity = entity_identity(Component::BinarySensor, &broker(), &entity(json!({})), "s");
-    let _ = light_discovery(&identity, &effects());
+    let _ = light_discovery(&identity, &effects(), &LightColors::none());
 }
 
 #[test]

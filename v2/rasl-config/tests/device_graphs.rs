@@ -454,11 +454,20 @@ fn test_a_broken_plan_warnings_hook_is_logged_and_the_config_still_loads() {
 
 /// The first `nginx` example after `heading` in docs/nodes.md.
 fn docs_example(heading: &str) -> String {
+    docs_example_at(heading, 0)
+}
+
+/// The `nginx` example number `n` (from 0) after `heading` in docs/nodes.md.
+fn docs_example_at(heading: &str, n: usize) -> String {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/nodes.md");
     let docs = std::fs::read_to_string(path).expect("docs/nodes.md");
-    let (_, section) = docs
+    let (_, mut section) = docs
         .split_once(&format!("\n{heading}\n"))
         .unwrap_or_else(|| panic!("no {heading}"));
+    for _ in 0..n {
+        section = section.split_once("```nginx").expect("an example").1;
+        section = section.split_once("```").expect("closed").1;
+    }
     let (_, example) = section.split_once("```nginx").expect("an example");
     example.split_once("```").expect("closed").0.to_string()
 }
@@ -528,6 +537,18 @@ fn test_the_home_assistant_examples_load_with_no_warning() {
         let light = docs_example("### HassLight");
         let config = format!("graph {{\n    {}\n}}\n", light.trim());
         assert_eq!(load_warnings(&config), Vec::<String>::new());
+    });
+}
+
+#[test]
+fn test_the_colour_light_example_wires_its_colour_through_a_color_node_into_a_bulb() {
+    let lamp = docs_example_at("### HassLight", 1);
+    let config = format!("graph {{\n{lamp}}}\n");
+    with_mqtt_env(BROKER, || {
+        assert_eq!(load_warnings(&config), Vec::<String>::new());
+        let plan = parse_config(&config).expect("loads");
+        assert_eq!(plan.node_type("lamp"), Some("HassLightNode"));
+        assert_eq!(plan.node_type("bulb"), Some("LifxSinkNode"));
     });
 }
 

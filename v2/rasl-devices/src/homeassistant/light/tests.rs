@@ -475,3 +475,168 @@ fn test_unknown_settings_are_refused_and_the_schema_lists_every_setting() {
         .iter()
         .all(|r| r == "id"));
 }
+
+fn colour_settings() -> serde_json::Value {
+    let mut settings = light_settings();
+    settings["color_modes"] = json!({"hs": true, "rgb": true, "color_temp": true});
+    settings["min_kelvin"] = json!(2200);
+    settings
+}
+
+async fn started_with(registry: &Arc<ResourceRegistry>, settings: &serde_json::Value) -> Started {
+    let node = HassLightNode::new(HassLightNode::parse(settings).unwrap());
+    let (fake, lease) = share_fake(registry, node.entity()).await;
+    start_on(registry, node, fake, lease).await
+}
+
+/// The last colour pushed: its model and its one row.
+fn colour(pushes: &Pushes) -> (String, Vec<f32>) {
+    let frame = pushes
+        .frames()
+        .into_iter()
+        .rfind(|(port, _)| port == "color")
+        .expect("a colour was pushed")
+        .1;
+    let matrix = frame.payload().as_matrix().unwrap().clone();
+    assert!(matrix.payload_type().is_a(&rasl_color::COLOR));
+    assert_eq!(matrix.count(), 1);
+    (
+        rasl_color::payloads::model_of(&matrix)
+            .unwrap()
+            .name()
+            .to_string(),
+        matrix.data().iter().copied().collect(),
+    )
+}
+
+#[tokio::test]
+async fn test_the_colour_output_follows_the_mode_home_assistant_sends() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let s = started_with(&registry, &colour_settings()).await;
+    // White in the first mode listed (hs) before any command
+    assert_eq!(colour(&s.pushes), ("hsv".to_string(), vec![0.0, 0.0, 1.0]));
+    s.fake.connect();
+    let discovery = json_of(&s.fake.on(DISCOVERY)[0]);
+    assert_eq!(
+        discovery["supported_color_modes"],
+        json!(["hs", "rgb", "color_temp"])
+    );
+    assert_eq!(discovery["min_kelvin"], 2200);
+
+    for (command, model, row, echo) in [
+        (
+            json!({"state": "ON", "color": {"h": 180, "s": 50}}),
+            "hsv",
+            vec![0.5, 0.5, 1.0],
+            json!({"color_mode": "hs", "color": {"h": 180.0, "s": 50.0}}),
+        ),
+        (
+            json!({"color": {"r": 255, "g": 0, "b": 51}}),
+            "srgb",
+            vec![1.0, 0.0, 0.2],
+            json!({"color_mode": "rgb", "color": {"r": 255, "g": 0, "b": 51}}),
+        ),
+        (
+            json!({"color_temp": 5250}),
+            "hsbk",
+            vec![0.0, 0.0, 1.0, 0.5],
+            json!({"color_mode": "color_temp", "color_temp": 5250}),
+        ),
+    ] {
+        s.fake
+            .peer_publish(COMMAND, command.to_string().as_bytes(), false);
+        let (got, data) = colour(&s.pushes);
+        assert_eq!(got, model, "{command}");
+        assert_eq!(data.len(), row.len());
+        for (a, b) in data.iter().zip(&row) {
+            assert!((a - b).abs() < 1e-6, "{command}: {data:?}");
+        }
+        let echoed = json_of(s.fake.on(STATE).last().unwrap());
+        for (key, value) in echo.as_object().unwrap() {
+            assert_eq!(&echoed[key], value, "{command}: {echoed}");
+        }
+    }
+    // A mode the light does not offer is refused: nothing written, nothing published
+    let (published, batches) = (s.fake.published().len(), s.pushes.batches().len());
+    s.fake
+        .peer_publish(COMMAND, br#"{"color": {"x": 0.3, "y": 0.3}}"#, false);
+    assert_eq!(s.fake.published().len(), published);
+    assert_eq!(s.pushes.batches().len(), batches);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn test_a_restart_restores_the_colour_in_its_mode() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let s = started_with(&registry, &colour_settings()).await;
+    s.fake.connect();
+    s.fake.peer_publish(
+        COMMAND,
+        br#"{"state": "ON", "color": {"r": 0, "g": 255, "b": 0}}"#,
+        false,
+    );
+    let Started {
+        mut node,
+        fake,
+        lease,
+        ctx,
+        ..
+    } = s;
+    node.stop(&ctx).await.unwrap();
+    let node = HassLightNode::new(HassLightNode::parse(&colour_settings()).unwrap());
+    let s = start_on(&registry, node, fake, lease).await;
+    assert_eq!(colour(&s.pushes), ("srgb".to_string(), vec![0.0, 1.0, 0.0]));
+    s.stop().await;
+}
+
+#[test]
+fn test_colour_modes_add_the_colour_output_and_reserve_its_name() {
+    let node = (get_node_type("HassLight").unwrap().build)(&colour_settings()).unwrap();
+    let names: Vec<&str> = node.outputs().names().collect();
+    assert_eq!(names, ["on", "brightness", "color", "movie", "ambient"]);
+    let color = node.outputs().get("color").unwrap();
+    assert!(color.pushed);
+    assert_eq!(color.count, CountSpec::Fixed(1));
+    assert_eq!(color.produces.resolve(), Some(&rasl_color::COLOR));
+    // An effect may be named color only on a light without colour
+    let mut settings = colour_settings();
+    settings["effects"] = json!({"color": true});
+    let e = HassLightNode::parse(&settings).unwrap_err();
+    assert_eq!(e.field.as_deref(), Some("effects"));
+    let mut settings = light_settings();
+    settings["effects"] = json!({"color": true});
+    assert!(HassLightNode::parse(&settings).is_ok());
+    for (key, value) in [
+        ("color_modes", json!({"white": true})),
+        ("min_kelvin", json!(1000)),
+    ] {
+        let mut settings = colour_settings();
+        settings[key] = value;
+        let e = HassLightNode::parse(&settings).unwrap_err();
+        assert_eq!(e.field.as_deref(), Some(key), "{e}");
+    }
+}
+
+#[test]
+fn test_the_colour_output_feeds_a_color_node_and_a_colour_sink_in_a_graph() {
+    // The Color node registers through `inventory`, which links only a crate that is named
+    use rasl_nodes as _;
+    let mut builder = rasl_graph::GraphBuilder::new();
+    for (ty, config) in [
+        ("HassLight", colour_settings()),
+        ("Color", json!({"id": "rgb", "model": "srgb"})),
+        ("LifxSink", json!({"id": "bulb", "target": "192.0.2.1"})),
+    ] {
+        let node = (get_node_type(ty).unwrap().build)(&config).unwrap();
+        builder.add_node(node).unwrap();
+    }
+    builder
+        .connect("living", "color", "rgb", "color", None, None, 1, None)
+        .unwrap();
+    builder
+        .connect("living", "color", "bulb", "color", None, None, 1, None)
+        .unwrap();
+    builder
+        .build(false)
+        .expect("a colour of any model wires in");
+}

@@ -45,6 +45,7 @@ const RGB: [Component; 3] = [unit("red"), unit("green"), unit("blue")];
 const RGBW: [Component; 4] = [unit("red"), unit("green"), unit("blue"), unit("white")];
 const HSL: [Component; 3] = [HUE, unit("saturation"), unit("lightness")];
 const HSV: [Component; 3] = [HUE, unit("saturation"), unit("value")];
+const XYY: [Component; 3] = [unit("x"), unit("y"), unit("Y")];
 const HSBK: [Component; 4] = [HUE, unit("saturation"), unit("brightness"), unit("kelvin")];
 const OKLAB: [Component; 3] = [
     unit("L"),
@@ -74,7 +75,7 @@ const OKLCH: [Component; 3] = [
 
 /// A color model, by its canonical name.
 ///
-/// Every component runs from 0 to 1 except OKLab's a and b (signed, no limit) and OKLCH's chroma
+/// Every component runs from 0 to 1 (xyY's Y too: sRGB's white is 1) except OKLab's a and b (signed, no limit) and OKLCH's chroma
 /// (0 and up). Hue angles are in turns (0..1), never degrees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Model {
@@ -88,6 +89,10 @@ pub enum Model {
     Rgbw,
     /// HSL over sRGB.
     Hsl,
+    /// HSV over sRGB: hue (turns), saturation and value, as a colour wheel gives them.
+    Hsv,
+    /// CIE 1931 xyY: chromaticity x and y, and relative luminance Y (1 is sRGB's white, D65).
+    Xyy,
     /// Björn Ottosson's Okhsl.
     Okhsl,
     /// Björn Ottosson's Okhsv.
@@ -102,9 +107,10 @@ pub enum Model {
 
 impl Model {
     /// Every model, sorted by name (Python's `sorted(MODELS)`).
-    pub const ALL: [Model; 10] = [
+    pub const ALL: [Model; 12] = [
         Model::Hsbk,
         Model::Hsl,
+        Model::Hsv,
         Model::Linear,
         Model::Okhsl,
         Model::Okhsv,
@@ -113,6 +119,7 @@ impl Model {
         Model::Rec709RgbPrime,
         Model::Rgbw,
         Model::Srgb,
+        Model::Xyy,
     ];
 
     /// The canonical name, such as `"srgb"` or `"rec709_rgb_prime"`.
@@ -123,6 +130,8 @@ impl Model {
             Model::Rec709RgbPrime => "rec709_rgb_prime",
             Model::Rgbw => "rgbw",
             Model::Hsl => "hsl",
+            Model::Hsv => "hsv",
+            Model::Xyy => "xyy",
             Model::Okhsl => "okhsl",
             Model::Okhsv => "okhsv",
             Model::Hsbk => "hsbk",
@@ -138,7 +147,8 @@ impl Model {
             Model::Rgbw => &RGBW,
             Model::Hsl => &HSL,
             Model::Okhsl => &HSL,
-            Model::Okhsv => &HSV,
+            Model::Okhsv | Model::Hsv => &HSV,
+            Model::Xyy => &XYY,
             Model::Hsbk => &HSBK,
             Model::Oklab => &OKLAB,
             Model::Oklch => &OKLCH,
@@ -150,11 +160,11 @@ impl Model {
         self.columns().len()
     }
 
-    /// The columns that hold a hue angle in turns, in order: `[0]` for HSL, Okhsl, Okhsv and HSBK,
+    /// The columns that hold a hue angle in turns, in order: `[0]` for HSL, HSV, Okhsl, Okhsv and HSBK,
     /// `[2]` for OKLCH, none for the rest.
     pub const fn hue_columns(self) -> &'static [usize] {
         match self {
-            Model::Hsl | Model::Okhsl | Model::Okhsv | Model::Hsbk => &[0],
+            Model::Hsl | Model::Hsv | Model::Okhsl | Model::Okhsv | Model::Hsbk => &[0],
             Model::Oklch => &[2],
             _ => &[],
         }
@@ -200,6 +210,8 @@ pub fn normalize_model(name: &str) -> Result<Model, ColorError> {
         "rec709" | "rec709_rgb" | "rec709rgb" | "rec709_rgb_prime" => Model::Rec709RgbPrime,
         "rgbw" => Model::Rgbw,
         "hsl" => Model::Hsl,
+        "hsv" => Model::Hsv,
+        "xyy" => Model::Xyy,
         "okhsl" => Model::Okhsl,
         "okhsv" => Model::Okhsv,
         "hsbk" => Model::Hsbk,

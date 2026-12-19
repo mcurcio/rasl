@@ -132,3 +132,27 @@ pub(crate) fn xyz_to_oklab(xyz: [f64; 3]) -> [f64; 3] {
         vecmul(&XYZ_TO_LMS, xyz).map(|v| spow(v, 1.0 / 3.0)),
     )
 }
+
+/// D65's chromaticity (x, y): sRGB's white, and what colour-science's `XYZ_to_xyY` gives for
+/// black.
+pub const D65_XY: [f64; 2] = [0.3127, 0.3290];
+
+/// CIE xyY to XYZ (`xyY_to_XYZ`): X = xY/y, Z = (1 - x - y)Y/y; a y of 0 is black.
+pub(crate) fn xyy_to_xyz(xyy: [f64; 3]) -> [f64; 3] {
+    let [x, y, big_y] = xyy;
+    if y == 0.0 {
+        return [0.0; 3];
+    }
+    [x * big_y / y, big_y, (1.0 - x - y) * big_y / y]
+}
+
+/// XYZ to CIE xyY (`XYZ_to_xyY`): x = X/(X+Y+Z), y = Y/(X+Y+Z); black (a sum of 0) takes
+/// D65's chromaticity, so it reads as a neutral.
+pub(crate) fn xyz_to_xyy(xyz: [f64; 3]) -> [f64; 3] {
+    let [big_x, big_y, big_z] = xyz;
+    let sum = big_x + big_y + big_z;
+    if sum == 0.0 {
+        return [D65_XY[0], D65_XY[1], big_y];
+    }
+    [big_x / sum, big_y / sum, big_y]
+}
