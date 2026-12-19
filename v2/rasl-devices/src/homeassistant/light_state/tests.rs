@@ -9,10 +9,11 @@ use crate::homeassistant::discovery::{
 };
 use crate::homeassistant::entity::{entity_identity, Component, EntitySettings};
 use crate::homeassistant::light_color::LightColors;
+use crate::homeassistant::ports::Choices;
 use crate::mqtt::BrokerConfig;
 
-fn effects() -> Vec<String> {
-    vec!["movie".into(), "ambient".into()]
+fn effects() -> Choices {
+    Choices::plain(&["movie", "ambient"])
 }
 
 fn state(on: bool, brightness: f64, effect: Option<&str>) -> LightState {
@@ -37,7 +38,7 @@ fn command(current: &LightState, message: serde_json::Value) -> LightState {
 #[test]
 fn test_initial_state_is_on_full_and_the_first_effect() {
     assert_eq!(
-        LightState::initial(&effects(), &LightColors::none()),
+        LightState::initial(effects().names(), &LightColors::none()),
         state(true, 1.0, Some("movie"))
     );
     assert_eq!(
@@ -130,7 +131,7 @@ fn test_a_command_rasl_cannot_read_is_refused() {
         deep.as_bytes(),
     ];
     payloads.extend(UNREADABLE_NUMBERS);
-    let initial = LightState::initial(&effects(), &LightColors::none());
+    let initial = LightState::initial(effects().names(), &LightColors::none());
     for payload in payloads {
         let refused = apply_light_command(&initial, payload, &effects(), &LightColors::none());
         assert!(refused.is_err(), "{}", String::from_utf8_lossy(payload));
@@ -148,18 +149,23 @@ fn test_a_state_message_rasl_cannot_read_is_refused() {
 #[test]
 fn test_state_round_trips_and_keeps_brightness_while_off() {
     let off = state(false, 0.2, Some("ambient"));
-    let message: serde_json::Value = serde_json::from_slice(&encode_light_state(&off)).unwrap();
+    let message: serde_json::Value =
+        serde_json::from_slice(&encode_light_state(&off, &effects())).unwrap();
     assert_eq!(
         message,
         json!({"state": "OFF", "brightness": 51, "color_mode": "brightness", "effect": "ambient"})
     );
-    let restored =
-        decode_light_state(&encode_light_state(&off), &effects(), &LightColors::none()).unwrap();
+    let restored = decode_light_state(
+        &encode_light_state(&off, &effects()),
+        &effects(),
+        &LightColors::none(),
+    )
+    .unwrap();
     assert_eq!(restored.on, off.on);
     assert_eq!(restored.effect, off.effect);
     assert!((restored.brightness - off.brightness).abs() < 1e-12);
     let none: serde_json::Value =
-        serde_json::from_slice(&encode_light_state(&state(true, 1.0, None))).unwrap();
+        serde_json::from_slice(&encode_light_state(&state(true, 1.0, None), &effects())).unwrap();
     assert_eq!(
         none,
         json!({"state": "ON", "brightness": 255, "color_mode": "brightness"})
@@ -174,7 +180,7 @@ fn test_a_restored_effect_no_longer_listed_becomes_the_first() {
         state(true, 1.0, Some("movie"))
     );
     assert_eq!(
-        decode_light_state(gone, &[], &LightColors::none())
+        decode_light_state(gone, &Choices::plain(&[]), &LightColors::none())
             .unwrap()
             .effect,
         None
@@ -199,7 +205,7 @@ fn test_light_discovery_is_the_json_schema_with_brightness_and_effects() {
         &entity(json!({"name": "Living Room"})),
         "living",
     );
-    let config = light_discovery(&identity, &effects(), &LightColors::none());
+    let config = light_discovery(&identity, effects().labels(), &LightColors::none());
     assert_eq!(config["schema"], "json");
     assert_eq!(config["name"], "Living Room");
     assert_eq!(config["unique_id"], "rasl_living");
@@ -226,13 +232,13 @@ fn test_light_discovery_is_the_json_schema_with_brightness_and_effects() {
 #[should_panic(expected = "not a light")]
 fn test_a_sensor_has_no_light_discovery() {
     let identity = entity_identity(Component::BinarySensor, &broker(), &entity(json!({})), "s");
-    let _ = light_discovery(&identity, &effects(), &LightColors::none());
+    let _ = light_discovery(&identity, effects().labels(), &LightColors::none());
 }
 
 #[test]
 fn test_binary_sensor_discovery_and_payloads() {
     let identity = entity_identity(Component::BinarySensor, &broker(), &entity(json!({})), "tv");
-    let config = binary_sensor_discovery(&identity);
+    let config = binary_sensor_discovery(&identity, &Default::default());
     assert_eq!(
         (&config["payload_on"], &config["payload_off"]),
         (&json!("ON"), &json!("OFF"))

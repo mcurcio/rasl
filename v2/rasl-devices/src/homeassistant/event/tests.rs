@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use rasl_graph::testing::{alloc::allocations, TestIo};
+use rasl_graph::Node;
 use rasl_runtime::ResourceRegistry;
 use serde_json::json;
 
@@ -91,6 +92,112 @@ async fn test_each_rising_edge_publishes_its_event_unretained() {
         .iter()
         .filter(|p| p.topic == STATE)
         .all(|p| !p.retain));
+    node.stop(&ctx).await.unwrap();
+    lease.release().await;
+}
+
+/// The `event_type` of every event published on the state topic, in order.
+fn event_types(fake: &crate::mqtt::testing::FakeSession) -> Vec<String> {
+    fake.on(STATE)
+        .iter()
+        .map(|p| {
+            serde_json::from_slice::<serde_json::Value>(p).unwrap()["event_type"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+// One thread: the publishing task runs only when the test awaits, so the pulls below all
+// happen before it publishes anything
+#[tokio::test]
+async fn test_events_from_separate_pulls_are_published_in_the_order_they_rose() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let mut node = HassEventNode::new(HassEventNode::parse(&settings()).unwrap());
+    let (fake, lease) = share_fake(&registry, node.entity()).await;
+    let ctx = context(&registry, "show", &Pushes::new());
+    node.start(&ctx).await.unwrap();
+    fake.connect();
+    let mut io = TestIo::for_node(&node);
+    io.set("cue_changed", bool_frame(false));
+    io.set("night", bool_frame(false));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    // night rises first, then cue_changed (the later port), then night again
+    io.set("night", bool_frame(true));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    io.set("cue_changed", bool_frame(true));
+    io.set("night", bool_frame(false));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    io.set("night", bool_frame(true));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    until(|| fake.on(STATE).len() == 3).await;
+    assert_eq!(event_types(&fake), ["night", "cue_changed", "night"]);
+    node.stop(&ctx).await.unwrap();
+    lease.release().await;
+}
+
+#[tokio::test]
+async fn test_no_edge_is_lost_when_the_publishing_task_falls_far_behind() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let mut node = HassEventNode::new(HassEventNode::parse(&settings()).unwrap());
+    let (fake, lease) = share_fake(&registry, node.entity()).await;
+    let ctx = context(&registry, "show", &Pushes::new());
+    node.start(&ctx).await.unwrap();
+    fake.connect();
+    let mut io = TestIo::for_node(&node);
+    io.set("night", bool_frame(false));
+    io.set("cue_changed", bool_frame(false));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    let edges = QUEUED_EDGES + 40;
+    for _ in 0..edges {
+        io.set("night", bool_frame(true));
+        rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+        io.set("night", bool_frame(false));
+        rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    }
+    io.set("cue_changed", bool_frame(true));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    until(|| fake.on(STATE).len() == QUEUED_EDGES).await;
+    // The next pull hands on what was held back
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    until(|| fake.on(STATE).len() == edges + 1).await;
+    // The queued ones in order; those held back type by type, in input order
+    let types = event_types(&fake);
+    assert!(types[..QUEUED_EDGES].iter().all(|t| t == "night"));
+    assert_eq!(types[QUEUED_EDGES], "cue_changed");
+    assert!(types[QUEUED_EDGES + 1..].iter().all(|t| t == "night"));
+    node.stop(&ctx).await.unwrap();
+    lease.release().await;
+}
+
+#[tokio::test]
+async fn test_event_types_may_carry_the_label_home_assistant_sees() {
+    crate::mqtt::settings::tests::test_env();
+    let s = json!({"id": "show", "event_types": {"cue_changed": "Cue changed", "night": true}});
+    let parsed = HassEventNode::parse(&s).unwrap();
+    let mut node = HassEventNode::new(parsed);
+    let inputs: Vec<&str> = node.inputs().names().collect();
+    assert_eq!(inputs, ["cue_changed", "night"]);
+    let registry = Arc::new(ResourceRegistry::new());
+    let (fake, lease) = share_fake(&registry, node.entity()).await;
+    let ctx = context(&registry, "show", &Pushes::new());
+    node.start(&ctx).await.unwrap();
+    fake.connect();
+    let discovery: serde_json::Value =
+        serde_json::from_slice(&fake.on("homeassistant/event/rasl/show/config")[0]).unwrap();
+    assert_eq!(discovery["event_types"], json!(["Cue changed", "night"]));
+    let mut io = TestIo::for_node(&node);
+    io.set("cue_changed", bool_frame(false));
+    io.set("night", bool_frame(false));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    io.set("cue_changed", bool_frame(true));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    until(|| fake.on(STATE).len() == 1).await;
+    assert_eq!(event_types(&fake), ["Cue changed"]);
+    let dup = json!({"id": "show", "event_types": {"a": "night", "night": true}});
+    let e = HassEventNode::parse(&dup).unwrap_err();
+    assert_eq!(e.field.as_deref(), Some("event_types"));
     node.stop(&ctx).await.unwrap();
     lease.release().await;
 }

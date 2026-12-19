@@ -10,6 +10,7 @@ use crate::homeassistant::entity::{entity_identity, Component, EntitySettings};
 use crate::homeassistant::light_state::{
     apply_light_command, decode_light_state, encode_light_state, LightState,
 };
+use crate::homeassistant::ports::Choices;
 use crate::mqtt::BrokerConfig;
 
 fn names(names: &[&str]) -> Vec<String> {
@@ -31,6 +32,7 @@ fn object(value: serde_json::Value) -> Map<String, Value> {
 fn command(colors: &LightColors, value: serde_json::Value) -> Result<Option<LightColor>, String> {
     colors
         .read_command(&object(value))
+        .map(|(color, _)| color)
         .map_err(|e| e.to_string())
 }
 
@@ -66,7 +68,7 @@ fn test_each_mode_comes_out_in_its_own_model_unconverted() {
         (
             json!({"color": {"x": 0.3, "y": 0.6}}),
             "xyy",
-            vec![0.3, 0.6, 1.0],
+            vec![0.3, 0.6, rasl_color::peak_luminance(0.3, 0.6) as f32],
         ),
         (
             json!({"color_temp": 5250}),
@@ -217,8 +219,8 @@ fn test_settings_are_checked() {
     assert_eq!((defaults.min_kelvin(), defaults.max_kelvin()), (2000, 6535));
 }
 
-fn effects() -> Vec<String> {
-    names(&["movie"])
+fn effects() -> Choices {
+    Choices::plain(&["movie"])
 }
 
 fn apply(state: &LightState, colors: &LightColors, value: serde_json::Value) -> LightState {
@@ -228,7 +230,7 @@ fn apply(state: &LightState, colors: &LightColors, value: serde_json::Value) -> 
 #[test]
 fn test_a_command_sets_the_colour_on_or_off_and_off_keeps_it() {
     let c = all();
-    let on = LightState::initial(&effects(), &c);
+    let on = LightState::initial(effects().names(), &c);
     assert_eq!(
         on.color,
         Some(LightColor::Hs {
@@ -270,7 +272,7 @@ fn test_a_command_sets_the_colour_on_or_off_and_off_keeps_it() {
 #[test]
 fn test_the_state_message_carries_the_mode_and_the_colour_and_restores_it() {
     let c = all();
-    let on = LightState::initial(&effects(), &c);
+    let on = LightState::initial(effects().names(), &c);
     for (command, echoed) in [
         (
             json!({"color": {"r": 10, "g": 20, "b": 30}}),
@@ -294,7 +296,7 @@ fn test_the_state_message_carries_the_mode_and_the_colour_and_restores_it() {
         ),
     ] {
         let state = apply(&on, &c, command.clone());
-        let encoded = encode_light_state(&state);
+        let encoded = encode_light_state(&state, &effects());
         let message: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
         let mut expected = json!({"state": "ON", "brightness": 255, "effect": "movie"});
         expected

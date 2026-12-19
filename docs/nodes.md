@@ -293,8 +293,8 @@ the variables, the topics and the shared connection.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `effects` | block of names | none | The effects, in the order Home Assistant lists them: `effects { movie; ambient; }`. Each is an output, so each must be a port name (a letter or `_`, then letters, digits and `_`), not `on` or `brightness` (nor `color`, with `color_modes`), and not named twice. |
-| `color_modes` | block of names | none | The colour modes Home Assistant may set, any of `rgb`, `rgbw`, `hs`, `xy` and `color_temp`, each once: `color_modes { hs; color_temp; }` is a colour wheel plus white temperature. Discovery offers them in this order (`supported_color_modes`), and adds the `color` output. Unset, the light has no colour: its outputs, discovery and state messages are those of a brightness-only light. |
+| `effects` | block of names, each with an optional label | none | The effects, in the order Home Assistant lists them: `effects { movie "Movie night"; ambient; }`. Each name is an output, so each must be a port name (a letter or `_`, then letters, digits and `_`), not `on` or `brightness` (nor `color`, with `color_modes`), and not named twice. Home Assistant shows each by its label ([Labels](#labels)). |
+| `color_modes` | block of names | none | The colour modes Home Assistant may set, any of `rgb`, `rgbw`, `rgbww`, `hs`, `xy`, `color_temp` and `white`, each once: `color_modes { hs; color_temp; }` is a colour wheel plus white temperature. `white` needs one of `rgb`, `rgbw`, `rgbww`, `hs` or `xy` beside it (Home Assistant refuses it alone or with `color_temp` only). Discovery offers them in this order (`supported_color_modes`), and adds the `color` output. Unset, the light has no colour: its outputs, discovery and state messages are those of a brightness-only light. |
 | `min_kelvin`, `max_kelvin` | whole number | 2000, 6535 | The colour temperature range Home Assistant offers, in kelvin (Home Assistant's defaults). Only with `color_temp`; each 1500 to 9000 (what rasl's `hsbk` holds), and min below max. |
 | the entity settings | | | `name`, `object_id`, `icon` and the rest: see [Home Assistant over MQTT](#home-assistant-over-mqtt). |
 
@@ -304,11 +304,12 @@ the variables, the topics and the shared connection.
   broker's retained state.
 - **Commands.** Turned off, it keeps its brightness, effect and colour for when it comes back. Turned on from
   off without an effect named, it shows the first effect; already on, it keeps its effect. A brightness of 0
-  turns it off, as Home Assistant does. A colour sets the colour whether the light is on or off (with
-  `"state": "OFF"` it is checked but not taken, as a brightness is). Transitions are ignored, and so are colours
-  on a light without `color_modes`. A command it cannot read (an unknown effect, a brightness or colour out of
-  range, a colour in a mode the light does not offer, both `color` and `color_temp`) is logged and changes
-  nothing.
+  turns it off, as Home Assistant does. An effect is named by its label. A colour sets the colour whether the
+  light is on or off (with `"state": "OFF"` it is checked but not taken, as a brightness is). Transitions are
+  ignored, and so are colours on a light without `color_modes`. A command it cannot read (an unknown effect, a
+  brightness or colour out of range, a colour in a mode the light does not offer, more than one of `color`,
+  `color_temp` and `white`, or `white` with `brightness`) changes nothing and is logged as
+  [Entities Home Assistant controls](#entities-home-assistant-controls) says.
 - **Colours.** Home Assistant sends the colour in the mode its user picked among those offered, and the
   `color` output carries it in that mode's model, with no conversion:
 
@@ -316,15 +317,24 @@ the variables, the topics and the shared connection.
   |---|---|---|
   | `rgb` | `"color": {"r", "g", "b"}`, whole numbers 0 to 255 | `srgb`: each / 255 |
   | `rgbw` | `"color": {"r", "g", "b", "w"}`, whole numbers 0 to 255 | `rgbw`: each / 255 |
+  | `rgbww` | `"color": {"r", "g", "b", "c", "w"}`, whole numbers 0 to 255 (`c` cold white, `w` warm white) | `rgbww`: each / 255 |
   | `hs` | `"color": {"h", "s"}`, hue 0 to 360 degrees, saturation 0 to 100 percent | `hsv`: hue / 360 (360 is 0), saturation / 100, value 1 (`brightness` is its own output) |
-  | `xy` | `"color": {"x", "y"}`, 0 to 1 | `xyy`: x, y, Y 1 |
+  | `xy` | `"color": {"x", "y"}`, 0 to 1 | `xyy`: x, y, and Y the largest luminance that chromaticity has inside sRGB, so its brightest sRGB channel is full (as Home Assistant's own xy to RGB is) and converting it keeps its hue and saturation |
   | `color_temp` | `"color_temp"`, whole kelvin, `min_kelvin` to `max_kelvin` | `hsbk` white: hue 0, saturation 0, brightness 1, kelvin on `hsbk`'s 0 to 1 scale (1500 to 9000 K) |
+  | `white` | `"white"`, whole number 0 to 255: the brightness (Home Assistant sends it instead of `brightness`; 0 turns the light off) | `srgb` 1, 1, 1: full white in sRGB's own white (D65), so every model it converts to is that white |
 
-  Before any command the colour is white in the first mode listed: 255, 255, 255 (rgbw: white 0), hue 0 and
-  saturation 0, D65's x 0.3127 and y 0.3290, or 6500 K within the range. The state message carries
-  `color_mode` and the colour in that mode (`color` or `color_temp`), as Home Assistant reads them. A restored
-  colour in a mode no longer offered, or a temperature outside the range now, becomes that initial white, as
-  an effect no longer listed becomes the first.
+  Before any command the colour is white in the first mode listed: 255, 255, 255 (rgbw and rgbww: every white
+  0), hue 0 and saturation 0, D65's x 0.3127 and y 0.3290, 6500 K within the range, or white. The state
+  message carries `color_mode` and the colour in that mode (`color` or `color_temp`; white has neither, its
+  level is `brightness`), as Home Assistant reads them; x and y are echoed as Home Assistant sent them. A
+  restored colour in a mode no longer offered, or a temperature outside the range now, becomes that initial
+  white, as an effect no longer listed becomes the first.
+- **A change of mode cuts.** Each command's colour comes out in its own mode's model (the owner chose that the
+  model follows the mode), so when Home Assistant changes mode (the wheel, then the temperature slider) the
+  `color` output changes model. A `CueStack` fade or a `Smooth` needs one model on both sides, so it cuts
+  (a `Smooth` restarts) across that change instead of fading; a `Crossfade` blends in its first input's model,
+  so its output's model flips with the mode. To fade across modes, put a `Color` node first, which gives one
+  model whatever arrives.
 - **Echo, pushed outputs and outages** as every entity Home Assistant controls
   ([Entities Home Assistant controls](#entities-home-assistant-controls)).
 
@@ -358,10 +368,12 @@ The Rust runtime (`v2/`) only.
 A button in Home Assistant (MQTT discovery). Its output `pressed` (bool, 1 element) is true on the node's
 first pull after Home Assistant presses it, and false otherwise: one frame per press, so it can drive a
 `CueStack`'s `go` or any other trigger that fires on a rising edge. Several presses before one pull count as
-one. A press waits for the next pull, so a reader pulled at any rate sees it once; two readers pulled at
-different moments may not both see it. A retained message on its command topic (a replay when rasl
-reconnects) never presses, so a restart never presses it; a payload other than `PRESS` is logged and ignored.
-It has no state in Home Assistant.
+one. A press waits for the next pull. A press that arrives right after another, while `pressed` is still
+true, waits one pull more: that pull writes false and the next true, so each press is a rising edge of its
+own. Two readers pulled at different moments may not both see a press. A retained message on its command
+topic (a replay when rasl reconnects) never presses, so a restart never presses it; a payload other than
+`PRESS` is ignored and logged, every one (unlike a controlled entity's refused commands, which are logged once
+per run). It has no state in Home Assistant.
 
 | Output | Type | Meaning |
 |---|---|---|
@@ -487,7 +499,7 @@ matrix is labelled with the model as it is (raw sACN levels tagged `rec709_rgb_p
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `model` | `oklch`, `oklab`, `okhsl`, `okhsv`, `hsbk`, `srgb`, `rgbw`, `rgb`, `hsl`, `linear`, `rec709`, `rec709_rgb_prime`; in the Rust runtime also `hsv` and `xyy` | required | Output color model. |
+| `model` | `oklch`, `oklab`, `okhsl`, `okhsv`, `hsbk`, `srgb`, `rgbw`, `rgb`, `hsl`, `linear`, `rec709`, `rec709_rgb_prime`; in the Rust runtime also `hsv`, `xyy` and `rgbww` (the Python runtime has none of these three, nor a literal of them) | required | Output color model. |
 
 ```nginx
 node Color rgb rgb { connect hsl; }
@@ -1139,7 +1151,7 @@ controls](#entities-home-assistant-controls)); started with rasl it is off.
 
 | Port | Type | Meaning |
 |---|---|---|
-| `current` (input, optional) | bool, 1 element (a matrix counts as true when any value is not 0) | While connected, read `fps` times a second; a change in it becomes the switch's state, so Home Assistant shows what the graph does. |
+| `current` (input, optional) | bool, 1 element (a matrix counts as true when any value is not 0) | While connected, the graph owns the state ([Entities Home Assistant controls](#entities-home-assistant-controls)): read `fps` times a second, its first value and each change become the switch's state, so Home Assistant shows what the graph does. |
 | `on` (output) | bool, 1 element (pushed) | Whether the switch is on. |
 
 | Setting | Type | Default | Meaning |
@@ -1166,18 +1178,19 @@ The Rust runtime (`v2/`) only.
 
 A select in Home Assistant (MQTT discovery): one of the options named in `options`, chosen in Home Assistant or
 by the graph through `current`. It is an entity Home Assistant controls ([Entities Home Assistant
-controls](#entities-home-assistant-controls)); started with rasl it shows the first option. Its state and
-commands are an option's name as written; a retained state naming an option since removed restores the first.
+controls](#entities-home-assistant-controls)); started with rasl it shows the first option. Each option is a
+name (its output) and a label (what Home Assistant lists, shows and sends: [Labels](#labels)); its state and
+commands are an option's label; a retained state naming an option since removed restores the first.
 
 | Port | Type | Meaning |
 |---|---|---|
-| `current` (input, optional) | matrix, 1 element | While connected, read `fps` times a second; a change selects the option of that index (0-based, rounded, halves away from 0). A value outside the options (or NaN) changes nothing and is logged once until a value in range comes. |
+| `current` (input, optional) | matrix, 1 element | While connected, the graph owns the choice ([Entities Home Assistant controls](#entities-home-assistant-controls)): read `fps` times a second, its first value and each change select the option of that index (0-based, rounded, halves away from 0). A value outside the options (or NaN) changes nothing and is logged once until a value in range comes. |
 | `index` (output) | matrix, 1 element, 1 column (pushed) | The selected option's index, from 0: it can drive a `CueStack`'s `goto`. |
 | one per option, named as the option (output) | bool, 1 element (pushed) | True for the option selected, false for the others: each can drive a `Crossfade` selector or mask a `Math`. |
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `options` | block of names | required | The options, in the order Home Assistant lists them: `options { movie; ambient; }`. At least one; each is an output, so each must be a port name, not `index`, and not named twice. |
+| `options` | block of names, each with an optional label | required | The options, in the order Home Assistant lists them: `options { movie "Movie night"; ambient; }`. At least one; each name is an output, so each must be a port name, not `index`, and not named twice; no two may show the same label ([Labels](#labels)). |
 | `fps` | frequency | `10hz` | How often it reads `current`, while connected. |
 | the entity settings | | | See [Home Assistant over MQTT](#home-assistant-over-mqtt). |
 
@@ -1187,7 +1200,7 @@ graph {
     node literal warm color:srgb [[1, 0.6, 0.2]];
     node literal party color:srgb [[1, 0, 0.6]];
     # Each option is a cue: choosing one in Home Assistant fades to it.
-    node HassSelect mode { name "Lighting mode"; options { movie; ambient; party; } }
+    node HassSelect mode { name "Lighting mode"; options { movie "Movie night"; ambient; party "Party!"; } }
     node CueStack show {
         cues { name movie; fade 2; }
         cues { name ambient; fade 2; }
@@ -1209,11 +1222,13 @@ A number in Home Assistant (MQTT discovery), `min` to `max`, set in Home Assista
 `current`. It is an entity Home Assistant controls ([Entities Home Assistant
 controls](#entities-home-assistant-controls)); started with rasl it is `initial`. Its state and commands are
 the value as decimal text (`12`, `0.25`). A command outside `min` to `max` is clamped to it and logged; a
-retained state outside them (the range changed since) is clamped to it.
+retained state outside them (the range changed since) is clamped to it. Home Assistant's `payload_reset` is
+left out: it is a payload Home Assistant reads on the state topic to show the number as unknown, and never
+sends, so it could not reset the value; rasl always has a value to show.
 
 | Port | Type | Meaning |
 |---|---|---|
-| `current` (input, optional) | matrix, 1 element | While connected, read `fps` times a second; a change sets the value, clamped to `min` to `max` (NaN changes nothing and is logged once until a number comes). |
+| `current` (input, optional) | matrix, 1 element | While connected, the graph owns the value ([Entities Home Assistant controls](#entities-home-assistant-controls)): read `fps` times a second, its first value and each change set it, clamped to `min` to `max` (NaN changes nothing and is logged once until a number comes). |
 | `value` (output) | matrix, 1 element, 1 column (pushed) | The value. |
 
 | Setting | Type | Default | Meaning |
@@ -1622,14 +1637,20 @@ It shares its connection and topics with every Home Assistant node; the settings
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
+| `device_class` | one of Home Assistant's binary sensor device classes | none | `battery`, `battery_charging`, `carbon_monoxide`, `cold`, `connectivity`, `door`, `garage_door`, `gas`, `glass_break`, `heat`, `light`, `lock`, `moisture`, `motion`, `moving`, `occupancy`, `opening`, `plug`, `power`, `presence`, `problem`, `running`, `safety`, `smoke`, `sound`, `tamper`, `update`, `vibration` or `window`: how Home Assistant names and draws the two states. |
+| `expire_after` | duration, whole seconds, 1s or more | none | Home Assistant shows the sensor unavailable once this long passes with no state published. rasl publishes on change and on every connect only, so set it only for a value that changes more often than this. |
+| `off_delay` | duration, whole seconds, 1s or more | none | Home Assistant shows `OFF` by itself this long after an `ON`, for a sensor that reports only its rising edges (motion). rasl publishes on change only, so while the input stays true Home Assistant keeps showing `OFF`, until the input falls and rises again. |
 | `fps` | frequency | `10hz` | How often it reads its input. |
 | the entity settings | | | See [Home Assistant over MQTT](#home-assistant-over-mqtt); `entity_category` may only be `diagnostic`. |
+
+`device_class`, `expire_after` and `off_delay` are Home Assistant's own: rasl passes them on in discovery and
+Home Assistant applies them.
 
 ```nginx
 graph {
     node literal picture matrix [[0.02], [0.01]];
     node Threshold tv_dark { level 0.05; below_for 30s; connect picture; }
-    node HassBinarySensor tv_dark_sensor { name "TV dark"; connect tv_dark.below state; }
+    node HassBinarySensor tv_dark_sensor { name "TV dark"; device_class light; connect tv_dark.below state; }
 }
 ```
 
@@ -1647,11 +1668,18 @@ every connect it publishes its discovery config and then its current value, as
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `unit_of_measurement` | string | none | The unit Home Assistant shows. |
-| `device_class` | lowercase word | none | Home Assistant's sensor device class (`illuminance`, `temperature` ...), which Home Assistant checks with the unit. |
+| `device_class` | one of Home Assistant's sensor device classes | none | Home Assistant's sensor device class (`illuminance`, `temperature`, `duration` ..., [its list](https://www.home-assistant.io/integrations/sensor/#device-class)), which Home Assistant checks with the unit. A name not on the list is refused, and so are `date`, `timestamp` and `uptime`, whose state is a date or a time, which a number from the graph cannot be. `enum` takes `options`. |
+| `options` | block of names, each with an optional label | none | Only with `device_class enum`, and needed by it: the states, in order, `options { idle; playing "Playing"; }`. The input, rounded (halves away from 0), is the index of the state shown, by its label ([Labels](#labels)); a value outside them (or NaN) is unknown. An `enum` sensor takes no `unit_of_measurement` or `state_class` (Home Assistant refuses both). |
 | `state_class` | `measurement`, `measurement_angle`, `total` or `total_increasing` | none | How Home Assistant keeps statistics of it. |
 | `suggested_display_precision` | whole number, 0 or more | none | How many decimals Home Assistant shows. |
+| `expire_after` | duration, whole seconds, 1s or more | none | Home Assistant shows the sensor unavailable once this long passes with no state published (rasl publishes on change and on every connect only). |
+| `force_update` | bool | false | Home Assistant records every state rasl publishes, even one equal to the last; rasl itself publishes only changes and on every connect. |
 | `fps` | frequency | `2hz` | How often it reads its input. |
 | the entity settings | | | See [Home Assistant over MQTT](#home-assistant-over-mqtt); `entity_category` may only be `diagnostic`. |
+
+Home Assistant's `last_reset` is left out: it belongs to a `total` sensor that restarts its count, and Home
+Assistant reads it from the state message as a date and time, which a number from the graph does not carry
+(a `total_increasing` sensor that drops back to 0 is the way to show a count that restarts).
 
 ```nginx
 graph {
@@ -1674,15 +1702,18 @@ The Rust runtime (`v2/`) only.
 Bools from the graph as an event entity in Home Assistant (MQTT discovery): each name in `event_types` is an
 event type and an input (bool, 1 element; a matrix counts as true when any value is not 0). `fps` times a
 second it reads every input; one that was false at the pull before and is true now fires its event, published
-as `{"event_type": "<name>"}` on the state topic, not retained (Home Assistant discards a replayed retained
+as `{"event_type": "<label>"}` on the state topic, not retained (Home Assistant discards a replayed retained
 event). It sees only what its pulls see: a pulse that rises and falls between two pulls is missed, so feed it
 signals that stay true for longer than a pull's period, or raise `fps`. An input's first frame never fires, so
-a start or a live reload fires nothing. Every edge a pull sees is published, however far the publishing task
-falls behind; events fired while the broker is unreachable are dropped.
+a start or a live reload fires nothing. Events are published in the order the pulls saw them; events that rise
+in the same pull have no order of their own, and are published in the order of `event_types`. Every edge a
+pull sees is published, however far the publishing task falls behind (past 256 waiting edges, the ones that
+wait longer are published type by type, in the order of `event_types`); events fired while the broker is
+unreachable are dropped.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `event_types` | block of names | required | The event types, in the order Home Assistant lists them: `event_types { cue_changed; night; }`. At least one; each is an input, so each must be a port name and not named twice. |
+| `event_types` | block of names, each with an optional label | required | The event types, in the order Home Assistant lists them: `event_types { cue_changed "Cue changed"; night; }`. At least one; each name is an input, so each must be a port name and not named twice; Home Assistant sees each by its label ([Labels](#labels)). |
 | `device_class` | `button`, `doorbell` or `motion` | none | Home Assistant's event device class. |
 | `fps` | frequency | `10hz` | How often it reads its inputs. |
 | the entity settings | | | See [Home Assistant over MQTT](#home-assistant-over-mqtt). |
@@ -1770,6 +1801,14 @@ Every Home Assistant node takes these entity settings, beside its own:
 | `entity_category` | `config` or `diagnostic` | none | Files the entity among the device's configuration or diagnostic entities instead of its main ones. Sensors and binary sensors may only be `diagnostic` (Home Assistant refuses `config`). |
 | `enabled_by_default` | bool | true | `false` adds the entity to Home Assistant disabled. |
 
+#### Labels
+
+A light's effects, a select's options, an event's types and an `enum` sensor's states are each a name and a
+label: `options { movie "Movie night"; ambient; }`. Each line is a bare name, or a name followed by one string,
+its label; a bare name is its own label. The name is the port (and must be a port name); the label is what
+Home Assistant lists and shows, and what commands and state messages carry (`Movie night` here, never
+`movie`). No two in one list may show the same label (`a "b"; b;` is refused, as both show `b`).
+
 #### Entities Home Assistant controls
 
 `HassLight`, `HassSwitch`, `HassSelect` and `HassNumber` share one lifecycle:
@@ -1777,14 +1816,26 @@ Every Home Assistant node takes these entity settings, beside its own:
 - **Starting.** A node that a live reload restarts takes the state the node it replaces last had, from the
   shared connection, before its outputs show anything: a reload never changes what it shows. Started with
   rasl, it shows its initial state until it takes the first retained state the broker sends, if one comes
-  before any command or `current` value: its last setting, from before the restart. It publishes no state of
-  its own until it has restored one, taken a command or taken a `current` value, so a first run never
-  overwrites a setting the broker holds.
-- **Commands.** A command it cannot read is logged and changes nothing.
-- **`current`** (switch, select, number). While connected, the node reads it `fps` times a second, and a
-  change in it becomes the state, published and on the outputs, so Home Assistant shows what the graph does.
-  A command from Home Assistant still sets the state; the next change in `current` sets it again. The first
-  value read counts as a change.
+  before any command: its last setting, from before the restart. With `current` connected, neither is
+  restored (below).
+- **Never unknown.** On every connect it publishes the state it has, the initial one included, so Home
+  Assistant never shows the entity as unknown while rasl applies a state. It subscribes to its state topic
+  first, so the broker sends a setting it holds before it takes the initial state, and that setting then
+  replaces it, published again: the broker keeps the setting, and Home Assistant shows the initial state for a
+  moment on a restart.
+- **Commands.** A command it cannot read changes nothing. It is logged (`hass_command_refused`, with the
+  reason) once per run of refused commands: the first refused after a command it took is logged, the rest
+  until it takes one again are not. A command it adjusts to fit (a number clamped to its range) is logged
+  each time (`hass_command_adjusted`).
+- **`current`** (switch, select, number). While `current` is connected, the graph is the source of truth: the
+  node restores nothing (neither the broker's retained state on a restart nor the connection's memory on a live
+  reload), and the first value it reads becomes the state, published to Home Assistant and on the outputs.
+  It reads `current` `fps` times a second, and each change in it becomes the state, so Home Assistant shows
+  what the graph does. A command from Home Assistant still sets the state, until the graph's next change.
+  Without `current` connected, the state starts as above. A select whose `index` drives a `CueStack`'s `goto`
+  and whose `current` is that stack's `cue` is a loop the config loads with a cycle warning; it settles: a
+  choice in Home Assistant moves the stack, whose cue comes back as the choice already made, and on a restart
+  the stack's first cue is the choice.
 - **Echo.** Every change goes back to Home Assistant on the state topic, retained, and is published again
   on every reconnect.
 - **Outputs are pushed.** They are written as commands arrive and published at the start of the next tick.

@@ -3,6 +3,7 @@
 //! restore before command, echo every change retained, republish on reconnect, keep the state
 //! across a live reload. What differs between them is a [`Controlled`] model: its settings,
 //! messages, outputs and the optional `current` input that lets the graph set the state.
+//! With `current` connected the graph is the source of truth and nothing is restored.
 
 use std::any::Any;
 use std::fmt;
@@ -143,9 +144,16 @@ struct Core<M: Controlled> {
     id: String,
     model: Arc<M>,
     /// The state, and whether it is the node's own (restored, commanded or set by `current`);
-    /// until then it publishes none.
+    /// until then a retained state may still replace it.
     state: Mutex<(M::State, bool)>,
     outputs: Outputs,
+    /// Whether `current` is connected: the graph is the source of truth, and no retained or
+    /// remembered state is restored.
+    graph_owns: bool,
+    /// Set once the node has subscribed to its state topic: from then on a publish follows
+    /// the subscription, so the broker hands over any retained state before it takes the
+    /// node's own.
+    subscribed: AtomicBool,
     /// Cleared at stop: a callback still in flight writes and publishes nothing more.
     active: AtomicBool,
     /// Set once a `current` value is refused, cleared when one is taken: a run of refused
@@ -181,12 +189,20 @@ impl<M: Controlled> Core<M> {
         }
     }
 
-    /// Publish the state, once it is the node's own.
+    /// Publish the state once the node has subscribed to its state topic: its own, or, for
+    /// an entity Home Assistant shows ([`Component::discovered`]), the initial one too, so
+    /// Home Assistant never shows unknown while the outputs carry a state. The broker sends a
+    /// retained state to the subscription before it takes this publish, so a retained state
+    /// still arrives and, while the state is not the node's own, replaces it
+    /// ([`Core::restore`]).
     fn publish_own(&self, publisher: &StatePublisher) {
+        if !self.subscribed.load(Ordering::SeqCst) {
+            return;
+        }
         let message = {
             let guard = self.state.lock().expect("entity state");
             let (state, settled) = &*guard;
-            settled.then(|| self.model.encode(state))
+            (*settled || M::COMPONENT.discovered()).then(|| self.model.encode(state))
         };
         if let Some(message) = message {
             publisher.publish_state(&message);
@@ -235,8 +251,9 @@ impl<M: Controlled> Core<M> {
         self.publish_own(publisher);
     }
 
-    /// Take the first retained state message, before any command, as the state to restore;
-    /// ignore every other one (the node's own echoes).
+    /// Take the first retained state message, before any command or `current` value, as the
+    /// state to restore; ignore every other one (the node's own echoes), and every one while
+    /// the graph owns the state.
     fn on_state(&self, message: &MqttMessage, publisher: &StatePublisher) {
         if self.active.load(Ordering::SeqCst) && message.retained {
             self.restore(&message.payload, "broker", publisher);
@@ -244,9 +261,12 @@ impl<M: Controlled> Core<M> {
     }
 
     /// Take `retained` (a state message, from `source`) as the state, write it to the
-    /// outputs and publish it, unless the state is already the node's own or the message
-    /// cannot be read. Returns whether it was taken.
+    /// outputs and publish it, unless the graph owns the state, the state is already the
+    /// node's own or the message cannot be read. Returns whether it was taken.
     fn restore(&self, retained: &[u8], source: &str, publisher: &StatePublisher) -> bool {
+        if self.graph_owns {
+            return false;
+        }
         let mut guard = self.state.lock().expect("entity state");
         if guard.1 {
             return false;
@@ -303,19 +323,29 @@ struct CurrentReader {
 /// `M`'s outputs, every one pushed (written as commands arrive, published at the start of
 /// the next tick).
 ///
-/// It echoes every change back to Home Assistant on its state topic, retained. At start it
-/// takes its last state: after a live reload, the state the node it replaces last published,
-/// which the shared session remembers ([`StatePublisher::last_state`]); after a restart of
-/// rasl, the first retained state message the broker sends, if one arrives before any
-/// command or `current` value, with `M`'s initial state on the outputs until then. After that
-/// its own state is the truth, republished on every reconnect. It publishes no state of its
-/// own until it has restored one, taken a command or taken a `current` value, so a first run
-/// never overwrites a retained setting. A broker outage leaves the outputs as they are.
+/// It echoes every change back to Home Assistant on its state topic, retained.
 ///
-/// When `M` has a `current` input and the plan connects it, the node reads it `fps` times a
-/// second; a change in it becomes the state (published, and the outputs follow it), so Home
-/// Assistant shows what the graph does. The pull only hands a changed value to the node's
-/// task through a mailbox; the task sets the state, off the show thread.
+/// Without `current` connected, at start it takes its last state: after a live reload, the
+/// state the node it replaces last published, which the shared session remembers
+/// ([`StatePublisher::last_state`]); after a restart of rasl, the first retained state
+/// message the broker sends, if one arrives before any command, with `M`'s initial state on
+/// the outputs until then. After that its own state is the truth, republished on every
+/// reconnect. On every connect an entity Home Assistant shows publishes the state it has,
+/// the initial one included, so Home Assistant never shows unknown (one it does not discover,
+/// `MqttIn`, publishes none until the state is its own, so a first run never overwrites a
+/// retained setting); it subscribes to its state topic first, so the broker sends any
+/// retained state before it takes the initial one, and the retained state then replaces it
+/// (Home Assistant shows the initial state for that moment). A broker outage leaves the
+/// outputs as they are.
+///
+/// When `M` has a `current` input and the plan connects it, the graph is the source of
+/// truth: the node restores nothing (neither the broker's retained state nor the session's
+/// memory across a live reload), and the first `current` value it reads becomes the state,
+/// published to Home Assistant. It reads `current` `fps` times a second; each change becomes
+/// the state (published, and the outputs follow it), so Home Assistant shows what the graph
+/// does. A command from Home Assistant still sets the state, until the graph's next change.
+/// The pull only hands a changed value to the node's task through a mailbox; the task sets
+/// the state, off the show thread.
 pub struct ControlledNode<M: Controlled> {
     base: NodeBase,
     entity: HassEntity,
@@ -418,6 +448,10 @@ impl<M: Controlled> ControlledNode<M> {
         let (c, p) = (Arc::clone(core), publisher.clone());
         let on_state: MessageHandler = Arc::new(move |m| c.on_state(m, &p));
         self.entity.subscribe(&topics.state, on_state)?;
+        // Subscribed: a session already connected publishes the state now (behind the
+        // subscription); one that connects later does on its connect
+        core.subscribed.store(true, Ordering::SeqCst);
+        core.publish_own(&publisher);
         Ok(publisher)
     }
 }
@@ -455,9 +489,10 @@ impl<M: Controlled> Node for ControlledNode<M> {
     }
 
     /// Open the entity, write the state it starts from to the outputs (restored from the
-    /// session after a live reload, else the initial state), subscribe to the command and
-    /// state topics, and start the task that takes `current` values, without waiting for the
-    /// broker. A start that fails partway gives back what it took.
+    /// session after a live reload, unless `current` is connected; else the initial state),
+    /// subscribe to the command and state topics, and start the task that takes `current`
+    /// values, without waiting for the broker. A start that fails partway gives back what it
+    /// took.
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         let id = self.base.id().to_string();
         let core = Arc::new(Core {
@@ -470,6 +505,8 @@ impl<M: Controlled> Node for ControlledNode<M> {
             id,
             model: Arc::clone(&self.model),
             state: Mutex::new((self.model.initial(), false)),
+            graph_owns: self.fps.is_some() && ctx.wiring.has_input(CURRENT),
+            subscribed: AtomicBool::new(false),
             active: AtomicBool::new(true),
             current_refused: AtomicBool::new(false),
             command_refused: AtomicBool::new(false),

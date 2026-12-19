@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 
 use super::discovery::BRIGHTNESS_SCALE;
 use super::light_color::{LightColor, LightColors};
+use super::ports::Choices;
 
 /// A state or command message rasl cannot read: not a JSON object, or a `state`,
 /// `brightness`, `effect` or colour of the wrong type or out of range.
@@ -178,33 +179,45 @@ fn level_of(wire: u32) -> f64 {
 ///
 /// `{"state": "OFF"}` turns the light off, keeping brightness and effect. `{"state": "ON"}`
 /// turns it on; a `brightness` (1 to 255) sets the level, and 0 turns it off as Home
-/// Assistant itself does; an `effect` selects that effect. Turned on from off with no effect
-/// named, it shows the first effect; already on, it keeps its effect. A colour (`color` or
-/// `color_temp`, [`LightColors::read_command`]) sets the colour, on or off; with `OFF` it is
-/// checked and not taken, as a brightness is. Other keys (`transition`; a colour, for a light
-/// with no colour modes) are ignored.
+/// Assistant itself does; an `effect` (by its label) selects that effect. Turned on from off
+/// with no effect named, it shows the first effect; already on, it keeps its effect. A colour
+/// (`color`, `color_temp` or `white`, [`LightColors::read_command`]) sets the colour, on or
+/// off; with `OFF` it is checked and not taken, as a brightness is. `white` carries the
+/// brightness too (Home Assistant sends it there instead of `brightness`). Other keys
+/// (`transition`; a colour, for a light with no colour modes) are ignored.
 ///
 /// # Errors
-/// [`LightPayloadError`] if the payload cannot be read, names an effect that is not one of
-/// `effects`, or a colour `colors` refuses.
+/// [`LightPayloadError`] if the payload cannot be read, names an effect whose label is not
+/// one of `effects`', names both `brightness` and `white`, or a colour `colors` refuses.
 pub fn apply_light_command(
     state: &LightState,
     payload: &[u8],
-    effects: &[String],
+    effects: &Choices,
     colors: &LightColors,
 ) -> Result<LightState, LightPayloadError> {
     let message = object(payload)?;
     let on = on_off(&message)?;
-    let wire = brightness(&message)?;
-    let named = effect(&message)?;
-    let color = colors.read_command(&message)?;
-    if let Some(name) = &named {
-        if !effects.contains(name) {
-            return Err(LightPayloadError(format!(
-                "effect {name:?} is not one of {effects:?}"
-            )));
+    let (color, white) = colors.read_command(&message)?;
+    let wire = match (brightness(&message)?, white) {
+        (Some(_), Some(_)) => {
+            return Err(LightPayloadError(
+                "a command names both brightness and white".into(),
+            ))
         }
-    }
+        (wire, white) => wire.or(white),
+    };
+    let named = match effect(&message)? {
+        Some(label) => match effects.by_label(&label) {
+            Some(i) => Some(effects.names()[i].clone()),
+            None => {
+                return Err(LightPayloadError(format!(
+                    "effect {label:?} is not one of {:?}",
+                    effects.labels()
+                )))
+            }
+        },
+        None => None,
+    };
     if on == Some(false) || wire == Some(0) {
         return Ok(LightState {
             on: false,
@@ -214,7 +227,7 @@ pub fn apply_light_command(
     let turned_on = on == Some(true) && !state.on;
     let effect = match named {
         Some(name) => Some(name),
-        None if turned_on => effects.first().cloned(),
+        None if turned_on => effects.names().first().cloned(),
         None => state.effect.clone(),
     };
     Ok(LightState {
@@ -227,9 +240,9 @@ pub fn apply_light_command(
 
 /// The state message for `state`: `state` (`ON`/`OFF`), `brightness` (0 to 255, also while
 /// off, so a restore keeps it), `color_mode` `brightness` or, with a colour, the colour's
-/// mode and the colour in it ([`LightColor::write`]), and `effect` when there is one. UTF-8
-/// JSON.
-pub fn encode_light_state(state: &LightState) -> Vec<u8> {
+/// mode and the colour in it ([`LightColor::write`]), and `effect` (its label in `effects`)
+/// when there is one. UTF-8 JSON.
+pub fn encode_light_state(state: &LightState, effects: &Choices) -> Vec<u8> {
     let mut message = Map::new();
     message.insert("state".into(), (if state.on { "ON" } else { "OFF" }).into());
     // Python's round(): ties to even
@@ -242,21 +255,22 @@ pub fn encode_light_state(state: &LightState) -> Vec<u8> {
         }
     }
     if let Some(effect) = &state.effect {
-        message.insert("effect".into(), effect.clone().into());
+        let label = effects.label_of(effect).unwrap_or(effect);
+        message.insert("effect".into(), label.into());
     }
     serde_json::to_vec(&Value::Object(message)).expect("a map of strings and numbers is JSON")
 }
 
 /// The state a retained state message ([`encode_light_state`]) records, against the node's
-/// effects and colours now: an effect no longer among them becomes the first one (`None` when
-/// there are none), a colour in a mode no longer offered (or out of range now) becomes the
+/// effects and colours now: an effect (by its label) no longer among them becomes the first
+/// one (`None` when there are none), a colour in a mode no longer offered (or out of range now) becomes the
 /// initial colour ([`LightColors::restore`]), and a missing brightness is full.
 ///
 /// # Errors
 /// [`LightPayloadError`] if the payload cannot be read or has no `state`.
 pub fn decode_light_state(
     payload: &[u8],
-    effects: &[String],
+    effects: &Choices,
     colors: &LightColors,
 ) -> Result<LightState, LightPayloadError> {
     let message = object(payload)?;
@@ -264,8 +278,9 @@ pub fn decode_light_state(
         on_off(&message)?.ok_or_else(|| LightPayloadError("a state message needs state".into()))?;
     let wire = brightness(&message)?;
     let effect = effect(&message)?
-        .filter(|name| effects.contains(name))
-        .or_else(|| effects.first().cloned());
+        .and_then(|label| effects.by_label(&label))
+        .map(|i| effects.names()[i].clone())
+        .or_else(|| effects.names().first().cloned());
     Ok(LightState {
         on,
         brightness: wire.map_or(1.0, level_of),

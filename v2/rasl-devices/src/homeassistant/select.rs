@@ -2,8 +2,9 @@
 //! whose choice drives the graph, and that the graph can set.
 
 use rasl_graph::{
-    ports::names::names_of_block, register_node, CountSpec, InputPortSpec, NodeConfigError,
-    NodeKind, NodeType, OutputPortSpec, PortSpecs,
+    ports::names::{labeled_names_of_block, LabeledName},
+    register_node, CountSpec, InputPortSpec, NodeConfigError, NodeKind, NodeType, OutputPortSpec,
+    PortSpecs,
 };
 use rasl_signal::{Payload, MATRIX};
 use rasl_units::Frequency;
@@ -12,9 +13,7 @@ use serde::Deserialize;
 use super::controlled::{Commanded, Controlled, ControlledNode, CurrentInput};
 use super::discovery::select_discovery;
 use super::entity::{entity_conflicts, Component, EntityIdentity};
-use super::ports::{
-    check_port_names, level, level_output, push_selection_outputs, selection_flags,
-};
+use super::ports::{level, level_output, push_selection_outputs, selection_flags, Choices};
 use super::switch::default_current_fps;
 
 /// The output that is the selected option's index.
@@ -26,11 +25,12 @@ pub const INDEX: &str = "index";
 #[schemars(title = "Config")]
 pub struct HassSelectConfig {
     /// The options, in the order Home Assistant lists them; each is an output.
-    #[serde(deserialize_with = "names_of_block")]
+    #[serde(deserialize_with = "labeled_names_of_block")]
     #[schemars(
-        description = "Option names, as a block: options { movie; ambient; }. Each is an output and an entry in Home Assistant's list, in this order; the first is the initial choice"
+        with = "Vec<String>",
+        description = "Option names, as a block, each optionally followed by the label Home Assistant shows: options { movie \"Movie night\"; ambient; }. Each name is an output and each label an entry in Home Assistant's list, in this order; the first is the initial choice"
     )]
-    pub options: Vec<String>,
+    pub options: Vec<LabeledName>,
     /// How often it reads `current`, while connected.
     #[serde(default = "default_current_fps")]
     #[schemars(
@@ -39,17 +39,17 @@ pub struct HassSelectConfig {
     pub fps: Frequency,
 }
 
-/// The index of the option a command or state message names.
+/// The index of the option a command or state message names by its label (`labels`).
 ///
 /// # Errors
-/// A payload that is not one of `options`, as written.
-pub fn select_payload(payload: &[u8], options: &[String]) -> Result<usize, String> {
-    options
+/// A payload that is not one of `labels`, as written.
+pub fn select_payload(payload: &[u8], labels: &[String]) -> Result<usize, String> {
+    labels
         .iter()
         .position(|o| o.as_bytes() == payload)
         .ok_or_else(|| {
             format!(
-                "{:?} is not one of {options:?}",
+                "{:?} is not one of {labels:?}",
                 String::from_utf8_lossy(payload)
             )
         })
@@ -74,7 +74,7 @@ pub fn select_index(value: f32, count: usize) -> Result<usize, String> {
 /// The select as a controlled entity: its options.
 #[derive(Debug, Clone)]
 pub struct Select {
-    options: Vec<String>,
+    options: Choices,
     fps: Frequency,
 }
 
@@ -83,12 +83,11 @@ impl Controlled for Select {
     type State = usize;
     const COMPONENT: Component = Component::Select;
 
-    /// Refuse no options, or an option that is not a port name, is named `index`, or is
-    /// named twice.
+    /// Refuse no options, or an option that is not a port name, is named `index`, is named
+    /// twice, or shows the same label as another ([`Choices::new`]).
     fn from_settings(settings: HassSelectConfig) -> Result<Self, NodeConfigError> {
-        check_port_names("options", "option", &settings.options, &[INDEX], true)?;
         Ok(Self {
-            options: settings.options,
+            options: Choices::new("options", "option", settings.options, &[INDEX], true)?,
             fps: settings.fps,
         })
     }
@@ -100,13 +99,13 @@ impl Controlled for Select {
     }
 
     fn discovery(&self, identity: &EntityIdentity) -> Option<serde_json::Value> {
-        Some(select_discovery(identity, &self.options))
+        Some(select_discovery(identity, self.options.labels()))
     }
 
     fn outputs(&self) -> PortSpecs<OutputPortSpec> {
         let mut outputs =
             PortSpecs::new([(INDEX, level_output("The selected option's index, from 0"))]);
-        push_selection_outputs(&mut outputs, &self.options);
+        push_selection_outputs(&mut outputs, self.options.names());
         outputs
     }
 
@@ -125,7 +124,7 @@ impl Controlled for Select {
     }
 
     fn command(&self, _state: &usize, payload: &[u8]) -> Result<Commanded<usize>, String> {
-        select_payload(payload, &self.options).map(Commanded::exact)
+        select_payload(payload, self.options.labels()).map(Commanded::exact)
     }
 
     /// An option no longer among them becomes the first one.
@@ -133,19 +132,17 @@ impl Controlled for Select {
         if std::str::from_utf8(payload).is_err() {
             return Err("a select state is UTF-8 text".into());
         }
-        Ok(select_payload(payload, &self.options).unwrap_or(0))
+        Ok(select_payload(payload, self.options.labels()).unwrap_or(0))
     }
 
     fn encode(&self, state: &usize) -> Vec<u8> {
-        self.options[*state].clone().into_bytes()
+        self.options.labels()[*state].clone().into_bytes()
     }
 
     fn payloads(&self, state: &usize) -> Vec<Payload> {
         let mut payloads = vec![level(*state as f32)];
-        payloads.extend(selection_flags(
-            &self.options,
-            Some(self.options[*state].as_str()),
-        ));
+        let names = self.options.names();
+        payloads.extend(selection_flags(names, Some(names[*state].as_str())));
         payloads
     }
 

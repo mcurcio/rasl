@@ -94,7 +94,9 @@ fn insert_some<T: serde::Serialize>(config: &mut Map<String, Value>, key: &str, 
 /// `supported_color_modes` (`["brightness"]` for a light with no colour, else its colour
 /// modes in the order written), `brightness: true` and `brightness_scale` 255; with
 /// `color_temp`, `color_temp_kelvin: true`, `min_kelvin` and `max_kelvin`; and, when
-/// `effects` is not empty, `effect: true` and `effect_list` in the order given.
+/// `effects` (the effects' labels) is not empty, `effect: true` and `effect_list` in the
+/// order given. With `white`, Home Assistant's default `white_scale` (255) is the
+/// brightness scale's.
 ///
 /// # Panics
 /// If `identity` is not a light's: a programming error.
@@ -125,15 +127,33 @@ pub fn light_discovery(
     Value::Object(config)
 }
 
+/// What a binary sensor asks of Home Assistant, beside its identity: its `device_class`,
+/// `expire_after` and `off_delay` (whole seconds), each when set.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BinarySensorDiscovery<'a> {
+    /// Home Assistant's binary sensor device class.
+    pub device_class: Option<&'a str>,
+    /// Seconds without a new state before Home Assistant shows it unavailable.
+    pub expire_after: Option<u32>,
+    /// Seconds after an `ON` before Home Assistant shows `OFF` by itself.
+    pub off_delay: Option<u32>,
+}
+
 /// The discovery config of a binary sensor, with `payload_on` and `payload_off` as
-/// [`PAYLOAD_ON`] and [`PAYLOAD_OFF`] and no device class.
+/// [`PAYLOAD_ON`] and [`PAYLOAD_OFF`], and what `sensor` gives.
 ///
 /// # Panics
 /// If `identity` is not a binary sensor's: a programming error.
-pub fn binary_sensor_discovery(identity: &EntityIdentity) -> Value {
+pub fn binary_sensor_discovery(
+    identity: &EntityIdentity,
+    sensor: &BinarySensorDiscovery<'_>,
+) -> Value {
     let mut config = common_of(Component::BinarySensor, identity);
     config.insert("payload_on".into(), json!("ON"));
     config.insert("payload_off".into(), json!("OFF"));
+    insert_some(&mut config, "device_class", sensor.device_class);
+    insert_some(&mut config, "expire_after", sensor.expire_after);
+    insert_some(&mut config, "off_delay", sensor.off_delay);
     Value::Object(config)
 }
 
@@ -178,8 +198,8 @@ pub fn switch_discovery(identity: &EntityIdentity, device_class: Option<&str>) -
     Value::Object(config)
 }
 
-/// The discovery config of a select: `command_topic`, `state_topic` and `options` in the
-/// order given. Its state and commands are an option's name, as written.
+/// The discovery config of a select: `command_topic`, `state_topic` and `options` (the
+/// options' labels) in the order given. Its state and commands are an option's label.
 ///
 /// # Panics
 /// If `identity` is not a select's: a programming error.
@@ -228,9 +248,17 @@ pub fn number_discovery(identity: &EntityIdentity, number: &NumberDiscovery<'_>)
 }
 
 /// What a sensor shows, beside its identity: Home Assistant's `unit_of_measurement`,
-/// `device_class`, `state_class` and `suggested_display_precision`, each when set.
+/// `device_class`, `state_class`, `suggested_display_precision`, `options` (an `enum`
+/// sensor's labels), `expire_after` (whole seconds) and `force_update` (when true), each
+/// when set.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SensorDiscovery<'a> {
+    /// An `enum` sensor's states, in order.
+    pub options: Option<&'a [String]>,
+    /// Seconds without a new state before Home Assistant shows it unavailable.
+    pub expire_after: Option<u32>,
+    /// Whether Home Assistant records every state rasl publishes, even one equal to the last.
+    pub force_update: bool,
     /// The unit shown.
     pub unit_of_measurement: Option<&'a str>,
     /// Home Assistant's sensor device class.
@@ -262,10 +290,16 @@ pub fn sensor_discovery(identity: &EntityIdentity, sensor: &SensorDiscovery<'_>)
         "suggested_display_precision",
         sensor.suggested_display_precision,
     );
+    insert_some(&mut config, "options", sensor.options);
+    insert_some(&mut config, "expire_after", sensor.expire_after);
+    if sensor.force_update {
+        config.insert("force_update".into(), json!(true));
+    }
     Value::Object(config)
 }
 
-/// The discovery config of an event: `state_topic`, `event_types` in the order given, and
+/// The discovery config of an event: `state_topic`, `event_types` (the types' labels) in the
+/// order given, and
 /// `device_class` (`button`, `doorbell` or `motion`) when set.
 ///
 /// # Panics

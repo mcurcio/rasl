@@ -56,10 +56,12 @@ pub fn is_press(message: &MqttMessage, payload: &[u8]) -> bool {
 
 /// An entity in Home Assistant (MQTT discovery) that Home Assistant presses: its one output
 /// (bool, 1 element, pulled) is true on the node's first pull after a press and false
-/// otherwise. Several presses before one pull count as one; a press is kept until the node
-/// is pulled, so a consumer pulled at any rate sees every pull-separated press once. A
-/// retained command, or one whose payload is not the press payload, is ignored (the latter
-/// logged). It has no state topic and publishes only its discovery config.
+/// otherwise, so every press is a rising edge. Several presses before one pull count as one;
+/// a press is kept until the node is pulled. A press that arrives while the output is true
+/// (pressed again right after a press) waits one pull: that pull writes false and the next
+/// writes true, so an edge-triggered reader (a CueStack's `go`) sees each press. A retained
+/// command, or one whose payload is not the press payload, is ignored (the latter logged).
+/// It has no state topic and publishes only its discovery config.
 ///
 /// Home Assistant's presses arrive on the session's task; the pull only swaps a flag.
 pub struct PressNode<P: Pressable> {
@@ -69,6 +71,8 @@ pub struct PressNode<P: Pressable> {
     outputs: PortSpecs<OutputPortSpec>,
     /// Set by a press, cleared by the pull that reports it.
     pending: Arc<AtomicBool>,
+    /// The value the last pull wrote.
+    wrote: bool,
     header: FrameHeader,
     _model: std::marker::PhantomData<P>,
 }
@@ -97,6 +101,7 @@ impl<P: Pressable> PressNode<P> {
                     .describe(P::DESCRIPTION),
             )]),
             pending: Arc::new(AtomicBool::new(false)),
+            wrote: false,
             header,
             _model: std::marker::PhantomData,
         }
@@ -157,6 +162,7 @@ impl<P: Pressable> Node for PressNode<P> {
     /// A press from before this start is forgotten.
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.pending = Arc::new(AtomicBool::new(false));
+        self.wrote = false;
         self.entity.open(ctx, Arc::new(|_| {})).await?;
         let command = self
             .entity
@@ -187,10 +193,12 @@ impl<P: Pressable> Node for PressNode<P> {
         Ok(())
     }
 
-    /// Write true when a press is pending (and clear it), else false. Never waits, locks or
-    /// allocates.
+    /// Write true when a press is pending (and clear it), else false; after a true, a
+    /// pending press is left for the next pull and this one writes false, so each press is a
+    /// rising edge. Never waits, locks or allocates.
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let pressed = self.pending.swap(false, Ordering::SeqCst);
+        let pressed = !self.wrote && self.pending.swap(false, Ordering::SeqCst);
+        self.wrote = pressed;
         io.acquire(P::OUTPUT, 1)?
             .buf
             .fill(if pressed { 1.0 } else { 0.0 });

@@ -1,9 +1,9 @@
 //! The ports Home Assistant nodes share: names written in a block that each become a port
-//! (a light's effects, a select's options, an event's types), and the 1-element payloads
-//! their outputs carry.
+//! (a light's effects, a select's options, an event's types), each with the label Home
+//! Assistant shows for it ([`Choices`]), and the 1-element payloads their outputs carry.
 
 use ndarray::Array2;
-use rasl_graph::ports::names::is_port_name;
+use rasl_graph::ports::names::{is_port_name, LabeledName};
 use rasl_graph::{CountSpec, InputPortSpec, NodeConfigError, OutputPortSpec, PortSpecs};
 use rasl_signal::{MatrixPayload, Payload, Tags, BOOL, MATRIX};
 
@@ -52,6 +52,103 @@ pub fn check_port_names(
         }
     }
     Ok(())
+}
+
+/// Names written in a block that each become a port, each with the label Home Assistant
+/// shows for it and uses in its messages: `options { movie "Movie night"; ambient; }` is the
+/// ports `movie` and `ambient`, which Home Assistant lists, commands and reports as
+/// `Movie night` and `ambient` (a bare name is its own label).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choices {
+    names: Vec<String>,
+    labels: Vec<String>,
+}
+
+impl Choices {
+    /// The names and labels written in `setting` (called `noun` in messages), checked: the
+    /// names as [`check_port_names`] checks them, and every label not empty and shown for one
+    /// name only (a bare name's label is the name).
+    ///
+    /// # Errors
+    /// [`NodeConfigError`] on `setting`, naming the first name or label refused.
+    pub fn new(
+        setting: &str,
+        noun: &str,
+        written: Vec<LabeledName>,
+        reserved: &[&str],
+        required: bool,
+    ) -> Result<Self, NodeConfigError> {
+        let (names, labels): (Vec<String>, Vec<String>) = written
+            .into_iter()
+            .map(|w| {
+                let label = w.label.unwrap_or_else(|| w.name.clone());
+                (w.name, label)
+            })
+            .unzip();
+        check_port_names(setting, noun, &names, reserved, required)?;
+        for (i, label) in labels.iter().enumerate() {
+            if label.is_empty() {
+                return Err(value_error(
+                    setting,
+                    format!("{noun} '{}' has an empty label", names[i]),
+                ));
+            }
+            if let Some(j) = labels[..i].iter().position(|l| l == label) {
+                return Err(value_error(
+                    setting,
+                    format!(
+                        "{noun}s '{}' and '{}' both show as '{label}'; labels must differ",
+                        names[j], names[i]
+                    ),
+                ));
+            }
+        }
+        Ok(Self { names, labels })
+    }
+
+    /// Bare names, each its own label (unchecked: for tests and for names already checked).
+    pub fn plain(names: &[&str]) -> Self {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
+        Self {
+            labels: names.clone(),
+            names,
+        }
+    }
+
+    /// The names (the ports), in the order written.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The labels, in the order written: what Home Assistant lists, sends and is sent.
+    pub fn labels(&self) -> &[String] {
+        &self.labels
+    }
+
+    /// How many there are.
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    /// Whether there are none.
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
+    /// The index of the one Home Assistant names by `label`.
+    pub fn by_label(&self, label: &str) -> Option<usize> {
+        self.labels.iter().position(|l| l == label)
+    }
+
+    /// The index of the one whose port is `name`.
+    pub fn by_name(&self, name: &str) -> Option<usize> {
+        self.names.iter().position(|n| n == name)
+    }
+
+    /// The label of the one whose port is `name`.
+    pub fn label_of(&self, name: &str) -> Option<&str> {
+        self.by_name(name).map(|i| self.labels[i].as_str())
+    }
 }
 
 /// A pushed bool output of 1 element.
@@ -145,6 +242,49 @@ mod tests {
             assert!(e.message.contains(part), "{list:?}: {e}");
         }
         assert!(check_port_names("effects", "effect", &[], &[], false).is_ok());
+    }
+
+    #[test]
+    fn test_choices_name_ports_and_label_what_home_assistant_shows() {
+        let written = |pairs: &[(&str, Option<&str>)]| -> Vec<LabeledName> {
+            pairs
+                .iter()
+                .map(|(n, l)| LabeledName {
+                    name: (*n).into(),
+                    label: l.map(Into::into),
+                })
+                .collect()
+        };
+        let choices = Choices::new(
+            "options",
+            "option",
+            written(&[("movie", Some("Movie night")), ("ambient", None)]),
+            &["index"],
+            true,
+        )
+        .unwrap();
+        assert_eq!(choices.names(), ["movie", "ambient"]);
+        assert_eq!(choices.labels(), ["Movie night", "ambient"]);
+        assert_eq!(choices.by_label("Movie night"), Some(0));
+        assert_eq!(choices.by_label("movie"), None);
+        assert_eq!(choices.label_of("ambient"), Some("ambient"));
+        for (list, part) in [
+            (
+                written(&[("a", Some("b")), ("b", None)]),
+                "both show as 'b'",
+            ),
+            (
+                written(&[("a", Some("X")), ("b", Some("X"))]),
+                "both show as 'X'",
+            ),
+            (written(&[("a", Some(""))]), "empty label"),
+            (written(&[("1a", Some("A"))]), "not a port name"),
+            (written(&[("index", Some("Index"))]), "taken by a port"),
+        ] {
+            let e = Choices::new("options", "option", list.clone(), &["index"], true).unwrap_err();
+            assert_eq!(e.field.as_deref(), Some("options"));
+            assert!(e.message.contains(part), "{list:?}: {e}");
+        }
     }
 
     #[test]

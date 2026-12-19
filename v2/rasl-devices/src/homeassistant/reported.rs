@@ -53,7 +53,7 @@ pub trait Reported: Sized + Send + Sync + 'static {
 
     /// The value a frame of its input carries, written into `into` (which holds the value
     /// read before). Runs in `pull`: no allocation in the steady state (a buffer may grow).
-    fn read(data: &Array2<f32>, into: &mut Self::Value);
+    fn read(&self, data: &Array2<f32>, into: &mut Self::Value);
 
     /// The state payload of `value`.
     fn payload(&self, value: &Self::Value) -> Vec<u8>;
@@ -241,7 +241,7 @@ impl<R: Reported> Node for ReportedNode<R> {
         let Some(matrix) = frame.payload().as_matrix() else {
             return Ok(());
         };
-        R::read(matrix.data(), &mut self.read);
+        self.model.read(matrix.data(), &mut self.read);
         if self.last_put.as_ref() != Some(&self.read) {
             if let Some(changes) = &mut self.changes {
                 let read = &self.read;

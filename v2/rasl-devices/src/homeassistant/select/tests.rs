@@ -133,3 +133,60 @@ async fn test_commands_current_and_restore_drive_the_choice() {
     node.stop(&ctx).await.unwrap();
     lease.release().await;
 }
+
+#[tokio::test]
+async fn test_options_may_carry_labels_which_home_assistant_lists_sends_and_is_sent() {
+    crate::mqtt::settings::tests::test_env();
+    let s = json!({"id": "mode", "options": {"movie": "Movie night", "ambient": true}});
+    let registry = Arc::new(ResourceRegistry::new());
+    let mut node = HassSelectNode::new(HassSelectNode::parse(&s).unwrap());
+    let names: Vec<&str> = node.outputs().names().collect();
+    assert_eq!(names, ["index", "movie", "ambient"]);
+    let (fake, lease) = share_fake(&registry, node.entity()).await;
+    let pushes = Pushes::new();
+    let ctx = context(&registry, "mode", &pushes);
+    node.start(&ctx).await.unwrap();
+    fake.connect();
+    let discovery: serde_json::Value = serde_json::from_slice(&fake.on(DISCOVERY)[0]).unwrap();
+    assert_eq!(discovery["options"], json!(["Movie night", "ambient"]));
+    // The initial state is the first option's label
+    assert_eq!(fake.on(STATE), [b"Movie night".to_vec()]);
+    fake.peer_publish(COMMAND, b"ambient", false);
+    assert_eq!(pushed(&pushes)["ambient"], 1.0);
+    fake.peer_publish(COMMAND, b"Movie night", false);
+    assert_eq!(pushed(&pushes)["movie"], 1.0);
+    assert_eq!(fake.on(STATE).last().unwrap(), b"Movie night");
+    // The port name is not what Home Assistant sends: refused
+    fake.peer_publish(COMMAND, b"ambient", false);
+    fake.peer_publish(COMMAND, b"movie", false);
+    assert_eq!(pushed(&pushes)["ambient"], 1.0);
+    node.stop(&ctx).await.unwrap();
+    // A restart: the retained label restores it
+    let mut again = HassSelectNode::new(HassSelectNode::parse(&s).unwrap());
+    let restarted = Arc::new(ResourceRegistry::new());
+    let (fake2, lease2) = share_fake(&restarted, again.entity()).await;
+    let pushes2 = Pushes::new();
+    let ctx2 = context(&restarted, "mode", &pushes2);
+    again.start(&ctx2).await.unwrap();
+    fake2.peer_publish(STATE, b"ambient", true);
+    fake2.connect();
+    assert_eq!(pushed(&pushes2)["index"], 1.0);
+    assert_eq!(fake2.retained(STATE).as_deref(), Some(&b"ambient"[..]));
+    again.stop(&ctx2).await.unwrap();
+    lease2.release().await;
+    lease.release().await;
+    for bad in [
+        json!({"movie": "Same", "ambient": "Same"}),
+        json!({"movie": "ambient", "ambient": true}),
+        json!({"movie": ""}),
+        json!({"movie": 3}),
+    ] {
+        let mut s = s.clone();
+        s["options"] = bad.clone();
+        let e = HassSelectNode::parse(&s).unwrap_err();
+        assert!(
+            e.field.as_deref() == Some("options") || e.to_string().contains("label"),
+            "{bad}: {e}"
+        );
+    }
+}

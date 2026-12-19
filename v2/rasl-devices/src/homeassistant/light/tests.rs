@@ -34,11 +34,25 @@ pub(crate) fn context(
     id: &str,
     pushes: &Arc<Pushes>,
 ) -> NodeContext {
+    wired_context(registry, id, pushes, &[])
+}
+
+/// [`context`] with the inputs `inputs` connected.
+pub(crate) fn wired_context(
+    registry: &Arc<ResourceRegistry>,
+    id: &str,
+    pushes: &Arc<Pushes>,
+    inputs: &[&str],
+) -> NodeContext {
     let pushes = Arc::clone(pushes);
+    let mut wiring = Wiring::default();
+    wiring
+        .inputs
+        .extend(inputs.iter().map(|i| std::sync::Arc::<str>::from(*i)));
     NodeContext::new(
         id,
         Arc::clone(registry) as Arc<dyn Resources>,
-        Wiring::default(),
+        wiring,
         |task| {
             tokio::spawn(task);
         },
@@ -156,7 +170,7 @@ async fn test_light_outputs_start_on_full_in_the_first_effect() {
 }
 
 #[tokio::test]
-async fn test_on_connect_it_publishes_discovery_but_no_state_of_its_own_yet() {
+async fn test_on_connect_it_publishes_discovery_then_its_initial_state_so_ha_never_shows_unknown() {
     let registry = Arc::new(ResourceRegistry::new());
     let s = started(&registry).await;
     s.fake.connect();
@@ -170,8 +184,18 @@ async fn test_on_connect_it_publishes_discovery_but_no_state_of_its_own_yet() {
         published,
         [
             ("rasl/status".to_string(), true),
-            (DISCOVERY.to_string(), true)
+            (DISCOVERY.to_string(), true),
+            (STATE.to_string(), true)
         ]
+    );
+    let initial = json_of(&s.fake.on(STATE)[0]);
+    assert_eq!(
+        (
+            &initial["state"],
+            &initial["brightness"],
+            &initial["effect"]
+        ),
+        (&json!("ON"), &json!(255), &json!("movie"))
     );
     let discovery = json_of(&s.fake.on(DISCOVERY)[0]);
     assert_eq!(discovery["effect_list"], json!(["movie", "ambient"]));
@@ -283,9 +307,10 @@ async fn test_an_unreadable_retained_state_is_refused_and_a_readable_one_still_t
     let s = started(&registry).await;
     s.fake.connect();
     let before = outputs(&s.pushes);
+    let published = s.fake.on(STATE).len();
     s.fake.deliver(STATE, b"not json", true);
     assert_eq!(outputs(&s.pushes), before);
-    assert!(s.fake.on(STATE).is_empty());
+    assert_eq!(s.fake.on(STATE).len(), published, "nothing more published");
     s.fake.deliver(STATE, br#"{"state": "OFF"}"#, true);
     assert_eq!(outputs(&s.pushes)["on"], 0.0);
     s.stop().await;
@@ -639,4 +664,253 @@ fn test_the_colour_output_feeds_a_color_node_and_a_colour_sink_in_a_graph() {
     builder
         .build(false)
         .expect("a colour of any model wires in");
+}
+
+#[tokio::test]
+async fn test_a_retained_state_the_broker_holds_still_replaces_the_initial_one() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let s = started(&registry).await;
+    // Retained before rasl connects: the subscription receives it before the initial
+    // state is published behind it
+    s.fake
+        .peer_publish(STATE, br#"{"state": "OFF", "brightness": 10}"#, true);
+    s.fake.connect();
+    assert_eq!(outputs(&s.pushes)["on"], 0.0);
+    let last = json_of(s.fake.on(STATE).last().unwrap());
+    assert_eq!(
+        (&last["state"], &last["brightness"]),
+        (&json!("OFF"), &json!(10))
+    );
+    assert_eq!(
+        json_of(&s.fake.retained(STATE).unwrap())["state"],
+        "OFF",
+        "the broker keeps the setting"
+    );
+    s.stop().await;
+}
+
+/// Every colour mode, white last (it needs one of the others).
+fn every_mode_settings() -> serde_json::Value {
+    let mut settings = light_settings();
+    settings["color_modes"] = json!({
+        "rgb": true, "rgbw": true, "rgbww": true, "hs": true, "xy": true,
+        "color_temp": true, "white": true
+    });
+    settings
+}
+
+/// The last colour frame pushed, through a `Color` node set to sRGB: its one row.
+fn as_srgb(pushes: &Pushes) -> [f32; 3] {
+    use rasl_nodes as _;
+    let frame = pushes
+        .frames()
+        .into_iter()
+        .rfind(|(port, _)| port == "color")
+        .expect("a colour was pushed")
+        .1;
+    let mut node =
+        (get_node_type("Color").unwrap().build)(&json!({"id": "rgb", "model": "srgb"})).unwrap();
+    let mut io = rasl_graph::testing::TestIo::for_node(&*node);
+    io.set("color", frame);
+    rasl_graph::testing::pull(&mut *node, &crate::testutil::TICK, &mut io).unwrap();
+    let out = io
+        .last("color")
+        .unwrap()
+        .payload()
+        .as_matrix()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        rasl_color::payloads::model_of(&out),
+        Some(rasl_color::Model::Srgb)
+    );
+    let d = out.data();
+    [d[[0, 0]], d[[0, 1]], d[[0, 2]]]
+}
+
+/// Hue (turns) and saturation (HSV) of an sRGB colour.
+fn hue_saturation(rgb: [f32; 3]) -> (f32, f32) {
+    let hsv = rasl_color::convert(
+        ndarray::arr2(&[rgb]).view(),
+        rasl_color::Model::Srgb,
+        rasl_color::Model::Hsv,
+    )
+    .unwrap();
+    (hsv[[0, 0]], hsv[[0, 1]])
+}
+
+#[tokio::test]
+async fn test_every_mode_s_colour_frame_converts_to_the_srgb_colour_home_assistant_meant() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let s = started_with(&registry, &every_mode_settings()).await;
+    s.fake.connect();
+    let discovery = json_of(&s.fake.on(DISCOVERY)[0]);
+    assert_eq!(
+        discovery["supported_color_modes"],
+        json!(["rgb", "rgbw", "rgbww", "hs", "xy", "color_temp", "white"])
+    );
+    let orange = [1.0, 128.0 / 255.0, 0.0];
+    // Each mode's command and the sRGB colour it must come to; the whites of rgbw and rgbww
+    // have no colour of their own and drop out
+    for (command, srgb) in [
+        (json!({"color": {"r": 255, "g": 128, "b": 0}}), orange),
+        (
+            json!({"color": {"r": 255, "g": 128, "b": 0, "w": 77}}),
+            orange,
+        ),
+        (
+            json!({"color": {"r": 255, "g": 128, "b": 0, "c": 10, "w": 20}}),
+            orange,
+        ),
+        (json!({"color": {"h": 30, "s": 100}}), [1.0, 0.5, 0.0]),
+        (json!({"white": 255}), [1.0, 1.0, 1.0]),
+    ] {
+        s.fake
+            .peer_publish(COMMAND, command.to_string().as_bytes(), false);
+        let got = as_srgb(&s.pushes);
+        for (a, b) in got.iter().zip(&srgb) {
+            assert!((a - b).abs() < 2e-3, "{command}: {got:?} != {srgb:?}");
+        }
+    }
+    // xy: the hue and saturation of the chromaticity Home Assistant sent (worked from the
+    // sRGB matrix; a luminance of 1 gave orange 0.125 and warm white a saturation of 0.287)
+    for ((x, y), (hue, saturation)) in [
+        ((0.55, 0.40), (0.077, 0.979)),
+        ((0.4, 0.38), (0.076, 0.421)),
+    ] {
+        let command = json!({"color": {"x": x, "y": y}});
+        s.fake
+            .peer_publish(COMMAND, command.to_string().as_bytes(), false);
+        let rgb = as_srgb(&s.pushes);
+        let (h, sat) = hue_saturation(rgb);
+        assert!((h - hue).abs() < 0.005, "{command}: hue {h} ({rgb:?})");
+        assert!(
+            (sat - saturation).abs() < 0.01,
+            "{command}: saturation {sat}"
+        );
+        assert!(rgb.iter().copied().fold(0.0, f32::max) > 0.998, "{rgb:?}");
+        // The echo is the x and y Home Assistant sent
+        let echoed = json_of(s.fake.on(STATE).last().unwrap());
+        assert_eq!(echoed["color"], json!({"x": x, "y": y}), "{echoed}");
+    }
+    // A warm white temperature: red full, blue least
+    s.fake
+        .peer_publish(COMMAND, br#"{"color_temp": 2700}"#, false);
+    let [r, g, b] = as_srgb(&s.pushes);
+    assert!(r > 0.99 && r > g && g > b, "{:?}", [r, g, b]);
+    s.stop().await;
+}
+
+#[tokio::test]
+async fn test_white_sets_brightness_and_is_echoed_as_white_mode() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let s = started_with(&registry, &every_mode_settings()).await;
+    s.fake.connect();
+    s.fake
+        .peer_publish(COMMAND, br#"{"state": "ON", "white": 51}"#, false);
+    assert!((outputs(&s.pushes)["brightness"] - 0.2).abs() < 1e-6);
+    assert_eq!(colour(&s.pushes), ("srgb".to_string(), vec![1.0, 1.0, 1.0]));
+    let echoed = json_of(s.fake.on(STATE).last().unwrap());
+    assert_eq!(
+        (&echoed["color_mode"], &echoed["brightness"]),
+        (&json!("white"), &json!(51))
+    );
+    assert!(echoed.get("color").is_none(), "{echoed}");
+    // A restart restores white mode at its brightness
+    let restored = Arc::new(ResourceRegistry::new());
+    let again = started_with(&restored, &every_mode_settings()).await;
+    again
+        .fake
+        .peer_publish(STATE, &s.fake.on(STATE).last().unwrap().clone(), true);
+    again.fake.connect();
+    assert_eq!(colour(&again.pushes).1, vec![1.0, 1.0, 1.0]);
+    assert!((outputs(&again.pushes)["brightness"] - 0.2).abs() < 1e-6);
+    assert_eq!(
+        json_of(&again.fake.retained(STATE).unwrap())["color_mode"],
+        "white"
+    );
+    again.stop().await;
+    // Refused: white with brightness or a colour, out of range, or on a light without white
+    let (published, batches) = (s.fake.published().len(), s.pushes.batches().len());
+    for bad in [
+        json!({"white": 10, "brightness": 10}),
+        json!({"white": 10, "color": {"h": 1, "s": 1}}),
+        json!({"white": 256}),
+        json!({"white": 1.5}),
+    ] {
+        s.fake
+            .peer_publish(COMMAND, bad.to_string().as_bytes(), false);
+    }
+    assert_eq!(s.fake.published().len(), published);
+    assert_eq!(s.pushes.batches().len(), batches);
+    s.stop().await;
+    let no_white = started_with(&Arc::new(ResourceRegistry::new()), &colour_settings()).await;
+    let batches = no_white.pushes.batches().len();
+    no_white.fake.connect();
+    no_white
+        .fake
+        .peer_publish(COMMAND, br#"{"white": 10}"#, false);
+    assert_eq!(no_white.pushes.batches().len(), batches);
+    no_white.stop().await;
+}
+
+#[test]
+fn test_white_needs_a_colour_mode_beside_it() {
+    for modes in [
+        json!({"white": true}),
+        json!({"color_temp": true, "white": true}),
+    ] {
+        let mut settings = light_settings();
+        settings["color_modes"] = modes.clone();
+        let e = HassLightNode::parse(&settings).unwrap_err();
+        assert_eq!(e.field.as_deref(), Some("color_modes"), "{modes}");
+        assert!(e.message.contains("white needs a colour mode"), "{e}");
+    }
+    for modes in [
+        json!({"rgbww": true, "white": true}),
+        json!({"white": true, "xy": true}),
+    ] {
+        let mut settings = light_settings();
+        settings["color_modes"] = modes.clone();
+        assert!(HassLightNode::parse(&settings).is_ok(), "{modes}");
+    }
+}
+
+#[tokio::test]
+async fn test_effects_may_carry_labels_home_assistant_lists_sends_and_is_sent() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let mut settings = light_settings();
+    settings["effects"] = json!({"movie": "Movie night", "ambient": true});
+    let s = started_with(&registry, &settings).await;
+    let names: Vec<&str> = s.node.outputs().names().collect();
+    assert_eq!(names, ["on", "brightness", "movie", "ambient"]);
+    s.fake.connect();
+    let discovery = json_of(&s.fake.on(DISCOVERY)[0]);
+    assert_eq!(discovery["effect_list"], json!(["Movie night", "ambient"]));
+    assert_eq!(json_of(&s.fake.on(STATE)[0])["effect"], "Movie night");
+    s.fake
+        .peer_publish(COMMAND, br#"{"effect": "ambient"}"#, false);
+    assert_eq!(outputs(&s.pushes)["ambient"], 1.0);
+    s.fake
+        .peer_publish(COMMAND, br#"{"effect": "Movie night"}"#, false);
+    assert_eq!(outputs(&s.pushes)["movie"], 1.0);
+    assert_eq!(
+        json_of(s.fake.on(STATE).last().unwrap())["effect"],
+        "Movie night"
+    );
+    // The port name is not what Home Assistant sends
+    s.fake
+        .peer_publish(COMMAND, br#"{"effect": "ambient"}"#, false);
+    s.fake
+        .peer_publish(COMMAND, br#"{"effect": "movie"}"#, false);
+    assert_eq!(outputs(&s.pushes)["ambient"], 1.0);
+    s.stop().await;
+    // A restart restores the effect by its label
+    let again = started_with(&Arc::new(ResourceRegistry::new()), &settings).await;
+    again
+        .fake
+        .peer_publish(STATE, br#"{"state": "ON", "effect": "ambient"}"#, true);
+    again.fake.connect();
+    assert_eq!(outputs(&again.pushes)["ambient"], 1.0);
+    again.stop().await;
 }

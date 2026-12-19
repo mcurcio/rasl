@@ -4,7 +4,8 @@
 //! A node may name its ports in its settings, written as a block of bare names:
 //! `effects { movie; ambient; }` (`HassLight`'s `effects`), `ports { hue; lightness; }`
 //! (`Compose`'s). The config hands such a block over as a map of names to `true`;
-//! [`names_of_block`] reads it as the list of names, in the order written. A port name is
+//! [`names_of_block`] reads it as the list of names, in the order written, and
+//! [`labeled_names_of_block`] as names each with an optional label (`movie "Movie night";`). A port name is
 //! what a `connect` line can reach ([`PORT_NAME_PATTERN`]); the config's port references
 //! build on the same pattern.
 
@@ -39,6 +40,52 @@ pub fn names_of_block<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D:
     }
 }
 
+/// A name written in a block, and the label written after it, if any
+/// ([`labeled_names_of_block`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabeledName {
+    /// The name, as written.
+    pub name: String,
+    /// The string written after it; `None` for a bare name.
+    pub label: Option<String>,
+}
+
+/// A setting written as a block of names, each bare or followed by one string, its label:
+/// `options { movie "Movie night"; ambient; }`. A bare name is a flag (`true`); a name with
+/// one value is that value, so a label must be a string. A list of strings is a list of bare
+/// names. Use it as `#[serde(deserialize_with = "...::labeled_names_of_block")]`; the node
+/// checks the names and labels themselves.
+///
+/// # Errors
+/// serde's, when the value is neither a map nor a list of strings, or a name is followed by
+/// something other than one string.
+pub fn labeled_names_of_block<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Vec<LabeledName>, D::Error> {
+    match ConfigValue::deserialize(d)? {
+        ConfigValue::Object(map) => map
+            .into_iter()
+            .map(|(name, value)| {
+                let label = match value {
+                    ConfigValue::Bool(true) => None,
+                    ConfigValue::String(label) => Some(label),
+                    other => {
+                        return Err(serde::de::Error::custom(format!(
+                            "'{name}' may be followed by one label string, as in {name} \"Shown name\"; got {other}"
+                        )))
+                    }
+                };
+                Ok(LabeledName { name, label })
+            })
+            .collect(),
+        other => Ok(Vec::<String>::deserialize(other)
+            .map_err(serde::de::Error::custom)?
+            .into_iter()
+            .map(|name| LabeledName { name, label: None })
+            .collect()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -68,5 +115,38 @@ mod tests {
         let list: S = serde_json::from_value(serde_json::json!({"names": ["b", "a"]})).unwrap();
         assert_eq!(list.names, ["b", "a"]);
         assert!(serde_json::from_value::<S>(serde_json::json!({"names": 3})).is_err());
+    }
+
+    #[test]
+    fn a_labeled_block_gives_each_name_and_its_label_in_the_order_written() {
+        #[derive(Deserialize)]
+        struct S {
+            #[serde(deserialize_with = "labeled_names_of_block")]
+            names: Vec<LabeledName>,
+        }
+        let read = |v| serde_json::from_value::<S>(v).map(|s| s.names);
+        let named = |name: &str, label: Option<&str>| LabeledName {
+            name: name.into(),
+            label: label.map(Into::into),
+        };
+        assert_eq!(
+            read(serde_json::json!({"names": {"movie": "Movie night", "ambient": true}})).unwrap(),
+            [named("movie", Some("Movie night")), named("ambient", None)]
+        );
+        assert_eq!(
+            read(serde_json::json!({"names": ["b", "a"]})).unwrap(),
+            [named("b", None), named("a", None)]
+        );
+        for bad in [
+            serde_json::json!({"names": {"a": false}}),
+            serde_json::json!({"names": {"a": 3}}),
+            serde_json::json!({"names": {"a": ["x", "y"]}}),
+            serde_json::json!({"names": 3}),
+        ] {
+            let e = read(bad.clone()).err().unwrap_or_else(|| panic!("{bad}"));
+            if bad["names"].is_object() {
+                assert!(e.to_string().contains("one label string"), "{e}");
+            }
+        }
     }
 }

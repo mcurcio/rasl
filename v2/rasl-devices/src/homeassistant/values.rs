@@ -266,7 +266,7 @@ impl Reported for MqttOut {
     }
 
     /// The matrix's numbers, row by row, into `into`'s buffer.
-    fn read(data: &Array2<f32>, into: &mut FloatVector) {
+    fn read(&self, data: &Array2<f32>, into: &mut FloatVector) {
         into.0.clear();
         into.0.extend(data.iter().copied());
     }

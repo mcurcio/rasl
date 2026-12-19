@@ -11,7 +11,7 @@ use rasl_runtime::ResourceRegistry;
 use serde_json::json;
 
 use super::*;
-use crate::homeassistant::light::tests::{context, share_fake};
+use crate::homeassistant::light::tests::{context, share_fake, wired_context};
 use crate::homeassistant::test_support::{bool_frame, pushed, until, values};
 use crate::mqtt::testing::FakeSession;
 use crate::mqtt::SessionLease;
@@ -35,10 +35,15 @@ struct Started {
 }
 
 async fn started(registry: &Arc<ResourceRegistry>) -> Started {
+    started_wired(registry, &[]).await
+}
+
+/// A switch whose inputs `inputs` are connected (`current`, or none).
+async fn started_wired(registry: &Arc<ResourceRegistry>, inputs: &[&str]) -> Started {
     let mut node = HassSwitchNode::new(HassSwitchNode::parse(&settings()).unwrap());
     let (fake, lease) = share_fake(registry, node.entity()).await;
     let pushes = Pushes::new();
-    let ctx = context(registry, "fan", &pushes);
+    let ctx = wired_context(registry, "fan", &pushes, inputs);
     node.start(&ctx).await.unwrap();
     Started {
         node,
@@ -81,9 +86,9 @@ async fn test_discovery_names_its_topics_device_class_and_options() {
     );
     assert!(discovery.get("entity_category").is_none());
     assert!(discovery.get("enabled_by_default").is_none());
-    // Initial: off, and nothing of its own published yet
+    // Initial: off, published at once so Home Assistant never shows unknown
     assert_eq!(pushed(&s.pushes), values(&[("on", 0.0)]));
-    assert!(s.fake.on(STATE).is_empty());
+    assert_eq!(s.fake.on(STATE), [b"OFF".to_vec()]);
     s.stop().await;
 }
 
@@ -109,19 +114,20 @@ async fn test_a_command_sets_the_output_and_is_echoed_retained() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_the_current_input_drives_the_state_so_home_assistant_shows_the_graph() {
     let registry = Arc::new(ResourceRegistry::new());
-    let mut s = started(&registry).await;
+    let mut s = started_wired(&registry, &["current"]).await;
     s.fake.connect();
     let mut io = TestIo::for_node(&s.node);
 
     io.set("current", bool_frame(true));
     rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
-    until(|| s.fake.on(STATE) == [b"ON".to_vec()]).await;
+    // The initial state at connect, then the graph's
+    until(|| s.fake.on(STATE) == [b"OFF".to_vec(), b"ON".to_vec()]).await;
     assert_eq!(pushed(&s.pushes), values(&[("on", 1.0)]));
 
     // The same value again publishes nothing more
     rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert_eq!(s.fake.on(STATE).len(), 1);
+    assert_eq!(s.fake.on(STATE).len(), 2);
 
     // Home Assistant turns it off; the graph keeps saying on, so nothing changes until the
     // graph changes
@@ -140,18 +146,92 @@ async fn test_the_current_input_drives_the_state_so_home_assistant_shows_the_gra
     s.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn test_a_current_value_before_the_retained_state_wins() {
+/// With `current` connected the graph's first value is the state, whichever of it and the
+/// broker's retained state comes first: `retained_first` puts the retained state before the
+/// first pull.
+async fn graph_wins(retained_first: bool) {
     let registry = Arc::new(ResourceRegistry::new());
-    let mut s = started(&registry).await;
+    let mut s = started_wired(&registry, &["current"]).await;
+    // Home Assistant's last setting, retained on the broker from before the restart
+    s.fake.peer_publish(STATE, b"ON", true);
     let mut io = TestIo::for_node(&s.node);
+    io.set("current", bool_frame(false));
+    if retained_first {
+        s.fake.connect();
+        assert_eq!(
+            pushed(&s.pushes)["on"],
+            0.0,
+            "the retained state is not restored"
+        );
+        rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
+    } else {
+        rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        s.fake.connect();
+    }
+    // The graph's value taken: written (the start wrote the initial state first)
+    until(|| s.pushes.batches().len() == 2).await;
+    until(|| s.fake.retained(STATE).as_deref() == Some(&b"OFF"[..])).await;
+    assert_eq!(pushed(&s.pushes)["on"], 0.0);
+    assert!(
+        s.fake.on(STATE).iter().all(|p| p == b"OFF"),
+        "{:?}",
+        s.fake.on(STATE)
+    );
+
+    // Home Assistant's command applies until the graph's next change
+    s.fake.peer_publish(COMMAND, b"ON", false);
+    assert_eq!(pushed(&s.pushes)["on"], 1.0);
+    rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert_eq!(
+        pushed(&s.pushes)["on"],
+        1.0,
+        "the same graph value changes nothing"
+    );
     io.set("current", bool_frame(true));
     rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
-    until(|| pushed(&s.pushes)["on"] == 1.0).await;
+    io.set("current", bool_frame(false));
+    rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
+    until(|| pushed(&s.pushes)["on"] == 0.0).await;
+    until(|| s.fake.retained(STATE).as_deref() == Some(&b"OFF"[..])).await;
+    s.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_with_current_connected_the_graph_wins_over_a_retained_state_that_came_first() {
+    graph_wins(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_with_current_connected_the_graph_wins_over_a_retained_state_that_came_later() {
+    graph_wins(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_with_current_connected_a_reload_takes_the_graph_s_value_not_the_session_s() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let mut s = started_wired(&registry, &["current"]).await;
     s.fake.connect();
-    s.fake.deliver(STATE, b"OFF", true);
-    assert_eq!(pushed(&s.pushes)["on"], 1.0);
-    assert_eq!(s.fake.on(STATE).last().map(Vec::as_slice), Some(&b"ON"[..]));
+    let mut io = TestIo::for_node(&s.node);
+    io.set("current", bool_frame(false));
+    rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
+    until(|| s.fake.retained(STATE).as_deref() == Some(&b"OFF"[..])).await;
+    s.fake.peer_publish(COMMAND, b"ON", false);
+    assert_eq!(s.fake.retained(STATE).as_deref(), Some(&b"ON"[..]));
+
+    // The new node does not take the session's ON: its outputs start at the initial state,
+    // and the graph's first value (still off) becomes the state
+    let mut node = HassSwitchNode::new(HassSwitchNode::parse(&settings()).unwrap());
+    let pushes = Pushes::new();
+    let ctx = wired_context(&registry, "fan", &pushes, &["current"]);
+    node.start(&ctx).await.unwrap();
+    assert_eq!(pushed(&pushes), values(&[("on", 0.0)]));
+    let mut io = TestIo::for_node(&node);
+    io.set("current", bool_frame(false));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    until(|| s.fake.retained(STATE).as_deref() == Some(&b"OFF"[..])).await;
+    node.stop(&ctx).await.unwrap();
     s.stop().await;
 }
 

@@ -3,11 +3,12 @@
 
 use std::any::Any;
 
-use rasl_graph::mailbox::{mailbox, Mailbox};
+use rasl_graph::mailbox::{queue, Queue};
 use rasl_graph::{
-    ports::names::names_of_block, register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node,
-    NodeBase, NodeConfigError, NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo,
-    PortSpecs, TickContext, Wiring,
+    ports::names::{labeled_names_of_block, LabeledName},
+    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError,
+    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
+    Wiring,
 };
 use rasl_units::Frequency;
 use serde::Deserialize;
@@ -16,7 +17,11 @@ use super::discovery::{event_discovery, event_payload};
 use super::entity::{
     entity_conflicts, entity_node_schema, parse_entity_node, Component, EntityConfig, HassEntity,
 };
-use super::ports::{check_port_names, flag_input, is_true};
+use super::ports::{flag_input, is_true, Choices};
+
+/// How many edges the publishing task may fall behind by before the pull holds them back
+/// (they are then published type by type, never lost).
+const QUEUED_EDGES: usize = 256;
 
 fn default_fps() -> Frequency {
     Frequency::from_hz(10.0).expect("10 Hz is a frequency")
@@ -51,11 +56,12 @@ impl EventDeviceClass {
 #[schemars(title = "Config")]
 pub struct HassEventConfig {
     /// The event types, in the order Home Assistant lists them; each is an input.
-    #[serde(deserialize_with = "names_of_block")]
+    #[serde(deserialize_with = "labeled_names_of_block")]
     #[schemars(
-        description = "Event type names, as a block: event_types { cue_changed; night; }. Each is a bool input whose rising edge is that event"
+        with = "Vec<String>",
+        description = "Event type names, as a block, each optionally followed by the label Home Assistant shows: event_types { cue_changed \"Cue changed\"; night; }. Each name is a bool input whose rising edge is that event; each label is the event_type Home Assistant sees"
     )]
-    pub event_types: Vec<String>,
+    pub event_types: Vec<LabeledName>,
     /// Home Assistant's device class.
     #[serde(default)]
     #[schemars(description = "button, doorbell or motion: Home Assistant's event device class")]
@@ -63,6 +69,17 @@ pub struct HassEventConfig {
     /// How often it reads its inputs.
     #[serde(default = "default_fps")]
     #[schemars(description = "How often it reads its inputs (e.g. '10', '10hz')")]
+    pub fps: Frequency,
+}
+
+/// `HassEvent`'s own settings, checked.
+#[derive(Debug, Clone)]
+pub struct EventSettings {
+    /// The event types: each name an input, each label what Home Assistant sees.
+    pub event_types: Choices,
+    /// Home Assistant's device class.
+    pub device_class: Option<EventDeviceClass>,
+    /// How often it reads its inputs.
     pub fps: Frequency,
 }
 
@@ -75,42 +92,44 @@ pub fn rose(before: Option<bool>, now: bool) -> bool {
 
 /// An event entity in Home Assistant (MQTT discovery) with one event type per name in
 /// `event_types`, each a bool input (1 element; a matrix counts as true when any value is
-/// not 0).
+/// not 0), and each shown in Home Assistant by its label (the name when it has none).
 ///
 /// `fps` times a second it reads its inputs; each input that was false at the pull before
-/// and is true now fires its event: `{"event_type": "<name>"}` on the state topic, not
+/// and is true now fires its event: `{"event_type": "<label>"}` on the state topic, not
 /// retained (Home Assistant discards a replayed retained event). It sees only what its pulls
 /// see: a pulse that rises and falls between two pulls is missed, and an input's first frame
 /// never fires. Events fired while the broker is unreachable are dropped.
 ///
-/// The pull counts each type's edges and hands the counts to the node's publishing task
-/// through a mailbox; the task publishes one message per edge, so no edge is lost however far
-/// it falls behind (edges it takes together are published type by type, in input order).
+/// Events are published in the order the pulls saw them; edges one pull sees together have
+/// no order of their own and are published in input order. The pull hands each edge to the
+/// node's publishing task through a queue ([`QUEUED_EDGES`] long); if the task falls that far
+/// behind, the pull holds further edges back as counts and hands them on, type by type in
+/// input order, once there is room, so no edge is lost.
 pub struct HassEventNode {
     base: NodeBase,
     entity: HassEntity,
-    event_types: Vec<String>,
+    event_types: Choices,
     fps: Frequency,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     /// Each input's value at the last pull that read it.
     last: Vec<Option<bool>>,
-    /// Each type's edges since start.
-    counts: Vec<u64>,
-    /// Where `pull` puts the counts, while started.
-    changes: Option<Mailbox<Vec<u64>>>,
+    /// Each type's edges held back while the queue was full.
+    held: Vec<u64>,
+    /// Where `pull` puts each edge (the type's index), while started.
+    edges: Option<Queue<u16>>,
 }
 
 impl HassEventNode {
     /// A node from its settings (as [`HassEventNode::parse`] gives them).
-    pub fn new((base, config, own): (BaseNodeConfig, EntityConfig, HassEventConfig)) -> Self {
+    pub fn new((base, config, own): (BaseNodeConfig, EntityConfig, EventSettings)) -> Self {
         let discovery = event_discovery(
             &config.identity,
-            &own.event_types,
+            own.event_types.labels(),
             own.device_class.map(EventDeviceClass::as_str),
         );
         let mut inputs = PortSpecs::empty();
-        for name in &own.event_types {
+        for name in own.event_types.names() {
             inputs.push(
                 name.clone(),
                 flag_input(format!("A rising edge fires '{name}'")),
@@ -125,28 +144,37 @@ impl HassEventNode {
             inputs,
             outputs: PortSpecs::empty(),
             last: vec![None; n],
-            counts: vec![0; n],
-            changes: None,
+            held: vec![0; n],
+            edges: None,
         }
     }
 
-    /// Parse and check the settings: at least one event type, each a port name, none twice.
+    /// Parse and check the settings: at least one event type, each a port name, none twice,
+    /// no two showing the same label ([`Choices::new`]).
     ///
     /// # Errors
     /// [`NodeConfigError`] naming the setting.
     pub fn parse(
         value: &ConfigValue,
-    ) -> Result<(BaseNodeConfig, EntityConfig, HassEventConfig), NodeConfigError> {
-        let parsed: (BaseNodeConfig, EntityConfig, HassEventConfig) =
+    ) -> Result<(BaseNodeConfig, EntityConfig, EventSettings), NodeConfigError> {
+        let (base, config, own): (BaseNodeConfig, EntityConfig, HassEventConfig) =
             parse_entity_node(Component::Event, value)?;
-        check_port_names(
-            "event_types",
-            "event type",
-            &parsed.2.event_types,
-            &[],
-            true,
-        )?;
-        Ok(parsed)
+        let event_types = Choices::new("event_types", "event type", own.event_types, &[], true)?;
+        if event_types.len() > usize::from(u16::MAX) {
+            return Err(crate::common::value_error(
+                "event_types",
+                "name at most 65535 event types",
+            ));
+        }
+        Ok((
+            base,
+            config,
+            EventSettings {
+                event_types,
+                device_class: own.device_class,
+                fps: own.fps,
+            },
+        ))
     }
 
     /// Its connection and identity.
@@ -192,7 +220,7 @@ impl Node for HassEventNode {
     }
 
     /// Open the entity, without waiting for the broker, and start the task that publishes
-    /// the edges `pull` counts.
+    /// the edges `pull` queues, in order.
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.entity.open(ctx, std::sync::Arc::new(|_| {})).await?;
         let Some(publisher) = self.entity.publisher().cloned() else {
@@ -200,30 +228,38 @@ impl Node for HassEventNode {
         };
         let n = self.event_types.len();
         self.last = vec![None; n];
-        self.counts = vec![0; n];
-        let (changes, mut reader) = mailbox(vec![0u64; n], ctx.bell());
-        self.changes = Some(changes);
-        let messages: Vec<Vec<u8>> = self.event_types.iter().map(|t| event_payload(t)).collect();
+        self.held = vec![0; n];
+        let (edges, mut reader) = queue(QUEUED_EDGES, ctx.bell());
+        self.edges = Some(edges);
+        let messages: Vec<Vec<u8>> = self
+            .event_types
+            .labels()
+            .iter()
+            .map(|t| event_payload(t))
+            .collect();
         ctx.start_background(async move {
-            let mut published = vec![0u64; n];
-            loop {
-                let counts = reader.next().await;
-                for (i, (&count, done)) in counts.iter().zip(&mut published).enumerate() {
-                    for _ in *done..count {
-                        publisher.publish_event(&messages[i]);
-                    }
-                    *done = count;
-                }
+            while let Some(i) = reader.next().await {
+                publisher.publish_event(&messages[usize::from(i)]);
             }
         });
         Ok(())
     }
 
-    /// Read every input, count its rising edges and hand the counts to the publishing task
-    /// when one rose. Never waits, locks or allocates.
+    /// Hand on the edges held back (type by type), then read every input and hand on each
+    /// rising edge, in input order; an edge that finds the queue full is held back. Never
+    /// waits, locks or allocates.
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let mut fired = false;
-        for (i, name) in self.event_types.iter().enumerate() {
+        let Some(edges) = &mut self.edges else {
+            return Ok(());
+        };
+        let mut holding = false;
+        for (i, held) in self.held.iter_mut().enumerate() {
+            while *held > 0 && edges.put(i as u16).is_ok() {
+                *held -= 1;
+            }
+            holding |= *held > 0;
+        }
+        for (i, name) in self.event_types.names().iter().enumerate() {
             let Some(frame) = io.read(name)? else {
                 continue;
             };
@@ -232,23 +268,20 @@ impl Node for HassEventNode {
             };
             let now = is_true(matrix.data());
             if rose(self.last[i], now) {
-                self.counts[i] += 1;
-                fired = true;
+                // Behind edges held back, an edge waits too, so none overtakes them
+                if holding || edges.put(i as u16).is_err() {
+                    self.held[i] += 1;
+                    holding = true;
+                }
             }
             self.last[i] = Some(now);
-        }
-        if fired {
-            if let Some(changes) = &mut self.changes {
-                let counts = &self.counts;
-                changes.put(|slot| slot.copy_from_slice(counts));
-            }
         }
         Ok(())
     }
 
     /// Close the entity (its share of the session); the runtime cancels the publishing task.
     async fn stop(&mut self, _ctx: &NodeContext) -> Result<(), NodeError> {
-        self.changes = None;
+        self.edges = None;
         self.entity.close().await;
         Ok(())
     }

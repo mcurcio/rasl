@@ -548,6 +548,31 @@ pub fn entity_conflicts(plan: &dyn PlanView, node_ids: &[&str]) -> Vec<PlanWarni
     warnings
 }
 
+/// `value` (the setting `setting`) as the whole seconds Home Assistant takes; `None` when
+/// unset.
+///
+/// # Errors
+/// [`NodeConfigError`] on `setting` for a duration that is not a whole number of seconds, 1
+/// or more.
+pub fn whole_seconds(
+    setting: &str,
+    value: Option<rasl_units::Duration>,
+) -> Result<Option<u32>, NodeConfigError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let seconds = value.seconds();
+    if seconds < 1.0 || seconds.fract() != 0.0 || seconds > f64::from(u32::MAX) {
+        return Err(crate::common::value_error(
+            setting,
+            format!(
+                "{setting} must be a whole number of seconds, 1s or more (Home Assistant counts whole seconds); got {value}"
+            ),
+        ));
+    }
+    Ok(Some(seconds as u32))
+}
+
 /// Publishes one entity's state on its session: what a node's callbacks are given.
 #[derive(Clone)]
 pub struct StatePublisher {

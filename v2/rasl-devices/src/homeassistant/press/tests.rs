@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use rasl_graph::testing::{alloc::allocations, TestIo};
-use rasl_graph::{get_node_type, Node, NodeContext};
+use rasl_graph::{get_node_type, Node, NodeContext, TickContext};
 use rasl_runtime::ResourceRegistry;
 use serde_json::json;
 
@@ -140,4 +140,95 @@ fn test_their_output_is_pulled_and_a_scene_takes_no_device_class() {
     }
     let e = HassSceneNode::parse(&json!({"id": "s", "device_class": "restart"})).unwrap_err();
     assert_eq!(e.field.as_deref(), Some("device_class"));
+}
+
+/// A button whose `pressed` feeds a CueStack's `go`, pulled in turn as the runtime pulls
+/// them: each step pulls the button, hands its frame to the stack and pulls the stack.
+struct ButtonIntoStack {
+    button: HassButtonNode,
+    button_io: TestIo,
+    stack: Box<dyn Node>,
+    stack_io: TestIo,
+    n: u64,
+}
+
+impl ButtonIntoStack {
+    fn new(button: HassButtonNode) -> Self {
+        use rasl_nodes as _;
+        let stack = (get_node_type("CueStack").unwrap().build)(
+            &json!({"id": "stack", "cues": [{}, {}, {}]}),
+        )
+        .unwrap();
+        let mut stack_io = TestIo::for_node(&*stack);
+        for i in 0..3 {
+            stack_io.set(
+                &format!("cue{i}"),
+                rasl_signal::Frame::new(
+                    "look",
+                    0.0,
+                    rasl_signal::MatrixPayload::new(ndarray::Array2::from_elem((1, 1), i as f32)),
+                ),
+            );
+        }
+        Self {
+            button_io: TestIo::for_node(&button),
+            button,
+            stack,
+            stack_io,
+            n: 0,
+        }
+    }
+
+    /// One step, 0.1 s after the last; the stack's cue after it.
+    fn step(&mut self) -> f32 {
+        self.n += 1;
+        let tick = TickContext::new(self.n, 0.1 * self.n as f64, 0.1, 0.1 * self.n as f64);
+        rasl_graph::testing::pull(&mut self.button, &tick, &mut self.button_io).unwrap();
+        let pressed = self.button_io.last("pressed").unwrap().clone();
+        self.stack_io.set("go", pressed);
+        rasl_graph::testing::pull(&mut *self.stack, &tick, &mut self.stack_io).unwrap();
+        self.stack_io
+            .last("cue")
+            .unwrap()
+            .payload()
+            .as_matrix()
+            .unwrap()
+            .data()[[0, 0]]
+    }
+}
+
+#[tokio::test]
+async fn test_a_press_right_after_a_press_still_reaches_an_edge_triggered_go() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let (node, fake, lease, ctx) = button(&registry, json!({"id": "go"})).await;
+    fake.connect();
+    let mut rig = ButtonIntoStack::new(node);
+    assert_eq!(rig.step(), 0.0);
+    fake.peer_publish(COMMAND, b"PRESS", false);
+    assert_eq!(rig.step(), 1.0, "the first press goes");
+    // Pressed again before the next pull, while the output is still true: that pull
+    // writes false, the next true, so the stack sees a second rising edge
+    fake.peer_publish(COMMAND, b"PRESS", false);
+    let cues: Vec<f32> = (0..3).map(|_| rig.step()).collect();
+    assert_eq!(cues, [1.0, 2.0, 2.0], "two presses, two goes");
+    let mut node = rig.button;
+    node.stop(&ctx).await.unwrap();
+    lease.release().await;
+}
+
+#[tokio::test]
+async fn test_back_to_back_presses_are_true_false_true() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let (mut node, fake, lease, ctx) = button(&registry, json!({"id": "go"})).await;
+    fake.connect();
+    let mut io = TestIo::for_node(&node);
+    fake.peer_publish(COMMAND, b"PRESS", false);
+    assert_eq!(pull(&mut node, &mut io, "pressed"), 1.0);
+    fake.peer_publish(COMMAND, b"PRESS", false);
+    let values: Vec<f32> = (0..3)
+        .map(|_| pull(&mut node, &mut io, "pressed"))
+        .collect();
+    assert_eq!(values, [0.0, 1.0, 0.0]);
+    node.stop(&ctx).await.unwrap();
+    lease.release().await;
 }

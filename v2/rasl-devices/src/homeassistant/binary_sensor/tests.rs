@@ -259,3 +259,51 @@ fn test_the_object_id_clash_covers_every_node_type() {
         .collect();
     assert_eq!(warned, ["b", "c", "d", "e", "f", "g"]);
 }
+
+#[tokio::test]
+async fn test_device_class_expire_after_and_off_delay_reach_discovery() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let mut settings = sensor_settings();
+    settings["device_class"] = json!("garage_door");
+    settings["expire_after"] = json!("2min");
+    settings["off_delay"] = json!("5s");
+    let mut node = HassBinarySensorNode::new(HassBinarySensorNode::parse(&settings).unwrap());
+    let (fake, lease) = share_fake(&registry, node.entity()).await;
+    let ctx = context(&registry, "tv", &Pushes::new());
+    node.start(&ctx).await.unwrap();
+    fake.connect();
+    let discovery: serde_json::Value = serde_json::from_slice(&fake.on(DISCOVERY)[0]).unwrap();
+    assert_eq!(discovery["device_class"], "garage_door");
+    assert_eq!(discovery["expire_after"], 120);
+    assert_eq!(discovery["off_delay"], 5);
+    node.stop(&ctx).await.unwrap();
+    lease.release().await;
+
+    let plain: serde_json::Value = serde_json::from_slice(
+        &serde_json::to_vec(&binary_sensor_discovery(
+            &crate::homeassistant::entity::entity_identity(
+                Component::BinarySensor,
+                &crate::mqtt::BrokerConfig::from_env().unwrap(),
+                &serde_json::from_value(json!({})).unwrap(),
+                "tv",
+            ),
+            &Default::default(),
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    for key in ["device_class", "expire_after", "off_delay"] {
+        assert!(plain.get(key).is_none(), "{key}");
+    }
+    for (key, value) in [
+        ("device_class", json!("doorbell")),
+        ("expire_after", json!("0.5s")),
+        ("off_delay", json!("0s")),
+        ("off_delay", json!(5)),
+    ] {
+        let mut settings = sensor_settings();
+        settings[key] = value.clone();
+        let e = HassBinarySensorNode::parse(&settings).unwrap_err();
+        assert_eq!(e.field.as_deref(), Some(key), "{key} {value}: {e}");
+    }
+}

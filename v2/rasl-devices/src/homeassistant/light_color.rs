@@ -8,17 +8,20 @@
 //!
 //! The messages are Home Assistant's MQTT JSON light schema
 //! (<https://www.home-assistant.io/integrations/light.mqtt/#json-schema>): a command names its
-//! colour in `color` (`{r, g, b}`, `{r, g, b, w}`, `{h, s}` or `{x, y}`) or `color_temp`
-//! (kelvin, with `color_temp_kelvin: true` in discovery); a state names `color_mode` and the
-//! colour in that mode.
+//! colour in `color` (`{r, g, b}`, `{r, g, b, w}`, `{r, g, b, c, w}`, `{h, s}` or `{x, y}`),
+//! `color_temp` (kelvin, with `color_temp_kelvin: true` in discovery) or `white` (white mode,
+//! at that brightness); a state names `color_mode` and the colour in that mode.
 
 use ndarray::Array2;
 use rasl_color::payloads::type_of_model;
-use rasl_color::{kelvin_to_hsbk, new_color, Model, D65_XY, HSBK_MAX_KELVIN, HSBK_MIN_KELVIN};
+use rasl_color::{
+    kelvin_to_hsbk, new_color, peak_luminance, Model, D65_XY, HSBK_MAX_KELVIN, HSBK_MIN_KELVIN,
+};
 use rasl_graph::NodeConfigError;
 use rasl_signal::Payload;
 use serde_json::{json, Map, Value};
 
+use super::discovery::BRIGHTNESS_SCALE;
 use super::light_state::{number_in, whole_in, LightPayloadError};
 use crate::common::value_error;
 
@@ -38,22 +41,29 @@ pub enum ColorMode {
     Rgb,
     /// Red, green, blue and white, 0 to 255 each.
     Rgbw,
+    /// Red, green, blue, cold white and warm white, 0 to 255 each.
+    Rgbww,
     /// Hue in degrees (0 to 360) and saturation in percent (0 to 100): the colour wheel.
     Hs,
     /// CIE 1931 chromaticity x and y, 0 to 1 each.
     Xy,
     /// A white's colour temperature, in kelvin.
     ColorTemp,
+    /// Plain white (a light's white channel), at the brightness the command gives. Home
+    /// Assistant offers it only beside a colour mode ([`ColorMode::is_colour`]).
+    White,
 }
 
 impl ColorMode {
     /// Every mode, in the order the docs list them.
-    pub const ALL: [ColorMode; 5] = [
+    pub const ALL: [ColorMode; 7] = [
         ColorMode::Rgb,
         ColorMode::Rgbw,
+        ColorMode::Rgbww,
         ColorMode::Hs,
         ColorMode::Xy,
         ColorMode::ColorTemp,
+        ColorMode::White,
     ];
 
     /// Its name in discovery, `color_modes` and `color_mode`.
@@ -61,10 +71,21 @@ impl ColorMode {
         match self {
             Self::Rgb => "rgb",
             Self::Rgbw => "rgbw",
+            Self::Rgbww => "rgbww",
             Self::Hs => "hs",
             Self::Xy => "xy",
             Self::ColorTemp => "color_temp",
+            Self::White => "white",
         }
+    }
+
+    /// Whether it is a colour mode in Home Assistant's sense (rgb, rgbw, rgbww, hs, xy): the
+    /// modes `white` needs one of beside it (Home Assistant's `valid_supported_color_modes`).
+    pub const fn is_colour(self) -> bool {
+        matches!(
+            self,
+            Self::Rgb | Self::Rgbw | Self::Rgbww | Self::Hs | Self::Xy
+        )
     }
 
     /// The mode a name means; `None` for a name that is none of them.
@@ -72,12 +93,13 @@ impl ColorMode {
         Self::ALL.into_iter().find(|m| m.as_str() == name)
     }
 
-    /// The rasl colour model a colour in this mode comes out in: `srgb`, `rgbw`, `hsv`,
-    /// `xyy` and `hsbk`.
+    /// The rasl colour model a colour in this mode comes out in: `srgb`, `rgbw`, `rgbww`,
+    /// `hsv`, `xyy`, `hsbk`, and `srgb` for white (sRGB's own white, 1, 1, 1).
     pub const fn model(self) -> Model {
         match self {
-            Self::Rgb => Model::Srgb,
+            Self::Rgb | Self::White => Model::Srgb,
             Self::Rgbw => Model::Rgbw,
+            Self::Rgbww => Model::Rgbww,
             Self::Hs => Model::Hsv,
             Self::Xy => Model::Xyy,
             Self::ColorTemp => Model::Hsbk,
@@ -92,6 +114,8 @@ pub enum LightColor {
     Rgb([u8; 3]),
     /// `color: {r, g, b, w}`, 0 to 255.
     Rgbw([u8; 4]),
+    /// `color: {r, g, b, c, w}`, 0 to 255: c the cold white, w the warm white.
+    Rgbww([u8; 5]),
     /// `color: {h, s}`: hue 0 to 360 degrees, saturation 0 to 100 percent.
     Hs {
         /// Degrees, 0 to 360.
@@ -111,6 +135,8 @@ pub enum LightColor {
         /// Kelvin.
         kelvin: u32,
     },
+    /// `white`: plain white; the command's value is the light's brightness.
+    White,
 }
 
 impl LightColor {
@@ -119,28 +145,35 @@ impl LightColor {
         match self {
             Self::Rgb(_) => ColorMode::Rgb,
             Self::Rgbw(_) => ColorMode::Rgbw,
+            Self::Rgbww(_) => ColorMode::Rgbww,
             Self::Hs { .. } => ColorMode::Hs,
             Self::Xy { .. } => ColorMode::Xy,
             Self::ColorTemp { .. } => ColorMode::ColorTemp,
+            Self::White => ColorMode::White,
         }
     }
 
-    /// Its components in its mode's model ([`ColorMode::model`]), unconverted: rgb and rgbw
-    /// as 0 to 1; hs as hsv (hue in turns, saturation 0 to 1, value 1, since brightness is
-    /// the light's own output); xy as xyY with Y 1; a colour temperature as hsbk white (hue 0,
-    /// saturation 0, brightness 1, kelvin on hsbk's 0 to 1 scale, [`kelvin_to_hsbk`]).
+    /// Its components in its mode's model ([`ColorMode::model`]), unconverted: rgb, rgbw and
+    /// rgbww as 0 to 1; hs as hsv (hue in turns, saturation 0 to 1, value 1, since brightness
+    /// is the light's own output); xy as xyY at the largest luminance Y that chromaticity
+    /// has inside sRGB ([`peak_luminance`]: its brightest sRGB channel full, as Home
+    /// Assistant's `color_xy_to_RGB` makes it), so converting it keeps its hue and
+    /// saturation; a colour temperature as hsbk white (hue 0, saturation 0, brightness 1,
+    /// kelvin on hsbk's 0 to 1 scale, [`kelvin_to_hsbk`]); white as sRGB 1, 1, 1.
     pub fn components(&self) -> Vec<f32> {
         let unit = |v: u8| f32::from(v) / 255.0;
         match self {
             Self::Rgb(c) => c.iter().copied().map(unit).collect(),
             Self::Rgbw(c) => c.iter().copied().map(unit).collect(),
+            Self::Rgbww(c) => c.iter().copied().map(unit).collect(),
             Self::Hs { hue, saturation } => vec![
                 (hue / 360.0).rem_euclid(1.0) as f32,
                 (saturation / 100.0) as f32,
                 1.0,
             ],
-            Self::Xy { x, y } => vec![*x as f32, *y as f32, 1.0],
+            Self::Xy { x, y } => vec![*x as f32, *y as f32, peak_luminance(*x, *y) as f32],
             Self::ColorTemp { kelvin } => vec![0.0, 0.0, 1.0, kelvin_to_hsbk(f64::from(*kelvin))],
+            Self::White => vec![1.0; 3],
         }
     }
 
@@ -155,18 +188,21 @@ impl LightColor {
             .into()
     }
 
-    /// Write `color_mode` and the colour, in its mode's keys, into a state message.
+    /// Write `color_mode` and the colour, in its mode's keys, into a state message (x and y
+    /// as Home Assistant sent them; white has no colour key: its brightness is the light's).
     pub fn write(&self, message: &mut Map<String, Value>) {
         message.insert("color_mode".into(), self.mode().as_str().into());
         let color = match self {
             Self::Rgb([r, g, b]) => json!({"r": r, "g": g, "b": b}),
             Self::Rgbw([r, g, b, w]) => json!({"r": r, "g": g, "b": b, "w": w}),
+            Self::Rgbww([r, g, b, c, w]) => json!({"r": r, "g": g, "b": b, "c": c, "w": w}),
             Self::Hs { hue, saturation } => json!({"h": hue, "s": saturation}),
             Self::Xy { x, y } => json!({"x": x, "y": y}),
             Self::ColorTemp { kelvin } => {
                 message.insert("color_temp".into(), (*kelvin).into());
                 return;
             }
+            Self::White => return,
         };
         message.insert("color".into(), color);
     }
@@ -194,9 +230,10 @@ impl LightColors {
     /// The colour settings `color_modes`, `min_kelvin` and `max_kelvin`, checked.
     ///
     /// # Errors
-    /// [`NodeConfigError`] on `color_modes` for a name that is not a mode or is named twice;
-    /// on `min_kelvin` or `max_kelvin` when set without `color_temp`, outside hsbk's 1500 to
-    /// 9000 K, or not min below max.
+    /// [`NodeConfigError`] on `color_modes` for a name that is not a mode or is named twice,
+    /// or `white` without a colour mode beside it (rgb, rgbw, rgbww, hs or xy: Home
+    /// Assistant refuses it alone or with color_temp only); on `min_kelvin` or `max_kelvin`
+    /// when set without `color_temp`, outside hsbk's 1500 to 9000 K, or not min below max.
     pub fn from_settings(
         names: &[String],
         min_kelvin: Option<u32>,
@@ -218,6 +255,12 @@ impl LightColors {
                 ));
             }
             modes.push(mode);
+        }
+        if modes.contains(&ColorMode::White) && !modes.iter().any(|m| m.is_colour()) {
+            return Err(value_error(
+                "color_modes",
+                "white needs a colour mode beside it (rgb, rgbw, rgbww, hs or xy): Home Assistant refuses white alone or with color_temp only",
+            ));
         }
         let temp = modes.contains(&ColorMode::ColorTemp);
         let range = HSBK_MIN_KELVIN as u32..=HSBK_MAX_KELVIN as u32;
@@ -277,13 +320,15 @@ impl LightColors {
         self.max_kelvin
     }
 
-    /// The colour before Home Assistant sets one: white in the first mode offered (rgb and
-    /// rgbw 255, 255, 255 with white 0; hs hue 0, saturation 0; xy D65's chromaticity; a
-    /// colour temperature 6500 K within the range); `None` for a light with no colour.
+    /// The colour before Home Assistant sets one: white in the first mode offered (rgb,
+    /// rgbw and rgbww 255, 255, 255 with every white channel 0; hs hue 0, saturation 0; xy
+    /// D65's chromaticity; a colour temperature 6500 K within the range; white); `None` for
+    /// a light with no colour.
     pub fn initial(&self) -> Option<LightColor> {
         Some(match self.modes.first()? {
             ColorMode::Rgb => LightColor::Rgb([255; 3]),
             ColorMode::Rgbw => LightColor::Rgbw([255, 255, 255, 0]),
+            ColorMode::Rgbww => LightColor::Rgbww([255, 255, 255, 0, 0]),
             ColorMode::Hs => LightColor::Hs {
                 hue: 0.0,
                 saturation: 0.0,
@@ -295,31 +340,49 @@ impl LightColors {
             ColorMode::ColorTemp => LightColor::ColorTemp {
                 kelvin: WHITE_KELVIN.clamp(self.min_kelvin, self.max_kelvin),
             },
+            ColorMode::White => LightColor::White,
         })
     }
 
-    /// The colour a command names (`color` or `color_temp`); `None` when it names none, and
-    /// always for a light with no colour (whose commands' colours are ignored).
+    /// The colour a command names (`color`, `color_temp` or `white`) and, for `white`, the
+    /// brightness it carries (0 to 255, which Home Assistant sends there instead of
+    /// `brightness`); `(None, None)` when it names none, and always for a light with no
+    /// colour (whose commands' colours are ignored).
     ///
     /// # Errors
-    /// [`LightPayloadError`] for a command naming both, a colour in a mode not offered, a
-    /// `color` whose keys are no mode's, or a value out of its range (r, g, b, w whole 0 to
-    /// 255; h 0 to 360; s 0 to 100; x and y 0 to 1; color_temp whole, min to max kelvin).
+    /// [`LightPayloadError`] for a command naming more than one of them, a colour in a mode
+    /// not offered, a `color` whose keys are no mode's, or a value out of its range (r, g, b,
+    /// c, w whole 0 to 255; h 0 to 360; s 0 to 100; x and y 0 to 1; color_temp whole, min to
+    /// max kelvin; white whole 0 to 255).
     pub fn read_command(
         &self,
         message: &Map<String, Value>,
-    ) -> Result<Option<LightColor>, LightPayloadError> {
+    ) -> Result<(Option<LightColor>, Option<u32>), LightPayloadError> {
         if self.is_empty() {
-            return Ok(None);
+            return Ok((None, None));
         }
-        match (message.get("color"), message.get("color_temp")) {
-            (None, None) => Ok(None),
-            (Some(_), Some(_)) => Err(LightPayloadError(
-                "a command names both color and color_temp".into(),
-            )),
-            (Some(color), None) => self.read_color(color).map(Some),
-            (None, Some(kelvin)) => self.read_kelvin(kelvin).map(Some),
+        let named: Vec<&str> = ["color", "color_temp", "white"]
+            .into_iter()
+            .filter(|k| message.contains_key(*k))
+            .collect();
+        if named.len() > 1 {
+            return Err(LightPayloadError(format!(
+                "a command names more than one of color, color_temp and white: {}",
+                named.join(", ")
+            )));
         }
+        if let Some(color) = message.get("color") {
+            return Ok((Some(self.read_color(color)?), None));
+        }
+        if let Some(kelvin) = message.get("color_temp") {
+            return Ok((Some(self.read_kelvin(kelvin)?), None));
+        }
+        if let Some(level) = message.get("white") {
+            self.offered(ColorMode::White)?;
+            let wire = whole_in(level, "white", 0, BRIGHTNESS_SCALE)?;
+            return Ok((Some(LightColor::White), Some(wire)));
+        }
+        Ok((None, None))
     }
 
     /// The colour a retained state message records, against the settings now: the colour in
@@ -335,6 +398,7 @@ impl LightColors {
             .and_then(|mode| {
                 let read = match mode {
                     ColorMode::ColorTemp => self.read_kelvin(message.get("color_temp")?),
+                    ColorMode::White => Ok(LightColor::White),
                     _ => self.read_color(message.get("color")?),
                 };
                 read.ok().filter(|color| color.mode() == mode)
@@ -355,15 +419,17 @@ impl LightColors {
         )))
     }
 
-    /// `color`, its mode read from its keys: `w` (with r, g, b) is rgbw, `r` rgb, `h` hs,
-    /// `x` xy.
+    /// `color`, its mode read from its keys: `c` (with r, g, b, w) is rgbww, `w` (with r, g,
+    /// b) rgbw, `r` rgb, `h` hs, `x` xy.
     fn read_color(&self, value: &Value) -> Result<LightColor, LightPayloadError> {
         let Value::Object(color) = value else {
             return Err(LightPayloadError(format!(
                 "color must be an object, got {value}"
             )));
         };
-        let mode = if color.contains_key("w") {
+        let mode = if color.contains_key("c") {
+            ColorMode::Rgbww
+        } else if color.contains_key("w") {
             ColorMode::Rgbw
         } else if color.contains_key("r") {
             ColorMode::Rgb
@@ -373,7 +439,7 @@ impl LightColors {
             ColorMode::Xy
         } else {
             return Err(LightPayloadError(format!(
-                "color names no colour mode (r, g, b[, w]; h, s; or x, y): {value}"
+                "color names no colour mode (r, g, b[, w] or r, g, b, c, w; h, s; or x, y): {value}"
             )));
         };
         self.offered(mode)?;
@@ -390,6 +456,9 @@ impl LightColors {
         Ok(match mode {
             ColorMode::Rgb => LightColor::Rgb([byte("r")?, byte("g")?, byte("b")?]),
             ColorMode::Rgbw => LightColor::Rgbw([byte("r")?, byte("g")?, byte("b")?, byte("w")?]),
+            ColorMode::Rgbww => {
+                LightColor::Rgbww([byte("r")?, byte("g")?, byte("b")?, byte("c")?, byte("w")?])
+            }
             ColorMode::Hs => LightColor::Hs {
                 hue: real("h", 360.0)?,
                 saturation: real("s", 100.0)?,
@@ -398,7 +467,9 @@ impl LightColors {
                 x: real("x", 1.0)?,
                 y: real("y", 1.0)?,
             },
-            ColorMode::ColorTemp => unreachable!("color_temp is not read from color"),
+            ColorMode::ColorTemp | ColorMode::White => {
+                unreachable!("color_temp and white are not read from color")
+            }
         })
     }
 

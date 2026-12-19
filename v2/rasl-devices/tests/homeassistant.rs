@@ -2,7 +2,11 @@
 //! to end: Home Assistant (a second client here) turns the light off, the light's `on` output
 //! runs through the show thread into the binary sensor, and the sensor reports it; Home
 //! Assistant presses a button whose `pressed` output is a CueStack's `go`, and a sensor
-//! reports the cue it moved to; a live reload then restarts the light, which stays off.
+//! reports the cue it moved to; a select and a second cue stack drive each other (the
+//! select's `index` is the stack's `goto`, the stack's `cue` the select's `current`), so the
+//! graph owns the choice: Home Assistant's choice retained from before the start is not
+//! restored, the graph's is published, and a choice made in Home Assistant moves the stack and
+//! holds; a live reload then restarts the light, which stays off.
 //! Ported from Python's `tests/devices/homeassistant/test_end_to_end.py` (mcurcio/rasl PR 26)
 //! and extended.
 //!
@@ -43,8 +47,10 @@ fn light(name: &str) -> Value {
     json!({"id": "living", "name": name, "effects": {"movie": true}})
 }
 
-/// A light (named `name`) whose `on` output feeds a binary sensor, and a button whose
-/// `pressed` output is a cue stack's `go`, whose `cue` a sensor reports.
+/// A light (named `name`) whose `on` output feeds a binary sensor; a button whose `pressed`
+/// output is a cue stack's `go`, whose `cue` a sensor reports; and a select (`mode`) and a
+/// cue stack (`scenes`) in a loop, `mode.index` into `scenes.goto` and `scenes.cue` into
+/// `mode.current`, with a sensor (`scene`) on the stack's cue.
 fn plan(name: &str) -> (RunPlan, Vec<rasl_runtime::NamedNode>) {
     let configs = [
         ("HassLight", light(name)),
@@ -56,6 +62,12 @@ fn plan(name: &str) -> (RunPlan, Vec<rasl_runtime::NamedNode>) {
         ),
         ("CueStack", json!({"id": "stack", "cues": [{}, {}, {}]})),
         ("HassSensor", json!({"id": "cue", "fps": "50hz"})),
+        (
+            "HassSelect",
+            json!({"id": "mode", "fps": "50hz", "options": {"day": "Day", "evening": true, "night": "Night"}}),
+        ),
+        ("CueStack", json!({"id": "scenes", "cues": [{}, {}, {}]})),
+        ("HassSensor", json!({"id": "scene", "fps": "50hz"})),
     ];
     let mut builder = GraphBuilder::new();
     for (ty, config) in &configs {
@@ -71,13 +83,25 @@ fn plan(name: &str) -> (RunPlan, Vec<rasl_runtime::NamedNode>) {
     builder
         .connect("stack", "cue", "cue", "value", None, None, 1, None)
         .unwrap();
-    for i in 0..3 {
-        let port = format!("cue{i}");
+    for (from, port, to, input) in [
+        ("mode", "index", "scenes", "goto"),
+        ("scenes", "cue", "mode", "current"),
+        ("scenes", "cue", "scene", "value"),
+    ] {
         builder
-            .connect("look", "out", "stack", &port, None, None, 1, None)
+            .connect(from, port, to, input, None, None, 1, None)
             .unwrap();
     }
-    let mut plan = builder.build(false).unwrap();
+    for i in 0..3 {
+        let port = format!("cue{i}");
+        for stack in ["stack", "scenes"] {
+            builder
+                .connect("look", "out", stack, &port, None, None, 1, None)
+                .unwrap();
+        }
+    }
+    // The select and its stack are a cycle, which the config allows with a warning
+    let mut plan = builder.build(true).unwrap();
     for (ty, config) in configs {
         let id = config["id"].as_str().unwrap().to_string();
         plan.set_node_info(&id, ty, config);
@@ -99,6 +123,8 @@ async fn test_home_assistant_turns_the_light_off_the_graph_reports_it_and_a_relo
     std::env::set_var("MQTT_HOST", "127.0.0.1");
     std::env::set_var("MQTT_PORT", relay.port.to_string());
     std::env::set_var("MQTT_CLIENT_ID", &client_id);
+    // Home Assistant's choice from before this start, retained on the broker
+    publish_on(port, &format!("{client_id}/mode/state"), b"Night", true).await;
     let (run_plan, nodes) = plan("Living Room");
     let (mut rt, mut updater) = Runtime::new(run_plan, nodes, RuntimeOptions::default()).unwrap();
     let baseline = rasl_runtime::testing::alive_tasks();
@@ -142,6 +168,28 @@ async fn test_home_assistant_turns_the_light_off_the_graph_reports_it_and_a_relo
         retained_until(port, &cue, |p| p == Some(b"2")).await;
         let discovery_sensor = format!("homeassistant/sensor/{id}/cue/config");
         retained_until(port, &discovery_sensor, |p| p.is_some()).await;
+
+        // The select and its stack: the graph owns the choice, so the retained Night is not
+        // restored; the stack's home cue (0) is, and it holds
+        let mode = format!("{id}/mode/state");
+        let scene = format!("{id}/scene/state");
+        retained_until(port, &mode, |p| p == Some(b"Day")).await;
+        retained_until(port, &scene, |p| p == Some(b"0")).await;
+        // Home Assistant chooses Night: the stack goes to cue 2, its cue comes back as the
+        // select's current, which is already Night, so the choice holds, with no flip-flop
+        publish_on(port, &format!("{id}/mode/set"), b"Night", false).await;
+        retained_until(port, &scene, |p| p == Some(b"2")).await;
+        for _ in 0..10 {
+            assert_eq!(
+                retained_on(port, &mode).await.as_deref(),
+                Some(&b"Night"[..])
+            );
+            assert_eq!(retained_on(port, &scene).await.as_deref(), Some(&b"2"[..]));
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+        publish_on(port, &format!("{id}/mode/set"), b"evening", false).await;
+        retained_until(port, &scene, |p| p == Some(b"1")).await;
+        retained_until(port, &mode, |p| p == Some(b"evening")).await;
 
         // A reload renames the light, which restarts it (make-before-break, on the same
         // session): the new node takes the old one's state from the session, so it stays
