@@ -33,7 +33,10 @@ use crate::mqtt::{
     PublishOutcome, SessionLease, Subscription,
 };
 
-/// The Home Assistant MQTT platforms rasl publishes, one per node type.
+/// What one of rasl's MQTT nodes is, one per node type: a Home Assistant MQTT platform rasl
+/// publishes (discovered by Home Assistant), or a plain exchange of values on the same topic
+/// layout that Home Assistant does not discover ([`Component::discovered`]: `MqttIn`,
+/// `MqttOut`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Component {
     /// `HassLight`.
@@ -54,11 +57,15 @@ pub enum Component {
     Sensor,
     /// `HassEvent`.
     Event,
+    /// `MqttIn`: values Home Assistant (or any client) sets; no discovery.
+    MqttIn,
+    /// `MqttOut`: values the graph publishes; no discovery.
+    MqttOut,
 }
 
 impl Component {
     /// Every component.
-    pub const ALL: [Component; 9] = [
+    pub const ALL: [Component; 11] = [
         Component::Light,
         Component::BinarySensor,
         Component::Button,
@@ -68,9 +75,12 @@ impl Component {
         Component::Number,
         Component::Sensor,
         Component::Event,
+        Component::MqttIn,
+        Component::MqttOut,
     ];
 
-    /// The platform's name in topics and discovery (`light`, `binary_sensor`, ...).
+    /// The platform's name in topics and discovery (`light`, `binary_sensor`, ...;
+    /// `mqtt_in` and `mqtt_out` for the undiscovered ones).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Light => "light",
@@ -82,6 +92,8 @@ impl Component {
             Self::Number => "number",
             Self::Sensor => "sensor",
             Self::Event => "event",
+            Self::MqttIn => "mqtt_in",
+            Self::MqttOut => "mqtt_out",
         }
     }
 
@@ -97,14 +109,41 @@ impl Component {
             Self::Number => "HassNumberNode",
             Self::Sensor => "HassSensorNode",
             Self::Event => "HassEventNode",
+            Self::MqttIn => "MqttInNode",
+            Self::MqttOut => "MqttOutNode",
         }
+    }
+
+    /// Whether Home Assistant discovers it: it has a discovery topic and config, and takes the
+    /// entity settings ([`EntitySettings`]). False for `MqttIn` and `MqttOut`, which take only
+    /// `object_id` ([`TopicSettings`]).
+    pub const fn discovered(self) -> bool {
+        !matches!(self, Self::MqttIn | Self::MqttOut)
+    }
+
+    /// The topic label of the frames a node of this kind writes:
+    /// `homeassistant.<component>.<node id>`, or `mqtt.<component>.<node id>` for one Home
+    /// Assistant does not discover.
+    pub fn frame_topic(self, node_id: &str) -> String {
+        let family = if self.discovered() {
+            "homeassistant"
+        } else {
+            "mqtt"
+        };
+        format!("{family}.{}.{node_id}", self.as_str())
     }
 
     /// Whether Home Assistant sends this component commands (it has a command topic).
     pub const fn takes_commands(self) -> bool {
         matches!(
             self,
-            Self::Light | Self::Button | Self::Scene | Self::Switch | Self::Select | Self::Number
+            Self::Light
+                | Self::Button
+                | Self::Scene
+                | Self::Switch
+                | Self::Select
+                | Self::Number
+                | Self::MqttIn
         )
     }
 
@@ -226,11 +265,40 @@ pub struct EntitySettings {
     pub enabled_by_default: bool,
 }
 
+/// The only setting of a node Home Assistant does not discover (`MqttIn`, `MqttOut`): its
+/// topic level. The schema's description is [`EntitySettings::object_id`]'s.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TopicSettings {
+    /// The node's topic level within this rasl; `None` is the node id.
+    #[serde(default)]
+    #[schemars(
+        regex(pattern = "^[A-Za-z0-9_-]+$"),
+        description = "The topic level within this rasl (rasl/<object_id>/state and /set); unset is the node id"
+    )]
+    pub object_id: Option<String>,
+}
+
+impl From<TopicSettings> for EntitySettings {
+    /// The entity settings of a node with only a topic level: every other one its default.
+    fn from(topic: TopicSettings) -> Self {
+        Self {
+            discovery_prefix: default_discovery_prefix(),
+            object_id: topic.object_id,
+            name: None,
+            icon: None,
+            entity_category: None,
+            enabled_by_default: true,
+        }
+    }
+}
+
 /// The topics of one entity (see the module for the layout).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EntityTopics {
-    /// Where its discovery config goes.
-    pub discovery: String,
+    /// Where its discovery config goes; `None` for a component Home Assistant does not
+    /// discover.
+    pub discovery: Option<String>,
     /// Where its state goes, retained (an event's, not retained). In the layout for every
     /// entity; named in discovery only when [`Component::has_state_topic`].
     pub state: String,
@@ -276,12 +344,14 @@ pub fn entity_identity(
     let object_id = settings.object_id.clone().unwrap_or_else(|| node_id.into());
     let base = format!("{}/{object_id}", broker.client_id);
     let topics = EntityTopics {
-        discovery: format!(
-            "{}/{}/{}/{object_id}/config",
-            settings.discovery_prefix,
-            component.as_str(),
-            broker.client_id
-        ),
+        discovery: component.discovered().then(|| {
+            format!(
+                "{}/{}/{}/{object_id}/config",
+                settings.discovery_prefix,
+                component.as_str(),
+                broker.client_id
+            )
+        }),
         state: format!("{base}/state"),
         command: component.takes_commands().then(|| format!("{base}/set")),
         availability: broker.status_topic(),
@@ -332,7 +402,8 @@ fn take<T: DeserializeOwned + schemars::JsonSchema>(
 }
 
 /// Read a Home Assistant node's settings: the base settings, the entity's
-/// ([`EntitySettings`]) and the node's own `T` (which refuses any setting neither names),
+/// ([`EntitySettings`]; only [`TopicSettings`] for a component Home Assistant does not
+/// discover) and the node's own `T` (which refuses any setting neither names),
 /// checked; and rasl's broker connection, from its environment ([`BrokerConfig::from_env`]).
 ///
 /// # Errors
@@ -347,7 +418,11 @@ pub fn parse_entity_node<T: DeserializeOwned>(
         .as_object()
         .cloned()
         .ok_or_else(|| NodeConfigError::node("a node's settings are a map"))?;
-    let entity: EntitySettings = take(&mut map)?;
+    let entity: EntitySettings = if component.discovered() {
+        take(&mut map)?
+    } else {
+        take::<TopicSettings>(&mut map)?.into()
+    };
     let (base, own): (BaseNodeConfig, T) = parse_node_config(&ConfigValue::Object(map))?;
     let segment = format!("String should match pattern '{TOPIC_SEGMENT_PATTERN}'");
     if entity
@@ -400,11 +475,16 @@ fn is_discovery_prefix(s: &str) -> bool {
     s.split('/').all(is_topic_segment)
 }
 
-/// The JSON Schema of a Home Assistant node type's settings: the base and entity settings,
-/// and `T`'s.
-pub fn entity_node_schema<T: schemars::JsonSchema>() -> serde_json::Value {
+/// The JSON Schema of a Home Assistant node type's settings: the base and entity settings
+/// (only [`TopicSettings`] for a component Home Assistant does not discover), and `T`'s.
+pub fn entity_node_schema<T: schemars::JsonSchema>(component: Component) -> serde_json::Value {
     let mut schema = node_config_schema::<T>();
-    let entity = serde_json::to_value(schemars::schema_for!(EntitySettings)).expect("JSON");
+    let entity = if component.discovered() {
+        serde_json::to_value(schemars::schema_for!(EntitySettings))
+    } else {
+        serde_json::to_value(schemars::schema_for!(TopicSettings))
+    }
+    .expect("JSON");
     if let (Some(properties), Some(theirs)) = (
         schema["properties"].as_object_mut(),
         entity["properties"].as_object(),
@@ -530,16 +610,37 @@ struct Open {
 /// `stop`.
 pub struct HassEntity {
     config: EntityConfig,
-    discovery: Arc<[u8]>,
+    /// Its discovery topic and config (JSON); `None` for one Home Assistant does not discover.
+    discovery: Option<(String, Arc<[u8]>)>,
     open: Option<Open>,
 }
 
 impl HassEntity {
-    /// The entity `config` describes, with its discovery config (sent as JSON).
-    pub fn new(config: EntityConfig, discovery: &serde_json::Value) -> Self {
-        let discovery: Arc<[u8]> = serde_json::to_vec(discovery)
-            .expect("a discovery config is JSON")
-            .into();
+    /// The entity `config` describes, with its discovery config (sent as JSON), if it has one.
+    ///
+    /// # Panics
+    /// If `discovery` is given for a component Home Assistant does not discover, or not given
+    /// for one it does: a programming error.
+    pub fn new(config: EntityConfig, discovery: Option<&serde_json::Value>) -> Self {
+        let discovery = match (config.identity.topics.discovery.clone(), discovery) {
+            (Some(topic), Some(json)) => Some((
+                topic,
+                serde_json::to_vec(json)
+                    .expect("a discovery config is JSON")
+                    .into(),
+            )),
+            (None, None) => None,
+            _ => panic!(
+                "'{}': a {} {} a discovery config",
+                config.identity.object_id,
+                config.identity.component.as_str(),
+                if config.identity.component.discovered() {
+                    "needs"
+                } else {
+                    "has no"
+                }
+            ),
+        };
         Self {
             config,
             discovery,
@@ -565,7 +666,7 @@ impl HassEntity {
     /// Share the session and watch it, without waiting for the broker.
     ///
     /// On every connect (at once, if the session is already connected) it publishes the
-    /// discovery config, retained, then calls `on_connected`, where the node publishes its
+    /// discovery config, retained (when it has one), then calls `on_connected`, where the node publishes its
     /// state. A lost connection is logged (`hass_entity_offline`) and nothing else: the
     /// node keeps running on what it has.
     ///
@@ -588,8 +689,7 @@ impl HassEntity {
         };
         let was_connected = AtomicBool::new(false);
         let listener_publisher = publisher.clone();
-        let discovery = Arc::clone(&self.discovery);
-        let discovery_topic = self.config.identity.topics.discovery.clone();
+        let discovery = self.discovery.clone();
         let unique_id = self.config.identity.unique_id();
         let broker = self.config.broker.describe().to_string();
         let span = ctx.span.clone();
@@ -597,8 +697,10 @@ impl HassEntity {
             if connected {
                 was_connected.store(true, Ordering::SeqCst);
                 let session = &listener_publisher.session;
-                if let Err(e) = session.publish(&discovery_topic, &discovery, true) {
-                    tracing::error!(parent: &span, event = "hass_discovery_refused", error = %e);
+                if let Some((topic, config)) = &discovery {
+                    if let Err(e) = session.publish(topic, config, true) {
+                        tracing::error!(parent: &span, event = "hass_discovery_refused", error = %e);
+                    }
                 }
                 on_connected(&listener_publisher);
             } else if was_connected.swap(false, Ordering::SeqCst) {
@@ -667,8 +769,8 @@ mod tests {
         let settings: EntitySettings = serde_json::from_value(serde_json::json!({})).unwrap();
         let light = entity_identity(Component::Light, &broker(), &settings, "living");
         assert_eq!(
-            light.topics.discovery,
-            "homeassistant/light/rasl/living/config"
+            light.topics.discovery.as_deref(),
+            Some("homeassistant/light/rasl/living/config")
         );
         assert_eq!(light.topics.state, "rasl/living/state");
         assert_eq!(light.topics.command.as_deref(), Some("rasl/living/set"));
@@ -682,8 +784,8 @@ mod tests {
         .unwrap();
         let sensor = entity_identity(Component::BinarySensor, &broker(), &settings, "tv");
         assert_eq!(
-            sensor.topics.discovery,
-            "ha/one/binary_sensor/rasl/tv-1/config"
+            sensor.topics.discovery.as_deref(),
+            Some("ha/one/binary_sensor/rasl/tv-1/config")
         );
         assert_eq!(sensor.topics.state, "rasl/tv-1/state");
         assert_eq!(sensor.topics.command, None);

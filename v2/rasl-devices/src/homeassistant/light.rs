@@ -99,8 +99,8 @@ impl Controlled for Light {
         })
     }
 
-    fn discovery(&self, identity: &EntityIdentity) -> serde_json::Value {
-        light_discovery(identity, &self.effects, &self.colors)
+    fn discovery(&self, identity: &EntityIdentity) -> Option<serde_json::Value> {
+        Some(light_discovery(identity, &self.effects, &self.colors))
     }
 
     fn outputs(&self) -> PortSpecs<OutputPortSpec> {

@@ -20,6 +20,9 @@
 //! - [`reported`]: values the graph reports ([`reported::ReportedNode`]):
 //!   [`HassBinarySensorNode`] (`HassBinarySensor`), [`HassSensorNode`] (`HassSensor`).
 //! - [`HassEventNode`] (`HassEvent`): rising edges of bool inputs, as events.
+//! - [`values`]: float vectors on rasl's topics, with no discovery: [`MqttInNode`] (`MqttIn`,
+//!   a [`controlled::Controlled`] model) and [`MqttOutNode`] (`MqttOut`, a
+//!   [`reported::Reported`] model).
 //! - [`entity`]: the entity settings, topic layout and broker link all share; [`ports`]: the
 //!   ports they share (names that become ports, 1-element payloads).
 //! - [`discovery`], [`light_state`], [`light_color`] and each model's functions: the discovery configs and the
@@ -45,6 +48,7 @@ pub mod sensor;
 pub mod switch;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod values;
 
 pub use binary_sensor::{HassBinarySensorConfig, HassBinarySensorNode};
 pub use event::{HassEventConfig, HassEventNode};
@@ -54,3 +58,4 @@ pub use press::{HassButtonConfig, HassButtonNode, HassSceneConfig, HassSceneNode
 pub use select::{HassSelectConfig, HassSelectNode};
 pub use sensor::{HassSensorConfig, HassSensorNode};
 pub use switch::{HassSwitchConfig, HassSwitchNode};
+pub use values::{MqttInConfig, MqttInNode, MqttOutConfig, MqttOutNode};

@@ -52,20 +52,20 @@ impl Reported for BinarySensor {
         self.fps
     }
 
-    fn discovery(&self, identity: &EntityIdentity) -> serde_json::Value {
-        binary_sensor_discovery(identity)
+    fn discovery(&self, identity: &EntityIdentity) -> Option<serde_json::Value> {
+        Some(binary_sensor_discovery(identity))
     }
 
     fn input(&self) -> InputPortSpec {
         flag_input("The value to show")
     }
 
-    fn read(data: &Array2<f32>) -> bool {
-        is_true(data)
+    fn read(data: &Array2<f32>, into: &mut bool) {
+        *into = is_true(data);
     }
 
-    fn payload(&self, value: bool) -> Vec<u8> {
-        binary_state_payload(value).to_vec()
+    fn payload(&self, value: &bool) -> Vec<u8> {
+        binary_state_payload(*value).to_vec()
     }
 }
 

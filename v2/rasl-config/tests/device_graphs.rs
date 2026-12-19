@@ -529,6 +529,8 @@ fn test_the_home_assistant_examples_load_with_no_warning() {
             "### HassNumber",
             "### HassSensor",
             "### HassEvent",
+            "### MqttIn",
+            "### MqttOut",
             "### Example: Home Assistant controls the lights and sees the TV",
         ] {
             let config = docs_example(heading);
@@ -538,6 +540,18 @@ fn test_the_home_assistant_examples_load_with_no_warning() {
         let config = format!("graph {{\n    {}\n}}\n", light.trim());
         assert_eq!(load_warnings(&config), Vec::<String>::new());
     });
+}
+
+#[test]
+fn test_the_vector_examples_build_their_nodes_on_the_topics_the_docs_name() {
+    for (heading, id, node_type) in [
+        ("### MqttIn", "mix", "MqttInNode"),
+        ("### MqttOut", "levels_out", "MqttOutNode"),
+    ] {
+        let config = docs_example(heading);
+        let plan = with_mqtt_env(BROKER, || parse_config(&config)).expect("loads");
+        assert_eq!(plan.node_type(id), Some(node_type), "{heading}");
+    }
 }
 
 #[test]

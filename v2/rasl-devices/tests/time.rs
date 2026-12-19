@@ -24,6 +24,8 @@ fn every_device_node_type_is_external() {
         ("HassSensorNode", json!({"id": "n"})),
         ("HassSwitchNode", json!({"id": "n"})),
         ("LifxSinkNode", json!({"id": "n", "target": "192.0.2.1"})),
+        ("MqttInNode", json!({"id": "n", "size": 2})),
+        ("MqttOutNode", json!({"id": "n"})),
         ("SacnUniverseNode", json!({"id": "n", "universe": 1})),
     ];
     for (name, ty) in node_registry() {

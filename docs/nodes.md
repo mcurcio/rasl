@@ -427,6 +427,34 @@ graph {
 }
 ```
 
+### MqttIn
+
+The Rust runtime (`v2/`) only.
+
+A vector of numbers that Home Assistant, or any MQTT client, sets: a JSON array of exactly `size` finite numbers
+published on `<client_id>/<object_id>/set` (`rasl/<object_id>/set` with the default client id) comes out of its
+`values` output (matrix, 1 x `size`, pushed). It is not a Home Assistant entity, so there is no discovery: an
+automation writes it ([Float vectors](#float-vectors-with-home-assistant)). Anything else on that topic (another
+length, `null`, a string, a number too large for 32 bits, not an array) is refused and changes nothing; a run of
+refused messages is logged once, until one is taken. Before the first message the values are zeros. It shares
+the lifecycle of every [entity Home Assistant controls](#entities-home-assistant-controls): it echoes what it
+took on `<client_id>/<object_id>/state`, retained, a live reload keeps its values, and a restart takes the
+broker's retained state back (one of another length is not taken).
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `size` | whole number, 1 to 1024 | required | How many numbers each message carries: the output's width. |
+| `object_id` | string | the node id | Its topic level, as an entity's ([Home Assistant over MQTT](#home-assistant-over-mqtt)). It takes none of the other entity settings. |
+
+```nginx
+graph {
+    # Home Assistant sets three numbers: a level and two weights.
+    node MqttIn mix { size 3; }
+    node Reshape weights { components 1; connect mix; }
+    node SacnUniverse dimmers { universe 3; channels 3; connect weights; }
+}
+```
+
 ## Transforms
 
 ### Compose
@@ -1673,6 +1701,31 @@ graph {
 }
 ```
 
+### MqttOut
+
+The Rust runtime (`v2/`) only.
+
+Publishes the numbers of its `values` input (any matrix, flattened row by row) as a JSON array on
+`<client_id>/<object_id>/state`, for Home Assistant or any MQTT client to read. `fps` times a second it reads
+its input; when the numbers differ from the ones last published it publishes them, as the shortest decimal
+text that reads back as the same 32-bit value (`[0.25,3]`), with NaN and infinities as `null`. Before its first
+frame it publishes nothing; on every connect it publishes its current numbers again. It is not a Home Assistant
+entity, so there is no discovery: an MQTT sensor reads it ([Float vectors](#float-vectors-with-home-assistant)).
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `retain` | bool | true | Publish retained, so a client that subscribes later gets the last numbers at once. |
+| `fps` | frequency | `10hz` | How often it reads its input. |
+| `object_id` | string | the node id | Its topic level, as an entity's. It takes none of the other entity settings. |
+
+```nginx
+graph {
+    node literal levels matrix [[0.2, 0.4], [0.6, 0.8]];
+    # Publishes [0.2,0.4,0.6,0.8] on rasl/levels/state.
+    node MqttOut levels_out { object_id levels; connect levels; }
+}
+```
+
 ### Home Assistant over MQTT
 
 The Home Assistant nodes (the Rust runtime only) are entities in Home Assistant through its
@@ -1690,6 +1743,11 @@ The Home Assistant nodes (the Rust runtime only) are entities in Home Assistant 
 | [HassSensor](#hasssensor) | sensor | The graph reports a number |
 | [HassEvent](#hassevent) | event | The graph's rising edges are events |
 
+Two more nodes exchange plain vectors of numbers on the same topics and connection, and are not entities (no
+discovery, and only the `object_id` setting): [MqttIn](#mqttin) (Home Assistant sets numbers; the graph reads
+them) and [MqttOut](#mqttout) (the graph publishes numbers); see
+[Float vectors with Home Assistant](#float-vectors-with-home-assistant).
+
 Home Assistant groups them under one device named after rasl's client id. Each entity uses these topics
 (`<client_id>` is `MQTT_CLIENT_ID`, `<object_id>` the node's setting, `<component>` the entity's kind as
 Home Assistant names it: `light`, `switch`, `binary_sensor` ...):
@@ -1698,7 +1756,7 @@ Home Assistant names it: `light`, `switch`, `binary_sensor` ...):
 |---|---|---|
 | `<discovery_prefix>/<component>/<client_id>/<object_id>/config` | yes | The discovery config, published on every connect. |
 | `<client_id>/<object_id>/state` | yes (an event's: no) | The entity's state; a button and a scene have none. |
-| `<client_id>/<object_id>/set` | no | Home Assistant's commands (light, switch, select, number, button, scene). |
+| `<client_id>/<object_id>/set` | no | Home Assistant's commands (light, switch, select, number, button, scene; `MqttIn`'s numbers). |
 | `<client_id>/status` | yes | `online` while rasl is connected, `offline` once it is not (MQTT's last will covers a crash). |
 
 Every Home Assistant node takes these entity settings, beside its own:
@@ -1749,8 +1807,9 @@ Every Home Assistant node takes these entity settings, beside its own:
   | `MQTT_USERNAME`, `MQTT_PASSWORD` | unset | The user to sign in as and its password: both or neither; neither signs in anonymously. A password without TLS loads with a warning (`rasl/mqtt-cleartext-password`), as it would cross the network in the clear. |
   | `MQTT_CLIENT_ID` | `rasl` | The MQTT client id, and the first level of every topic this rasl publishes: letters, digits, `_` and `-`. Give each rasl on one broker its own. |
 
-  A live reload keeps the connection; a changed variable takes a restart of rasl. Two entities with one
-  `object_id` would share topics, and load with a warning (`rasl/ha-object-id`).
+  A live reload keeps the connection; a changed variable takes a restart of rasl. Two entities (or
+  `MqttIn` and `MqttOut` nodes) with one `object_id` would share topics, and load with a warning
+  (`rasl/ha-object-id`).
 - **Outages.** The connection is kept up by its own task: the graph never waits for the broker, and a lost
   connection is logged and tried again after 1 s, then 2, 4 ... up to 60 s. The wait starts again at 1 s
   only after a connection has stayed up 10 s, so a broker that accepts and then drops at once is retried
@@ -1765,6 +1824,37 @@ Every Home Assistant node takes these entity settings, beside its own:
 - **Message size.** A message larger than 64 KiB on a topic rasl reads is dropped and logged, never parsed:
   commands and states are a few hundred bytes. One larger than 1 MiB ends the connection, which is then made
   again.
+
+### Float vectors with Home Assistant
+
+[MqttIn](#mqttin) and [MqttOut](#mqttout) carry any vector of numbers between the graph and Home Assistant as
+a JSON array, on rasl's topics (`rasl/<object_id>/set` in, `rasl/<object_id>/state` out, with the default client
+id) and its one connection. The broker user Home Assistant signs in as needs to read `rasl/+/state` and write
+`rasl/+/set`, as for the entities.
+
+An automation or script in Home Assistant writes an `MqttIn` with `mqtt.publish` and a JSON list of exactly
+`size` numbers (here `node MqttIn mix { size 3; }`):
+
+```yaml
+action: mqtt.publish
+data:
+  topic: rasl/mix/set
+  payload: "{{ [states('input_number.level') | float(0), 0.5, 1] | to_json }}"
+```
+
+An MQTT sensor reads an `MqttOut` (here `object_id levels`): one number through a `value_template`, and the
+whole vector as an attribute:
+
+```yaml
+mqtt:
+  sensor:
+    - name: "rasl level 1"
+      state_topic: rasl/levels/state
+      availability_topic: rasl/status
+      value_template: "{{ value_json[0] }}"
+      json_attributes_topic: rasl/levels/state
+      json_attributes_template: "{{ {'values': value_json} | to_json }}"
+```
 
 ### Example: Home Assistant controls the lights and sees the TV
 

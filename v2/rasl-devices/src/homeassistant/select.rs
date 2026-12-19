@@ -99,8 +99,8 @@ impl Controlled for Select {
         }
     }
 
-    fn discovery(&self, identity: &EntityIdentity) -> serde_json::Value {
-        select_discovery(identity, &self.options)
+    fn discovery(&self, identity: &EntityIdentity) -> Option<serde_json::Value> {
+        Some(select_discovery(identity, &self.options))
     }
 
     fn outputs(&self) -> PortSpecs<OutputPortSpec> {

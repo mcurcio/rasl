@@ -143,9 +143,9 @@ impl Reported for Sensor {
         self.settings.fps
     }
 
-    fn discovery(&self, identity: &EntityIdentity) -> serde_json::Value {
+    fn discovery(&self, identity: &EntityIdentity) -> Option<serde_json::Value> {
         let s = &self.settings;
-        sensor_discovery(
+        Some(sensor_discovery(
             identity,
             &SensorDiscovery {
                 unit_of_measurement: s.unit_of_measurement.as_deref(),
@@ -153,7 +153,7 @@ impl Reported for Sensor {
                 state_class: s.state_class.map(StateClass::as_str),
                 suggested_display_precision: s.suggested_display_precision,
             },
-        )
+        ))
     }
 
     fn input(&self) -> InputPortSpec {
@@ -162,12 +162,12 @@ impl Reported for Sensor {
             .describe("The value to show")
     }
 
-    fn read(data: &Array2<f32>) -> SensorValue {
-        sensor_value(data)
+    fn read(data: &Array2<f32>, into: &mut SensorValue) {
+        *into = sensor_value(data);
     }
 
-    fn payload(&self, value: SensorValue) -> Vec<u8> {
-        sensor_payload(value)
+    fn payload(&self, value: &SensorValue) -> Vec<u8> {
+        sensor_payload(*value)
     }
 }
 

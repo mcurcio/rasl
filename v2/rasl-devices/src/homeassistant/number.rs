@@ -215,9 +215,9 @@ impl Controlled for Number {
         }
     }
 
-    fn discovery(&self, identity: &EntityIdentity) -> serde_json::Value {
+    fn discovery(&self, identity: &EntityIdentity) -> Option<serde_json::Value> {
         let s = &self.settings;
-        number_discovery(
+        Some(number_discovery(
             identity,
             &NumberDiscovery {
                 min: s.min,
@@ -227,7 +227,7 @@ impl Controlled for Number {
                 unit_of_measurement: s.unit_of_measurement.as_deref(),
                 device_class: s.device_class.as_deref(),
             },
-        )
+        ))
     }
 
     fn outputs(&self) -> PortSpecs<OutputPortSpec> {

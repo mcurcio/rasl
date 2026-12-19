@@ -205,7 +205,8 @@ import-linter does.
 - **MQTT** (`rasl-devices`, Rust only; bead rasl-5fe): Home
   Assistant entities (`HassLight`, `HassButton`, `HassScene`, `HassSwitch`, `HassSelect`,
   `HassNumber`, `HassBinarySensor`, `HassSensor`, `HassEvent`;
-  [docs](../docs/nodes.md#home-assistant-over-mqtt))
+  [docs](../docs/nodes.md#home-assistant-over-mqtt)) and float vectors on the same topics
+  without discovery (`MqttIn`, `MqttOut`)
   talk to the broker through the `MqttSession` trait (`mqtt::session`: connected, publish,
   subscribe, watch). The one adapter, `RumqttcSession`, is the only code that names the MQTT
   library (`rumqttc`, pinned exactly; rustls with the public web roots, on its own tokio
@@ -216,8 +217,8 @@ import-linter does.
   remembers each topic's last retained message (`MqttSession::last_retained`), which a
   controlled entity restarted by a reload restores from. Three generic nodes hold the
   lifecycles: `ControlledNode` (Home Assistant sets the state, which rasl restores and echoes:
-  light, switch, select, number, each a `Controlled` model), `ReportedNode` (rasl publishes a
-  value on change: binary sensor, sensor, each a `Reported` model) and `PressNode` (a press is
+  light, switch, select, number, `MqttIn`, each a `Controlled` model), `ReportedNode` (rasl
+  publishes a value on change: binary sensor, sensor, `MqttOut`, each a `Reported` model) and `PressNode` (a press is
   true for one pull: button, scene); `HassEvent` publishes rising edges. The Home Assistant
   topics, discovery JSON and each model's messages are pure (`homeassistant::discovery`,
   `light_state`, `light_color`, the models' functions).

@@ -90,11 +90,11 @@ impl Controlled for Switch {
         }
     }
 
-    fn discovery(&self, identity: &EntityIdentity) -> serde_json::Value {
-        switch_discovery(
+    fn discovery(&self, identity: &EntityIdentity) -> Option<serde_json::Value> {
+        Some(switch_discovery(
             identity,
             self.settings.device_class.map(SwitchDeviceClass::as_str),
-        )
+        ))
     }
 
     fn outputs(&self) -> PortSpecs<OutputPortSpec> {

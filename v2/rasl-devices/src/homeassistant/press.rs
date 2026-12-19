@@ -79,7 +79,7 @@ impl<P: Pressable> PressNode<P> {
         let discovery = model.discovery(&config.identity);
         let node_base = NodeBase::new(&base);
         let header = FrameHeader {
-            topic: format!("homeassistant.{}.{}", P::COMPONENT.as_str(), base.id).into(),
+            topic: P::COMPONENT.frame_topic(&base.id).into(),
             timestamp: 0.0,
             payload_type: &BOOL,
             tags: Tags::default(),
@@ -87,7 +87,7 @@ impl<P: Pressable> PressNode<P> {
         };
         Self {
             base: node_base,
-            entity: HassEntity::new(config, &discovery),
+            entity: HassEntity::new(config, Some(&discovery)),
             inputs: PortSpecs::empty(),
             outputs: PortSpecs::new([(
                 P::OUTPUT,
@@ -129,7 +129,7 @@ impl<P: Pressable> PressNode<P> {
 
     /// The node type's JSON Schema.
     pub fn schema() -> serde_json::Value {
-        entity_node_schema::<P::Settings>()
+        entity_node_schema::<P::Settings>(P::COMPONENT)
     }
 }
 

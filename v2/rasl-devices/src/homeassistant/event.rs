@@ -119,7 +119,7 @@ impl HassEventNode {
         let n = own.event_types.len();
         Self {
             base: NodeBase::new(&base),
-            entity: HassEntity::new(config, &discovery),
+            entity: HassEntity::new(config, Some(&discovery)),
             event_types: own.event_types,
             fps: own.fps,
             inputs,
@@ -159,7 +159,7 @@ impl HassEventNode {
     }
 
     fn schema() -> serde_json::Value {
-        let mut schema = entity_node_schema::<HassEventConfig>();
+        let mut schema = entity_node_schema::<HassEventConfig>(Component::Event);
         if let Some(fps) = schema.pointer_mut("/properties/fps") {
             fps["default"] = serde_json::json!("10hz");
         }

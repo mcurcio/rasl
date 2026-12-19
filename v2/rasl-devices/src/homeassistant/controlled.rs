@@ -78,8 +78,9 @@ pub trait Controlled: Sized + Send + Sync + 'static {
         let _ = schema;
     }
 
-    /// Its discovery config.
-    fn discovery(&self, identity: &EntityIdentity) -> serde_json::Value;
+    /// Its discovery config; `None` for a component Home Assistant does not discover
+    /// ([`Component::discovered`]).
+    fn discovery(&self, identity: &EntityIdentity) -> Option<serde_json::Value>;
 
     /// Its outputs, every one pushed, in the order [`Controlled::payloads`] fills them.
     fn outputs(&self) -> PortSpecs<OutputPortSpec>;
@@ -150,6 +151,9 @@ struct Core<M: Controlled> {
     /// Set once a `current` value is refused, cleared when one is taken: a run of refused
     /// values is logged once.
     current_refused: AtomicBool,
+    /// Set once a command is refused, cleared when one is taken: a run of refused commands
+    /// is logged once.
+    command_refused: AtomicBool,
     span: tracing::Span,
 }
 
@@ -202,7 +206,8 @@ impl<M: Controlled> Core<M> {
         self.publish_own(publisher);
     }
 
-    /// Apply Home Assistant's command, write the outputs and echo the state.
+    /// Apply Home Assistant's command, write the outputs and echo the state. A refused
+    /// command changes nothing, and a run of them is logged once.
     fn on_command(&self, message: &MqttMessage, publisher: &StatePublisher) {
         if !self.active.load(Ordering::SeqCst) {
             return;
@@ -210,6 +215,7 @@ impl<M: Controlled> Core<M> {
         let mut guard = self.state.lock().expect("entity state");
         match self.model.command(&guard.0, &message.payload) {
             Ok(commanded) => {
+                self.command_refused.store(false, Ordering::SeqCst);
                 if let Some(note) = &commanded.adjusted {
                     tracing::warn!(parent: &self.span, event = "hass_command_adjusted",
                         entity = %self.id, note = %note);
@@ -218,8 +224,10 @@ impl<M: Controlled> Core<M> {
                 *guard = (commanded.state, true);
             }
             Err(e) => {
-                tracing::warn!(parent: &self.span, event = "hass_command_refused",
-                    error = %e, entity = %self.id);
+                if !self.command_refused.swap(true, Ordering::SeqCst) {
+                    tracing::warn!(parent: &self.span, event = "hass_command_refused",
+                        error = %e, entity = %self.id);
+                }
                 return;
             }
         }
@@ -330,7 +338,7 @@ impl<M: Controlled> ControlledNode<M> {
         };
         Self {
             base: NodeBase::new(&base),
-            entity: HassEntity::new(config, &discovery),
+            entity: HassEntity::new(config, discovery.as_ref()),
             outputs: model.outputs(),
             inputs,
             fps: current.map(|c| c.fps),
@@ -370,7 +378,7 @@ impl<M: Controlled> ControlledNode<M> {
 
     /// The node type's JSON Schema.
     pub fn schema() -> serde_json::Value {
-        let mut schema = entity_node_schema::<M::Settings>();
+        let mut schema = entity_node_schema::<M::Settings>(M::COMPONENT);
         M::adjust_schema(&mut schema);
         schema
     }
@@ -455,7 +463,7 @@ impl<M: Controlled> Node for ControlledNode<M> {
         let core = Arc::new(Core {
             outputs: Outputs {
                 pushers: self.outputs.names().map(|name| ctx.pusher(name)).collect(),
-                topic: format!("homeassistant.{}.{id}", M::COMPONENT.as_str()).into(),
+                topic: M::COMPONENT.frame_topic(&id).into(),
                 metadata: Arc::new(self.base.metadata().clone()),
                 clock: ctx.clone(),
             },
@@ -464,6 +472,7 @@ impl<M: Controlled> Node for ControlledNode<M> {
             state: Mutex::new((self.model.initial(), false)),
             active: AtomicBool::new(true),
             current_refused: AtomicBool::new(false),
+            command_refused: AtomicBool::new(false),
             span: ctx.span.clone(),
         });
         self.core = Some(Arc::clone(&core));

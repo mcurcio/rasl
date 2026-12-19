@@ -1,6 +1,7 @@
 //! [`ReportedNode`]: a value from the graph that Home Assistant shows as an entity's state
-//! (a binary sensor, a sensor). One lifecycle for both: read the input at `fps`, publish on
-//! change, retained, and again on every connect. What differs is a [`Reported`] model: its
+//! (a binary sensor, a sensor), or that rasl publishes for any client (`MqttOut`). One
+//! lifecycle for all: read the input at `fps`, publish on change, retained (unless the model
+//! says otherwise), and again on every connect. What differs is a [`Reported`] model: its
 //! input, how a frame becomes a value, and the value's payload.
 
 use std::any::Any;
@@ -24,8 +25,9 @@ use super::entity::{
 pub trait Reported: Sized + Send + Sync + 'static {
     /// Its own settings, beside the base and entity settings.
     type Settings: DeserializeOwned + schemars::JsonSchema;
-    /// What it reports; two equal values publish once.
-    type Value: Copy + PartialEq + Send + Sync + 'static;
+    /// What it reports; two equal values publish once. Read into in place
+    /// ([`Reported::read`]), so a value that holds a buffer keeps it.
+    type Value: Clone + Default + PartialEq + Send + Sync + 'static;
     /// Its Home Assistant platform.
     const COMPONENT: Component;
     /// Its input's name.
@@ -42,17 +44,24 @@ pub trait Reported: Sized + Send + Sync + 'static {
     /// How often it reads its input.
     fn fps(&self) -> Frequency;
 
-    /// Its discovery config.
-    fn discovery(&self, identity: &EntityIdentity) -> serde_json::Value;
+    /// Its discovery config; `None` for a component Home Assistant does not discover
+    /// ([`Component::discovered`]).
+    fn discovery(&self, identity: &EntityIdentity) -> Option<serde_json::Value>;
 
     /// Its input's spec.
     fn input(&self) -> InputPortSpec;
 
-    /// The value a frame of its input carries. Runs in `pull`: no allocation.
-    fn read(data: &Array2<f32>) -> Self::Value;
+    /// The value a frame of its input carries, written into `into` (which holds the value
+    /// read before). Runs in `pull`: no allocation in the steady state (a buffer may grow).
+    fn read(data: &Array2<f32>, into: &mut Self::Value);
 
     /// The state payload of `value`.
-    fn payload(&self, value: Self::Value) -> Vec<u8>;
+    fn payload(&self, value: &Self::Value) -> Vec<u8>;
+
+    /// Whether its state is published retained (the default: yes).
+    fn retain(&self) -> bool {
+        true
+    }
 }
 
 /// The value last read and the value last published, shared by the publishing task and the
@@ -64,22 +73,31 @@ struct Values<V> {
     published: Option<V>,
 }
 
-impl<V: Copy + PartialEq> Values<V> {
-    /// Publish the value last read, if there is one (on a connect, and on a change).
+impl<V: Clone + PartialEq> Values<V> {
+    /// Publish the value last read, if there is one (on a connect, and on a change),
+    /// retained as the model says.
     fn publish<R: Reported<Value = V>>(&mut self, model: &R, publisher: &StatePublisher) {
-        if let Some(value) = self.value {
-            if publisher.publish_state(&model.payload(value)) {
-                self.published = Some(value);
+        if let Some(value) = &self.value {
+            let payload = model.payload(value);
+            let queued = if model.retain() {
+                publisher.publish_state(&payload)
+            } else {
+                publisher.publish_event(&payload)
+            };
+            if queued {
+                self.published = Some(value.clone());
             }
         }
     }
 }
 
-/// An entity in Home Assistant (MQTT discovery) that shows `R`'s input.
+/// An entity in Home Assistant (MQTT discovery) that shows `R`'s input, or (`MqttOut`) a
+/// state topic any client reads.
 ///
 /// `fps` times a second it reads its input. When the value differs from the one last
-/// published it publishes it to the state topic, retained, at once while connected. On every
-/// connect it publishes the discovery config and then the current value. Before its first
+/// published it publishes it to the state topic, retained unless `R` says not, at once while
+/// connected. On every connect it publishes the discovery config (when it has one) and then
+/// the current value. Before its first
 /// frame it publishes no state, so Home Assistant shows the entity as unknown. A broker
 /// outage drops what it would publish; the reconnect sends the value then.
 ///
@@ -95,6 +113,8 @@ pub struct ReportedNode<R: Reported> {
     changes: Option<Mailbox<Option<R::Value>>>,
     /// The value last put in the mailbox.
     last_put: Option<R::Value>,
+    /// Where `pull` reads a frame's value, kept so its buffer is reused.
+    read: R::Value,
 }
 
 impl<R: Reported> ReportedNode<R> {
@@ -103,12 +123,13 @@ impl<R: Reported> ReportedNode<R> {
         let discovery = model.discovery(&config.identity);
         Self {
             base: NodeBase::new(&base),
-            entity: HassEntity::new(config, &discovery),
+            entity: HassEntity::new(config, discovery.as_ref()),
             inputs: PortSpecs::new([(R::INPUT, model.input())]),
             outputs: PortSpecs::empty(),
             model: Arc::new(model),
             changes: None,
             last_put: None,
+            read: R::Value::default(),
         }
     }
 
@@ -139,7 +160,7 @@ impl<R: Reported> ReportedNode<R> {
 
     /// The node type's JSON Schema, with `fps`'s default.
     pub fn schema() -> serde_json::Value {
-        let mut schema = entity_node_schema::<R::Settings>();
+        let mut schema = entity_node_schema::<R::Settings>(R::COMPONENT);
         if let Some(fps) = schema.pointer_mut("/properties/fps") {
             fps["default"] = serde_json::json!(R::DEFAULT_FPS);
         }
@@ -199,7 +220,7 @@ impl<R: Reported> Node for ReportedNode<R> {
         let model = Arc::clone(&self.model);
         ctx.start_background(async move {
             loop {
-                let value = *reader.next().await;
+                let value = reader.next().await.clone();
                 let mut values = values.lock().expect("values");
                 values.value = value;
                 if values.value != values.published && publisher.connected() {
@@ -210,8 +231,9 @@ impl<R: Reported> Node for ReportedNode<R> {
         Ok(())
     }
 
-    /// Read the input and hand it to the publishing task when it changed. Never waits,
-    /// locks or allocates.
+    /// Read the input and hand it to the publishing task when it changed. Never waits or
+    /// locks; allocates only while a value's buffer grows (a mailbox slot's first value,
+    /// a wider frame).
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
         let Some(frame) = io.read(R::INPUT)? else {
             return Ok(());
@@ -219,11 +241,18 @@ impl<R: Reported> Node for ReportedNode<R> {
         let Some(matrix) = frame.payload().as_matrix() else {
             return Ok(());
         };
-        let value = Some(R::read(matrix.data()));
-        if value != self.last_put {
+        R::read(matrix.data(), &mut self.read);
+        if self.last_put.as_ref() != Some(&self.read) {
             if let Some(changes) = &mut self.changes {
-                changes.put(|slot| *slot = value);
-                self.last_put = value;
+                let read = &self.read;
+                changes.put(|slot| match slot {
+                    Some(value) => value.clone_from(read),
+                    None => *slot = Some(read.clone()),
+                });
+                match &mut self.last_put {
+                    Some(last) => last.clone_from(read),
+                    None => self.last_put = Some(read.clone()),
+                }
             }
         }
         Ok(())
