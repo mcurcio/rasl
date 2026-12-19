@@ -13,6 +13,7 @@ use rasl_signal::{Frame, MatrixPayload, Tags};
 use serde_json::json;
 
 use super::*;
+use crate::homeassistant::entity::{entity_conflicts, Component};
 use crate::homeassistant::light::tests::{context, light_settings, share_fake};
 use crate::testutil::{Pushes, TICK};
 
@@ -204,14 +205,57 @@ fn test_the_same_object_id_twice_is_warned_on_every_later_node() {
 }
 
 #[test]
-fn test_both_node_types_are_registered_under_both_names() {
+fn test_every_node_type_is_registered_under_both_names() {
     for (name, alias, kind) in [
         ("HassLightNode", "HassLight", NodeKind::Source),
         ("HassBinarySensorNode", "HassBinarySensor", NodeKind::Sink),
+        ("HassButtonNode", "HassButton", NodeKind::Source),
+        ("HassSceneNode", "HassScene", NodeKind::Source),
+        ("HassSwitchNode", "HassSwitch", NodeKind::Transform),
+        ("HassSelectNode", "HassSelect", NodeKind::Transform),
+        ("HassNumberNode", "HassNumber", NodeKind::Transform),
+        ("HassSensorNode", "HassSensor", NodeKind::Sink),
+        ("HassEventNode", "HassEvent", NodeKind::Sink),
     ] {
         let ty = rasl_graph::get_node_type(alias).unwrap();
         assert_eq!((ty.name, ty.kind), (name, kind));
         assert!(ty.plan_warnings.is_some());
+        assert_eq!(
+            Component::of_node_type(alias).map(Component::node_type),
+            Some(name)
+        );
     }
     assert!(light_settings().is_object());
+}
+
+#[test]
+fn test_the_object_id_clash_covers_every_node_type() {
+    crate::mqtt::settings::tests::test_env();
+    let plan = Plan(vec![
+        ("a", "HassButton", json!({"id": "a", "object_id": "x"})),
+        ("b", "HassScene", json!({"id": "b", "object_id": "x"})),
+        ("c", "HassSwitch", json!({"id": "c", "object_id": "x"})),
+        (
+            "d",
+            "HassSelect",
+            json!({"id": "d", "object_id": "x", "options": ["o"]}),
+        ),
+        (
+            "e",
+            "HassNumber",
+            json!({"id": "e", "object_id": "x", "min": 0, "max": 1}),
+        ),
+        ("f", "HassSensor", json!({"id": "f", "object_id": "x"})),
+        (
+            "g",
+            "HassEvent",
+            json!({"id": "g", "object_id": "x", "event_types": ["t"]}),
+        ),
+    ]);
+    let ids = ["a", "b", "c", "d", "e", "f", "g"];
+    let warned: Vec<String> = entity_conflicts(&plan, &ids)
+        .into_iter()
+        .map(|w| w.node_id)
+        .collect();
+    assert_eq!(warned, ["b", "c", "d", "e", "f", "g"]);
 }

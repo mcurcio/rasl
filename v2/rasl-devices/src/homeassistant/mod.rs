@@ -7,20 +7,49 @@
 //! on/off sensor rasl computes); and "MQTT makes sense as the natural integration and can be
 //! easily represented as nodes in the graph".
 //!
-//! - [`HassLightNode`] (`HassLight`): a light Home Assistant controls; its on/off, brightness
-//!   and effect come out as outputs.
-//! - [`HassBinarySensorNode`] (`HassBinarySensor`): a bool input shown as a binary sensor.
-//! - [`entity`]: the entity settings, topic layout and broker link both share.
-//! - [`discovery`] and [`light_state`]: the discovery configs and the light's messages (pure).
+//! Owner, 2026-12-19, extending it to Home Assistant's other entity kinds: "All the bells and
+//! whistles"; his answers to the questions with it picked an optional `current` input on a
+//! select and a number, and a press that is true for one frame.
 //!
-//! Both use Home Assistant's MQTT discovery and share rasl's one broker session
-//! ([`crate::mqtt`]); neither waits on the network in `start` or `pull`.
+//! - [`controlled`]: entities Home Assistant sets and rasl keeps ([`controlled::ControlledNode`]):
+//!   [`HassLightNode`] (`HassLight`: on/off, brightness, effect), [`HassSwitchNode`]
+//!   (`HassSwitch`), [`HassSelectNode`] (`HassSelect`) and [`HassNumberNode`] (`HassNumber`),
+//!   the last three settable by the graph through `current`.
+//! - [`press`]: entities Home Assistant presses, true for one frame per press
+//!   ([`press::PressNode`]): [`HassButtonNode`] (`HassButton`), [`HassSceneNode`] (`HassScene`).
+//! - [`reported`]: values the graph reports ([`reported::ReportedNode`]):
+//!   [`HassBinarySensorNode`] (`HassBinarySensor`), [`HassSensorNode`] (`HassSensor`).
+//! - [`HassEventNode`] (`HassEvent`): rising edges of bool inputs, as events.
+//! - [`entity`]: the entity settings, topic layout and broker link all share; [`ports`]: the
+//!   ports they share (names that become ports, 1-element payloads).
+//! - [`discovery`], [`light_state`] and each model's functions: the discovery configs and the
+//!   messages (pure).
+//!
+//! All use Home Assistant's MQTT discovery and share rasl's one broker session
+//! ([`crate::mqtt`]); none waits on the network in `start` or `pull`.
 
 pub mod binary_sensor;
+pub mod controlled;
 pub mod discovery;
 pub mod entity;
+pub mod event;
 pub mod light;
 pub mod light_state;
+pub mod number;
+pub mod ports;
+pub mod press;
+pub mod reported;
+pub mod select;
+pub mod sensor;
+pub mod switch;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 pub use binary_sensor::{HassBinarySensorConfig, HassBinarySensorNode};
-pub use light::{HassLightConfig, HassLightNode, RESERVED_PORTS};
+pub use event::{HassEventConfig, HassEventNode};
+pub use light::{HassLightConfig, HassLightNode, Light, RESERVED_PORTS};
+pub use number::{HassNumberConfig, HassNumberNode};
+pub use press::{HassButtonConfig, HassButtonNode, HassSceneConfig, HassSceneNode};
+pub use select::{HassSelectConfig, HassSelectNode};
+pub use sensor::{HassSensorConfig, HassSensorNode};
+pub use switch::{HassSwitchConfig, HassSwitchNode};

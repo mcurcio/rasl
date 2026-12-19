@@ -1,8 +1,10 @@
-//! HassLight and HassBinarySensor on the real runtime and a real broker (rumqttd, in
-//! process), end to end: Home Assistant (a second client here) turns the light off, the
-//! light's `on` output runs through the show thread into the sensor, and the sensor reports
-//! it; a live reload then restarts the light, which stays off. Ported from Python's
-//! `tests/devices/homeassistant/test_end_to_end.py` (mcurcio/rasl PR 26).
+//! The Home Assistant nodes on the real runtime and a real broker (rumqttd, in process), end
+//! to end: Home Assistant (a second client here) turns the light off, the light's `on` output
+//! runs through the show thread into the binary sensor, and the sensor reports it; Home
+//! Assistant presses a button whose `pressed` output is a CueStack's `go`, and a sensor
+//! reports the cue it moved to; a live reload then restarts the light, which stays off.
+//! Ported from Python's `tests/devices/homeassistant/test_end_to_end.py` (mcurcio/rasl PR 26)
+//! and extended.
 //!
 //! The broker connection comes from the environment (`MQTT_HOST` and the rest), set by the
 //! one test of this binary before anything reads it.
@@ -15,6 +17,7 @@ use serde_json::{json, Value};
 
 // The node types register through `inventory`, which only links a crate that is named.
 use rasl_devices as _;
+use rasl_nodes as _;
 
 mod common;
 use common::broker::{broker, publish_on, retained_on, unique, Relay};
@@ -40,11 +43,19 @@ fn light(name: &str) -> Value {
     json!({"id": "living", "name": name, "effects": {"movie": true}})
 }
 
-/// A light (named `name`) whose `on` output feeds a binary sensor.
+/// A light (named `name`) whose `on` output feeds a binary sensor, and a button whose
+/// `pressed` output is a cue stack's `go`, whose `cue` a sensor reports.
 fn plan(name: &str) -> (RunPlan, Vec<rasl_runtime::NamedNode>) {
     let configs = [
         ("HassLight", light(name)),
         ("HassBinarySensor", json!({"id": "tv", "fps": "50hz"})),
+        ("HassButton", json!({"id": "go"})),
+        (
+            "literal",
+            json!({"id": "look", "payload_kind": "matrix", "literal_value": "[[1.0]]"}),
+        ),
+        ("CueStack", json!({"id": "stack", "cues": [{}, {}, {}]})),
+        ("HassSensor", json!({"id": "cue", "fps": "50hz"})),
     ];
     let mut builder = GraphBuilder::new();
     for (ty, config) in &configs {
@@ -54,6 +65,18 @@ fn plan(name: &str) -> (RunPlan, Vec<rasl_runtime::NamedNode>) {
     builder
         .connect("living", "on", "tv", "state", None, None, 1, None)
         .unwrap();
+    builder
+        .connect("go", "pressed", "stack", "go", None, None, 1, None)
+        .unwrap();
+    builder
+        .connect("stack", "cue", "cue", "value", None, None, 1, None)
+        .unwrap();
+    for i in 0..3 {
+        let port = format!("cue{i}");
+        builder
+            .connect("look", "out", "stack", &port, None, None, 1, None)
+            .unwrap();
+    }
     let mut plan = builder.build(false).unwrap();
     for (ty, config) in configs {
         let id = config["id"].as_str().unwrap().to_string();
@@ -108,6 +131,17 @@ async fn test_home_assistant_turns_the_light_off_the_graph_reports_it_and_a_relo
             p.is_some_and(|p| serde_json::from_slice::<Value>(p).unwrap()["state"] == "OFF")
         };
         retained_until(port, &format!("{id}/living/state"), light_off).await;
+
+        // Home Assistant presses the button: the stack goes to the next cue once per press,
+        // and the sensor reports it. A retained press (a replay on a restart) never presses
+        let cue = format!("{id}/cue/state");
+        retained_until(port, &cue, |p| p == Some(b"0")).await;
+        publish_on(port, &format!("{id}/go/set"), b"PRESS", false).await;
+        retained_until(port, &cue, |p| p == Some(b"1")).await;
+        publish_on(port, &format!("{id}/go/set"), b"PRESS", false).await;
+        retained_until(port, &cue, |p| p == Some(b"2")).await;
+        let discovery_sensor = format!("homeassistant/sensor/{id}/cue/config");
+        retained_until(port, &discovery_sensor, |p| p.is_some()).await;
 
         // A reload renames the light, which restarts it (make-before-break, on the same
         // session): the new node takes the old one's state from the session, so it stays

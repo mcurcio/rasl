@@ -91,7 +91,7 @@ bridge network does not forward it; where the join fails, rasl logs a warning an
 | `UMASK` | `022` | The umask for files rasl and the seed create (`002` makes them group-writable). |
 | `TZ` | UTC | The time zone, e.g. `America/New_York`. |
 | `RASL_PORT` | `8080` | The web UI and API port of the default command and the health check. |
-| `MQTT_HOST` | unset | The Rust runtime only: the MQTT broker that `HassLight` and `HassBinarySensor` (Home Assistant) use ([docs](docs/nodes.md#home-assistant-over-mqtt)). A config with either fails to load while it is unset. |
+| `MQTT_HOST` | unset | The Rust runtime only: the MQTT broker that the Home Assistant nodes (`HassLight`, `HassSwitch`, `HassSensor` and the rest) use ([docs](docs/nodes.md#home-assistant-over-mqtt)). A config with one fails to load while it is unset. |
 | `MQTT_PORT` | `8883` with TLS, else `1883` | The broker's TCP port. |
 | `MQTT_TLS` | `false` | `true` to connect over TLS, checking the broker's certificate against the public web roots. |
 | `MQTT_TLS_CA` | unset | A CA certificate file (PEM) to check the broker against instead, for a private CA. Needs `MQTT_TLS=true`. |
@@ -336,6 +336,9 @@ defaults, and has a working example for each sink.
 | `literal` | A constant, e.g. `node literal red color:srgb [[1,0,0]];` | | `out` |
 | `cron` | 1 while the local time matches a cron schedule, else 0, e.g. `node cron night 0 22;` | | `out` |
 | `SacnUniverse` | One sACN universe: receives it (raw channel values, a packet counter, a stream-terminated flag) when an output is connected, sends it when `dmx` is | `dmx` | `dmx` (the default), `count`, `terminated` |
+| `HassLight` | Rust only: a light in Home Assistant (MQTT) whose on/off, brightness and effect drive the graph | | `on`, `brightness`, one per effect |
+| `HassButton` | Rust only: a button in Home Assistant; true for one frame per press | | `pressed` |
+| `HassScene` | Rust only: a scene in Home Assistant; true for one frame per activation | | `activated` |
 | **Transforms** | | | |
 | `Compose` | Interleaves named inputs into one payload, such as a color | the names in `ports { }` | `out` |
 | `Color` | Converts to a color model, e.g. `node Color rgb rgb { ... }` | `color` | `color` |
@@ -364,12 +367,18 @@ defaults, and has a working example for each sink.
 | `Propagate` | Delays each row more than the one before, so a change travels along the rows as a wave | `input` | `out` |
 | `TwinkleEffect` | Per-pixel twinkle over a color input (writes rgb, or OkHSL in `whiteness` mode) | `input` | `out` |
 | `Crossfade` | Fades between two colors when a selector changes, in the first input's model | `input0`, `input1`, `selector` | `out` |
+| `HassSwitch` | Rust only: a switch in Home Assistant whose state drives the graph; a change in `current` sets it | `current` | `on` |
+| `HassSelect` | Rust only: a select in Home Assistant (one of named options); a change in `current` (an index) selects | `current` | `index`, one per option |
+| `HassNumber` | Rust only: a number in Home Assistant, min to max; a change in `current` sets it | `current` | `value` |
 | **Sinks** | | | |
 | `ConsoleSink` | Prints frames to the log | `dmx` | |
 | `SacnUniverse` | Sends one sACN universe when `dmx` is connected (see Sources) | `dmx` | |
 | `DdpSink` | Sends pixels over DDP; converts colors to rgb on input, sends a plain matrix as it is | `input` | |
 | `LifxSink` | Sets LIFX bulbs | `color` | |
 | `GoveeLight` | Sets a Govee light over its LAN API | `light` | |
+| `HassBinarySensor` | Rust only: shows a bool in Home Assistant as a binary sensor | `state` | |
+| `HassSensor` | Rust only: shows a number in Home Assistant as a sensor | `value` | |
+| `HassEvent` | Rust only: each rising edge of an input is that event type in Home Assistant | one per event type | |
 
 Graph types shipped with rasl, read with `@include "rasl:palette";` ([docs/nodes.md](docs/nodes.md#graph-types-shipped-with-rasl)):
 

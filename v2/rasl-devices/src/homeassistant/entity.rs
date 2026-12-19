@@ -6,8 +6,10 @@
 //!
 //! - `<discovery_prefix>/<component>/<client_id>/<object_id>/config`: the discovery config,
 //!   retained, published on every connect
-//! - `<client_id>/<object_id>/state`: the entity's state, retained
-//! - `<client_id>/<object_id>/set`: commands from Home Assistant (lights only)
+//! - `<client_id>/<object_id>/state`: the entity's state, retained (an event's, not retained;
+//!   a button and a scene have none)
+//! - `<client_id>/<object_id>/set`: commands from Home Assistant (the components that take
+//!   them, [`Component::takes_commands`])
 //! - `<client_id>/status`: `online` / `offline`, the session's
 //!   ([`BrokerConfig::status_topic`]), shared by every entity on it as the availability topic
 //!
@@ -38,17 +40,48 @@ pub enum Component {
     Light,
     /// `HassBinarySensor`.
     BinarySensor,
+    /// `HassButton`.
+    Button,
+    /// `HassScene`.
+    Scene,
+    /// `HassSwitch`.
+    Switch,
+    /// `HassSelect`.
+    Select,
+    /// `HassNumber`.
+    Number,
+    /// `HassSensor`.
+    Sensor,
+    /// `HassEvent`.
+    Event,
 }
 
 impl Component {
     /// Every component.
-    pub const ALL: [Component; 2] = [Component::Light, Component::BinarySensor];
+    pub const ALL: [Component; 9] = [
+        Component::Light,
+        Component::BinarySensor,
+        Component::Button,
+        Component::Scene,
+        Component::Switch,
+        Component::Select,
+        Component::Number,
+        Component::Sensor,
+        Component::Event,
+    ];
 
-    /// The platform's name in topics and discovery (`light`, `binary_sensor`).
+    /// The platform's name in topics and discovery (`light`, `binary_sensor`, ...).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Light => "light",
             Self::BinarySensor => "binary_sensor",
+            Self::Button => "button",
+            Self::Scene => "scene",
+            Self::Switch => "switch",
+            Self::Select => "select",
+            Self::Number => "number",
+            Self::Sensor => "sensor",
+            Self::Event => "event",
         }
     }
 
@@ -57,7 +90,34 @@ impl Component {
         match self {
             Self::Light => "HassLightNode",
             Self::BinarySensor => "HassBinarySensorNode",
+            Self::Button => "HassButtonNode",
+            Self::Scene => "HassSceneNode",
+            Self::Switch => "HassSwitchNode",
+            Self::Select => "HassSelectNode",
+            Self::Number => "HassNumberNode",
+            Self::Sensor => "HassSensorNode",
+            Self::Event => "HassEventNode",
         }
+    }
+
+    /// Whether Home Assistant sends this component commands (it has a command topic).
+    pub const fn takes_commands(self) -> bool {
+        matches!(
+            self,
+            Self::Light | Self::Button | Self::Scene | Self::Switch | Self::Select | Self::Number
+        )
+    }
+
+    /// Whether its discovery config names a state topic: every component but the button and
+    /// the scene, which Home Assistant gives no state.
+    pub const fn has_state_topic(self) -> bool {
+        !matches!(self, Self::Button | Self::Scene)
+    }
+
+    /// Whether Home Assistant refuses `entity_category: config` for it (sensors may only be
+    /// `diagnostic`).
+    pub const fn diagnostic_only(self) -> bool {
+        matches!(self, Self::BinarySensor | Self::Sensor)
     }
 
     /// The component a registered node type name (or alias) is, if any.
@@ -67,8 +127,58 @@ impl Component {
     }
 }
 
+/// Where Home Assistant files an entity besides its main controls (`entity_category`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum EntityCategory {
+    /// A setting of the device.
+    Config,
+    /// Information about the device.
+    Diagnostic,
+}
+
+impl EntityCategory {
+    /// Its name in discovery.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Config => "config",
+            Self::Diagnostic => "diagnostic",
+        }
+    }
+}
+
+/// How Home Assistant shows an entity, the same for every component: the discovery keys
+/// `icon`, `entity_category` and `enabled_by_default`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct EntityOptions {
+    /// Its icon (`mdi:<name>`); `None` is the component's own.
+    pub icon: Option<String>,
+    /// Its category; `None` puts it among the device's controls or sensors.
+    pub entity_category: Option<EntityCategory>,
+    /// False adds it disabled.
+    pub enabled_by_default: bool,
+}
+
 fn default_discovery_prefix() -> String {
     "homeassistant".into()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// What an icon setting may be: Home Assistant's `<set>:<name>` (`mdi:television`).
+const ICON_PATTERN: &str = "^[a-z0-9_-]+:[a-z0-9_-]+$";
+
+/// Whether `s` matches [`ICON_PATTERN`].
+fn is_icon(s: &str) -> bool {
+    let word = |w: &str| {
+        !w.is_empty()
+            && w.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+    };
+    s.split_once(':')
+        .is_some_and(|(set, name)| word(set) && word(name))
 }
 
 /// The entity's own settings (Python's `HassEntitySettings` less `MqttBrokerSettings`: the
@@ -97,6 +207,23 @@ pub struct EntitySettings {
         description = "The name Home Assistant shows; unset is the node id"
     )]
     pub name: Option<String>,
+    /// The icon Home Assistant shows; `None` is the component's own.
+    #[serde(default)]
+    #[schemars(
+        regex(pattern = "^[a-z0-9_-]+:[a-z0-9_-]+$"),
+        description = "The icon Home Assistant shows (e.g. 'mdi:television'); unset is the entity type's own"
+    )]
+    pub icon: Option<String>,
+    /// Where Home Assistant files the entity; `None` is among the device's main entities.
+    #[serde(default)]
+    #[schemars(
+        description = "config or diagnostic: where Home Assistant files the entity; unset is among the device's main entities. Sensors may only be diagnostic"
+    )]
+    pub entity_category: Option<EntityCategory>,
+    /// False adds the entity to Home Assistant disabled.
+    #[serde(default = "default_true")]
+    #[schemars(description = "false adds the entity to Home Assistant disabled")]
+    pub enabled_by_default: bool,
 }
 
 /// The topics of one entity (see the module for the layout).
@@ -104,7 +231,8 @@ pub struct EntitySettings {
 pub struct EntityTopics {
     /// Where its discovery config goes.
     pub discovery: String,
-    /// Where its state goes, retained.
+    /// Where its state goes, retained (an event's, not retained). In the layout for every
+    /// entity; named in discovery only when [`Component::has_state_topic`].
     pub state: String,
     /// Where Home Assistant sends commands; `None` for an entity that takes none.
     pub command: Option<String>,
@@ -125,6 +253,8 @@ pub struct EntityIdentity {
     pub name: String,
     /// Its topics.
     pub topics: EntityTopics,
+    /// How Home Assistant shows it.
+    pub options: EntityOptions,
 }
 
 impl EntityIdentity {
@@ -135,8 +265,8 @@ impl EntityIdentity {
 }
 
 /// The identity and topics of the entity a node with these settings and `node_id` is.
-/// `object_id` and `name` default to `node_id`. A light gets a command topic; a binary
-/// sensor does not.
+/// `object_id` and `name` default to `node_id`. A component that takes commands
+/// ([`Component::takes_commands`]) gets a command topic.
 pub fn entity_identity(
     component: Component,
     broker: &BrokerConfig,
@@ -153,7 +283,7 @@ pub fn entity_identity(
             broker.client_id
         ),
         state: format!("{base}/state"),
-        command: (component == Component::Light).then(|| format!("{base}/set")),
+        command: component.takes_commands().then(|| format!("{base}/set")),
         availability: broker.status_topic(),
     };
     EntityIdentity {
@@ -162,6 +292,11 @@ pub fn entity_identity(
         object_id,
         name: settings.name.clone().unwrap_or_else(|| node_id.into()),
         topics,
+        options: EntityOptions {
+            icon: settings.icon.clone(),
+            entity_category: settings.entity_category,
+            enabled_by_default: settings.enabled_by_default,
+        },
     }
 }
 
@@ -232,6 +367,21 @@ pub fn parse_entity_node<T: DeserializeOwned>(
         return Err(NodeConfigError::field(
             "name",
             "String should have at least 1 character",
+        ));
+    }
+    if entity.icon.as_deref().is_some_and(|i| !is_icon(i)) {
+        return Err(NodeConfigError::field(
+            "icon",
+            format!("String should match pattern '{ICON_PATTERN}'"),
+        ));
+    }
+    if component.diagnostic_only() && entity.entity_category == Some(EntityCategory::Config) {
+        return Err(NodeConfigError::field(
+            "entity_category",
+            format!(
+                "Value error, a {} may only be diagnostic (Home Assistant refuses config)",
+                component.as_str()
+            ),
         ));
     }
     if entity.object_id.is_none() && !is_topic_segment(&base.id) {
@@ -335,11 +485,22 @@ impl StatePublisher {
     /// the broker. Dropped while disconnected or when the session's queue is full (the
     /// entity's `on_connected` publishes again on the next connect).
     pub fn publish_state(&self, payload: &[u8]) -> bool {
+        self.publish(payload, true)
+    }
+
+    /// Publish `payload` to the state topic, not retained (an event, which must not replay
+    /// to a subscriber that comes later); returns whether it was queued. Dropped while
+    /// disconnected or when the session's queue is full, as [`StatePublisher::publish_state`].
+    pub fn publish_event(&self, payload: &[u8]) -> bool {
+        self.publish(payload, false)
+    }
+
+    fn publish(&self, payload: &[u8], retain: bool) -> bool {
         if !self.session.connected() {
             return false;
         }
         // The topic was built from checked settings; a refusal is a bug, logged
-        match self.session.publish(&self.topic, payload, true) {
+        match self.session.publish(&self.topic, payload, retain) {
             Ok(outcome) => outcome == PublishOutcome::Queued,
             Err(e) => {
                 tracing::error!(event = "hass_state_refused", topic = %self.topic, error = %e);
@@ -566,5 +727,56 @@ mod tests {
             .unwrap_err();
             assert_eq!(e.field.as_deref(), Some(field), "{value}: {e}");
         }
+    }
+
+    #[test]
+    fn test_entity_options_are_checked_and_reach_discovery_only_when_set() {
+        crate::mqtt::settings::tests::test_env();
+        let value = serde_json::json!({
+            "id": "n", "icon": "mdi:television", "entity_category": "config", "enabled_by_default": false
+        });
+        let (_, config, _) =
+            parse_entity_node::<serde::de::IgnoredAny>(Component::Switch, &value).unwrap();
+        let discovery = super::super::discovery::switch_discovery(&config.identity, None);
+        assert_eq!(discovery["icon"], "mdi:television");
+        assert_eq!(discovery["entity_category"], "config");
+        assert_eq!(discovery["enabled_by_default"], false);
+        let (_, plain, _) = parse_entity_node::<serde::de::IgnoredAny>(
+            Component::Switch,
+            &serde_json::json!({"id": "n"}),
+        )
+        .unwrap();
+        let discovery = super::super::discovery::switch_discovery(&plain.identity, None);
+        for key in ["icon", "entity_category", "enabled_by_default"] {
+            assert!(discovery.get(key).is_none(), "{key}");
+        }
+        // Sensors may only be diagnostic; an icon is <set>:<name>
+        for (component, value, field) in [
+            (
+                Component::Sensor,
+                serde_json::json!({"id": "n", "entity_category": "config"}),
+                "entity_category",
+            ),
+            (
+                Component::BinarySensor,
+                serde_json::json!({"id": "n", "entity_category": "config"}),
+                "entity_category",
+            ),
+            (
+                Component::Light,
+                serde_json::json!({"id": "n", "icon": "television"}),
+                "icon",
+            ),
+            (
+                Component::Light,
+                serde_json::json!({"id": "n", "icon": "mdi:TV"}),
+                "icon",
+            ),
+        ] {
+            let e = parse_entity_node::<serde::de::IgnoredAny>(component, &value).unwrap_err();
+            assert_eq!(e.field.as_deref(), Some(field), "{value}: {e}");
+        }
+        let diagnostic = serde_json::json!({"id": "n", "entity_category": "diagnostic"});
+        assert!(parse_entity_node::<serde::de::IgnoredAny>(Component::Sensor, &diagnostic).is_ok());
     }
 }

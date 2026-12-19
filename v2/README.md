@@ -203,7 +203,9 @@ import-linter does.
   a conflict. `edit::Authoring` (from `Watching::authoring`) is the one writer of a watched
   config: after a save it has the watch look at once, so the reload starts without waiting.
 - **MQTT** (`rasl-devices`, Rust only; bead rasl-5fe): Home
-  Assistant entities (`HassLight`, `HassBinarySensor`, [docs](../docs/nodes.md#home-assistant-over-mqtt))
+  Assistant entities (`HassLight`, `HassButton`, `HassScene`, `HassSwitch`, `HassSelect`,
+  `HassNumber`, `HassBinarySensor`, `HassSensor`, `HassEvent`;
+  [docs](../docs/nodes.md#home-assistant-over-mqtt))
   talk to the broker through the `MqttSession` trait (`mqtt::session`: connected, publish,
   subscribe, watch). The one adapter, `RumqttcSession`, is the only code that names the MQTT
   library (`rumqttc`, pinned exactly; rustls with the public web roots, on its own tokio
@@ -212,8 +214,13 @@ import-linter does.
   `mqtt::settings`), never by a node's settings; every MQTT node shares its session through
   the resource registry, keyed by that config, so a live reload keeps it. The session
   remembers each topic's last retained message (`MqttSession::last_retained`), which a
-  `HassLight` restarted by a reload restores from. The Home Assistant topics, discovery JSON
-  and light state machine are pure (`homeassistant::discovery`, `light_state`).
+  controlled entity restarted by a reload restores from. Three generic nodes hold the
+  lifecycles: `ControlledNode` (Home Assistant sets the state, which rasl restores and echoes:
+  light, switch, select, number, each a `Controlled` model), `ReportedNode` (rasl publishes a
+  value on change: binary sensor, sensor, each a `Reported` model) and `PressNode` (a press is
+  true for one pull: button, scene); `HassEvent` publishes rising edges. The Home Assistant
+  topics, discovery JSON and each model's messages are pure (`homeassistant::discovery`,
+  `light_state`, the models' functions).
   `mqtt::testing::FakeSession` is the in-memory broker the node tests use;
   `tests/mqtt_session.rs` runs one session contract against the fake and against the adapter
   on an in-process `rumqttd` broker (plain, with a login, and over TLS with a CA the test

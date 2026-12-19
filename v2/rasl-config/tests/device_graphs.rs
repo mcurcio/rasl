@@ -513,6 +513,13 @@ fn test_the_home_assistant_examples_load_with_no_warning() {
     with_mqtt_env(BROKER, || {
         for heading in [
             "### HassBinarySensor",
+            "### HassButton",
+            "### HassScene",
+            "### HassSwitch",
+            "### HassSelect",
+            "### HassNumber",
+            "### HassSensor",
+            "### HassEvent",
             "### Example: Home Assistant controls the lights and sees the TV",
         ] {
             let config = docs_example(heading);
@@ -534,6 +541,67 @@ fn test_the_example_light_drives_the_look_and_the_sensor_reads_the_threshold() {
     }
     assert_eq!(plan.node_type("living_room"), Some("HassLightNode"));
     assert_eq!(plan.node_type("tv"), Some("HassBinarySensorNode"));
+}
+
+#[test]
+fn test_each_home_assistant_example_builds_its_entity_wired_as_the_docs_say() {
+    for (heading, id, node_type, edge) in [
+        (
+            "### HassButton",
+            "next_cue",
+            "HassButtonNode",
+            ("next_cue", "pressed", "show", "go"),
+        ),
+        (
+            "### HassScene",
+            "freeze",
+            "HassSceneNode",
+            ("freeze", "activated", "show", "halt"),
+        ),
+        (
+            "### HassSwitch",
+            "ambient",
+            "HassSwitchNode",
+            ("tv_dark", "below", "ambient", "current"),
+        ),
+        (
+            "### HassSelect",
+            "mode",
+            "HassSelectNode",
+            ("mode", "index", "show", "goto"),
+        ),
+        (
+            "### HassNumber",
+            "level",
+            "HassNumberNode",
+            ("level", "value", "dimmed", "b"),
+        ),
+        (
+            "### HassSensor",
+            "show_level",
+            "HassSensorNode",
+            ("percent", "out", "show_level", "value"),
+        ),
+        (
+            "### HassEvent",
+            "tv",
+            "HassEventNode",
+            ("tv_on", "out", "tv", "turned_on"),
+        ),
+    ] {
+        let config = docs_example(heading);
+        let plan = with_mqtt_env(BROKER, || parse_config(&config))
+            .unwrap_or_else(|e| panic!("{heading}: {e}"));
+        assert_eq!(plan.node_type(id), Some(node_type), "{heading}");
+        let (source, source_port, target, target_port) = edge;
+        assert!(
+            plan.edges().any(|e| &*e.source == source
+                && &*e.source_port == source_port
+                && &*e.target == target
+                && &*e.target_port == target_port),
+            "{heading}: no edge {edge:?}"
+        );
+    }
 }
 
 const TWO_ENTITIES: &str =

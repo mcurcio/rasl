@@ -38,5 +38,7 @@ webpki-roots.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 approx.workspace = true
 rasl-runtime.workspace = true
+# The end-to-end Home Assistant test drives a CueStack (dev only: nodes and devices stay apart)
+rasl-nodes.workspace = true
 rumqttd.workspace = true
 rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }
