@@ -9,10 +9,23 @@ use rasl_devices as _;
 
 #[test]
 fn every_device_node_type_is_external() {
+    // The Home Assistant nodes' broker; the one test of this binary
+    std::env::set_var("MQTT_HOST", "192.0.2.1");
     let cases = [
         ("DdpSinkNode", json!({"id": "n", "target": "192.0.2.1"})),
         ("GoveeLightNode", json!({"id": "n", "host": "192.0.2.1"})),
+        ("HassBinarySensorNode", json!({"id": "n"})),
+        ("HassButtonNode", json!({"id": "n"})),
+        ("HassEventNode", json!({"id": "n", "event_types": ["e"]})),
+        ("HassLightNode", json!({"id": "n"})),
+        ("HassNumberNode", json!({"id": "n", "min": 0, "max": 1})),
+        ("HassSceneNode", json!({"id": "n"})),
+        ("HassSelectNode", json!({"id": "n", "options": ["o"]})),
+        ("HassSensorNode", json!({"id": "n"})),
+        ("HassSwitchNode", json!({"id": "n"})),
         ("LifxSinkNode", json!({"id": "n", "target": "192.0.2.1"})),
+        ("MqttInNode", json!({"id": "n", "size": 2})),
+        ("MqttOutNode", json!({"id": "n"})),
         ("SacnUniverseNode", json!({"id": "n", "universe": 1})),
     ];
     for (name, ty) in node_registry() {

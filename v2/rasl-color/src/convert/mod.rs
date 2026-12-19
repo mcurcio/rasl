@@ -15,17 +15,22 @@ pub(crate) mod xyz;
 use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
 use crate::error::ColorError;
-use crate::models::{clamp_row, Model};
+use crate::models::{clamp_row, Model, MAX_COMPONENTS};
 
-/// Up to four components of one pixel.
-type Pixel = ([f64; 4], usize);
+/// Up to [`MAX_COMPONENTS`] components of one pixel.
+type Pixel = ([f64; MAX_COMPONENTS], usize);
 
 fn px3<T: Copy + Into<f64>>(v: [T; 3]) -> Pixel {
-    ([v[0].into(), v[1].into(), v[2].into(), 0.0], 3)
+    ([v[0].into(), v[1].into(), v[2].into(), 0.0, 0.0], 3)
 }
 
-fn px4<T: Copy + Into<f64>>(v: [T; 4]) -> Pixel {
-    ([v[0].into(), v[1].into(), v[2].into(), v[3].into()], 4)
+/// sRGB with `whites` white channels, each 0: RGBW (1) and RGBWW (2) from a colour with no
+/// white of its own.
+fn px_white<T: Copy + Into<f64>>(v: [T; 3], whites: usize) -> Pixel {
+    (
+        [v[0].into(), v[1].into(), v[2].into(), 0.0, 0.0],
+        3 + whites,
+    )
 }
 
 fn rgb3(p: &[f32]) -> [f32; 3] {
@@ -110,7 +115,7 @@ pub(crate) fn convert_rows_into(
             from.components()
         )));
     }
-    let mut src = [0.0_f32; 4];
+    let mut src = [0.0_f32; MAX_COMPONENTS];
     for (row, mut target) in data.rows().into_iter().zip(out.rows_mut()) {
         if bad(&row) {
             target.fill(f32::NAN);
@@ -127,11 +132,11 @@ pub(crate) fn convert_rows_into(
     Ok(())
 }
 
-/// One converted pixel: up to four components, and how many there are.
-pub(crate) type Row = ([f32; 4], usize);
+/// One converted pixel: up to [`MAX_COMPONENTS`] components, and how many there are.
+pub(crate) type Row = ([f32; MAX_COMPONENTS], usize);
 
 fn row3(v: [f32; 3]) -> Row {
-    ([v[0], v[1], v[2], 0.0], 3)
+    ([v[0], v[1], v[2], 0.0, 0.0], 3)
 }
 
 /// One pixel (`from`'s components, `from != to`) in `to`'s components.
@@ -140,22 +145,24 @@ pub(crate) fn convert_row(p: &[f32], from: Model, to: Model) -> Row {
         let srgb = hsbk::hsbk_to_srgb([p[0], p[1], p[2], p[3]]);
         return match to {
             Model::Srgb => row3(srgb),
-            Model::Rgbw => ([srgb[0], srgb[1], srgb[2], 0.0], 4),
+            Model::Rgbw => ([srgb[0], srgb[1], srgb[2], 0.0, 0.0], 4),
+            Model::Rgbww => ([srgb[0], srgb[1], srgb[2], 0.0, 0.0], 5),
             _ => convert_row(&srgb, Model::Srgb, to),
         };
     }
     if to == Model::Hsbk {
         let srgb = match from {
-            Model::Srgb | Model::Rgbw => rgb3(p),
+            Model::Srgb | Model::Rgbw | Model::Rgbww => rgb3(p),
             _ => {
                 let (v, _) = convert_row(p, from, Model::Srgb);
                 [v[0], v[1], v[2]]
             }
         };
-        return (hsbk::srgb_to_hsbk(srgb), 4);
+        let [h, s, b, k] = hsbk::srgb_to_hsbk(srgb);
+        return ([h, s, b, k, 0.0], 4);
     }
     let (values, n) = direct(p, from, to).unwrap_or_else(|| from_xyz(to_xyz(p, from), to));
-    let mut row = [0.0_f32; 4];
+    let mut row = [0.0_f32; MAX_COMPONENTS];
     for (r, v) in row.iter_mut().zip(&values[..n]) {
         *r = *v as f32;
     }
@@ -175,6 +182,8 @@ fn direct(p: &[f32], from: Model, to: Model) -> Option<Pixel> {
         (Oklab, Srgb) => px3(oklab::oklab_to_srgb_direct(v())),
         (Srgb, Oklab) => px3(oklab::srgb_to_oklab_direct(v())),
         (Hsl, Srgb) => px3(hsl::hsl_to_srgb(v())),
+        (Hsv, Srgb) => px3(hsl::hsv_to_srgb(v())),
+        (Srgb, Hsv) => px3(hsl::srgb_to_hsv(v())),
         (Srgb, Hsl) => px3(hsl::srgb_to_hsl(v())),
         (Oklch, Oklab) => px3(oklab::oklch_to_oklab(v())),
         (Oklab, Oklch) => px3(oklab::oklab_to_oklch(v())),
@@ -192,12 +201,15 @@ fn direct(p: &[f32], from: Model, to: Model) -> Option<Pixel> {
 fn to_xyz(p: &[f32], model: Model) -> [f64; 3] {
     let v = rgb3(p);
     match model {
-        Model::Srgb | Model::Rgbw => xyz::srgb_to_xyz(wide3(v)),
+        // The white channels have no defined colour: dropped, as Python's RGBW does
+        Model::Srgb | Model::Rgbw | Model::Rgbww => xyz::srgb_to_xyz(wide3(v)),
         Model::Linear => xyz::linear_to_xyz(wide3(v)),
         Model::Rec709RgbPrime => xyz::linear_to_xyz(wide3(v.map(rgb::rec709_rgb_prime_to_linear))),
         Model::Oklab => xyz::oklab_to_xyz(wide3(v)),
         Model::Oklch => xyz::oklab_to_xyz(wide3(oklab::oklch_to_oklab(v))),
         Model::Hsl => xyz::srgb_to_xyz(hsl::hsl_to_srgb(v)),
+        Model::Hsv => xyz::srgb_to_xyz(wide3(hsl::hsv_to_srgb(v))),
+        Model::Xyy => xyz::xyy_to_xyz(wide3(v)),
         Model::Okhsl => xyz::srgb_to_xyz(wide3(okhsx::okhsl_to_srgb(v))),
         Model::Okhsv => xyz::srgb_to_xyz(wide3(okhsx::okhsv_to_srgb(v))),
         Model::Hsbk => unreachable!("HSBK converts through sRGB"),
@@ -208,15 +220,16 @@ fn to_xyz(p: &[f32], model: Model) -> [f64; 3] {
 fn from_xyz(xyz: [f64; 3], model: Model) -> Pixel {
     match model {
         Model::Srgb => px3(xyz::xyz_to_srgb(xyz)),
-        Model::Rgbw => {
-            let [r, g, b] = xyz::xyz_to_srgb(xyz);
-            px4([r, g, b, 0.0])
-        }
+        // A colour with no white of its own: every white channel 0
+        Model::Rgbw => px_white(xyz::xyz_to_srgb(xyz), 1),
+        Model::Rgbww => px_white(xyz::xyz_to_srgb(xyz), 2),
         Model::Linear => px3(xyz::xyz_to_linear(xyz)),
         Model::Rec709RgbPrime => px3(xyz::xyz_to_linear(xyz).map(rgb::linear_to_rec709_rgb_prime)),
         Model::Oklab => px3(xyz::xyz_to_oklab(xyz)),
         Model::Oklch => px3(oklab::oklab_to_oklch(xyz::xyz_to_oklab(xyz))),
         Model::Hsl => px3(hsl::srgb_to_hsl(xyz::xyz_to_srgb(xyz))),
+        Model::Hsv => px3(hsl::srgb_to_hsv(xyz::xyz_to_srgb(xyz))),
+        Model::Xyy => px3(xyz::xyz_to_xyy(xyz)),
         Model::Okhsl => px3(okhsx::srgb_to_okhsl(xyz::xyz_to_srgb(xyz))),
         Model::Okhsv => px3(okhsx::srgb_to_okhsv(xyz::xyz_to_srgb(xyz))),
         Model::Hsbk => unreachable!("HSBK converts through sRGB"),

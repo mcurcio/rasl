@@ -16,6 +16,7 @@ use rasl_config::parse_config;
 use rasl_devices::ddp::{DDP_HEADER_LEN, DDP_PORT};
 use rasl_devices::net::{self, Offline, PacketTap};
 use rasl_devices::sacn::protocol;
+use rasl_graph::PlanView;
 use rasl_runtime::Ticker;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id, Record};
@@ -383,7 +384,8 @@ mod broken_hooks {
     );
 }
 
-/// The events logged while `f` runs: (target, message) pairs.
+/// The events logged while `f` runs: (target, message) pairs, a warning's `detail` after its
+/// message.
 fn capture_logs(f: impl FnOnce()) -> Vec<(String, String)> {
     #[derive(Default, Clone)]
     struct Capture(Arc<Mutex<Vec<(String, String)>>>);
@@ -392,8 +394,10 @@ fn capture_logs(f: impl FnOnce()) -> Vec<(String, String)> {
 
     impl Visit for Message<'_> {
         fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-            if field.name() == "message" {
-                *self.0 = format!("{value:?}");
+            match field.name() {
+                "message" => *self.0 = format!("{value:?}{}", self.0),
+                "detail" => self.0.push_str(&format!(" {value:?}")),
+                _ => {}
             }
         }
     }
@@ -444,4 +448,231 @@ fn test_a_broken_plan_warnings_hook_is_logged_and_the_config_still_loads() {
             "{broken}: {logs:?}"
         );
     }
+}
+
+// --- Home Assistant over MQTT ----------------------------------------------------------------
+
+/// The first `nginx` example after `heading` in docs/nodes.md.
+fn docs_example(heading: &str) -> String {
+    docs_example_at(heading, 0)
+}
+
+/// The `nginx` example number `n` (from 0) after `heading` in docs/nodes.md.
+fn docs_example_at(heading: &str, n: usize) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/nodes.md");
+    let docs = std::fs::read_to_string(path).expect("docs/nodes.md");
+    let (_, mut section) = docs
+        .split_once(&format!("\n{heading}\n"))
+        .unwrap_or_else(|| panic!("no {heading}"));
+    for _ in 0..n {
+        section = section.split_once("```nginx").expect("an example").1;
+        section = section.split_once("```").expect("closed").1;
+    }
+    let (_, example) = section.split_once("```nginx").expect("an example");
+    example.split_once("```").expect("closed").0.to_string()
+}
+
+/// Held while a test sets the broker's environment (`MQTT_HOST` and the rest), which the
+/// Home Assistant nodes read when they load: the environment is process-wide.
+static MQTT_ENV: Mutex<()> = Mutex::new(());
+
+/// Run `f` with exactly `vars` of the broker's variables set, the others unset.
+fn with_mqtt_env<T>(vars: &[(&str, &str)], f: impl FnOnce() -> T) -> T {
+    let _held = MQTT_ENV
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for name in [
+        "MQTT_HOST",
+        "MQTT_PORT",
+        "MQTT_TLS",
+        "MQTT_TLS_CA",
+        "MQTT_USERNAME",
+        "MQTT_PASSWORD",
+        "MQTT_CLIENT_ID",
+    ] {
+        std::env::remove_var(name);
+    }
+    for (name, value) in vars {
+        std::env::set_var(name, value);
+    }
+    f()
+}
+
+/// The deployment's broker, as the docs' examples assume it.
+const BROKER: &[(&str, &str)] = &[
+    ("MQTT_HOST", "mqtt.example.lan"),
+    ("MQTT_TLS", "true"),
+    ("MQTT_USERNAME", "rasl"),
+    ("MQTT_PASSWORD", "test-password"),
+];
+
+/// The config warnings logged while `config` loads.
+fn load_warnings(config: &str) -> Vec<String> {
+    capture_logs(|| {
+        parse_config(config).unwrap_or_else(|e| panic!("{e}\n{config}"));
+    })
+    .into_iter()
+    .filter(|(target, _)| target == "config.warning")
+    .map(|(_, message)| message)
+    .collect()
+}
+
+#[test]
+fn test_the_home_assistant_examples_load_with_no_warning() {
+    with_mqtt_env(BROKER, || {
+        for heading in [
+            "### HassBinarySensor",
+            "### HassButton",
+            "### HassScene",
+            "### HassSwitch",
+            "### HassSelect",
+            "### HassNumber",
+            "### HassSensor",
+            "### HassEvent",
+            "### MqttIn",
+            "### MqttOut",
+            "### Example: Home Assistant controls the lights and sees the TV",
+        ] {
+            let config = docs_example(heading);
+            assert_eq!(load_warnings(&config), Vec::<String>::new(), "{heading}");
+        }
+        let light = docs_example("### HassLight");
+        let config = format!("graph {{\n    {}\n}}\n", light.trim());
+        assert_eq!(load_warnings(&config), Vec::<String>::new());
+    });
+}
+
+#[test]
+fn test_the_vector_examples_build_their_nodes_on_the_topics_the_docs_name() {
+    for (heading, id, node_type) in [
+        ("### MqttIn", "mix", "MqttInNode"),
+        ("### MqttOut", "levels_out", "MqttOutNode"),
+    ] {
+        let config = docs_example(heading);
+        let plan = with_mqtt_env(BROKER, || parse_config(&config)).expect("loads");
+        assert_eq!(plan.node_type(id), Some(node_type), "{heading}");
+    }
+}
+
+#[test]
+fn test_the_colour_light_example_wires_its_colour_through_a_color_node_into_a_bulb() {
+    let lamp = docs_example_at("### HassLight", 1);
+    let config = format!("graph {{\n{lamp}}}\n");
+    with_mqtt_env(BROKER, || {
+        assert_eq!(load_warnings(&config), Vec::<String>::new());
+        let plan = parse_config(&config).expect("loads");
+        assert_eq!(plan.node_type("lamp"), Some("HassLightNode"));
+        assert_eq!(plan.node_type("bulb"), Some("LifxSinkNode"));
+    });
+}
+
+#[test]
+fn test_the_example_light_drives_the_look_and_the_sensor_reads_the_threshold() {
+    let config = docs_example("### Example: Home Assistant controls the lights and sees the TV");
+    let plan = with_mqtt_env(BROKER, || parse_config(&config)).expect("loads");
+    let ids = plan.node_ids();
+    for id in ["living_room", "tv", "look", "dimmed"] {
+        assert!(ids.contains(&id), "{id} in {ids:?}");
+    }
+    assert_eq!(plan.node_type("living_room"), Some("HassLightNode"));
+    assert_eq!(plan.node_type("tv"), Some("HassBinarySensorNode"));
+}
+
+#[test]
+fn test_each_home_assistant_example_builds_its_entity_wired_as_the_docs_say() {
+    for (heading, id, node_type, edge) in [
+        (
+            "### HassButton",
+            "next_cue",
+            "HassButtonNode",
+            ("next_cue", "pressed", "show", "go"),
+        ),
+        (
+            "### HassScene",
+            "freeze",
+            "HassSceneNode",
+            ("freeze", "activated", "show", "halt"),
+        ),
+        (
+            "### HassSwitch",
+            "ambient",
+            "HassSwitchNode",
+            ("tv_dark", "below", "ambient", "current"),
+        ),
+        (
+            "### HassSelect",
+            "mode",
+            "HassSelectNode",
+            ("mode", "index", "show", "goto"),
+        ),
+        (
+            "### HassNumber",
+            "level",
+            "HassNumberNode",
+            ("level", "value", "dimmed", "b"),
+        ),
+        (
+            "### HassSensor",
+            "show_level",
+            "HassSensorNode",
+            ("percent", "out", "show_level", "value"),
+        ),
+        (
+            "### HassEvent",
+            "tv",
+            "HassEventNode",
+            ("tv_on", "out", "tv", "turned_on"),
+        ),
+    ] {
+        let config = docs_example(heading);
+        let plan = with_mqtt_env(BROKER, || parse_config(&config))
+            .unwrap_or_else(|e| panic!("{heading}: {e}"));
+        assert_eq!(plan.node_type(id), Some(node_type), "{heading}");
+        let (source, source_port, target, target_port) = edge;
+        assert!(
+            plan.edges().any(|e| &*e.source == source
+                && &*e.source_port == source_port
+                && &*e.target == target
+                && &*e.target_port == target_port),
+            "{heading}: no edge {edge:?}"
+        );
+    }
+}
+
+const TWO_ENTITIES: &str =
+    "graph {\n    node HassBinarySensor tv { name TV; }\n    node HassLight living { }\n}\n";
+
+#[test]
+fn test_a_password_without_tls_loads_with_one_cleartext_warning() {
+    let plain = [
+        ("MQTT_HOST", "mqtt.example.lan"),
+        ("MQTT_USERNAME", "rasl"),
+        ("MQTT_PASSWORD", "test-password"),
+    ];
+    let warnings = with_mqtt_env(&plain, || load_warnings(TWO_ENTITIES));
+    let cleartext: Vec<&String> = warnings
+        .iter()
+        .filter(|w| w.contains("rasl/mqtt-cleartext-password"))
+        .collect();
+    assert_eq!(cleartext.len(), 1, "{warnings:?}");
+    assert!(!cleartext[0].contains("test-password"));
+    assert_eq!(
+        with_mqtt_env(BROKER, || load_warnings(TWO_ENTITIES)),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn test_a_home_assistant_node_without_mqtt_host_or_with_a_broker_setting_is_refused() {
+    let e = with_mqtt_env(&[], || parse_config(TWO_ENTITIES)).unwrap_err();
+    assert!(e.to_string().contains("MQTT_HOST is not set"), "{e}");
+    let e = with_mqtt_env(&[("MQTT_HOST", "h"), ("MQTT_TLS", "yes")], || {
+        parse_config(TWO_ENTITIES)
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("MQTT_TLS is 'yes'"), "{e}");
+    // The broker is rasl's, never a node's
+    let config = "graph {\n    node HassLight living { broker mqtt.example.lan; }\n}\n";
+    let e = with_mqtt_env(BROKER, || parse_config(config)).unwrap_err();
+    assert!(e.to_string().contains("broker"), "{e}");
 }

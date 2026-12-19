@@ -21,6 +21,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
+use rasl_graph::ports::names::PORT_NAME_PATTERN;
 use rasl_graph::{get_node_type, NodeType, Slice};
 use regex::Regex;
 
@@ -43,7 +44,8 @@ pub const CLOCK: &str = "clock";
 /// What a `clock` settings block may hold; anything else is `rasl/unknown-directive`.
 pub const CLOCK_DIRECTIVES: &[&str] = &["rate", "connect"];
 
-/// A name a graph line writes (a node id, a port): letters, digits and `_`, not first a digit.
+/// A node id a graph line writes: letters, digits and `_`, not first a digit. A port it
+/// names follows [`PORT_NAME_PATTERN`] (`rasl_graph::ports::names`), the same today.
 pub const ID_PATTERN: &str = r"[A-Za-z_][A-Za-z0-9_]*";
 
 /// What joins a node's id and an inner node's id in a path id (`left/smooth`): never in a
@@ -71,14 +73,14 @@ static PARAM_TARGET: LazyLock<Regex> = LazyLock::new(|| {
 
 static OUTPUT_TARGET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"\A(?P<node>{ID_PATTERN})(?:\.(?P<port>{ID_PATTERN}))?\z"
+        r"\A(?P<node>{ID_PATTERN})(?:\.(?P<port>{PORT_NAME_PATTERN}))?\z"
     ))
     .expect("valid")
 });
 
 static PORT_REF: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"\A(?P<node>{ID_PATTERN})?(?:\[(?P<s1s>[0-9]*):?(?P<s1e>[0-9]*)\])?(?:\.(?P<port>{ID_PATTERN}))?(?:\[(?P<s2s>[0-9]*):?(?P<s2e>[0-9]*)\])?\z"
+        r"\A(?P<node>{ID_PATTERN})?(?:\[(?P<s1s>[0-9]*):?(?P<s1e>[0-9]*)\])?(?:\.(?P<port>{PORT_NAME_PATTERN}))?(?:\[(?P<s2s>[0-9]*):?(?P<s2e>[0-9]*)\])?\z"
     ))
     .expect("valid")
 });

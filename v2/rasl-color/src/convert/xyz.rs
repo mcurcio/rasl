@@ -132,3 +132,50 @@ pub(crate) fn xyz_to_oklab(xyz: [f64; 3]) -> [f64; 3] {
         vecmul(&XYZ_TO_LMS, xyz).map(|v| spow(v, 1.0 / 3.0)),
     )
 }
+
+/// D65's chromaticity (x, y): sRGB's white, and what colour-science's `XYZ_to_xyY` gives for
+/// black.
+pub const D65_XY: [f64; 2] = [0.3127, 0.3290];
+
+/// CIE xyY to XYZ (`xyY_to_XYZ`): X = xY/y, Z = (1 - x - y)Y/y; a y of 0 is black.
+pub(crate) fn xyy_to_xyz(xyy: [f64; 3]) -> [f64; 3] {
+    let [x, y, big_y] = xyy;
+    if y == 0.0 {
+        return [0.0; 3];
+    }
+    [x * big_y / y, big_y, (1.0 - x - y) * big_y / y]
+}
+
+/// XYZ to CIE xyY (`XYZ_to_xyY`): x = X/(X+Y+Z), y = Y/(X+Y+Z); black (a sum of 0) takes
+/// D65's chromaticity, so it reads as a neutral.
+pub(crate) fn xyz_to_xyy(xyz: [f64; 3]) -> [f64; 3] {
+    let [big_x, big_y, big_z] = xyz;
+    let sum = big_x + big_y + big_z;
+    if sum == 0.0 {
+        return [D65_XY[0], D65_XY[1], big_y];
+    }
+    [big_x / sum, big_y / sum, big_y]
+}
+
+/// The largest relative luminance Y at which chromaticity `(x, y)` stays inside the sRGB
+/// gamut: the Y that puts the brightest linear-light sRGB channel at exactly 1 (Home
+/// Assistant's `color_xy_to_RGB` scales the same way, so its brightest channel is full). An
+/// xyY colour at that Y converts to sRGB with its hue and saturation kept, where a fixed Y of
+/// 1 would clip each channel on its own and shift them.
+///
+/// A chromaticity outside the gamut (one linear channel negative at every Y) gets the same
+/// rule, so its brightest channel is full; converting it clips the negative channel to 0, as
+/// Home Assistant does. A `y` of 0, or a chromaticity with no positive channel, gives 1.
+pub fn peak_luminance(x: f64, y: f64) -> f64 {
+    if y <= 0.0 {
+        return 1.0;
+    }
+    let peak = xyz_to_linear(xyy_to_xyz([x, y, 1.0]))
+        .into_iter()
+        .fold(f64::NEG_INFINITY, f64::max);
+    if peak > 0.0 && peak.is_finite() {
+        1.0 / peak
+    } else {
+        1.0
+    }
+}

@@ -5,8 +5,10 @@ use std::sync::OnceLock;
 use super::hsl::{hsv_to_srgb, srgb_to_hsv};
 use crate::np::{self, Real};
 
-const MIN_KELVIN: f64 = 1500.0;
-const MAX_KELVIN: f64 = 9000.0;
+/// The warmest white HSBK's kelvin column holds (its 0).
+pub const MIN_KELVIN: f64 = 1500.0;
+/// The coolest white HSBK's kelvin column holds (its 1).
+pub const MAX_KELVIN: f64 = 9000.0;
 const KELVIN_RANGE: f64 = MAX_KELVIN - MIN_KELVIN;
 
 /// The temperature whose white is (1, 1, 1): at it, HSBK is plain HSV.
@@ -14,6 +16,12 @@ const NEUTRAL_KELVIN: f64 = 6600.0;
 
 /// Temperatures [`srgb_to_hsbk`] chooses from: 1500 K to 9000 K, 50 K apart (6600 K is one of them).
 const KELVIN_STEPS: usize = 151;
+
+/// A colour temperature in kelvin as HSBK's kelvin column: 0 at [`MIN_KELVIN`], 1 at
+/// [`MAX_KELVIN`], clipped to that range (float32, as the column holds it).
+pub fn kelvin_to_hsbk(kelvin: f64) -> f32 {
+    np::clip((kelvin - MIN_KELVIN) / KELVIN_RANGE, 0.0, 1.0) as f32
+}
 
 #[inline]
 fn kelvin_at(step: usize) -> f64 {
