@@ -1,4 +1,4 @@
-//! Device nodes and clients: DDP, sACN, Govee, LIFX. A port of `src/rasl/devices/` (stream S6).
+//! Device nodes and clients: DDP, sACN, Govee, LIFX, Home Assistant over MQTT. A port of `src/rasl/devices/` (stream S6).
 //!
 //! Each protocol is a module with the same split as Python: a codec or client that knows the
 //! wire format and nothing about the graph, and a node that reads its input port and hands
@@ -13,6 +13,9 @@
 //! - [`govee`]: `GoveeLight`, one `colorwc` JSON datagram per pull over UDP (as mcurcio/rasl
 //!   PR 32 has it).
 //! - [`lifx`]: `LifxSink` and the LIFX LAN `LightSetColor` packet.
+//! - [`mqtt`]: rasl's one shared MQTT broker connection, set by its environment (no nodes), and
+//!   [`homeassistant`]: `HassLight` and `HassBinarySensor`, entities in Home Assistant
+//!   through its MQTT discovery.
 //!
 //! None of this has been run against real lights from the port: the tests check bytes on a
 //! loopback socket.
@@ -20,7 +23,9 @@
 pub mod check;
 pub mod ddp;
 pub mod govee;
+pub mod homeassistant;
 pub mod lifx;
+pub mod mqtt;
 pub mod net;
 pub mod sacn;
 

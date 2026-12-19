@@ -51,7 +51,10 @@ mod test_color_convert {
             "linear",
             "rec709_rgb_prime",
             "rgbw",
+            "rgbww",
             "hsbk",
+            "hsv",
+            "xyy",
         ];
         expected.sort_unstable();
         assert_eq!(names, expected);

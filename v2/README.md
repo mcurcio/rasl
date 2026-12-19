@@ -215,6 +215,30 @@ import-linter does.
   builds; a batch made against a files version (`graph.version`) that is no longer on disk is
   a conflict. `edit::Authoring` (from `Watching::authoring`) is the one writer of a watched
   config: after a save it has the watch look at once, so the reload starts without waiting.
+- **MQTT** (`rasl-devices`, Rust only; bead rasl-5fe): Home
+  Assistant entities (`HassLight`, `HassButton`, `HassScene`, `HassSwitch`, `HassSelect`,
+  `HassNumber`, `HassBinarySensor`, `HassSensor`, `HassEvent`;
+  [docs](../docs/nodes.md#home-assistant-over-mqtt)) and float vectors on the same topics
+  without discovery (`MqttIn`, `MqttOut`)
+  talk to the broker through the `MqttSession` trait (`mqtt::session`: connected, publish,
+  subscribe, watch). The one adapter, `RumqttcSession`, is the only code that names the MQTT
+  library (`rumqttc`, pinned exactly; rustls with the public web roots, on its own tokio
+  task). rasl has one broker connection, set by its environment (`MQTT_HOST`, `MQTT_PORT`,
+  `MQTT_TLS`, `MQTT_TLS_CA`, `MQTT_USERNAME`, `MQTT_PASSWORD`, `MQTT_CLIENT_ID`;
+  `mqtt::settings`), never by a node's settings; every MQTT node shares its session through
+  the resource registry, keyed by that config, so a live reload keeps it. The session
+  remembers each topic's last retained message (`MqttSession::last_retained`), which a
+  controlled entity restarted by a reload restores from. Three generic nodes hold the
+  lifecycles: `ControlledNode` (Home Assistant sets the state, which rasl restores and echoes:
+  light, switch, select, number, `MqttIn`, each a `Controlled` model), `ReportedNode` (rasl
+  publishes a value on change: binary sensor, sensor, `MqttOut`, each a `Reported` model) and `PressNode` (a press is
+  true for one pull: button, scene); `HassEvent` publishes rising edges. The Home Assistant
+  topics, discovery JSON and each model's messages are pure (`homeassistant::discovery`,
+  `light_state`, `light_color`, the models' functions).
+  `mqtt::testing::FakeSession` is the in-memory broker the node tests use;
+  `tests/mqtt_session.rs` runs one session contract against the fake and against the adapter
+  on an in-process `rumqttd` broker (plain, with a login, and over TLS with a CA the test
+  makes with `rcgen`).
 - **Parity**: Python's behavior, recorded as golden traces under `parity/`, is the reference.
   Until cutover the reference is Python on x86_64 with glibc 2.39 and numpy on its baseline
   kernels only (`NPY_DISABLE_CPU_FEATURES`), and Rust calls the C library's maths; after
@@ -323,7 +347,9 @@ docker build -f Dockerfile.rust -t rasl:rust .
 ```
 
 Device output (DDP, sACN, Govee, LIFX) is checked against Python's bytes only; no real light
-has been driven by the Rust port yet.
+has been driven by the Rust port yet. Home Assistant over MQTT is checked against an in-process
+broker (`rumqttd`) only, not yet against the deployment's broker (Apache BifroMQ) or a real Home
+Assistant.
 
 ## Build and test
 

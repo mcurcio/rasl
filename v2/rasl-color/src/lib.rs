@@ -29,17 +29,21 @@ pub mod payloads;
 
 use ndarray::{Array2, ArrayView2, ArrayViewMut2};
 
+pub use convert::hsbk::{
+    kelvin_to_hsbk, MAX_KELVIN as HSBK_MAX_KELVIN, MIN_KELVIN as HSBK_MIN_KELVIN,
+};
+pub use convert::xyz::{peak_luminance, D65_XY};
 pub use convert::{convert, convert_into};
 pub use error::ColorError;
 pub use light::LIGHT_TYPES;
 pub use models::{
     clamp_to_model, clamp_to_model_in_place, difference, difference_at, hue_columns, mix_into,
-    normalize_model, wrap_hue, wrap_hues, wrap_hues_in_place, Component, Model,
+    normalize_model, wrap_hue, wrap_hues, wrap_hues_in_place, Component, Model, MAX_COMPONENTS,
 };
 pub use np::{libc_version, maths_drift, system_maths, REFERENCE_LIBC};
 pub use payloads::{
     as_model, coerce_color, color_rows, model_type, new_color, new_generic_color, to_model, COLOR,
-    HSBK, HSL, LINEAR, OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW,
+    HSBK, HSL, HSV, LINEAR, OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW, RGBWW, XYY,
 };
 
 /// `rows` of `from` converted to `to`, a row holding NaN or inf converted as 0 and given back as NaN,
