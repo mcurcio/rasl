@@ -1,5 +1,5 @@
-//! HassEvent: rising edges, and the node through the session port on a fake session in a
-//! real resource registry.
+//! HassEvent through the session port on a fake session in a real resource registry. Its
+//! rising-edge rule, `rasl_signal::rose`, is tested where it lives.
 
 use std::sync::Arc;
 
@@ -18,14 +18,6 @@ const STATE: &str = "rasl/show/state";
 fn settings() -> serde_json::Value {
     crate::mqtt::settings::tests::test_env();
     json!({"id": "show", "event_types": {"cue_changed": true, "night": true}, "device_class": "button"})
-}
-
-#[test]
-fn test_only_false_to_true_rises() {
-    assert!(rose(Some(false), true));
-    assert!(!rose(None, true), "a first frame never fires");
-    assert!(!rose(Some(true), true));
-    assert!(!rose(Some(true), false));
 }
 
 #[test]

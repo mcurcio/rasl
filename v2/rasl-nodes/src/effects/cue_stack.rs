@@ -14,7 +14,7 @@ use rasl_graph::{
     InputPortSpec, InputSize, Node, NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec,
     OutputSize, PortIo, PortSpecs, TickContext, UpdatePlan,
 };
-use rasl_signal::{quintic, Frame, MatrixPayload, PayloadType, BOOL, MATRIX};
+use rasl_signal::{quintic, CountReader, Frame, MatrixPayload, PayloadType, COUNTER, MATRIX};
 use serde::Deserialize;
 
 use crate::support::{check, header, node_accessors, parse, schema, stamp, NodeBase};
@@ -167,23 +167,11 @@ enum Stage {
     Follow { until: f64 },
 }
 
-/// An edge detector for a 1-element BOOL trigger.
-#[derive(Debug, Default, Clone, Copy)]
-struct Edge1 {
-    last: Option<bool>,
-}
-
-impl Edge1 {
-    /// Whether this frame is a rising edge; the first frame never is. A missing frame
-    /// leaves the state as it was.
-    fn rose(&mut self, frame: Option<&Frame>) -> bool {
-        let Some(on) = frame.and_then(first).map(|v| v != 0.0) else {
-            return false;
-        };
-        let rose = self.last == Some(false) && on;
-        self.last = Some(on);
-        rose
-    }
+/// The count a trigger input holds this pull, if it holds one.
+fn reading(io: &dyn PortIo, port: &str) -> Result<Option<rasl_signal::RollingCounter>, NodeError> {
+    Ok(io
+        .read(port)?
+        .and_then(|f| f.payload().as_counter().copied()))
 }
 
 fn first(frame: &Frame) -> Option<f32> {
@@ -194,18 +182,23 @@ fn first(frame: &Frame) -> Option<f32> {
 }
 
 /// Holds N looks (inputs `cue0` to `cue{N-1}`, one payload type and element count) and
-/// moves between them on triggers: `go`, `back` and `halt` (BOOL, 1 element, firing on a
-/// rising edge, never on their first frame) and `goto` (1 x 1, firing when its rounded value
-/// changes, and on its first frame). Several in one pull apply in the order halt, goto,
-/// back, go; the last movement wins, each counted from the cue before the pull (goto 2
-/// with go, from cue 0, goes to 1; back with go, from 1, goes to 2). A go or back at an end
-/// without wrap is no movement, so an earlier one in the pull stands.
+/// moves between them on triggers: `go`, `back` and `halt` (counters: each reads its count
+/// with a [`CountReader`], so every step of the count since the last pull fires once, and a
+/// first reading, a new source or no frame fires nothing) and `goto` (1 x 1, firing when its
+/// rounded value changes, and on its first frame). `go` n moves n cues on and `back` n
+/// moves n cues back (each step by the wrap rule; without wrap they stop at an end); `halt`
+/// halts, whatever its count. Several in one pull apply in the order halt, goto, back, go;
+/// the last movement wins, each counted from the cue before the pull (goto 2 with go 1,
+/// from cue 0, goes to 1; back 1 with go 1, from 1, goes to 2). A go or back that cannot
+/// step at all (at an end without wrap) is no movement, so an earlier one in the pull
+/// stands.
 ///
 /// A move to cue k waits k's `delay`, then fades over k's `fade` with the quintic ease from
 /// what is shown when the fade starts (held still) to k's live look; when the fade ends and
 /// k has a `follow`, it waits that long and goes on. A move during a delay or a fade
 /// retargets from what is shown then. `halt` freezes every timer; `go` while halted resumes
-/// without moving, and `back` or `goto` while halted cancel the halt and move. Timers run on
+/// without moving, whatever its count, and `back` or `goto` while halted cancel the halt
+/// and move. Timers run on
 /// wall time (`tick.t`).
 ///
 /// Output `out` is the look, mixed by [`PayloadType::mix_into`] (a type with no mix
@@ -243,9 +236,9 @@ pub struct CueStackNode {
     /// was last advanced to.
     clock: f64,
     last_t: Option<f64>,
-    go: Edge1,
-    back: Edge1,
-    halt: Edge1,
+    go: CountReader,
+    back: CountReader,
+    halt: CountReader,
     goto: Option<Option<i64>>,
     /// Whether the goto value now ignored has been warned of.
     goto_warned: bool,
@@ -268,10 +261,7 @@ impl CueStackNode {
             .map(|name| (name.clone(), InputPortSpec::new(&MATRIX)))
             .collect();
         for trigger in ["go", "back", "halt"] {
-            inputs.push((
-                trigger.to_string(),
-                InputPortSpec::new(&BOOL).count(CountSpec::Fixed(1)),
-            ));
+            inputs.push((trigger.to_string(), InputPortSpec::new(&COUNTER)));
         }
         inputs.push((
             "goto".to_string(),
@@ -306,9 +296,9 @@ impl CueStackNode {
             halted: false,
             clock: 0.0,
             last_t: None,
-            go: Edge1::default(),
-            back: Edge1::default(),
-            halt: Edge1::default(),
+            go: CountReader::default(),
+            back: CountReader::default(),
+            halt: CountReader::default(),
             goto: None,
             goto_warned: false,
             still: None,
@@ -340,6 +330,20 @@ impl CueStackNode {
         }
     }
 
+    /// The cue `count` steps after (or before) `from`, each step by the wrap rule: with wrap
+    /// it goes round (a whole lap lands on `from`), without it stops at an end; `None` when
+    /// it cannot step at all (at an end without wrap).
+    fn steps(&self, from: usize, forward: bool, count: u64) -> Option<usize> {
+        let (n, at) = (self.cues.len() as u64, from as u64);
+        let to = match (self.wrap, forward) {
+            (true, true) => (at + count % n) % n,
+            (true, false) => (at + n - count % n) % n,
+            (false, true) => at.saturating_add(count).min(n - 1),
+            (false, false) => at.saturating_sub(count),
+        };
+        (self.wrap || to != at).then_some(to as usize)
+    }
+
     /// The cue after (or before) `from`, by the wrap rule; `None` at an end without wrap.
     fn step(&self, from: usize, forward: bool) -> Option<usize> {
         let n = self.cues.len();
@@ -355,7 +359,7 @@ impl CueStackNode {
     /// the halt state.
     fn triggers(&mut self, io: &dyn PortIo) -> Result<Option<usize>, NodeError> {
         let mut movement = None;
-        if self.halt.rose(io.read("halt")?) {
+        if self.halt.read(reading(io, "halt")?) > 0 {
             self.halted = true;
         }
         if let Some(frame) = io.read("goto")? {
@@ -387,16 +391,18 @@ impl CueStackNode {
             }
         }
         // The last movement wins, each from the cue before this pull (design §1)
-        if self.back.rose(io.read("back")?) {
+        let back = self.back.read(reading(io, "back")?);
+        if back > 0 {
             self.halted = false;
-            if let Some(k) = self.step(self.cur, false) {
+            if let Some(k) = self.steps(self.cur, false, back) {
                 movement = Some(k);
             }
         }
-        if self.go.rose(io.read("go")?) {
+        let go = self.go.read(reading(io, "go")?);
+        if go > 0 {
             if self.halted {
                 self.halted = false;
-            } else if let Some(k) = self.step(self.cur, true) {
+            } else if let Some(k) = self.steps(self.cur, true, go) {
                 movement = Some(k);
             }
         }
@@ -669,12 +675,17 @@ mod tests {
     use rasl_graph::testing::TestIo;
     use serde_json::json;
 
-    /// A stack over `cues` settings, its ports, and the clock.
+    /// A stack over `cues` settings, its ports, the counts on its triggers, and the clock.
     struct Rig {
         node: CueStackNode,
         io: TestIo,
+        counts: BTreeMap<&'static str, rasl_signal::RollingCounter>,
         n: u64,
         t: f64,
+    }
+
+    fn count(c: rasl_signal::RollingCounter) -> Frame {
+        frame(0.0, c)
     }
 
     fn look(v: f32) -> Frame {
@@ -692,16 +703,29 @@ mod tests {
             for (i, name) in node.names.clone().iter().enumerate() {
                 io.set(name, look(100.0 * (i as f32 + 1.0)));
             }
+            let mut counts = BTreeMap::new();
             for name in ["go", "back", "halt"] {
-                io.set(name, one(0.0));
+                // Each trigger's count was already at 5 when the stack started
+                let c = rasl_signal::RollingCounter::start().advanced(5);
+                io.set(name, count(c));
+                counts.insert(name, c);
             }
             io.clear("goto");
             Self {
                 node,
                 io,
+                counts,
                 n: 0,
                 t: 10.0,
             }
+        }
+
+        /// Advance a trigger's count by `by` (presses before the next pull).
+        fn press(&mut self, name: &'static str, by: i64) -> &mut Self {
+            let c = self.counts[name].advanced(by);
+            self.counts.insert(name, c);
+            self.io.set(name, count(c));
+            self
         }
 
         /// One pull `dt` after the last.
@@ -722,12 +746,10 @@ mod tests {
             self
         }
 
-        /// Raise a trigger for one pull 0.1 s on, then lower it in a second pull at the
-        /// same time.
+        /// Press a trigger once for a pull 0.1 s on, then pull again at the same time.
         fn fire(&mut self, name: &'static str) -> &mut Self {
-            self.io.set(name, one(1.0));
+            self.press(name, 1);
             self.pull(0.1);
-            self.io.set(name, one(0.0));
             self.pull(0.0)
         }
 
@@ -787,21 +809,60 @@ mod tests {
     }
 
     #[test]
-    fn test_go_fires_on_a_rising_edge_only() {
-        let mut r = Rig::new(cues(json!([{}, {}, {}])));
-        // A trigger held true from its first frame does nothing
-        r.io.set("go", one(1.0));
+    fn test_go_moves_once_per_press_never_on_a_first_reading() {
+        let mut r = Rig::new(cues(json!([{}, {}, {}, {}, {}])));
+        // The count from before the stack started (5) moves nothing, and a held count
+        // never repeats
         r.pull(0.1).pull(0.1);
         assert_eq!(r.cue(), 0.0);
-        r.io.set("go", one(0.0));
-        r.pull(0.1);
         r.fire("go");
         assert_eq!((r.cue(), r.out()), (1.0, 200.0));
-        // Held: no repeat
-        r.io.set("go", one(1.0));
         r.pull(0.1).pull(0.1);
-        assert_eq!(r.cue(), 2.0);
+        assert_eq!(r.cue(), 1.0);
+        // Three presses between two pulls: three cues on
+        r.press("go", 3).pull(0.1);
+        assert_eq!(r.cue(), 4.0);
+    }
+
+    #[test]
+    fn test_a_new_source_or_no_frame_on_go_moves_nothing() {
+        let mut r = Rig::new(cues(json!([{}, {}, {}])));
         r.pull(0.1);
+        // Rewired to another count, far ahead: a first reading
+        let other = rasl_signal::RollingCounter::start().advanced(40);
+        r.io.set("go", count(other));
+        r.pull(0.1);
+        assert_eq!(r.cue(), 0.0);
+        r.io.set("go", count(other.advanced(1)));
+        r.pull(0.1);
+        assert_eq!(r.cue(), 1.0);
+        // No frame forgets the source: the next reading is a first one
+        r.io.clear("go");
+        r.pull(0.1);
+        r.io.set("go", count(other.advanced(2)));
+        r.pull(0.1);
+        assert_eq!(r.cue(), 1.0);
+        r.io.set("go", count(other.advanced(3)));
+        r.pull(0.1);
+        assert_eq!(r.cue(), 2.0);
+    }
+
+    #[test]
+    fn test_counts_step_by_the_wrap_rule() {
+        let mut r = Rig::new(cues(json!([{}, {}, {}])));
+        r.pull(0.1);
+        r.press("go", 7).pull(0.1);
+        assert_eq!(r.cue(), 2.0, "without wrap, go stops at the last cue");
+        r.press("back", 1).pull(0.1);
+        assert_eq!(r.cue(), 1.0);
+        r.press("back", 9).pull(0.1);
+        assert_eq!(r.cue(), 0.0);
+
+        let mut r = Rig::new(json!({"cues": [{}, {}, {}], "wrap": true}));
+        r.pull(0.1);
+        r.press("go", 4).pull(0.1);
+        assert_eq!(r.cue(), 1.0, "with wrap, go goes round");
+        r.press("back", 2).pull(0.1);
         assert_eq!(r.cue(), 2.0);
     }
 
@@ -903,7 +964,8 @@ mod tests {
         r.run(2.0);
         assert_eq!(r.out(), held);
         assert!(r.node.is_halted());
-        r.fire("go");
+        // Go while halted resumes and does not move, whatever its count
+        r.press("go", 3).pull(0.1).pull(0.0);
         assert!(!r.node.is_halted());
         assert_eq!((r.cue(), r.out()), (1.0, held));
         // The clock runs again from the resume
@@ -946,19 +1008,15 @@ mod tests {
         let mut r = Rig::new(cues(json!([{}, {}, {}, {}])));
         r.pull(0.1);
         r.io.set("goto", one(2.0));
-        r.io.set("go", one(1.0));
-        r.io.set("back", one(1.0));
-        r.pull(0.1);
+        r.press("go", 1).press("back", 1).pull(0.1);
         // goto 2, then back (none from 0), then go from 0 to 1: go is last
         assert_eq!(r.cue(), 1.0);
         // From 1: back to 0 and go to 2 in one pull; go wins
-        r.io.set("go", one(0.0));
-        r.io.set("back", one(0.0));
-        r.pull(0.1);
-        r.io.set("go", one(1.0));
-        r.io.set("back", one(1.0));
-        r.pull(0.1);
+        r.press("go", 1).press("back", 1).pull(0.1);
         assert_eq!(r.cue(), 2.0);
+        // From 2: back 2 and go 1 in one pull; go wins with its count, from 2
+        r.press("go", 1).press("back", 2).pull(0.1);
+        assert_eq!(r.cue(), 3.0);
     }
 
     #[test]
@@ -1005,8 +1063,12 @@ mod tests {
             frame(
                 0.0,
                 rasl_signal::Payload::from(
-                    MatrixPayload::of_type(&BOOL, Array2::from_elem((1, 1), v), Default::default())
-                        .unwrap(),
+                    MatrixPayload::of_type(
+                        &rasl_signal::BOOL,
+                        Array2::from_elem((1, 1), v),
+                        Default::default(),
+                    )
+                    .unwrap(),
                 ),
             )
         };

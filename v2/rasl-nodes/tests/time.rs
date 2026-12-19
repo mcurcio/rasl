@@ -101,6 +101,12 @@ const MODELS: &[(&str, TimeModel, &str, &str)] = &[
         "{}",
         "holds its picks with stickiness",
     ),
+    (
+        "RisesNode",
+        Stateful,
+        "{}",
+        "keeps its count and its input's last value",
+    ),
     ("SlotSumNode", Pure, "{}", ""),
     ("SmoothNode", Stateful, "{}", "smooths over time"),
     (
@@ -122,7 +128,7 @@ const MODELS: &[(&str, TimeModel, &str, &str)] = &[
         "CueStackNode",
         Stateful,
         r#"{"cues": [{}, {"fade": 1.0}]}"#,
-        "keeps its cue, its triggers' last values and its fade timers",
+        "keeps its cue, its triggers' last counts and its fade timers",
     ),
     (
         "cron",

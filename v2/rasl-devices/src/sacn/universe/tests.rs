@@ -129,7 +129,8 @@ async fn test_a_wired_output_opens_the_receiver_and_writes_raw_channels() {
             .iter()
             .map(|p| p.as_counter().unwrap().value())
             .collect::<Vec<_>>(),
-        vec![1]
+        vec![0, 1],
+        "the count at the start, then the packet's"
     );
     assert_eq!(
         c.on("terminated")[0].as_matrix().unwrap().flatten(),
@@ -171,7 +172,7 @@ async fn test_identical_packets_advance_count_and_terminated_flips_and_resumes()
             .iter()
             .map(|p| p.as_counter().unwrap().value())
             .collect::<Vec<_>>(),
-        vec![1, 2, 3]
+        vec![0, 1, 2, 3]
     );
     let flags: Vec<f32> = c
         .on("terminated")
@@ -204,6 +205,90 @@ async fn test_a_stopped_node_writes_nothing() {
     assert_eq!(other.on("dmx").len(), 1);
     assert!(c.on("dmx").is_empty());
     keeper.stop(&other.ctx).await.unwrap();
+}
+
+#[tokio::test]
+async fn test_count_frames_name_the_receivers_count_kept_across_a_restart_new_when_reopened() {
+    let registry = Registry::new();
+    let port = free_port();
+    let settings = json!({"universe": 1, "channels": 6, "bind": "127.0.0.1", "port": port});
+    let sources = |c: &Context| -> Vec<(u64, rasl_signal::CountSource)> {
+        c.on("count")
+            .iter()
+            .map(|p| p.as_counter().unwrap())
+            .map(|c| (c.value(), c.source()))
+            .collect()
+    };
+    let send = |n: &SacnUniverseNode, sequence: u8| {
+        let receiver = Arc::clone(n.receiver().unwrap());
+        receiver.on_packet(packet(sequence, &[1], false), 0.0);
+        receiver.deliver();
+    };
+    // A restart, make-before-break: the receiver stays open, and so does its count
+    let mut old = node(settings.clone());
+    let a = Context::new(&registry, &[], &["count"]);
+    old.start(&a.ctx).await.unwrap();
+    send(&old, 0);
+    let mut new = node(settings.clone());
+    let b = Context::new(&registry, &[], &["count"]);
+    new.start(&b.ctx).await.unwrap();
+    old.stop(&a.ctx).await.unwrap();
+    send(&new, 1);
+    let (before, after) = (sources(&a), sources(&b));
+    assert_eq!(before.iter().map(|c| c.0).collect::<Vec<_>>(), vec![0, 1]);
+    assert_eq!(
+        after.iter().map(|c| c.0).collect::<Vec<_>>(),
+        vec![1, 2],
+        "one count, written at the new node's start"
+    );
+    assert!(
+        before.iter().chain(&after).all(|c| c.1 == before[0].1),
+        "one source"
+    );
+    new.stop(&b.ctx).await.unwrap();
+    // The receiver closed; reopened, its count starts at 0 again, of a new source
+    let mut reopened = node(settings);
+    let c = Context::new(&registry, &[], &["count"]);
+    reopened.start(&c.ctx).await.unwrap();
+    send(&reopened, 2);
+    let again = sources(&c);
+    assert_eq!(again.iter().map(|c| c.0).collect::<Vec<_>>(), vec![0, 1]);
+    assert_ne!(again[0].1, after[0].1, "a restarted count is a new source");
+    reopened.stop(&c.ctx).await.unwrap();
+}
+
+#[tokio::test]
+async fn test_a_reader_across_a_restart_counts_the_next_packet_once() {
+    let registry = Registry::new();
+    let port = free_port();
+    let settings = json!({"universe": 1, "channels": 6, "bind": "127.0.0.1", "port": port});
+    // What a reader of the node's `count` slot reads at a pull: its latest frame
+    let latest = |c: &Context| c.on("count").last().map(|p| *p.as_counter().unwrap());
+    let send = |n: &SacnUniverseNode, sequence: u8| {
+        let receiver = Arc::clone(n.receiver().unwrap());
+        receiver.on_packet(packet(sequence, &[1], false), 0.0);
+        receiver.deliver();
+    };
+    let mut reader = rasl_signal::CountReader::default();
+    let mut old = node(settings.clone());
+    let a = Context::new(&registry, &[], &["count"]);
+    old.start(&a.ctx).await.unwrap();
+    assert_eq!(reader.read(latest(&a)), 0, "a first reading");
+    send(&old, 0);
+    assert_eq!(reader.read(latest(&a)), 1);
+    // A restart, make-before-break; the reader now reads the new node's slot
+    let mut new = node(settings);
+    let b = Context::new(&registry, &[], &["count"]);
+    new.start(&b.ctx).await.unwrap();
+    old.stop(&a.ctx).await.unwrap();
+    assert_eq!(
+        reader.read(latest(&b)),
+        0,
+        "the count it had, of its source"
+    );
+    send(&new, 1);
+    assert_eq!(reader.read(latest(&b)), 1, "the next packet is one step");
+    new.stop(&b.ctx).await.unwrap();
 }
 
 #[test]

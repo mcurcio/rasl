@@ -337,8 +337,8 @@ defaults, and has a working example for each sink.
 | `cron` | 1 while the local time matches a cron schedule, else 0, e.g. `node cron night 0 22;` | | `out` |
 | `SacnUniverse` | One sACN universe: receives it (raw channel values, a packet counter, a stream-terminated flag) when an output is connected, sends it when `dmx` is | `dmx` | `dmx` (the default), `count`, `terminated` |
 | `HassLight` | Rust only: a light in Home Assistant (MQTT) whose on/off, brightness and effect drive the graph | | `on`, `brightness`, one per effect |
-| `HassButton` | Rust only: a button in Home Assistant; true for one frame per press | | `pressed` |
-| `HassScene` | Rust only: a scene in Home Assistant; true for one frame per activation | | `activated` |
+| `HassButton` | Rust only: a button in Home Assistant; counts its presses | | `pressed` |
+| `HassScene` | Rust only: a scene in Home Assistant; counts its activations | | `activated` |
 | **Transforms** | | | |
 | `Compose` | Interleaves named inputs into one payload, such as a color | the names in `ports { }` | `out` |
 | `Color` | Converts to a color model, e.g. `node Color rgb rgb { ... }` | `color` | `color` |
@@ -350,6 +350,7 @@ defaults, and has a working example for each sink.
 | `RandomMap` | Scatters the input's rows over the output at random, drawn once (a shuffle when the output has at most as many rows), optionally seeded | `input` | `out` |
 | `Smooth` | Smoothing and slew limiting over time, optionally sped up by a `rate` input or stepped once per new frame | `input`, `reset`, `rate` | `output` |
 | `Threshold` | True once the input (its largest or mean value) has stayed below a level for a set time; no new frames count as below | `input` | `below` |
+| `Rises` | Rust only: counts a bool's off-to-on changes, so a level can drive an input that takes a count (a `CueStack`'s `go`) | `input` | `out` |
 | `SelectColumns` | Chosen columns of every row, in the order given, as a plain matrix | `input` | `out` |
 | `PadRows` | Appends rows of one value after the last row, keeping the input's type where it can | `input` | `out` |
 | `SlotPicker` | Picks a binned table's few main parts (slots: windows of bins a fraction of the range wide, or extra rows), with hysteresis, each keeping its row | `cover`, `score`, `part` (optional: the whole's part the rows stand for) | `slots` |

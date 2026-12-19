@@ -346,7 +346,7 @@ async fn test_commit_checks_the_payload_type_and_write_does_not() {
         io.acquire("out", 1)?;
         let error = io.commit("out", &header(&COUNTER)).unwrap_err();
         *s.lock().unwrap() = Some(error.to_string());
-        let counter = RollingCounter::new(0, 10).unwrap();
+        let counter = RollingCounter::start();
         io.write("out", Frame::new("t", 0.0, counter))
     })
     .await;

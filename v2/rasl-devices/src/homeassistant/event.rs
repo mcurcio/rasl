@@ -10,6 +10,7 @@ use rasl_graph::{
     NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
     Wiring,
 };
+use rasl_signal::rose;
 use rasl_units::Frequency;
 use serde::Deserialize;
 
@@ -81,13 +82,6 @@ pub struct EventSettings {
     pub device_class: Option<EventDeviceClass>,
     /// How often it reads its inputs.
     pub fps: Frequency,
-}
-
-/// Whether a bool input's reading `now` after `before` is a rising edge: false (or no frame
-/// yet) to true. The first frame never is (`before` is `None`), so a start or a live reload
-/// never fires an event.
-pub fn rose(before: Option<bool>, now: bool) -> bool {
-    before == Some(false) && now
 }
 
 /// An event entity in Home Assistant (MQTT discovery) with one event type per name in

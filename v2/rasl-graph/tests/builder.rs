@@ -903,7 +903,7 @@ fn test_a_counter_passes_through_one_unsliced_edge_untouched() {
     let sent = Frame::new(
         "t",
         0.0,
-        Payload::Counter(RollingCounter::new(41, 256).unwrap()),
+        Payload::Counter(RollingCounter::start().advanced(41)),
     );
     let delivered = program
         .populate(&resolve_to(sent.clone()))

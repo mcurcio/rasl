@@ -264,7 +264,9 @@ pub struct UniverseUpdate {
     /// The winning source ended its stream and no other source is live.
     pub terminated: bool,
     /// The universe's packet counter after this update: it advances once per accepted
-    /// data packet, identical data included, and not on termination.
+    /// data packet, identical data included, and not on termination. Its source is this
+    /// receiver's count of the universe: issued when the receiver first subscribes it, kept
+    /// for the receiver's life, so a reload that keeps the receiver keeps the count.
     pub counter: RollingCounter,
     /// The source the update came from.
     pub source: SourceInfo,
@@ -335,6 +337,10 @@ struct ReceiverState {
     subscribers: HashMap<u16, Vec<(u64, UpdateCallback)>>,
     arbiters: HashMap<u16, protocol::UniverseArbiter>,
     counters: HashMap<u16, RollingCounter>,
+    /// Each universe's counter as of the last update handed to its subscribers: what a
+    /// subscriber's count output shows. `counters` runs ahead of it by the updates still
+    /// pending or held.
+    delivered: HashMap<u16, RollingCounter>,
     joined: BTreeSet<u16>,
     sync_joined: BTreeSet<u16>,
     sync_join_failed: BTreeSet<u16>,
@@ -593,10 +599,27 @@ impl SacnReceiver {
         state.idle.remove(&universe);
         if let std::collections::hash_map::Entry::Vacant(e) = state.arbiters.entry(universe) {
             e.insert(protocol::UniverseArbiter::new());
-            state.counters.entry(universe).or_default();
+            let start = *state
+                .counters
+                .entry(universe)
+                .or_insert_with(RollingCounter::start);
+            state.delivered.entry(universe).or_insert(start);
             self.join(&mut state, universe);
         }
         Subscription { universe, id }
+    }
+
+    /// `universe`'s counter as of the last update handed to its subscribers (its start, at
+    /// 0, before any), or `None` if it was never subscribed. A subscriber that reads it after
+    /// [`SacnReceiver::subscribe`] is told every later update, each with a counter at least
+    /// this one, so writing it first never puts a count output backwards.
+    pub fn count(&self, universe: u16) -> Option<RollingCounter> {
+        self.state
+            .lock()
+            .expect("lock")
+            .delivered
+            .get(&universe)
+            .copied()
     }
 
     fn join(&self, state: &mut ReceiverState, universe: u16) {
@@ -707,6 +730,9 @@ impl SacnReceiver {
         let deliveries: Vec<(UpdateCallback, UniverseUpdate)> = {
             let mut state = self.state.lock().expect("lock");
             let pending = std::mem::take(&mut state.pending);
+            for update in &pending {
+                state.delivered.insert(update.universe, update.counter);
+            }
             pending
                 .into_iter()
                 .flat_map(|update| {
@@ -790,7 +816,10 @@ impl SacnReceiver {
         if verdict == Verdict::Ignored {
             return;
         }
-        let counter = state.counters.entry(frame.universe).or_default();
+        let counter = state
+            .counters
+            .entry(frame.universe)
+            .or_insert_with(RollingCounter::start);
         if verdict == Verdict::Data {
             *counter = counter.advanced(1);
         }

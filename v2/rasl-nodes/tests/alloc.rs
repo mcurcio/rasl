@@ -1,13 +1,14 @@
 //! The real-time rule for the effect nodes that keep their output buffers (SeededRandom,
-//! Waveform, cron): once running, a pull allocates and frees nothing. The other effect nodes
-//! write a fresh array on every pull, as Python's do, until bead rasl-r7t.
+//! Waveform, cron, CueStack): once running, a pull allocates and frees nothing. The other
+//! effect nodes write a fresh array on every pull, as Python's do, until bead rasl-r7t.
 
 use ndarray::Array2;
-use rasl_graph::testing::alloc::{allocations, CountingAllocator};
+use rasl_graph::testing::alloc::{allocations, uncounted, CountingAllocator};
 use rasl_graph::testing::{TestIo, UnsharedResources};
 use rasl_graph::{get_node_type, Node, NodeContext, TickContext};
-use rasl_signal::{Frame, MatrixPayload};
+use rasl_signal::{Frame, MatrixPayload, RollingCounter};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[global_allocator]
@@ -229,4 +230,69 @@ fn cycle_and_cycle_blend_pulls_allocate_nothing() {
     io.set("b", Frame::new("b", 0.0, column(0.7)));
     io.clear("mix");
     assert_eq!(steady_pull_calls(blend.as_mut(), &mut io), 0);
+}
+
+/// A CueStack pull that a go, back or halt press moves (starting, reversing or stopping a
+/// fade) allocates nothing: the stepping pull itself is in the window. Published as a
+/// runtime does, keeping only each output's newest frame.
+#[test]
+fn a_cue_stack_pull_that_steps_allocates_nothing() {
+    let mut node = build(
+        "CueStackNode",
+        json!({"id": "s", "cues": [{}, {"fade": 1.0}, {"fade": 1.0}]}),
+    );
+    let mut io = TestIo::for_node(node.as_ref());
+    for i in 0..3 {
+        let look = MatrixPayload::new(Array2::from_elem((2, 1), 100.0 * (i as f32 + 1.0)));
+        io.set(&format!("cue{i}"), Frame::new("c", 0.0, look));
+    }
+    let mut counts = BTreeMap::new();
+    for name in ["go", "back", "halt"] {
+        let c = RollingCounter::start();
+        io.set(name, Frame::new(name, 0.0, c));
+        counts.insert(name, c);
+    }
+    io.clear("goto");
+    let (mut out, mut cue) = (None, None);
+    let mut cues = Vec::with_capacity(64);
+    let mut pull = |k: u64, io: &mut TestIo| {
+        node.pull(&tick(k), io).unwrap();
+        out = io.buffers_mut("out").unwrap().publish();
+        cue = io.buffers_mut("cue").unwrap().publish();
+        let at = cue.as_ref().and_then(|f| f.payload().as_matrix());
+        cues.push(at.map(|m| m.data()[[0, 0]]));
+    };
+    // The presses, made before the window: a go, go, back or halt before every pull
+    let presses: Vec<(&str, Frame)> = (0..62)
+        .map(|n| {
+            let name = ["go", "go", "back", "halt"][n % 4];
+            let c = counts[name].advanced(1);
+            counts.insert(name, c);
+            (name, Frame::new(name, 0.0, c))
+        })
+        .collect();
+    let (warm, steps) = presses.split_at(6);
+    let mut k = 0..;
+    // Warm up: the first pull takes each count's first reading; the next see each look's
+    // shape and make the outputs' buffers (CueStack "allocates nothing once each look's
+    // shape has been seen")
+    pull(k.next().unwrap(), &mut io);
+    for (name, press) in warm {
+        io.set(name, press.clone());
+        pull(k.next().unwrap(), &mut io);
+    }
+    let calls = allocations(|| {
+        for ((name, press), k) in steps.iter().zip(k) {
+            // The runtime writes the input outside the pull; only the pull is counted
+            uncounted(|| io.set(name, press.clone()));
+            pull(k, &mut io);
+        }
+    });
+    drop((out, cue));
+    assert_eq!(calls, 0);
+    let stepped = &cues[1 + warm.len()..];
+    assert!(
+        stepped.windows(2).any(|w| w[0] != w[1]),
+        "the presses in the window moved the stack: {stepped:?}"
+    );
 }

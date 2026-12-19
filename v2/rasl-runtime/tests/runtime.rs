@@ -522,7 +522,7 @@ mod nodes {
         }
         fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
             let mut written = self.written.lock().unwrap();
-            let counter = RollingCounter::new(written.len() as i64, 65536)?;
+            let counter = RollingCounter::start().advanced(written.len() as i64);
             written.push(counter);
             io.write("out", Frame::new("count", 0.0, counter))
         }

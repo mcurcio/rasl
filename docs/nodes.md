@@ -110,6 +110,35 @@ refused when the config loads (at a port that passes its type on, too, such as `
 is known only at run time (an output of the generic color type) is refused on its first frame. A port that reads
 a matrix as raw numbers and passes nothing on (`Energy`) takes any mix, and a sink converts each source.
 
+### Counts
+
+A moment (a button pressed, a packet received) travels as a **count**: a `counter` that only grows, by one
+per moment, wrapping at 65536. A node that reacts to moments reads how far the count moved since its own last
+pull, so it sees each moment once however fast or slow it is pulled and however many moments fall between two
+of its pulls, and several nodes can read one count. A bool is a **level** instead: true while something holds
+(a `cron` schedule, a `Threshold`, a switch).
+
+Each count frame names its **source**: one life of the count, from 0. A count that starts again at 0 (its
+owner restarted) comes with a new source, and so does another thing's count. A reader takes nothing from a
+reading of a new source, from its own first reading, or from a reading after a pull with no frame: it never
+fires on a start, a reload, or a rewiring, and it never counts a restarted count's 0 as a wrap. So a moment
+that comes before the reader's first pull of a source (the one pull after the reader starts, restarts or is
+rewired) is not counted: it is in that first reading.
+
+| Writes a count | Reads counts |
+|---|---|
+| `HassButton` `pressed`, `HassScene` `activated`, `SacnUniverse` `count`, `Rises` `out` | `CueStack` `go`, `back`, `halt` |
+
+A count and a level do not mix: a bool into an input that takes a count, or a count into a bool input, is
+refused when the config loads. To drive a count input from a level, put a [Rises](#rises) between. A counter
+cannot be sliced, nor share an input with another connection.
+
+`CueStack` (the Rust runtime only) moves one cue on per step of its `go` count and one cue back per step of
+`back` (three presses between two of its pulls move three cues; without `wrap` it stops at the last or first
+cue), and any step of `halt` halts it. `go` while halted resumes without moving, whatever its count. Within one
+of its pulls it applies halt, `goto`, back, then go, and the last movement wins, each counted from the cue
+before the pull.
+
 ## Sources
 
 ### Waveform
@@ -206,13 +235,12 @@ connected, and sends it when its `dmx` input is; with nothing connected it opens
 | Output | Type | Meaning |
 |---|---|---|
 | `dmx` (default) | matrix, `channels` rows of 1 column | Each DMX slot / 255 (0 to 1). A packet with fewer slots leaves the rest at 0. |
-| `count` | counter | Advances once per data packet accepted, identical data included. Wraps at 65536. |
+| `count` | counter | Advances once per data packet accepted, identical data included. Wraps at 65536. Each frame names its source, the receiver's count of this universe, which a reload that keeps the receiver keeps ([Counts](#counts)). |
 | `terminated` | bool, 1 element | 1 once the source ends its stream (and no other source is live), 0 again when data arrives. |
 
 It makes no policy of its own: grouping channels into pixels is `Reshape`, joining universes is `connect`
 ranges, and what to do when a stream stops is wiring downstream: `count` stops advancing and `terminated`
-turns 1. No built-in node reads a `count` yet; the nodes that will (detecting a count that stops) are planned
-(bead rasl-2lg.6).
+turns 1. The nodes that detect a `count` that stops are planned (bead rasl-2lg.6).
 
 Every SacnUniverse on the same `bind` and `port` shares one socket. It joins the universe's multicast
 group (239.255.hi.lo) and takes unicast too; universe 0 has no group and is unicast only. If the join fails (as
@@ -365,19 +393,25 @@ node LifxSink bulb { target "192.0.2.10"; connect lamp_dimmed; }
 
 The Rust runtime (`v2/`) only.
 
-A button in Home Assistant (MQTT discovery). Its output `pressed` (bool, 1 element) is true on the node's
-first pull after Home Assistant presses it, and false otherwise: one frame per press, so it can drive a
-`CueStack`'s `go` or any other trigger that fires on a rising edge. Several presses before one pull count as
-one. A press waits for the next pull. A press that arrives right after another, while `pressed` is still
-true, waits one pull more: that pull writes false and the next true, so each press is a rising edge of its
-own. Two readers pulled at different moments may not both see a press. A retained message on its command
-topic (a replay when rasl reconnects) never presses, so a restart never presses it; a payload other than
-`PRESS` is ignored and logged, every one (unlike a controlled entity's refused commands, which are logged once
-per run). It has no state in Home Assistant.
+A button in Home Assistant (MQTT discovery). Its output `pressed` is the button's press count
+([Counts](#counts)): a `counter` that advances once per press, pushed from the node's start (0 before any
+press) and after every press. Wire it into an input that takes a count, such as a `CueStack`'s `go`: the
+reader moves once per press, however many presses come between two of its pulls and whatever its rate, and
+two readers both see every press, except one that comes before a reader's first pull after the reader starts
+or is rewired ([Counts](#counts)). A count is not on/off, so `pressed` cannot drive a bool input (refused when
+the config loads).
+
+The press count belongs to the button in Home Assistant, not to the node: a reload that restarts the node
+keeps it (the new node writes the count the old one had, so the restart is no press, and a press during the
+reload counts once). Pointing the node at another entity (`object_id`) is another count, which a reader takes
+as no press. A press while rasl is not running is lost. A retained message on its command topic (a replay when
+rasl reconnects) never presses, so a restart never presses it; a payload other than `PRESS` is ignored and
+logged, every one (unlike a controlled entity's refused commands, which are logged once per run). It has no
+state in Home Assistant.
 
 | Output | Type | Meaning |
 |---|---|---|
-| `pressed` | bool, 1 element (pulled) | True for one frame per press. |
+| `pressed` | counter (pushed) | The button's press count: it advances once per press. |
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -408,13 +442,13 @@ graph {
 
 The Rust runtime (`v2/`) only.
 
-A scene in Home Assistant (MQTT discovery): `activated` (bool, 1 element, pulled) is true for one frame each
-time Home Assistant activates it, as [HassButton](#hassbutton)'s `pressed` is for a press (the same rules; its
-command payload is `ON`). A scene has no device class and no state in Home Assistant.
+A scene in Home Assistant (MQTT discovery): `activated` is its activation count, a `counter` that advances
+each time Home Assistant activates it, as [HassButton](#hassbutton)'s `pressed` is for presses (the same rules;
+its command payload is `ON`). A scene has no device class and no state in Home Assistant.
 
 | Output | Type | Meaning |
 |---|---|---|
-| `activated` | bool, 1 element (pulled) | True for one frame per activation. |
+| `activated` | counter (pushed) | The scene's activation count: it advances once per activation. |
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
@@ -981,6 +1015,46 @@ It writes false on its first pull and a value on every pull, so it can drive a `
 
 ```nginx
 node Threshold tv_off { level 0.05; below_for 30s; above_for 2s; connect picture; }
+```
+
+### Rises
+
+The Rust runtime (`v2/`) only.
+
+Counts the off-to-on changes of a bool: its output `out` is a `counter` ([Counts](#counts)) that advances by
+one at each pull whose `input` is on after a pull where it was off. It turns a level (a `cron` schedule, a
+`Threshold`, a switch) into a count, for an input that takes one, such as a `CueStack`'s `go`, `back` or
+`halt`; a bool wired straight into those is refused when the config loads.
+
+- Its first frame never counts, so a start or a reload never fires; a pull with no input frame changes
+  nothing.
+- It samples: an off and on again between two of its pulls is not seen. A source that counts its own moments
+  (a [HassButton](#hassbutton)) is exact; prefer it.
+- Each start begins its count at 0 as a new count, so a reader takes nothing from its restart.
+
+| Port | Type | Meaning |
+|---|---|---|
+| `input` | bool, 1 element | The level. |
+| `out` (output) | counter | The count of its off-to-on changes. |
+
+It has only the settings every node takes.
+
+```nginx
+graph {
+    node literal dark color:srgb [[0, 0, 0]];
+    node literal warm color:srgb [[1, 0.6, 0.2]];
+    # At 22:00 the show moves on by one cue.
+    node cron night 0 22;
+    node Rises nightfall { connect night; }
+    node CueStack show {
+        cues { name dark; }
+        cues { name warm; fade 30; }
+        connect dark cue0;
+        connect warm cue1;
+        connect nightfall go;
+    }
+    node SacnUniverse lights { universe 2; channels 3; connect show; }
+}
 ```
 
 ### Bands
@@ -1768,8 +1842,8 @@ The Home Assistant nodes (the Rust runtime only) are entities in Home Assistant 
 | [HassSwitch](#hassswitch) | switch | Home Assistant or the graph (`current`) sets it; the graph reads it |
 | [HassSelect](#hassselect) | select | Home Assistant or the graph (`current`) chooses an option; the graph reads it |
 | [HassNumber](#hassnumber) | number | Home Assistant or the graph (`current`) sets it; the graph reads it |
-| [HassButton](#hassbutton) | button | Home Assistant presses it; the graph sees one frame per press |
-| [HassScene](#hassscene) | scene | Home Assistant activates it; the graph sees one frame per activation |
+| [HassButton](#hassbutton) | button | Home Assistant presses it; the graph counts the presses |
+| [HassScene](#hassscene) | scene | Home Assistant activates it; the graph counts the activations |
 | [HassBinarySensor](#hassbinarysensor) | binary sensor | The graph reports a bool |
 | [HassSensor](#hasssensor) | sensor | The graph reports a number |
 | [HassEvent](#hassevent) | event | The graph's rising edges are events |

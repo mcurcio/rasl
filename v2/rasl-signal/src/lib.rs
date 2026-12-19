@@ -4,6 +4,8 @@
 //! - [`Payload`]: what a frame carries: a [`MatrixPayload`] (numeric rows, of a
 //!   [`PayloadType`] such as `matrix`, `bool`, `levels` or a color type) or a
 //!   [`RollingCounter`].
+//! - [`counter`]: counts and their sources, the [`CountReader`] a node reads one with, and
+//!   the rising-edge rule ([`rose`]).
 //! - [`PayloadType`]: a payload type's static descriptor. Types form a single-parent tree
 //!   (Python's class chain) and register by name with [`register_payload_type!`], so
 //!   another crate (`rasl-color`) adds types without this crate knowing them.
@@ -23,7 +25,7 @@ pub mod smoothing;
 pub mod timewarp;
 
 pub use clock::monotonic;
-pub use counter::RollingCounter;
+pub use counter::{rose, CountReader, CountSource, RollingCounter};
 pub use frame::{Frame, MetaValue, Metadata};
 pub use matrix::{MatrixPayload, Tags};
 pub use payload::{
