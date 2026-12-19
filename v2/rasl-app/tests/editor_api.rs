@@ -85,7 +85,13 @@ impl Client {
             .expect("a runtime");
         let mut state = AppState::new(runtime.handle(), Changes::fixed(status));
         if watched {
-            state = state.with_authoring(Authoring::new(root, Arc::new(|| {})));
+            let drafts = rasl_preview::SavedFiles {
+                root: root.to_path_buf(),
+            };
+            let preview = rasl_preview::PreviewService::start(Arc::new(drafts)).unwrap();
+            state = state
+                .with_authoring(Authoring::new(root, Arc::new(|| {})))
+                .with_preview(Arc::new(preview));
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -1140,5 +1146,85 @@ async fn test_a_clock_rate_edit_writes_the_show_clock_and_its_source() {
     assert!(
         message.contains("is a node type, not a graph type"),
         "{message}"
+    );
+}
+
+const PREVIEW: &str = "mutation($input: PreviewInput!) { previewFrames(input: $input) {
+    outcome { ok version conflict refused { index message } error { message } }
+    stopped reason times outputs { output seekability payloadType frames } } }";
+
+const WAVES: &str = "\
+graph {
+    node Waveform wave { output_channels 1; fps 10; frequency_hz 0.25; }
+    node Smooth soft { smooth_period 1s; connect wave input; }
+    node ConsoleSink sink { fps 1; connect soft; }
+}
+";
+
+/// `previewFrames` gives a seekable output's frames for the saved files, other frames with
+/// an unsaved edit (nothing written), and for a forward-only or unknown output why not.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_preview_frames_of_the_saved_files_and_an_unsaved_edit() {
+    let (_dir, client) = client_of("preview", WAVES).await;
+    let version = client.version().await;
+    let input = |edits: Value| {
+        json!({ "input": {
+            "baseVersion": version, "edits": edits,
+            "outputs": ["wave.out", "soft.output", "nope.out"],
+            "from": 0.0, "to": 2.0, "samples": 5,
+        } })
+    };
+    let saved = client.gql(PREVIEW, input(json!([]))).await["previewFrames"].clone();
+    assert_eq!(saved["outcome"]["ok"], true, "{saved}");
+    assert_eq!(saved["outcome"]["version"], json!(version));
+    assert_eq!(saved["stopped"], Value::Null);
+    assert_eq!(saved["times"], json!([0.0, 0.5, 1.0, 1.5, 2.0]));
+    let wave = &saved["outputs"][0];
+    assert_eq!(wave["output"], "wave.out");
+    assert_eq!(wave["seekability"], "SEEKABLE");
+    assert_eq!(wave["payloadType"], "matrix", "{wave}");
+    assert_eq!(wave["frames"].as_array().unwrap().len(), 5, "{wave}");
+    assert_eq!(saved["outputs"][1]["seekability"], "FORWARD_ONLY");
+    assert_eq!(saved["outputs"][1]["frames"], Value::Null);
+    assert_eq!(saved["outputs"][2]["seekability"], "UNKNOWN_OUTPUT");
+
+    let faster =
+        json!([{ "setSetting": { "node": "wave", "key": "frequency_hz", "values": "1" } }]);
+    let edited = client.gql(PREVIEW, input(faster)).await["previewFrames"].clone();
+    assert_eq!(edited["outcome"]["ok"], true, "{edited}");
+    assert_ne!(edited["outputs"][0]["frames"], wave["frames"], "{edited}");
+    assert_eq!(client.text(), WAVES, "a preview writes nothing");
+
+    let refused = json!([{ "removeNode": { "id": "ghost" } }]);
+    let answer = client.gql(PREVIEW, input(refused)).await["previewFrames"].clone();
+    assert_eq!(answer["outcome"]["ok"], false);
+    assert_eq!(answer["outcome"]["refused"]["index"], 0, "{answer}");
+
+    let stale = json!({ "input": {
+        "baseVersion": "0", "outputs": ["wave.out"], "from": 0.0, "to": 1.0, "samples": 2,
+    } });
+    let answer = client.gql(PREVIEW, stale).await["previewFrames"].clone();
+    assert_eq!(answer["outcome"]["ok"], false);
+    assert!(answer["outcome"]["conflict"].is_string(), "{answer}");
+}
+
+/// Without a watched config there is nothing to preview: refused, as edits are.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_without_a_watched_config_nothing_is_previewed() {
+    let dir = Dir::new("preview-unwatched");
+    let root = dir.write("rasl.conf", WAVES);
+    let client = Client::new(&root, false).await;
+    let answer = client
+        .gql(
+            PREVIEW,
+            json!({ "input": {
+                "baseVersion": "v", "outputs": ["wave.out"], "from": 0.0, "to": 1.0, "samples": 2,
+            } }),
+        )
+        .await["previewFrames"]
+        .clone();
+    assert_eq!(
+        answer["outcome"]["refused"]["message"],
+        "Editing needs a watched config: rasl runs with --no-watch"
     );
 }

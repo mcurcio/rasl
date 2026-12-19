@@ -373,8 +373,9 @@ type Reload = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 's
 
 /// Run until SIGINT or SIGTERM, then stop every node (at a tick boundary) and close every
 /// resource. With `reload`, apply each load the config's watch hands over; with `api`,
-/// serve the web server on that host and port, reading `changes`, editing the config
-/// through `authoring` (a watched config's) and serving the web UI's files from `ui`; one
+/// serve the web server on that host and port, reading `changes`, editing and previewing
+/// the config through `authoring` (a watched config's; the preview service starts here) and
+/// serving the web UI's files from `ui`; one
 /// that cannot listen there ends the run before it starts (exit code 1).
 async fn run_until_signal(
     mut runtime: rasl_runtime::Runtime,
@@ -390,6 +391,18 @@ async fn run_until_signal(
             Ok(listener) => {
                 let mut state = crate::server::AppState::new(runtime.handle(), changes);
                 if let Some(authoring) = authoring {
+                    // The editor's preview of the watched files, on its own idle thread
+                    let drafts = rasl_preview::SavedFiles {
+                        root: authoring.path().to_path_buf(),
+                    };
+                    match rasl_preview::PreviewService::start(Arc::new(drafts)) {
+                        Ok(service) => state = state.with_preview(Arc::new(service)),
+                        Err(e) => {
+                            tracing::error!(error = %e, "preview_start_error");
+                            eprintln!("Error: the editor's preview cannot start: {e}");
+                            return 1;
+                        }
+                    }
                     state = state.with_authoring(authoring);
                 }
                 let router = crate::server::router(state, Some(&ui));
