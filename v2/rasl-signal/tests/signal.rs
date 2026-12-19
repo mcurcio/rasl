@@ -6,8 +6,17 @@ use rasl_signal::*;
 mod counter {
     use super::*;
 
+    thread_local! {
+        /// The source of this test's counters.
+        static SOURCE: CountSource = CountSource::issue();
+    }
+
+    fn source() -> CountSource {
+        SOURCE.with(|s| *s)
+    }
+
     fn rc(value: i64) -> RollingCounter {
-        RollingCounter::new(value, 1 << 16).unwrap()
+        RollingCounter::new(value, 1 << 16, source()).unwrap()
     }
 
     #[test]
@@ -19,16 +28,16 @@ mod counter {
 
     #[test]
     fn test_the_defaults() {
-        assert_eq!(
-            RollingCounter::default(),
-            RollingCounter::new(0, 1 << 16).unwrap()
-        );
+        // Rust: a count starts at 0, with the default modulus, of a new source
+        let (a, b) = (RollingCounter::start(), RollingCounter::start());
+        assert_eq!((a.value(), a.modulus()), (0, 1 << 16));
+        assert_ne!(a.source(), b.source(), "each start is a new source");
     }
 
     #[test]
     fn test_a_bad_value_or_modulus_is_refused() {
         for (value, modulus) in [(0, 1), (0, 0), (-1, 10), (10, 10), (11, 10)] {
-            assert!(RollingCounter::new(value, modulus)
+            assert!(RollingCounter::new(value, modulus, source())
                 .unwrap_err()
                 .0
                 .contains("RollingCounter"));
@@ -50,18 +59,24 @@ mod counter {
         assert_eq!(before.advanced(10).advanced_since(before).unwrap(), 10);
         assert_eq!(before.advanced_since(before).unwrap(), 0);
         let (a, b) = (
-            RollingCounter::new(3, 8).unwrap(),
-            RollingCounter::new(5, 8).unwrap(),
+            RollingCounter::new(3, 8, source()).unwrap(),
+            RollingCounter::new(5, 8, source()).unwrap(),
         );
         assert_eq!(a.advanced_since(b).unwrap(), 6);
     }
 
     #[test]
     fn test_advanced_since_refuses_another_modulus() {
-        let error = RollingCounter::new(1, 8)
+        let error = RollingCounter::new(1, 8, source())
             .unwrap()
-            .advanced_since(RollingCounter::new(1, 16).unwrap());
+            .advanced_since(RollingCounter::new(1, 16, source()).unwrap());
         assert!(error.unwrap_err().0.contains("modulus 8 and 16"));
+    }
+
+    #[test]
+    fn test_advanced_since_refuses_another_source() {
+        let error = rc(5).advanced_since(RollingCounter::start());
+        assert!(error.unwrap_err().0.contains("two sources"));
     }
 
     // test_it_is_immutable: RollingCounter has no setters; Rust's types enforce it.
@@ -74,10 +89,65 @@ mod counter {
 
     #[test]
     fn test_describe_names_the_value_and_modulus() {
-        let d = RollingCounter::new(7, 100).unwrap().describe();
+        let d = RollingCounter::new(7, 100, source()).unwrap().describe();
         assert_eq!((d.type_name, d.domain), ("RollingCounter", "counter"));
         assert_eq!(d.attrs.get("value").unwrap(), "7");
         assert_eq!(d.attrs.get("modulus").unwrap(), "100");
+        assert_eq!(d.attrs.len(), 2, "the source is not data");
+    }
+}
+
+mod count_reader {
+    //! Rust only: the count reader a node holds per count input.
+
+    use super::*;
+
+    #[test]
+    fn test_it_gives_the_steps_since_its_last_reading_whatever_the_rate() {
+        let start = RollingCounter::start();
+        let mut reader = CountReader::default();
+        assert_eq!(reader.read(Some(start)), 0, "a first reading never fires");
+        assert_eq!(reader.read(Some(start)), 0);
+        assert_eq!(reader.read(Some(start.advanced(3))), 3, "three at once");
+        assert_eq!(reader.read(Some(start.advanced(4))), 1);
+        assert_eq!(reader.read(Some(start.advanced(4))), 0, "nothing new");
+        // Across the wrap
+        let late = start.advanced(65534);
+        reader.read(Some(late));
+        assert_eq!(reader.read(Some(late.advanced(3))), 3);
+    }
+
+    #[test]
+    fn test_a_first_reading_is_none_of_the_count_before_it() {
+        let mut reader = CountReader::default();
+        assert_eq!(reader.read(Some(RollingCounter::start().advanced(41))), 0);
+    }
+
+    #[test]
+    fn test_a_new_source_starts_fresh_and_none_forgets() {
+        let a = RollingCounter::start().advanced(10);
+        let b = RollingCounter::start().advanced(20);
+        let mut reader = CountReader::default();
+        reader.read(Some(a));
+        assert_eq!(reader.read(Some(b)), 0, "another count is not 10 steps");
+        assert_eq!(reader.read(Some(b.advanced(2))), 2);
+        // A restarted count is a new source, never a wrap of the old one
+        let restarted = RollingCounter::start();
+        assert_eq!(reader.read(Some(restarted)), 0);
+        assert_eq!(reader.read(Some(restarted.advanced(1))), 1);
+        // None forgets: the next reading is a first one
+        assert_eq!(reader.read(None), 0);
+        assert_eq!(reader.read(Some(restarted.advanced(5))), 0);
+        assert_eq!(reader.read(Some(restarted.advanced(6))), 1);
+    }
+
+    #[test]
+    fn test_only_false_to_true_rises() {
+        assert!(rose(Some(false), true));
+        assert!(!rose(None, true), "a first reading never rises");
+        assert!(!rose(Some(true), true));
+        assert!(!rose(Some(true), false));
+        assert!(!rose(Some(false), false));
     }
 }
 
@@ -174,7 +244,7 @@ mod frame {
         assert!(std::ptr::eq(mask.payload_type(), &BOOL));
         assert_eq!(mask.as_matrix().unwrap().flatten(), vec![1.0, 0.0]);
         let error = MATRIX
-            .coerce(&Payload::Counter(RollingCounter::default()))
+            .coerce(&Payload::Counter(RollingCounter::start()))
             .unwrap_err();
         assert_eq!(
             error.message,

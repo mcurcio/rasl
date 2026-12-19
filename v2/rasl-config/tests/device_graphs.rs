@@ -676,3 +676,44 @@ fn test_a_home_assistant_node_without_mqtt_host_or_with_a_broker_setting_is_refu
     let e = with_mqtt_env(BROKER, || parse_config(config)).unwrap_err();
     assert!(e.to_string().contains("broker"), "{e}");
 }
+
+/// A cue stack whose `go` takes `source`, beside `nodes`.
+fn stack_on(nodes: &str, source: &str) -> String {
+    format!(
+        "graph {{\n    node literal look matrix [[1.0]];\n{nodes}    node CueStack show {{\n        \
+         cues {{ name a; }}\n        cues {{ name b; }}\n        connect look cue0;\n        \
+         connect look cue1;\n        connect {source} go;\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn test_a_bool_into_a_trigger_is_refused_at_load_and_a_rises_between_loads() {
+    let night = "    node cron night 0 22;\n";
+    let e = parse_config(&stack_on(night, "night")).unwrap_err();
+    assert!(e.to_string().contains("night"), "{e}");
+    assert!(e.to_string().contains("BoolPayload"), "{e}");
+    let through = format!("{night}    node Rises nightfall {{ connect night; }}\n");
+    let plan = parse_config(&stack_on(&through, "nightfall")).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(plan.node_type("nightfall"), Some("RisesNode"));
+}
+
+#[test]
+fn test_a_press_count_into_a_bool_input_is_refused_at_load() {
+    let config = "graph {\n    node HassButton next_cue;\n    \
+                  node Rises r { connect next_cue.pressed; }\n}\n";
+    let e = with_mqtt_env(BROKER, || parse_config(config)).unwrap_err();
+    assert!(e.to_string().contains("RollingCounter"), "{e}");
+    let good = stack_on("    node HassButton next_cue;\n", "next_cue.pressed");
+    with_mqtt_env(BROKER, || parse_config(&good)).unwrap_or_else(|e| panic!("{e}"));
+}
+
+#[test]
+fn test_the_rises_example_loads_and_counts_the_schedule_into_go() {
+    let config = docs_example("### Rises");
+    assert_eq!(load_warnings(&config), Vec::<String>::new());
+    let plan = parse_config(&config).expect("loads");
+    assert_eq!(plan.node_type("nightfall"), Some("RisesNode"));
+    assert!(plan
+        .edges()
+        .any(|e| &*e.source == "nightfall" && &*e.target == "show" && &*e.target_port == "go"));
+}

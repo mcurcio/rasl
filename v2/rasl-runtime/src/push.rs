@@ -416,13 +416,13 @@ impl PushIntake {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rasl_signal::{Frame, Payload, RollingCounter};
+    use rasl_signal::{CountSource, Frame, Payload, RollingCounter};
 
     fn frame(v: i64) -> Frame {
         Frame::new(
             "t",
             0.0,
-            Payload::Counter(RollingCounter::new(v, 1 << 20).unwrap()),
+            Payload::Counter(RollingCounter::new(v, 1 << 20, CountSource::issue()).unwrap()),
         )
     }
 

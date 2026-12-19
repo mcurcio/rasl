@@ -206,6 +206,48 @@ async fn test_a_stopped_node_writes_nothing() {
     keeper.stop(&other.ctx).await.unwrap();
 }
 
+#[tokio::test]
+async fn test_count_frames_name_the_receivers_count_kept_across_a_restart_new_when_reopened() {
+    let registry = Registry::new();
+    let port = free_port();
+    let settings = json!({"universe": 1, "channels": 6, "bind": "127.0.0.1", "port": port});
+    let sources = |c: &Context| -> Vec<(u64, rasl_signal::CountSource)> {
+        c.on("count")
+            .iter()
+            .map(|p| p.as_counter().unwrap())
+            .map(|c| (c.value(), c.source()))
+            .collect()
+    };
+    let send = |n: &SacnUniverseNode, sequence: u8| {
+        let receiver = Arc::clone(n.receiver().unwrap());
+        receiver.on_packet(packet(sequence, &[1], false), 0.0);
+        receiver.deliver();
+    };
+    // A restart, make-before-break: the receiver stays open, and so does its count
+    let mut old = node(settings.clone());
+    let a = Context::new(&registry, &[], &["count"]);
+    old.start(&a.ctx).await.unwrap();
+    send(&old, 0);
+    let mut new = node(settings.clone());
+    let b = Context::new(&registry, &[], &["count"]);
+    new.start(&b.ctx).await.unwrap();
+    old.stop(&a.ctx).await.unwrap();
+    send(&new, 1);
+    let (before, after) = (sources(&a), sources(&b));
+    assert_eq!((before[0].0, after[0].0), (1, 2), "one count");
+    assert_eq!(before[0].1, after[0].1, "one source");
+    new.stop(&b.ctx).await.unwrap();
+    // The receiver closed; reopened, its count starts at 0 again, of a new source
+    let mut reopened = node(settings);
+    let c = Context::new(&registry, &[], &["count"]);
+    reopened.start(&c.ctx).await.unwrap();
+    send(&reopened, 2);
+    let again = sources(&c);
+    assert_eq!(again[0].0, 1);
+    assert_ne!(again[0].1, after[0].1, "a restarted count is a new source");
+    reopened.stop(&c.ctx).await.unwrap();
+}
+
 #[test]
 fn test_its_ports_are_dmx_in_and_dmx_count_and_terminated_out() {
     let n = receiving_node();

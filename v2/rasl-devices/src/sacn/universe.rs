@@ -358,7 +358,8 @@ impl Receiving {
 ///
 /// Receiving: `dmx` (default output) is `channels` rows of 1 column, each slot / 255; a
 /// packet with fewer slots leaves the rest 0. `count` advances once per data packet
-/// accepted from the winning source. `terminated` is true once the winning source ends
+/// accepted from the winning source; its frames name their source, the receiver's count of
+/// the universe, which a reload that keeps the receiver keeps. `terminated` is true once the winning source ends
 /// its stream (and no other is live), false again when data arrives. The receiver on
 /// (`bind`, `port`) is shared with every other universe received there.
 pub struct SacnUniverseNode {

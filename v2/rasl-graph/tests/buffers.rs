@@ -255,7 +255,7 @@ fn commit_checks_the_payload_type_and_write_does_not() {
             .contains("does not accept payload type RollingCounter"),
         "{error}"
     );
-    let counter = Frame::new("t", 0.0, rasl_signal::RollingCounter::new(0, 10).unwrap());
+    let counter = Frame::new("t", 0.0, rasl_signal::RollingCounter::start());
     io.write("out", counter).unwrap();
     io.publish();
     assert_eq!(io.written("out").len(), 1);

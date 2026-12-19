@@ -663,3 +663,35 @@ Unit 5 ports `configGraph`, `previewEdits`, `applyEdits` and `previewNode` (Pyth
   moves every instance of the type, not one clock.
 - **`configChanged` stays on the server**, unused by the UI, because the schema parity test
   requires Python's recorded schema (rasl-w7a2).
+
+## E29. Presses as counts, units 1-3 (2026-12-19): where event-type draft-v3 differs from what was built
+
+- **Where the source lives.** The page says a source is "carried on the frame". Built as a
+  field of `RollingCounter` (the counter payload the frame carries): a `CountSource`
+  (a process-unique `NonZeroU64`, `Copy`), issued only by `RollingCounter::start()`, the one
+  way to make a count at 0, so a count that starts at 0 always has a new source by
+  construction. `RollingCounter::new` takes a source and `Default` is gone (it could not name
+  one). Frame metadata was the alternative: a string-keyed lookup per pull, and it would have
+  changed sACN frames' metadata, which parity compares. `describe()` is unchanged (value and
+  modulus), so traces are unchanged; `advanced_since` now refuses two sources (Rust only).
+- **sACN's source is per receiver life, per universe.** The receiver keeps a universe's count
+  until it closes (it never drops it when the universe goes idle), so the source is issued
+  when the receiver first subscribes that universe and lasts the receiver's life; the page's
+  "per universe when it opens" read either way.
+- **`pressed` pushed and readable at every pull.** The page says pushed; the brief says readable
+  at every pull from the node's start. Both: the node writes the shared count at its start
+  (as `ControlledNode` writes its state at start) and after every press, and a pushed slot
+  keeps its latest frame. Without the start write, a reload that restarts the button loses the
+  first press after it (a probe that removed it failed three of the four tracer tests).
+- **The press count holds its own share of the session.** `PressCount` (resource kind
+  `homeassistant.press`, keyed by component, command topic and broker) takes a session lease
+  inside its open and gives it back at its close, so it never depends on which node's entity
+  lease outlives it.
+- **CueStack has no section in docs/nodes.md or the README** (Rust only, never documented).
+  The count rules for `go`, `back` and `halt` went into a new "Counts" section of
+  docs/nodes.md; a full CueStack section is a follow-up.
+- **The load error for a bool into `go`** reads "Type mismatch: night.out emits BoolPayload,
+  but show.go does not accept it"; it does not suggest a `Rises`. A hint would be a change to
+  the graph builder's messages, outside units 1-3.
+- **No bead filed.** The brief asked for a child of rasl-5fe; the implementing agent may not
+  create beads, and `bd` has no local database in this checkout. The main session files it.

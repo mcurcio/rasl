@@ -264,7 +264,9 @@ pub struct UniverseUpdate {
     /// The winning source ended its stream and no other source is live.
     pub terminated: bool,
     /// The universe's packet counter after this update: it advances once per accepted
-    /// data packet, identical data included, and not on termination.
+    /// data packet, identical data included, and not on termination. Its source is this
+    /// receiver's count of the universe: issued when the receiver first subscribes it, kept
+    /// for the receiver's life, so a reload that keeps the receiver keeps the count.
     pub counter: RollingCounter,
     /// The source the update came from.
     pub source: SourceInfo,
@@ -593,7 +595,10 @@ impl SacnReceiver {
         state.idle.remove(&universe);
         if let std::collections::hash_map::Entry::Vacant(e) = state.arbiters.entry(universe) {
             e.insert(protocol::UniverseArbiter::new());
-            state.counters.entry(universe).or_default();
+            state
+                .counters
+                .entry(universe)
+                .or_insert_with(RollingCounter::start);
             self.join(&mut state, universe);
         }
         Subscription { universe, id }
@@ -790,7 +795,10 @@ impl SacnReceiver {
         if verdict == Verdict::Ignored {
             return;
         }
-        let counter = state.counters.entry(frame.universe).or_default();
+        let counter = state
+            .counters
+            .entry(frame.universe)
+            .or_insert_with(RollingCounter::start);
         if verdict == Verdict::Data {
             *counter = counter.advanced(1);
         }

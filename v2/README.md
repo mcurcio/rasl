@@ -32,6 +32,10 @@ import-linter does.
   registered by name with `register_payload_type!`. A `MatrixPayload` holds an
   `Arc<Array2<f32>>` shared copy-on-write, plus `Tags` (a color's model and encoding).
   Coercion follows Python's rules: a port of a type takes a strict ancestor by retyping it.
+  A `RollingCounter` (a moment travels as a count) carries its `CountSource`, one life of the
+  count, issued by `RollingCounter::start` whenever its owner starts it at 0; a node reads a
+  count with a `CountReader` (steps since its last reading from the same source, never on a
+  first reading or a new source), and a bool's rising edge is `rasl_signal::rose`.
 - **Nodes** (`rasl-graph`): the `Node` trait mirrors `graph/node/protocol.py` and `base.py`:
   async `start` and `stop`, a synchronous `pull(tick, io)`, and hooks with Python's defaults
   (`pull_rate`, `output_counts`, `validate_connections`, `apply_update`).
@@ -231,8 +235,9 @@ import-linter does.
   controlled entity restarted by a reload restores from. Three generic nodes hold the
   lifecycles: `ControlledNode` (Home Assistant sets the state, which rasl restores and echoes:
   light, switch, select, number, `MqttIn`, each a `Controlled` model), `ReportedNode` (rasl
-  publishes a value on change: binary sensor, sensor, `MqttOut`, each a `Reported` model) and `PressNode` (a press is
-  true for one pull: button, scene); `HassEvent` publishes rising edges. The Home Assistant
+  publishes a value on change: binary sensor, sensor, `MqttOut`, each a `Reported` model) and `PressNode` (button,
+  scene: its output is the entity's press count, a `PressCount` shared resource with one
+  subscription, so a restart keeps it); `HassEvent` publishes rising edges. The Home Assistant
   topics, discovery JSON and each model's messages are pure (`homeassistant::discovery`,
   `light_state`, `light_color`, the models' functions).
   `mqtt::testing::FakeSession` is the in-memory broker the node tests use;

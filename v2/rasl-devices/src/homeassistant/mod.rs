@@ -9,14 +9,18 @@
 //!
 //! Owner, 2026-12-19, extending it to Home Assistant's other entity kinds: "All the bells and
 //! whistles"; his answers to the questions with it picked an optional `current` input on a
-//! select and a number, and a press that is true for one frame.
+//! select and a number, and a press that is true for one frame. Later that day he asked for
+//! presses as events ("what if we created a new 'event' type in the rasl type system that
+//! impulse based?") and took the design that makes a press a count: the existing `counter`
+//! type, each press counted, and HassEvent's inputs left as they are.
 //!
 //! - [`controlled`]: entities Home Assistant sets and rasl keeps ([`controlled::ControlledNode`]):
 //!   [`HassLightNode`] (`HassLight`: on/off, brightness, effect, colour), [`HassSwitchNode`]
 //!   (`HassSwitch`), [`HassSelectNode`] (`HassSelect`) and [`HassNumberNode`] (`HassNumber`),
 //!   the last three settable by the graph through `current`.
-//! - [`press`]: entities Home Assistant presses, true for one frame per press
-//!   ([`press::PressNode`]): [`HassButtonNode`] (`HassButton`), [`HassSceneNode`] (`HassScene`).
+//! - [`press`]: entities Home Assistant presses, as the count of their presses
+//!   ([`press::PressNode`], over a shared [`press::PressCount`]): [`HassButtonNode`]
+//!   (`HassButton`), [`HassSceneNode`] (`HassScene`).
 //! - [`reported`]: values the graph reports ([`reported::ReportedNode`]):
 //!   [`HassBinarySensorNode`] (`HassBinarySensor`), [`HassSensorNode`] (`HassSensor`).
 //! - [`HassEventNode`] (`HassEvent`): rising edges of bool inputs, as events.

@@ -16,6 +16,7 @@ pub mod propagate;
 pub mod random_map;
 pub mod range_map;
 pub mod reshape;
+pub mod rises;
 #[cfg(test)]
 mod same_as_hue_table;
 pub mod seeded_random;
@@ -38,7 +39,7 @@ mod unknown_settings {
     use crate::support::testing::{reload, Reloaded};
     use serde_json::json;
 
-    const TYPES: [&str; 21] = [
+    const TYPES: [&str; 22] = [
         "AllocateNode",
         "BandsNode",
         "CrossfadeNode",
@@ -50,6 +51,7 @@ mod unknown_settings {
         "RandomMapNode",
         "RangeMapNode",
         "ReshapeNode",
+        "RisesNode",
         "SeededRandomNode",
         "SelectColumnsNode",
         "SharesNode",
