@@ -5,6 +5,9 @@
 // wires in place (model.ts expandInPlace), not kept across a reload. Editing a graph type is a separate step: the
 // inspector's "Edit graph type" puts that type's graph on the canvas, whose edits are sent with the type's name and
 // change every node of the type, until "Back to the graph".
+// Live parts come pushed from rasl (live.ts): each save's steps and the reload's failures (change events), the settings
+// waiting for a restart, each node's health (node events), every graph's clock, steered from the top bar (the show's)
+// and each nested graph's box, and the selected node's preview with the queued changes (use-preview.ts).
 import { Banner, CommandPalette, type PalettePoint, ShortcutSheet } from "@mcurcio/patchbay/composites";
 import {
   ariaKeyShortcuts,
@@ -34,7 +37,7 @@ import {
   type WireTone,
 } from "@mcurcio/patchbay/graph";
 import { SearchGlyph } from "@mcurcio/patchbay/icons";
-import { Button, IconButton, Pill, ThemeSwitch } from "@mcurcio/patchbay/primitives";
+import { Button, IconButton, Pill, SectionTitle, ThemeSwitch } from "@mcurcio/patchbay/primitives";
 import { AppShell, clampInspectorWidth } from "@mcurcio/patchbay/shell";
 import {
   Background,
@@ -51,6 +54,7 @@ import { type ReactElement, useCallback, useEffect, useMemo, useRef, useState } 
 
 import {
   applyEdits,
+  type ClockCommand,
   type ConfigGraph,
   type ConfigNode,
   type Edit,
@@ -59,12 +63,15 @@ import {
   fetchNodeTypes,
   fetchPayloadTypes,
   type JsonSchema,
-  type NodeMetrics,
   type NodeType,
   type PayloadType,
   previewEdits,
-  subscribe,
+  sendClockCommand,
 } from "./api";
+import { clockCommands, clockView, keepBlocked, type RateEdit } from "./clocks";
+import { ClockControl } from "./components/clock-control";
+import { PreviewStrips } from "./components/preview-strip";
+import { SaveStatus } from "./components/save-status";
 import { AddNodeDialog, type AddNodeRequest } from "./components/add-node-dialog";
 import { FrameBox, type FrameBoxData } from "./components/frame-box";
 import { Inspector, inspectorTitle } from "./components/inspector";
@@ -82,6 +89,7 @@ import {
   visible,
 } from "./frames";
 import { FOLDED_SIZE, layout, type Positions } from "./layout";
+import { useLive } from "./live";
 import {
   accepts,
   connectEdit,
@@ -95,8 +103,11 @@ import {
   type ViewEdge,
   type ViewNode,
 } from "./model";
+import { cardHealth } from "./node-health";
 import { type Choice, editorCommands, KEYS, shortcutLines, typeCommands } from "./palette";
+import { previewTargets } from "./preview";
 import { THEME_KEY } from "./theme";
+import { usePreview } from "./use-preview";
 
 const NODE_TYPES = { card: NodeCard, frame: FrameBox };
 const EDGE_TYPES = { wire: Wire };
@@ -186,9 +197,10 @@ function Editor(): ReactElement {
   const [busy, setBusy] = useState<"check" | "save" | null>(null);
   const [sideWidth, setSideWidth] = usePersistentState<number>(SIDE_KEYS.width, SIDE_WIDTH, keptWidth);
   const [stale, setStale] = useState(false);
-  const [metrics, setMetrics] = useState<ReadonlyMap<string, NodeMetrics>>(new Map());
-  const [connected, setConnected] = useState(false);
-  const [reloadError, setReloadError] = useState<string | null>(null);
+  const live = useLive();
+  const { connected, metrics } = live;
+  const reloadError = live.changes.reloadError;
+  const restartChanges = live.changes.restartChanges;
   const [selection, setSelection] = useState<Selection>({});
   // The nodes of graph types shown expanded in place, by id (one node, never its whole type); not kept
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -264,15 +276,12 @@ function Editor(): ReactElement {
       (list) => setPayloadTypes(new Map(list.map((t) => [t.name, t]))),
       (e: unknown) => setLoadError(String(e)),
     );
-    return subscribe({
-      onConfigChange: (version, ok, error) => {
-        setReloadError(ok === false ? error : null);
-        if (version !== versionRef.current) void load();
-      },
-      onMetrics: (nodes) => setMetrics(new Map(nodes.map((m) => [m.nodeId, m]))),
-      onConnection: setConnected,
-    });
   }, [load]);
+  // The files on disk changed (a save, here or anywhere): read the graph as they now write it
+  const filesOnDisk = live.changes.files;
+  useEffect(() => {
+    if (filesOnDisk !== null && filesOnDisk !== versionRef.current) void load();
+  }, [filesOnDisk, load]);
 
   // The graph the canvas edits: the running graph, or the graph of the type being edited
   const graphType = (editingType !== null && graph?.graphTypes.find((t) => t.name === editingType)) || null;
@@ -281,6 +290,20 @@ function Editor(): ReactElement {
     [graph, graphType],
   );
   const scope = graphType?.name ?? null;
+
+  // The running show's clocks by graph path, and where the files write each one's rate. Steered only while the canvas
+  // shows the running graph: a graph type's own graph runs nowhere by itself
+  const clocks = useMemo(() => new Map(live.clocks.map((c) => [c.graph, c])), [live.clocks]);
+  const clockSources = useMemo(() => new Map((graph?.clockSources ?? []).map((c) => [c.graph, c])), [graph]);
+  const [keeping, setKeeping] = useState(false);
+  const command = useCallback((path: string, sent: ClockCommand): void => {
+    sendClockCommand(path, sent).then(
+      (reply) => {
+        if (!reply.accepted) setLoadError(`The clock did not take the command: ${reply.refusal ?? "refused"}`);
+      },
+      (e: unknown) => setLoadError(String(e)),
+    );
+  }, []);
   const staged: StagedGraph | null = useMemo(
     () => (base ? stage(base, edits, previews) : null),
     [base, edits, previews],
@@ -443,6 +466,52 @@ function Editor(): ReactElement {
     }
   }, [graph, edits, load, scope]);
 
+  // Keep: write a clock's commanded rate into the files where its rate is written (clocks.ts rateEdit), saved at once;
+  // the reload that follows ends the command's hold
+  const keep = useCallback(
+    async (rate: RateEdit): Promise<void> => {
+      if (!graph) return;
+      setKeeping(true);
+      try {
+        const result = await applyEdits(graph.version, [rate.edit], rate.graphType);
+        if (!result.ok)
+          setLoadError(
+            `The rate was not kept: ${result.conflict ?? result.refused?.message ?? result.error?.message ?? "refused"}`,
+          );
+        await load();
+      } catch (e) {
+        setLoadError(String(e));
+      } finally {
+        setKeeping(false);
+      }
+    },
+    [graph, load],
+  );
+
+  /** The control of the clock at `path`, when the running show has one there and the canvas shows the running graph. */
+  const clockControl = (path: string, label: string, size: "md" | "sm"): ReactElement | null => {
+    const clock = scope === null ? clocks.get(path) : undefined;
+    if (clock === undefined) return null;
+    const view = clockView(clock, clockSources.get(path));
+    const held = view.keep;
+    const blocked = keepBlocked({ editable, saving: keeping, queued: edits.length });
+    return (
+      <ClockControl
+        view={view}
+        label={label}
+        size={size}
+        onPlay={() => command(path, clockCommands.play())}
+        onPause={() => command(path, clockCommands.pause())}
+        onRate={(rate) => command(path, clockCommands.rate(rate))}
+        keep={
+          held === null || blocked !== null
+            ? { blocked: blocked ?? "No rate set by hand to keep" }
+            : { run: () => void keep(held) }
+        }
+      />
+    );
+  };
+
   const addNode = useCallback(
     (request: AddNodeRequest): void => {
       const from = dialog?.from ?? null;
@@ -579,6 +648,17 @@ function Editor(): ReactElement {
   // An inner node of an expanded node, or an inner wire, can be selected too: looked up in the graph as expanded
   const selectedNode = expansion?.graph.nodes.find((n) => n.id === selection.node) ?? null;
   const selectedEdge = expansion?.graph.edges.find((e) => e.key === selection.edge) ?? null;
+  // The selected node's outputs, previewed with the queued changes (only the running graph's: a graph type's own graph
+  // is not previewed)
+  const selectedTargets = useMemo(
+    () => (selectedNode && graph && scope === null ? previewTargets(selectedNode, graph) : null),
+    [selectedNode, graph, scope],
+  );
+  const preview = usePreview({
+    version: graph?.version ?? null,
+    edits,
+    targets: selectedTargets === null || "reason" in selectedTargets ? [] : selectedTargets,
+  });
   const removable =
     (selectedEdge !== null && selectedEdge.status !== "removed" && !selectedEdge.locked) ||
     (selectedEdge === null && selectedNode !== null && selectedNode.status !== "removed" && !selectedNode.locked);
@@ -685,6 +765,7 @@ function Editor(): ReactElement {
                     count: group.members.length,
                     onToggle: () => toggleExpanded(group.id),
                     toggleWords: { open: "Collapse", folded: "Expand" },
+                    clock: clockControl(group.id, `Clock of ${group.id}`, "sm"),
                   }
                 : ({
                     label: group.label,
@@ -696,7 +777,22 @@ function Editor(): ReactElement {
             };
           })
         : [],
-    [expansion, groups, frames, expandedIds, positions, base, toggleFrame, toggleExpanded, typeOfNode],
+    [
+      expansion,
+      groups,
+      frames,
+      expandedIds,
+      positions,
+      base,
+      toggleFrame,
+      toggleExpanded,
+      typeOfNode,
+      clocks,
+      clockSources,
+      scope,
+      keeping,
+      edits.length,
+    ],
   );
 
   const flowNodes: Node[] = useMemo(
@@ -714,12 +810,29 @@ function Editor(): ReactElement {
         connectable: graph?.editable === true && node.status !== "removed" && node.within === null,
         data: {
           node,
-          metrics: rollUp(metrics, node.planNodes),
+          health: cardHealth(live.health, node.planNodes, rollUp(metrics, node.planNodes)),
+          clock: node.status === "saved" ? clockControl(node.id, `Clock of ${node.id}`, "sm") : null,
           problemPorts: problems.get(node.id) ?? new Map(),
           onExpand: node.expandable ? () => toggleExpanded(node.id) : undefined,
         } satisfies NodeCardData,
       })),
-    [shown, positions, measured, selection, metrics, problems, graph, toggleExpanded],
+    // clockControl reads clocks, clockSources, scope, editable, keeping and the queue's length
+    [
+      shown,
+      positions,
+      measured,
+      selection,
+      live.health,
+      metrics,
+      problems,
+      graph,
+      toggleExpanded,
+      clocks,
+      clockSources,
+      scope,
+      keeping,
+      edits.length,
+    ],
   );
 
   const flowEdges: WireEdge[] = useMemo(() => {
@@ -797,7 +910,23 @@ function Editor(): ReactElement {
         }}
         editType={editTypeOf(selectedNode)}
         onEditType={edits.length === 0 ? openType : null}
-      />
+      >
+        {selectedNode && selectedNode.status === "saved" && clocks.has(selectedNode.id) && scope === null ? (
+          <section className="live-section" aria-label="Clock">
+            <SectionTitle>Clock</SectionTitle>
+            {clockControl(selectedNode.id, `Clock of ${selectedNode.id}`, "md")}
+          </section>
+        ) : null}
+        {selectedNode && selectedTargets !== null ? (
+          <PreviewStrips
+            node={selectedNode.id}
+            targets={selectedTargets}
+            state={preview.state}
+            queued={edits.length}
+            onRetry={preview.retry}
+          />
+        ) : null}
+      </Inspector>
       {outcome && outcome.nodesOfType.length > 0 ? (
         <p className="muted small" role="note" aria-label="Nodes of the type">
           These changes reach every node of graph type {scope}: {outcome.nodesOfType.join(", ")}
@@ -825,14 +954,18 @@ function Editor(): ReactElement {
         topBar={{
           brand: "rasl",
           status: (
-            <Pill
-              tone={connected ? "ok" : "err"}
-              label={connected ? "live" : "offline"}
-              title={connected ? "Receiving live updates from rasl" : "Not connected to rasl's live updates"}
-            />
+            <span className="live-status">
+              <Pill
+                tone={connected ? "ok" : "err"}
+                label={connected ? "live" : "offline"}
+                title={connected ? "Receiving live updates from rasl" : "Not connected to rasl's live updates"}
+              />
+              <SaveStatus steps={live.changes.steps} />
+            </span>
           ),
           start: (
             <>
+              {clockControl("", "Show clock", "md")}
               {editable ? (
                 <Button
                   aria-keyshortcuts={ariaKeyShortcuts(KEYS.add)}
@@ -869,7 +1002,12 @@ function Editor(): ReactElement {
         labels={SIDE_LABELS}
       >
         <div className="workspace">
-          {loadError || reloadError || readOnly || graphType || (graph?.error && edits.length === 0) ? (
+          {loadError ||
+          reloadError ||
+          restartChanges.length > 0 ||
+          readOnly ||
+          graphType ||
+          (graph?.error && edits.length === 0) ? (
             <div className="banners">
               {graphType ? (
                 <Banner
@@ -884,8 +1022,8 @@ function Editor(): ReactElement {
                     </Button>
                   }
                 >
-                  Editing graph type <span className="mono">{graphType.name}</span>: a change here reaches every node
-                  of the type ({graphType.usedBy.join(", ") || "none yet"}).
+                  Editing graph type <span className="mono">{graphType.name}</span>: a change here reaches every node of
+                  the type ({graphType.usedBy.join(", ") || "none yet"}).
                 </Banner>
               ) : null}
               {readOnly ? (
@@ -897,7 +1035,14 @@ function Editor(): ReactElement {
                 </Banner>
               ) : null}
               {loadError ? <Banner tone="err">{loadError}</Banner> : null}
-              {reloadError ? <Banner tone="err">The running graph did not reload: {reloadError}</Banner> : null}
+              {reloadError ? (
+                <Banner tone="err">
+                  The running graph did not reload: {reloadError}. The show keeps the last version that loaded.
+                </Banner>
+              ) : null}
+              {restartChanges.length > 0 ? (
+                <Banner tone="warn">Restart rasl to apply: {restartChanges.join(", ")}</Banner>
+              ) : null}
               {graph?.error && edits.length === 0 && !graphType ? (
                 <Banner tone="warn">The config does not build: {graph.error.message}</Banner>
               ) : null}

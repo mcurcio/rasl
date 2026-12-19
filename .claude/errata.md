@@ -635,3 +635,31 @@ Unit 5 ports `configGraph`, `previewEdits`, `applyEdits` and `previewNode` (Pyth
 - **Refusal moved from the log to the caller.** `RuntimeHandle::clock` checks the name and
   numbers against the clocks the control side holds now; `rasl-app/tests/reload.rs`'s test
   of the logged refusal became `a_command_for_a_graph_a_reload_removed_is_refused`.
+
+## E28. Editor API unit 7 (2026-12-19): where units47/design.html and the system page differ from what was built
+
+- **Q1 is moot.** The page recommended feature detection and a second (Python) path; the
+  owner's answer (2026-12-18: "once we switch to rust, I dont see us going backwards to
+  python, so dont waste cycles on backward compatibilty") made the editor Rust-only. The
+  browser test now starts the Rust binary (`v2/target/release/rasl`, CI builds it in the
+  "Web editor (browser)" job) instead of `uv run rasl`. Two of its expectations were
+  Python's: the ConsoleSink row's summary (Rust node types have none: rasl-w7a1) and 18
+  handles (Rust's Waveform has a third input, `cycle`: 19).
+- **`previewFrames` shape.** The system page sketched `{ outcome: EditOutcome; outputs: {
+  output, seekability, frames } }`. Built with that, plus `payloadType` per output (the
+  strip needs it to draw a colour), `times`, and `stopped` (`TOO_LARGE`, `CANCELLED`,
+  `FAILED`) with `reason`, for the service's errors that are not about the files. A request
+  out of bounds (no outputs, too many samples, a span backwards) is a GraphQL error, not an
+  answer. `graphType` is not taken: the preview service previews only the running graph's
+  batches (rasl-zd1p).
+- **`ReloadedEvent` carries no `generation`**, and STATUS no `watching`: both are
+  runtime-internal; the page lists neither.
+- **The nested graph's header control** (page: "▶ speed 0.5×" on the box) has play and pause
+  only, as patchbay's Transport docs ask for a node header; the rate, the note and Keep are
+  in the inspector's Clock section, and the note is the small control's tooltip.
+- **Clock under a paused parent.** `Clock.rate` is the own rate (the page's rule), so a
+  nested graph inside a paused show reads "running" (rasl-w7a4).
+- **Keep for NOWHERE inside a type body** writes the type's node line (as E27 says), which
+  moves every instance of the type, not one clock.
+- **`configChanged` stays on the server**, unused by the UI, because the schema parity test
+  requires Python's recorded schema (rasl-w7a2).

@@ -408,6 +408,8 @@ export function typeGraph(base: ConfigGraph, type: GraphType): ConfigGraph {
     error: null,
     frames: [],
     graphTypes: base.graphTypes,
+    // A type's graph runs nowhere by itself: it has no clock of its own to steer
+    clockSources: [],
     nodes: [
       ...type.inputs.map((p) => ({
         id: p.name,
@@ -738,6 +740,12 @@ export function changeOf(edit: Edit): ChangeWords {
   if ("removeParam" in edit) return { change: "removed", label: edit.removeParam.name, detail: "setting of the type" };
   if ("renameGraphType" in edit)
     return { change: "renamed", label: `→ ${edit.renameGraphType.newName}`, detail: "graph type" };
+  if ("setClockRate" in edit)
+    return {
+      change: "changed",
+      label: edit.setClockRate.node ?? "the graph",
+      detail: `clock rate ${edit.setClockRate.rate}`,
+    };
   return { change: "removed", label: "the graph type", detail: "graph type" };
 }
 

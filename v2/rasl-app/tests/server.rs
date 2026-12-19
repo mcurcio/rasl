@@ -155,8 +155,10 @@ fn canonical(sdl: &str) -> BTreeMap<String, Definition> {
 }
 
 /// What the Rust server serves beyond Python's schema: the live clocks, clock commands and
-/// node events, and where the files write each clock's rate (with its edits).
+/// node events, where the files write each clock's rate (with its edits), the reload's change
+/// events and the editor's preview.
 const ADDED: &[&str] = &[
+    "ChangeEvent",
     "Clock",
     "ClockCommandInput",
     "ClockRefusal",
@@ -170,18 +172,37 @@ const ADDED: &[&str] = &[
     "EditInput.setClockInput",
     "EditInput.setClockRate",
     "Mutation.clock",
+    "Mutation.previewFrames",
+    "NeedsRestartEvent",
     "NodeCounts",
     "NodeEvent",
     "NodeEventKind",
     "NodeState",
+    "PreviewInput",
+    "PreviewOutcome",
+    "PreviewOutput",
+    "PreviewStop",
     "RateHome",
+    "RefusedProblem",
+    "ReloadFailedEvent",
+    "ReloadProblem",
+    "ReloadedEvent",
     "RemoveClockInputInput",
     "RemoveClockRateInput",
+    "RuntimeStoppedProblem",
+    "SavedEvent",
+    "Seekability",
     "SetClockInputInput",
     "SetClockRateInput",
     "SetRateInput",
+    "SettledEvent",
+    "StatusEvent",
+    "Subscription.changeEvents",
     "Subscription.clocks",
     "Subscription.nodeEvents",
+    "SupersededEvent",
+    "UnreadableProblem",
+    "UpdateSummary",
 ];
 
 /// Everything Python's server serves, the Rust server serves the same, so the web UI's
@@ -686,6 +707,124 @@ async fn test_a_watched_config_reports_each_reload() {
     let health: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(health["last_reload_ok"], true, "{health}");
     socket.close(None).await.unwrap();
+    served.stop().await;
+}
+
+const CHANGE_EVENTS: &str = "subscription { changeEvents { __typename
+    ... on StatusEvent { files running settled restartChanges
+        lastFailure { __typename ... on ConfigProblem { message line } } }
+    ... on SavedEvent { files }
+    ... on ReloadedEvent { running update { added removed restarted updatedInPlace rerouted fadeSeconds } }
+    ... on ReloadFailedEvent { files running problem { __typename ... on ConfigProblem { message line } } }
+    ... on SupersededEvent { files }
+    ... on NeedsRestartEvent { files changes }
+    ... on SettledEvent { running } } }";
+
+/// `changeEvents` gives STATUS first, then each step of every change as the reload's
+/// publisher sends it: SAVED, RELOADED, SETTLED, a failure placed in the file, a superseded
+/// version and the restart set.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_change_events_give_status_then_each_step() {
+    let served = Served::start_with(
+        "changes",
+        Setup {
+            watched: true,
+            ..Setup::default()
+        },
+    )
+    .await;
+    let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
+    send(&mut socket, json!({ "type": "connection_init" })).await;
+    assert_eq!(receive(&mut socket).await["type"], "connection_ack");
+    send(
+        &mut socket,
+        json!({ "id": "1", "type": "subscribe", "payload": { "query": CHANGE_EVENTS } }),
+    )
+    .await;
+    let event = |message: Value| message["payload"]["data"]["changeEvents"].clone();
+    let started = served.changes.status().running.to_string();
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "StatusEvent", "files": started, "running": started,
+                "settled": true, "restartChanges": [], "lastFailure": null })
+    );
+    let version = |text: &str| {
+        let Load::Loaded { version, .. } = Load::of_texts(&[("c.conf", text)], "c.conf") else {
+            panic!("the files load");
+        };
+        version
+    };
+    let (files, running) = served.writers.as_ref().unwrap();
+    let v2 = version("graph { }\n");
+    files.saved(v2.clone());
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "SavedEvent", "files": v2.to_string() })
+    );
+    let update = rasl_config::reload::UpdateSummary {
+        removed: vec![Arc::from("a"), Arc::from("out")],
+        fade_seconds: 2.0,
+        ..Default::default()
+    };
+    running.reloaded(
+        v2.clone(),
+        update,
+        rasl_runtime::Generation::START,
+        Arc::default(),
+    );
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "ReloadedEvent", "running": v2.to_string(), "update": {
+            "added": [], "removed": ["a", "out"], "restarted": [], "updatedInPlace": [],
+            "rerouted": [], "fadeSeconds": 2.0 } })
+    );
+    running.settled(v2.clone());
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "SettledEvent", "running": v2.to_string() })
+    );
+    // A version that does not build: the problem placed in the file, the show on v2
+    let v3 = version("graph { node nope x; }\n");
+    files.saved(v3.clone());
+    receive(&mut socket).await;
+    running.reload_failed(
+        Some(v3.clone()),
+        ReloadProblem::Config(ConfigError::new("no such node type", 1, None)),
+    );
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "ReloadFailedEvent", "files": v3.to_string(),
+                "running": v2.to_string(), "problem": {
+                    "__typename": "ConfigProblem", "message": "no such node type", "line": 1 } })
+    );
+    files.superseded(v3.clone());
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "SupersededEvent", "files": v3.to_string() })
+    );
+    running.needs_restart(v2.clone(), vec!["changed ui port".to_owned()]);
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "NeedsRestartEvent", "files": v2.to_string(),
+                "changes": ["changed ui port"] })
+    );
+    // A second subscriber starts from STATUS now: the failure and the restart set
+    let mut late = connect(served.addr, Some("graphql-transport-ws")).await;
+    send(&mut late, json!({ "type": "connection_init" })).await;
+    receive(&mut late).await;
+    send(
+        &mut late,
+        json!({ "id": "1", "type": "subscribe", "payload": { "query": CHANGE_EVENTS } }),
+    )
+    .await;
+    assert_eq!(
+        event(receive(&mut late).await),
+        json!({ "__typename": "StatusEvent", "files": v3.to_string(), "running": v2.to_string(),
+                "settled": true, "restartChanges": ["changed ui port"], "lastFailure": {
+                    "__typename": "ConfigProblem", "message": "no such node type", "line": 1 } })
+    );
+    socket.close(None).await.unwrap();
+    late.close(None).await.unwrap();
     served.stop().await;
 }
 

@@ -38,7 +38,7 @@ use rasl_graph::{node_registry, NodeType as Registered};
 use rasl_signal::{payload_registry, PayloadType as Payload};
 
 // Why the mutations refuse without a watched config (Python's words).
-const NOT_WATCHED: &str = "Editing needs a watched config: rasl runs with --no-watch";
+pub(super) const NOT_WATCHED: &str = "Editing needs a watched config: rasl runs with --no-watch";
 
 // A JSON value (a node type's settings schema).
 pub(crate) struct Json(serde_json::Value);
@@ -291,20 +291,20 @@ pub(crate) struct FileChange {
 
 #[derive(SimpleObject)]
 pub(crate) struct Refusal {
-    index: i32,
-    message: String,
+    pub(super) index: i32,
+    pub(super) message: String,
 }
 
 #[derive(SimpleObject)]
 pub(crate) struct EditOutcome {
-    ok: bool,
-    version: String,
-    changes: Vec<FileChange>,
-    saved: Vec<String>,
-    error: Option<ConfigProblem>,
-    refused: Option<Refusal>,
-    conflict: Option<String>,
-    nodes_of_type: Vec<String>,
+    pub(super) ok: bool,
+    pub(super) version: String,
+    pub(super) changes: Vec<FileChange>,
+    pub(super) saved: Vec<String>,
+    pub(super) error: Option<ConfigProblem>,
+    pub(super) refused: Option<Refusal>,
+    pub(super) conflict: Option<String>,
+    pub(super) nodes_of_type: Vec<String>,
 }
 
 #[derive(SimpleObject)]
@@ -549,7 +549,7 @@ pub(crate) fn payload_types() -> Vec<PayloadType> {
 // -- conversions -----------------------------------------------------------------------
 
 // A count or line in GraphQL's Int (saturating; no config holds 2^31 of anything).
-fn int(n: usize) -> i32 {
+pub(super) fn int(n: usize) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
 }
 
@@ -634,7 +634,7 @@ fn edit_of(input: EditInput) -> Edit {
 }
 
 // The batch, or the refusal of its first `removeGraphType: false` (Python's words).
-fn edits_of(inputs: Vec<EditInput>) -> Result<Vec<Edit>, Refusal> {
+pub(super) fn edits_of(inputs: Vec<EditInput>) -> Result<Vec<Edit>, Refusal> {
     inputs
         .into_iter()
         .enumerate()
@@ -680,7 +680,7 @@ fn number(n: i64) -> i32 {
     i32::try_from(n).unwrap_or(if n < 0 { i32::MIN } else { i32::MAX })
 }
 
-fn problem(error: &ConfigError) -> ConfigProblem {
+pub(super) fn problem(error: &ConfigError) -> ConfigProblem {
     ConfigProblem {
         message: error.message.clone(),
         formatted: error.to_string(),
@@ -889,7 +889,7 @@ fn outcome(result: EditResult) -> EditOutcome {
     }
 }
 
-fn not_done(
+pub(super) fn not_done(
     base_version: String,
     refused: Option<Refusal>,
     conflict: Option<String>,

@@ -19,6 +19,7 @@ rasl-devices.workspace = true
 rasl-graph.workspace = true
 rasl-signal.workspace = true
 rasl-color.workspace = true
+rasl-preview.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 tracing.workspace = true

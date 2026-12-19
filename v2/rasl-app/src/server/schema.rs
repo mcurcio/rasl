@@ -3,7 +3,8 @@
 //
 // Resolvers read the [`AppState`] in the schema's data: copies the runtime has published and
 // the config reload's STATUS, never the show thread's own state. The writes are the editor's
-// mutations and the clock commands ([`super::live`]).
+// mutations, the clock commands ([`super::live`]) and previews ([`super::preview`]), which
+// write nothing.
 //
 // GraphQL descriptions come from doc comments, and Python's schema has none, so this file
 // uses plain comments.
@@ -16,8 +17,10 @@ use async_graphql::{
 use futures_util::Stream;
 use rasl_runtime::{NodeMonitor, NodeStats};
 
+use super::changes::ChangesSubscription;
 use super::editor::{EditorMutation, EditorQuery, EditorSubscription};
 use super::live::{LiveMutation, LiveSubscription};
+use super::preview::PreviewMutation;
 use super::state::AppState;
 use rasl_graph::GraphEdge;
 
@@ -272,7 +275,12 @@ impl RuntimeSubscription {
 }
 
 #[derive(MergedSubscription, Default)]
-pub(crate) struct Subscription(EditorSubscription, RuntimeSubscription, LiveSubscription);
+pub(crate) struct Subscription(
+    EditorSubscription,
+    RuntimeSubscription,
+    LiveSubscription,
+    ChangesSubscription,
+);
 
 #[derive(MergedObject, Default)]
-pub(crate) struct Mutation(EditorMutation, LiveMutation);
+pub(crate) struct Mutation(EditorMutation, LiveMutation, PreviewMutation);
