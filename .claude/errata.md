@@ -661,8 +661,5 @@ Unit 5 ports `configGraph`, `previewEdits`, `applyEdits` and `previewNode` (Pyth
   nested graph inside a paused show reads "running" (rasl-w7a4).
 - **Keep for NOWHERE inside a type body** writes the type's node line (as E27 says), which
   moves every instance of the type, not one clock.
-- **Node health on the cards** now comes from node events only; the metrics-based
-  "degraded" (success rate under 99%) is gone from the card (still in the inspector's
-  metrics).
 - **`configChanged` stays on the server**, unused by the UI, because the schema parity test
   requires Python's recorded schema (rasl-w7a2).

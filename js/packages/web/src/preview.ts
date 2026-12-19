@@ -44,6 +44,14 @@ export function previewTargets(node: ViewNode, saved: ConfigGraph): readonly Pre
   });
 }
 
+/**
+ * The plan outputs a preview asks for, each once, in the targets' order: two outputs of a node of a graph type can go
+ * through the same inner port, and the server refuses an output asked twice.
+ */
+export function previewOutputs(targets: readonly PreviewTarget[]): readonly string[] {
+  return [...new Set(targets.map((t) => t.output))];
+}
+
 /** A strip's frames: a colour for an sRGB colour output (its first light), else its first value. */
 export type StripFrames = {
   readonly frames: readonly (string | number | null)[];
@@ -98,7 +106,13 @@ export function unavailableReason(output: PreviewOutput): string | null {
   }
 }
 
-/** Why a whole preview has no frames, in words; null when it ran. A cancelled one is replaced, so it says nothing. */
+/** Why this page's preview has none: the server keeps one preview waiting for every page, and another page's took it. */
+export const DISPLACED_REASON = "No preview: another page's preview took its place.";
+
+/**
+ * Why a whole preview has no frames, in words; null when it ran. A cancelled one is never drawn (use-preview.ts: an
+ * older request's answer is dropped, and the latest one's is DISPLACED_REASON), so it says nothing here.
+ */
 export function outcomeReason(answer: PreviewOutcome): string | null {
   if (answer.outcome.ok) return null;
   if (answer.outcome.conflict) return "No preview: the files changed on disk. It follows once the page reads them.";

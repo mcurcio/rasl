@@ -68,7 +68,7 @@ import {
   previewEdits,
   sendClockCommand,
 } from "./api";
-import { clockCommands, clockView, type RateEdit } from "./clocks";
+import { clockCommands, clockView, keepBlocked, type RateEdit } from "./clocks";
 import { ClockControl } from "./components/clock-control";
 import { PreviewStrips } from "./components/preview-strip";
 import { SaveStatus } from "./components/save-status";
@@ -494,6 +494,7 @@ function Editor(): ReactElement {
     if (clock === undefined) return null;
     const view = clockView(clock, clockSources.get(path));
     const held = view.keep;
+    const blocked = keepBlocked({ editable, saving: keeping, queued: edits.length });
     return (
       <ClockControl
         view={view}
@@ -502,7 +503,11 @@ function Editor(): ReactElement {
         onPlay={() => command(path, clockCommands.play())}
         onPause={() => command(path, clockCommands.pause())}
         onRate={(rate) => command(path, clockCommands.rate(rate))}
-        onKeep={held !== null && editable && !keeping ? () => void keep(held) : null}
+        keep={
+          held === null || blocked !== null
+            ? { blocked: blocked ?? "No rate set by hand to keep" }
+            : { run: () => void keep(held) }
+        }
       />
     );
   };
@@ -786,6 +791,7 @@ function Editor(): ReactElement {
       clockSources,
       scope,
       keeping,
+      edits.length,
     ],
   );
 
@@ -804,19 +810,20 @@ function Editor(): ReactElement {
         connectable: graph?.editable === true && node.status !== "removed" && node.within === null,
         data: {
           node,
-          health: cardHealth(live.health, node.planNodes),
+          health: cardHealth(live.health, node.planNodes, rollUp(metrics, node.planNodes)),
           clock: node.status === "saved" ? clockControl(node.id, `Clock of ${node.id}`, "sm") : null,
           problemPorts: problems.get(node.id) ?? new Map(),
           onExpand: node.expandable ? () => toggleExpanded(node.id) : undefined,
         } satisfies NodeCardData,
       })),
-    // clockControl reads clocks, clockSources, scope, editable and keeping
+    // clockControl reads clocks, clockSources, scope, editable, keeping and the queue's length
     [
       shown,
       positions,
       measured,
       selection,
       live.health,
+      metrics,
       problems,
       graph,
       toggleExpanded,
@@ -824,6 +831,7 @@ function Editor(): ReactElement {
       clockSources,
       scope,
       keeping,
+      edits.length,
     ],
   );
 
@@ -910,7 +918,13 @@ function Editor(): ReactElement {
           </section>
         ) : null}
         {selectedNode && selectedTargets !== null ? (
-          <PreviewStrips node={selectedNode.id} targets={selectedTargets} state={preview} queued={edits.length} />
+          <PreviewStrips
+            node={selectedNode.id}
+            targets={selectedTargets}
+            state={preview.state}
+            queued={edits.length}
+            onRetry={preview.retry}
+          />
         ) : null}
       </Inspector>
       {outcome && outcome.nodesOfType.length > 0 ? (

@@ -2,7 +2,7 @@ import { describe as group, expect, it } from "vitest";
 
 import type { ConfigGraph, ConfigNode, PreviewOutcome, PreviewOutput } from "./api";
 import { type ViewNode } from "./model";
-import { outcomeReason, previewTargets, stripFrames, unavailableReason } from "./preview";
+import { outcomeReason, previewOutputs, previewTargets, stripFrames, unavailableReason } from "./preview";
 
 const port = (name: string, isDefault = true) => ({
   name,
@@ -101,6 +101,31 @@ group("previewTargets", () => {
     expect(previewTargets(view("fade_a", { type: "Fade", expandable: true }), GRAPH)).toEqual([
       { name: "out", output: "fade_a/smooth.output" },
     ]);
+  });
+
+  it("asks once for a plan output two of a node's outputs go through, and draws it under both names", () => {
+    const twice = configNode("fade_a", {
+      ...fade,
+      outputs: [port("out"), port("also", false)],
+      inner: {
+        nodes: fade.inner?.nodes ?? [],
+        edges: [],
+        ports: [
+          { within: "fade_a", kind: "OUTPUT", name: "out", node: "fade_a/smooth", port: "output" },
+          { within: "fade_a", kind: "OUTPUT", name: "also", node: "fade_a/smooth", port: "output" },
+        ],
+      },
+    });
+    const graph = { ...GRAPH, nodes: [configNode("wave"), twice] };
+    const targets = previewTargets(
+      view("fade_a", { type: "Fade", expandable: true, outputs: [port("out"), port("also", false)] }),
+      graph,
+    );
+    expect(targets).toEqual([
+      { name: "out", output: "fade_a/smooth.output" },
+      { name: "also", output: "fade_a/smooth.output" },
+    ]);
+    expect(previewOutputs("reason" in targets ? [] : targets)).toEqual(["fade_a/smooth.output"]);
   });
 
   it("says why a removed node, or a new node of a graph type, is not previewed", () => {

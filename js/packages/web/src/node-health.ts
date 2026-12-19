@@ -1,7 +1,8 @@
 // Each node's health from the runtime's node events (`nodeEvents`): the latest state of each plan node, and what a card
-// shows for the plan nodes it runs as (a node of a graph type runs as its inner nodes). Pure: `healthAfter` keeps one
-// event, `cardHealth` rolls a card's up; the hook in live.ts holds the map.
-import type { NodeEvent, NodeState } from "./api";
+// shows for the plan nodes it runs as (a node of a graph type runs as its inner nodes), with the live metrics' word
+// where the events say nothing worse: "degraded" when under 99% of its pulls succeed lately, and its last error in the
+// tooltip. Pure: `healthAfter` keeps one event, `cardHealth` rolls a card's up; the hook in live.ts holds the map.
+import type { NodeEvent, NodeMetrics, NodeState } from "./api";
 import { PATH_SEPARATOR } from "./model";
 
 /** Each plan node's latest event, by its id. */
@@ -35,7 +36,7 @@ export function healthAfter(health: HealthMap, event: NodeEvent): HealthMap {
 
 /** What a card shows: its word, its tone, and, failing, how many pulls in a row failed. */
 export type CardHealth = {
-  readonly state: NodeState | "IDLE";
+  readonly state: NodeState | "IDLE" | "DEGRADED";
   readonly label: string;
   readonly tone: "ok" | "warn" | "err" | "off";
   /** Why, in words, for its tooltip. */
@@ -76,8 +77,38 @@ function words(event: NodeEvent, nodes: number): CardHealth {
   }
 }
 
-/** What a card running as `planNodes` shows: its worst plan node's state, or idle when none has reported yet. */
-export function cardHealth(health: HealthMap, planNodes: readonly string[]): CardHealth {
+/** A success rate (of pulls lately, 0..1) under this shows a running node as degraded. */
+export const DEGRADED_BELOW = 0.99;
+
+/**
+ * What a card running as `planNodes` shows: its worst plan node's state from the node events (idle when none has
+ * reported yet). Where that is running or idle, `metrics` (the card's, rolled up: model.ts rollUp) under
+ * DEGRADED_BELOW shows it degraded; the events' worse states win. Its last error, if any, ends the tooltip.
+ */
+export function cardHealth(
+  health: HealthMap,
+  planNodes: readonly string[],
+  metrics: NodeMetrics | undefined,
+): CardHealth {
+  const events = eventHealth(health, planNodes);
+  const degraded =
+    metrics !== undefined &&
+    metrics.successRate < DEGRADED_BELOW &&
+    (events.state === "RUNNING" || events.state === "IDLE");
+  const shown: CardHealth = degraded
+    ? {
+        state: "DEGRADED",
+        label: "degraded",
+        tone: "warn",
+        title: `${Number((metrics.successRate * 100).toFixed(1))}% of its pulls succeeded lately`,
+      }
+    : events;
+  const lastError = metrics?.lastError ?? null;
+  return lastError === null ? shown : { ...shown, title: `${shown.title}. Last error: ${lastError}` };
+}
+
+/** The card's health from the node events alone: its worst plan node's state, or idle when none has reported yet. */
+function eventHealth(health: HealthMap, planNodes: readonly string[]): CardHealth {
   const events = planNodes.flatMap((id) => health.get(id) ?? []);
   const worst = events.reduce<NodeEvent | undefined>((found, event) => {
     if (found === undefined) return event;

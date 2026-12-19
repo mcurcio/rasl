@@ -1,7 +1,7 @@
 import { describe as group, expect, it } from "vitest";
 
 import type { Clock, ClockSource } from "./api";
-import { CLOCK_EASE_SECONDS, clockCommands, clockView, rateText } from "./clocks";
+import { CLOCK_EASE_SECONDS, clockCommands, clockView, keepBlocked, rateText } from "./clocks";
 
 const clock = (over: Partial<Clock> = {}): Clock => ({
   graph: "",
@@ -79,5 +79,16 @@ group("clock commands and rates", () => {
     expect(rateText(2)).toBe("2");
     expect(rateText(0.333333)).toBe("0.333");
     expect(rateText(1.5)).toBe("1.5");
+  });
+});
+
+group("keepBlocked", () => {
+  it("lets Keep save only on an editable graph with no Keep on its way and no edit queued", () => {
+    expect(keepBlocked({ editable: true, saving: false, queued: 0 })).toBeNull();
+    expect(keepBlocked({ editable: false, saving: false, queued: 0 })).toBe("The config files cannot be edited here");
+    expect(keepBlocked({ editable: true, saving: true, queued: 0 })).toBe("Saving the rate…");
+    expect(keepBlocked({ editable: true, saving: false, queued: 2 })).toBe(
+      "Save or discard the queued changes first: Keep saves at once",
+    );
   });
 });

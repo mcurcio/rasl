@@ -1,6 +1,7 @@
 // A node on the canvas, drawn by patchbay's NodeBox: its id the title, its type the subtitle, its health from the
 // runtime's node events a Pill (node-health.ts: ok, failing with how many pulls in a row, disabled, failed to start;
-// idle until it reports) and, on a nested graph's box, its clock's small control beside it, a queued change the box's change, a build error its line, and a locked node's Badge in the footer.
+// idle until it reports; degraded from the live metrics where the events say nothing worse, the last error in its
+// tooltip) and, on a nested graph's box, its clock's small control beside it, a queued change the box's change, a build error its line, and a locked node's Badge in the footer.
 // Each port is a PortRow with the editor's own handle ids (in:<name>, out:<name>), which edits and ELK's ports use;
 // while a wire is dragged each row takes its hint from the editor's useConnectHints (app.tsx), through ConnectHints.
 // A port starts or takes a wire only while its node does (React Flow's isConnectable, from app.tsx's rule: not on a

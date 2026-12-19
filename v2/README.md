@@ -263,13 +263,15 @@ import-linter does.
   nothing under `--no-watch`), and the editor's preview (`previewFrames`: frames of up to 16
   outputs at up to 600 times over a span of show time from a fresh start, for the saved
   files or with an unsaved edit batch on the running graph, from `rasl-preview`'s
-  `PreviewService`, which the app starts beside the server for a watched config; per output
+  `PreviewService`, which the app starts beside the server for a watched config (one that
+  cannot start is logged and left off, and the preview is refused as under `--no-watch`;
+  the show runs on); a client that leaves drops its request, which stops its job; per output
   its `seekability` (`SEEKABLE`, `FORWARD_ONLY`, `LIVE`, `UNKNOWN_OUTPUT`), payload type and
   frames `[sample][row][column]`; a conflict, refused edit or build problem in `outcome`, as
-  `previewEdits` answers them; `stopped` `TOO_LARGE`, `CANCELLED` (a newer preview took its
-  place) or `FAILED` with its reason; refused as edits are under `--no-watch`; a request
-  out of bounds is a GraphQL error). The web UI (`js/packages/web`) reads the change events,
-  node events, clocks and preview, and targets this server only (owner, 2026-12-18: "once we
+  `previewEdits` answers them; `stopped` `TOO_LARGE`, `CANCELLED` (a newer preview, from
+  any client, took its place) or `FAILED` with its reason; refused as edits are under
+  `--no-watch`; a request out of bounds is a GraphQL error). The web UI (`js/packages/web`)
+  reads the change events, node events, clocks and preview, and targets this server only (owner, 2026-12-18: "once we
   switch to rust, I dont see us going backwards to python"); `configChanged` stays for the
   recorded schema. Counts and sequence numbers past 32 bits are `Counter`, a decimal string. It
   reads only what the runtime publishes: the statistics (ticks run, the last pull of a rate

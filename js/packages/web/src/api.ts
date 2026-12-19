@@ -280,11 +280,13 @@ export class ApiError extends Error {}
 
 const ENDPOINT = "graphql";
 
-async function request<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
+/** One GraphQL request; aborting `signal` closes it, which drops it on the server too (it rejects with an AbortError). */
+async function request<T>(query: string, variables: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
   const response = await fetch(ENDPOINT, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ query, variables }),
+    signal,
   });
   if (!response.ok) throw new ApiError(`GraphQL request failed: ${response.status}`);
   const payload = (await response.json()) as { data?: T; errors?: readonly { message: string }[] };
@@ -466,7 +468,10 @@ export type PreviewOutcome = {
   readonly outcome: Pick<EditOutcome, "ok" | "version" | "conflict" | "refused"> & {
     readonly error: Pick<ConfigProblem, "message"> | null;
   };
-  /** Why it stopped without frames though the files built: too large, a newer preview took its place, or a failure. */
+  /**
+   * Why it stopped without frames though the files built: too large, a newer preview took its place (the server keeps
+   * one waiting for every page), or a failure.
+   */
   readonly stopped: "TOO_LARGE" | "CANCELLED" | "FAILED" | null;
   readonly reason: string | null;
   readonly times: readonly number[];
@@ -484,13 +489,17 @@ export type PreviewInput = {
   readonly samples: number;
 };
 
-/** Frames of outputs over show time from a fresh start, for the files with an unsaved batch; writes nothing. */
-export async function previewFrames(input: PreviewInput): Promise<PreviewOutcome> {
+/**
+ * Frames of outputs over show time from a fresh start, for the files with an unsaved batch; writes nothing. Aborting
+ * `signal` stops the job on the server (at its next tick).
+ */
+export async function previewFrames(input: PreviewInput, signal?: AbortSignal): Promise<PreviewOutcome> {
   const data = await request<{ previewFrames: PreviewOutcome }>(
     `mutation($input: PreviewInput!) { previewFrames(input: $input) {
       outcome { ok version conflict refused { index message } error { message } }
       stopped reason times outputs { output seekability payloadType frames } } }`,
     { input },
+    signal,
   );
   return data.previewFrames;
 }

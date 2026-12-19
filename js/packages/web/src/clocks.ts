@@ -53,6 +53,27 @@ export function clockView(clock: Clock, source: ClockSource | undefined): ClockV
   };
 }
 
+/** What Keep depends on besides a held rate. */
+export type KeepConditions = {
+  /** The canvas shows a graph the server can save. */
+  readonly editable: boolean;
+  /** A Keep is on its way. */
+  readonly saving: boolean;
+  /** How many edits are queued. */
+  readonly queued: number;
+};
+
+/**
+ * Why Keep cannot write the held rate now, in words for its tooltip; null when it can. Keep saves at once, so with
+ * edits queued it would change the files under them and leave their batch checked against files that are gone.
+ */
+export function keepBlocked({ editable, saving, queued }: KeepConditions): string | null {
+  if (!editable) return "The config files cannot be edited here";
+  if (saving) return "Saving the rate…";
+  if (queued > 0) return "Save or discard the queued changes first: Keep saves at once";
+  return null;
+}
+
 /** The commands a clock control sends: play eases back to the last rate set, pause to 0, a rate to that rate. */
 export const clockCommands = {
   play: (): ClockCommand => ({ start: { seconds: CLOCK_EASE_SECONDS } }),

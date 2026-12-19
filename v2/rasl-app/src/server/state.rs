@@ -68,7 +68,8 @@ impl AppState {
         self
     }
 
-    /// The preview service, or `None` when the config is not watched.
+    /// The preview service, or `None` when the config is not watched or the service did not
+    /// start.
     pub fn preview(&self) -> Option<&PreviewService> {
         self.preview.as_ref().map(|p| &*p.0)
     }

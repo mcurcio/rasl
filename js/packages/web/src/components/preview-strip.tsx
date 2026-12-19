@@ -2,10 +2,11 @@
 // from a fresh start, for the saved files plus the queued changes, or the reason an output cannot be previewed. The
 // frames, the reasons and the request are preview.ts's and use-preview.ts's; this only draws them.
 import { FrameStrip } from "@mcurcio/patchbay/composites";
-import { SectionTitle } from "@mcurcio/patchbay/primitives";
+import { Button, SectionTitle } from "@mcurcio/patchbay/primitives";
 import type { ReactElement } from "react";
 
 import {
+  DISPLACED_REASON,
   outcomeReason,
   PREVIEW_SPAN,
   type PreviewSkip,
@@ -21,11 +22,13 @@ export type PreviewStripsProps = {
   readonly state: PreviewState;
   /** How many queued changes the preview includes. */
   readonly queued: number;
+  /** Ask again, after another page's preview took this one's place. */
+  readonly onRetry: () => void;
 };
 
 const time = (t: number): string => `${Number(t.toFixed(2))} s`;
 
-export function PreviewStrips({ node, targets, state, queued }: PreviewStripsProps): ReactElement {
+export function PreviewStrips({ node, targets, state, queued, onRetry }: PreviewStripsProps): ReactElement {
   const caption = `From the files${queued > 0 ? ` with your ${queued === 1 ? "unsaved change" : `${queued} unsaved changes`}` : ""}, from start`;
   const answer = state.status === "ready" ? state.answer : state.status === "loading" ? state.last : null;
   const whole =
@@ -33,9 +36,11 @@ export function PreviewStrips({ node, targets, state, queued }: PreviewStripsPro
       ? targets.reason
       : state.status === "failed"
         ? `No preview: ${state.error}`
-        : answer
-          ? outcomeReason(answer)
-          : null;
+        : state.status === "displaced"
+          ? DISPLACED_REASON
+          : answer
+            ? outcomeReason(answer)
+            : null;
   const list = "reason" in targets ? [] : targets;
   return (
     <section
@@ -49,6 +54,14 @@ export function PreviewStrips({ node, targets, state, queued }: PreviewStripsPro
       {whole !== null ? (
         <p className="muted small" role="note">
           {whole}
+          {state.status === "displaced" && !("reason" in targets) ? (
+            <>
+              {" "}
+              <Button size="sm" onClick={onRetry}>
+                Retry
+              </Button>
+            </>
+          ) : null}
         </p>
       ) : (
         list.map((target) => {
@@ -57,7 +70,7 @@ export function PreviewStrips({ node, targets, state, queued }: PreviewStripsPro
           if (!output)
             return (
               <FrameStrip
-                key={target.output}
+                key={target.name}
                 label={label}
                 frames={[]}
                 start={PREVIEW_SPAN.from}
@@ -70,7 +83,7 @@ export function PreviewStrips({ node, targets, state, queued }: PreviewStripsPro
           const strip = stripFrames(output);
           return (
             <FrameStrip
-              key={target.output}
+              key={target.name}
               className="preview-strip"
               data-output={label}
               label={label}
