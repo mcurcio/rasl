@@ -1,4 +1,5 @@
-// The selected node or connection: where it is written, its settings and ports, its metrics,
+// The selected node or connection: where it is written, its settings and ports, its live parts (the app's children:
+// a nested graph's clock, the preview strip), its metrics,
 // and the edits that apply to it (rename, remove, disconnect, and connecting each port from the
 // keyboard: a "Connect to" Select per port, listing the ports the canvas's one rule accepts, from
 // patchbay's connectTargets in app.tsx). Drawn on patchbay's SectionTitle, KeyValue, TextInput,
@@ -9,7 +10,7 @@
 // A node of a graph type, or a node inside one, offers "Edit graph type <Name>": the canvas then shows that type's graph,
 // whose edits change every node of the type (app.tsx); a node is never edited inside another one.
 import { Button, KeyValue, type KeyValueRow, SectionTitle, Select, TextInput } from "@mcurcio/patchbay/primitives";
-import { type ReactElement, useEffect, useState } from "react";
+import { type ReactElement, type ReactNode, useEffect, useState } from "react";
 
 import type { JsonSchema, NodeMetrics, SettingScope } from "../api";
 import type { ViewEdge, ViewNode } from "../model";
@@ -36,6 +37,8 @@ export type InspectorProps = {
   readonly editType: string | null;
   /** Open the type's graph; null while it cannot be opened (changes are queued). */
   readonly onEditType: ((name: string) => void) | null;
+  /** A selected node's live parts, after its ports: its nested graph's clock, its preview (app.tsx). */
+  readonly children?: ReactNode;
 };
 
 export type PortSide = "input" | "output";
@@ -121,9 +124,11 @@ function Metrics({ metrics }: { readonly metrics: NodeMetrics | undefined }): Re
 function ReadOnlyNode({
   node,
   metrics,
+  children,
 }: {
   readonly node: ViewNode;
   readonly metrics: NodeMetrics | undefined;
+  readonly children?: ReactNode;
 }): ReactElement {
   const settingRows: KeyValueRow[] = [
     {
@@ -175,6 +180,7 @@ function ReadOnlyNode({
           <KeyValue className="inspector-kv" rows={portRows} />
         </>
       ) : null}
+      {children}
       <Metrics metrics={metrics} />
     </div>
   );
@@ -197,6 +203,7 @@ export function Inspector({
   onDetach,
   editType,
   onEditType,
+  children,
 }: InspectorProps): ReactElement {
   const [newId, setNewId] = useState(node?.id ?? "");
   useEffect(() => setNewId(node?.id ?? ""), [node?.id]);
@@ -235,7 +242,12 @@ export function Inspector({
         </p>
       </div>
     );
-  if (!editable) return <ReadOnlyNode node={node} metrics={metrics} />;
+  if (!editable)
+    return (
+      <ReadOnlyNode node={node} metrics={metrics}>
+        {children}
+      </ReadOnlyNode>
+    );
 
   const canEdit = node.locked === null && node.status !== "removed";
   return (
@@ -320,6 +332,7 @@ export function Inspector({
           </div>
         </>
       ) : null}
+      {children}
       <Metrics metrics={metrics} />
       <Button className="inspector-action" tone="danger" disabled={!canEdit} onClick={() => onRemove(node.id)}>
         Remove node and its connections

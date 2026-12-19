@@ -91,21 +91,56 @@ pub struct ExpandedClock<'t> {
     /// written inside a graph type's body; `None` for the show's clock and for a graph
     /// written in the running graph (its own `connect` line is there).
     pub place: Option<Directive<'t>>,
+    /// Where its rate is written.
+    pub rate_home: RateHome,
+    /// The graph type whose body holds what writes its rate: the type's own `clock` block
+    /// for [`RateHome::Type`]; for a nested graph's node line ([`RateHome::Node`], and
+    /// [`RateHome::Nowhere`]), the type whose body that line is written in; `None` for a
+    /// line or block of the running graph.
+    pub written_in: Option<String>,
+    /// A nested graph's node line, by its id in the graph it is written in (local); `None`
+    /// for the outermost graph's clock.
+    pub node: Option<String>,
+}
+
+/// Where a graph's clock rate is written, by the precedence the build reads it with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateHome {
+    /// The outermost graph's own `clock` block: the running graph's (the show's clock).
+    Graph,
+    /// The nested graph's node line's `clock` block.
+    Node,
+    /// The graph type's body's `clock` block: the default of every node of the type.
+    Type,
+    /// Nowhere: the rate is 1.
+    Nowhere,
 }
 
 impl<'t> ExpandedClock<'t> {
-    /// A graph's clock from its own `clock` block (the running graph's, or a type's body
-    /// when the type is expanded on its own): at path `path_id` in the root clock.
-    fn of_graph(path_id: &str, settings: Option<&ClockSettings<'t>>) -> Self {
+    /// A graph's clock from its own `clock` block (the running graph's, or the body of the
+    /// type `of_type` when the type is expanded on its own): at path `path_id` in the root
+    /// clock.
+    fn of_graph(
+        path_id: &str,
+        settings: Option<&ClockSettings<'t>>,
+        of_type: Option<&str>,
+    ) -> Self {
+        let rate = settings.and_then(|c| c.rate);
+        let rate_home = match (rate, of_type) {
+            (None, _) => RateHome::Nowhere,
+            (Some(_), None) => RateHome::Graph,
+            (Some(_), Some(_)) => RateHome::Type,
+        };
         Self {
             path_id: path_id.to_owned(),
             parent: None,
-            rate: settings
-                .and_then(|c| c.rate)
-                .unwrap_or(rasl_graph::ClockSpec::DEFAULT_RATE),
+            rate: rate.unwrap_or(rasl_graph::ClockSpec::DEFAULT_RATE),
             input: None,
             directive: settings.map(|c| c.directive),
             place: None,
+            rate_home,
+            written_in: of_type.map(str::to_owned),
+            node: None,
         }
     }
 }
@@ -552,21 +587,29 @@ impl<'l, 't> Expander<'l, 't> {
     }
 
     /// The clock of the nested graph `line` (a node of `graph_type` at path `node_id`,
-    /// written in the graph whose names are under `prefix`), inside the clock `outer`.
+    /// written in the graph whose names are under `prefix`, the body of the type `within`
+    /// or the running graph), inside the clock `outer`.
+    #[allow(clippy::too_many_arguments)]
     fn nested_clock(
         &mut self,
         line: &NodeLine<'t>,
         node_id: &str,
         graph_type: &GraphType<'t>,
         prefix: Option<&str>,
+        within: Option<&str>,
         outer: &str,
         owner: &NodeLine<'t>,
     ) {
         let own = line.clock.as_ref();
         let default = graph_type.clock.as_ref();
-        let rate = own
-            .and_then(|c| c.rate)
-            .or_else(|| default.and_then(|c| c.rate))
+        let (own_rate, type_rate) = (own.and_then(|c| c.rate), default.and_then(|c| c.rate));
+        let (rate_home, written_in) = match (own_rate, type_rate) {
+            (Some(_), _) => (RateHome::Node, within),
+            (None, Some(_)) => (RateHome::Type, Some(graph_type.name.as_str())),
+            (None, None) => (RateHome::Nowhere, within),
+        };
+        let rate = own_rate
+            .or(type_rate)
             .unwrap_or(rasl_graph::ClockSpec::DEFAULT_RATE);
         let input = own.and_then(|c| c.input.as_ref()).map(|source| {
             let node = match prefix {
@@ -583,6 +626,9 @@ impl<'l, 't> Expander<'l, 't> {
             input,
             directive: own.filter(set).or(default.filter(set)).map(|c| c.directive),
             place: prefix.map(|_| owner.directive),
+            rate_home,
+            written_in: written_in.map(str::to_owned),
+            node: Some(line.id.clone()),
         });
     }
 
@@ -668,7 +714,16 @@ impl<'l, 't> Expander<'l, 't> {
                     let (settings, passed, missing) =
                         self.type_settings(line, &node_id, graph_type, line_given, line_supplied);
                     let prefix = frame.prefix.as_deref();
-                    self.nested_clock(line, &node_id, graph_type, prefix, &frame.clock, owner);
+                    let within = frame.of_type.as_ref().map(|o| o.graph_type.name.as_str());
+                    self.nested_clock(
+                        line,
+                        &node_id,
+                        graph_type,
+                        prefix,
+                        within,
+                        &frame.clock,
+                        owner,
+                    );
                     let start = self.nodes.len();
                     let inputs = self.inputs(graph_type, Some(&node_id), Some(owner), &frame.clock);
                     let open = OpenNodeOfType {
@@ -873,7 +928,7 @@ pub fn expand<'t>(lines: &GraphLines<'t>) -> Result<Expansion<'t>, ConfigError> 
     let mut expander = Expander::new(lines);
     expander
         .clocks
-        .push(ExpandedClock::of_graph("", lines.clock.as_ref()));
+        .push(ExpandedClock::of_graph("", lines.clock.as_ref(), None));
     expander.graph(&lines.nodes, Vec::new(), BTreeMap::new());
     expander.raise_problems(true)?;
     Ok(expander.expansion())
@@ -888,7 +943,7 @@ pub fn expand_as_written<'t>(lines: &GraphLines<'t>) -> Result<Expansion<'t>, Co
     let mut expander = Expander::new(lines);
     expander
         .clocks
-        .push(ExpandedClock::of_graph("", lines.clock.as_ref()));
+        .push(ExpandedClock::of_graph("", lines.clock.as_ref(), None));
     expander.graph(&lines.nodes, Vec::new(), BTreeMap::new());
     expander.raise_problems(false)?;
     Ok(expander.expansion())
@@ -912,9 +967,11 @@ pub struct TypeExpansion<'t> {
 /// body's default rate.
 pub fn expand_type<'t>(lines: &GraphLines<'t>, graph_type: &GraphType<'t>) -> TypeExpansion<'t> {
     let mut expander = Expander::new(lines);
-    expander
-        .clocks
-        .push(ExpandedClock::of_graph("", graph_type.clock.as_ref()));
+    expander.clocks.push(ExpandedClock::of_graph(
+        "",
+        graph_type.clock.as_ref(),
+        Some(&graph_type.name),
+    ));
     let inputs = expander.inputs(graph_type, None, None, "");
     let mut supplied: Supplied = BTreeMap::new();
     for param in &graph_type.params {

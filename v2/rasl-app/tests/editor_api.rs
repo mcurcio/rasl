@@ -13,6 +13,7 @@ use rasl_app::engine::Engine;
 use rasl_app::server::{self, AppState};
 use rasl_config::edit::Authoring;
 use rasl_config::reload::{Changes, Status};
+use rasl_preview::DraftSource;
 use rasl_runtime::{Runtime, ShowMode};
 use serde_json::{json, Value};
 
@@ -70,6 +71,22 @@ struct Client {
 
 impl Client {
     async fn new(root: &Path, watched: bool) -> Self {
+        let drafts = watched.then(|| {
+            Arc::new(rasl_preview::SavedFiles {
+                root: root.to_path_buf(),
+            }) as Arc<dyn DraftSource>
+        });
+        Self::serve(root, drafts, |router| router).await
+    }
+
+    /// A server whose config is `root`, editable and previewed through `drafts` when given
+    /// (else served as under `--no-watch`), its router wrapped by `wrap`.
+    async fn serve(
+        root: &Path,
+        drafts: Option<Arc<dyn DraftSource>>,
+        wrap: impl FnOnce(axum::Router) -> axum::Router,
+    ) -> Self {
+        let watched = drafts.is_some();
         let engine = Engine::load(root).expect("the config loads");
         let status = Status {
             watching: watched.then(|| root.to_path_buf()),
@@ -84,12 +101,15 @@ impl Client {
             .into_runtime(None, ShowMode::Inline)
             .expect("a runtime");
         let mut state = AppState::new(runtime.handle(), Changes::fixed(status));
-        if watched {
-            state = state.with_authoring(Authoring::new(root, Arc::new(|| {})));
+        if let Some(drafts) = drafts {
+            let preview = rasl_preview::PreviewService::start(drafts).unwrap();
+            state = state
+                .with_authoring(Authoring::new(root, Arc::new(|| {})))
+                .with_preview(Arc::new(preview));
         }
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let router = server::router(state, None);
+        let router = wrap(server::router(state, None));
         let server = tokio::spawn(server::serve(listener, router, std::future::pending()));
         Self {
             addr,
@@ -101,13 +121,7 @@ impl Client {
 
     /// The query's `data`, after checking it has no errors.
     async fn gql(&self, query: &str, variables: Value) -> Value {
-        let body = json!({ "query": query, "variables": variables }).to_string();
-        let (code, body) =
-            common::request(self.addr, "POST", "/graphql", "application/json", &body).await;
-        assert_eq!(code, 200, "{body}");
-        let response: Value = serde_json::from_str(&body).unwrap();
-        assert!(response.get("errors").is_none(), "{response}");
-        response["data"].clone()
+        gql_at(self.addr, query, variables).await
     }
 
     async fn version(&self) -> String {
@@ -132,6 +146,16 @@ impl Drop for Client {
     fn drop(&mut self) {
         self.server.abort();
     }
+}
+
+/// The query's `data` from the server at `addr`, after checking it has no errors.
+async fn gql_at(addr: SocketAddr, query: &str, variables: Value) -> Value {
+    let body = json!({ "query": query, "variables": variables }).to_string();
+    let (code, body) = common::request(addr, "POST", "/graphql", "application/json", &body).await;
+    assert_eq!(code, 200, "{body}");
+    let response: Value = serde_json::from_str(&body).unwrap();
+    assert!(response.get("errors").is_none(), "{response}");
+    response["data"].clone()
 }
 
 /// `CONFIG` in a folder of its own, served editable.
@@ -1094,4 +1118,365 @@ fn percent(text: &str) -> String {
             }
         })
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_clock_rate_edit_writes_the_show_clock_and_its_source() {
+    let (_dir, client) = client("clock-rate").await;
+    let sources = "{ configGraph { clockSources { graph rate writtenAt type node } } }";
+    assert_eq!(
+        client.gql(sources, json!({})).await["configGraph"]["clockSources"],
+        json!([{ "graph": "", "rate": 1.0, "writtenAt": "NOWHERE", "type": null, "node": null }])
+    );
+
+    let v = client.version().await;
+    let reply = client
+        .apply(&v, json!([{ "setClockRate": { "rate": "0.5" } }]))
+        .await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(
+        client
+            .text()
+            .contains("    clock {\n        rate 0.5;\n    }\n"),
+        "{}",
+        client.text()
+    );
+    assert_eq!(
+        client.gql(sources, json!({})).await["configGraph"]["clockSources"],
+        json!([{ "graph": "", "rate": 0.5, "writtenAt": "GRAPH", "type": null, "node": null }])
+    );
+
+    let v = client.version().await;
+    let reply = client.apply(&v, json!([{ "removeClockRate": {} }])).await;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(!client.text().contains("rate 0.5"), "{}", client.text());
+
+    // A clock block on a node that is not a nested graph is refused, as in a file by hand
+    let v = client.version().await;
+    let reply = client
+        .apply(
+            &v,
+            json!([{ "setClockInput": { "node": "sink", "source": "minute" } }]),
+        )
+        .await;
+    assert_eq!(reply["ok"], false, "{reply}");
+    let message = reply["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("is a node type, not a graph type"),
+        "{message}"
+    );
+}
+
+const PREVIEW: &str = "mutation($input: PreviewInput!) { previewFrames(input: $input) {
+    outcome { ok version conflict refused { index message } error { message } }
+    stopped reason times outputs { output seekability payloadType frames } } }";
+
+const WAVES: &str = "\
+graph {
+    node Waveform wave { output_channels 1; fps 10; frequency_hz 0.25; }
+    node Smooth soft { smooth_period 1s; connect wave input; }
+    node ConsoleSink sink { fps 1; connect soft; }
+}
+";
+
+/// `previewFrames` gives a seekable output's frames for the saved files, other frames with
+/// an unsaved edit (nothing written), and for a forward-only or unknown output why not.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_preview_frames_of_the_saved_files_and_an_unsaved_edit() {
+    let (_dir, client) = client_of("preview", WAVES).await;
+    let version = client.version().await;
+    let input = |edits: Value| {
+        json!({ "input": {
+            "baseVersion": version, "edits": edits,
+            "outputs": ["wave.out", "soft.output", "nope.out"],
+            "from": 0.0, "to": 2.0, "samples": 5,
+        } })
+    };
+    let saved = client.gql(PREVIEW, input(json!([]))).await["previewFrames"].clone();
+    assert_eq!(saved["outcome"]["ok"], true, "{saved}");
+    assert_eq!(saved["outcome"]["version"], json!(version));
+    assert_eq!(saved["stopped"], Value::Null);
+    assert_eq!(saved["times"], json!([0.0, 0.5, 1.0, 1.5, 2.0]));
+    let wave = &saved["outputs"][0];
+    assert_eq!(wave["output"], "wave.out");
+    assert_eq!(wave["seekability"], "SEEKABLE");
+    assert_eq!(wave["payloadType"], "matrix", "{wave}");
+    assert_eq!(wave["frames"].as_array().unwrap().len(), 5, "{wave}");
+    assert_eq!(saved["outputs"][1]["seekability"], "FORWARD_ONLY");
+    assert_eq!(saved["outputs"][1]["frames"], Value::Null);
+    assert_eq!(saved["outputs"][2]["seekability"], "UNKNOWN_OUTPUT");
+
+    let faster =
+        json!([{ "setSetting": { "node": "wave", "key": "frequency_hz", "values": "1" } }]);
+    let edited = client.gql(PREVIEW, input(faster)).await["previewFrames"].clone();
+    assert_eq!(edited["outcome"]["ok"], true, "{edited}");
+    assert_ne!(edited["outputs"][0]["frames"], wave["frames"], "{edited}");
+    assert_eq!(client.text(), WAVES, "a preview writes nothing");
+
+    let refused = json!([{ "removeNode": { "id": "ghost" } }]);
+    let answer = client.gql(PREVIEW, input(refused)).await["previewFrames"].clone();
+    assert_eq!(answer["outcome"]["ok"], false);
+    assert_eq!(answer["outcome"]["refused"]["index"], 0, "{answer}");
+
+    let stale = json!({ "input": {
+        "baseVersion": "0", "outputs": ["wave.out"], "from": 0.0, "to": 1.0, "samples": 2,
+    } });
+    let answer = client.gql(PREVIEW, stale).await["previewFrames"].clone();
+    assert_eq!(answer["outcome"]["ok"], false);
+    assert!(answer["outcome"]["conflict"].is_string(), "{answer}");
+}
+
+/// Without a watched config there is nothing to preview: refused, as edits are.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_without_a_watched_config_nothing_is_previewed() {
+    let dir = Dir::new("preview-unwatched");
+    let root = dir.write("rasl.conf", WAVES);
+    let client = Client::new(&root, false).await;
+    let answer = client
+        .gql(
+            PREVIEW,
+            json!({ "input": {
+                "baseVersion": "v", "outputs": ["wave.out"], "from": 0.0, "to": 1.0, "samples": 2,
+            } }),
+        )
+        .await["previewFrames"]
+        .clone();
+    assert_eq!(
+        answer["outcome"]["refused"]["message"],
+        "Editing needs a watched config: rasl runs with --no-watch"
+    );
+}
+
+/// One frame of 3,600 floats: 600 samples of it pass the preview's 8 MiB.
+fn too_large_config() -> String {
+    let wide = (0..3600)
+        .map(|i| format!("{i}.0"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "graph {{\n    node literal big matrix [[{wide}]];\n    \
+         node ConsoleSink out {{ fps 10; connect big; }}\n}}\n"
+    )
+}
+
+/// A preview whose frames pass the size limit answers `TOO_LARGE` with its reason.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_preview_too_large_is_stopped_too_large() {
+    let (_dir, client) = client_of("preview-too-large", &too_large_config()).await;
+    let version = client.version().await;
+    let answer = client
+        .gql(
+            PREVIEW,
+            json!({ "input": {
+                "baseVersion": version, "outputs": ["big.out"], "from": 0.0, "to": 10.0,
+                "samples": 600,
+            } }),
+        )
+        .await["previewFrames"]
+        .clone();
+    assert_eq!(answer["stopped"], "TOO_LARGE", "{answer}");
+    assert!(answer["reason"].is_string(), "{answer}");
+    assert_eq!(answer["outputs"], json!([]), "{answer}");
+}
+
+/// Saved files behind a gate: each draft says it has begun, then waits for one release.
+struct Gated {
+    files: rasl_preview::SavedFiles,
+    entered: std::sync::Mutex<std::sync::mpsc::Sender<()>>,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Gated {
+    fn wait(&self) {
+        let _ = self.entered.lock().unwrap().send(());
+        let _ = self.release.lock().unwrap().recv();
+    }
+}
+
+impl DraftSource for Gated {
+    fn saved(&self, base: &str) -> Result<rasl_preview::Draft, rasl_preview::DraftError> {
+        self.wait();
+        self.files.saved(base)
+    }
+    fn edited(
+        &self,
+        base: &str,
+        edits: &[rasl_config::edit::Edit],
+    ) -> Result<rasl_preview::Draft, rasl_preview::DraftError> {
+        self.wait();
+        self.files.edited(base, edits)
+    }
+}
+
+/// `WAVES` served with its preview behind a gate: the server, a receiver told as each draft
+/// begins, and the sender that lets one through.
+async fn gated_client(
+    name: &str,
+    wrap: impl FnOnce(axum::Router) -> axum::Router,
+) -> (
+    Dir,
+    Client,
+    std::sync::mpsc::Receiver<()>,
+    std::sync::mpsc::Sender<()>,
+) {
+    let dir = Dir::new(name);
+    let root = dir.write("rasl.conf", WAVES);
+    let (entered_tx, entered) = std::sync::mpsc::channel();
+    let (release, release_rx) = std::sync::mpsc::channel();
+    let gated = Gated {
+        files: rasl_preview::SavedFiles { root: root.clone() },
+        entered: std::sync::Mutex::new(entered_tx),
+        release: std::sync::Mutex::new(release_rx),
+    };
+    let client = Client::serve(&root, Some(Arc::new(gated)), wrap).await;
+    (dir, client, entered, release)
+}
+
+/// Wait (off the async threads) until the gate says a draft has begun.
+async fn entered(entered: std::sync::mpsc::Receiver<()>) -> std::sync::mpsc::Receiver<()> {
+    tokio::task::spawn_blocking(move || {
+        entered
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("a draft begins within 10 s");
+        entered
+    })
+    .await
+    .unwrap()
+}
+
+fn wave_preview(version: &str) -> Value {
+    json!({ "input": {
+        "baseVersion": version, "outputs": ["wave.out"], "from": 0.0, "to": 1.0, "samples": 2,
+    } })
+}
+
+/// `previewFrames` of `input` asked on a task of its own: its answer.
+fn spawn_preview(addr: SocketAddr, input: Value) -> tokio::task::JoinHandle<Value> {
+    tokio::spawn(async move { gql_at(addr, PREVIEW, input).await["previewFrames"].clone() })
+}
+
+/// A preview waiting behind a running one, which a newer request takes the place of, is
+/// answered `CANCELLED`; the running one and the newer are previewed.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_waiting_preview_superseded_is_cancelled() {
+    let (_dir, client, gate, release) = gated_client("preview-superseded", |r| r).await;
+    let version = client.version().await;
+    let ask = || spawn_preview(client.addr, wave_preview(&version));
+    let running = ask();
+    let _gate = entered(gate).await;
+    // The worker holds the first: of the next two, the one submitted first waits and the
+    // other takes its place, which answers the waiting one at once
+    let (mut first, mut second) = (ask(), ask());
+    let (cancelled, other) = tokio::select! {
+        a = &mut first => (a.unwrap(), second),
+        b = &mut second => (b.unwrap(), first),
+    };
+    assert_eq!(cancelled["stopped"], "CANCELLED", "{cancelled}");
+    assert!(cancelled["reason"].is_string(), "{cancelled}");
+    assert_eq!(cancelled["outcome"]["ok"], false, "{cancelled}");
+    release.send(()).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(running.await.unwrap()["outcome"]["ok"], true);
+    assert_eq!(other.await.unwrap()["outcome"]["ok"], true);
+}
+
+/// How many preview jobs the worker dropped because their caller left: counted from its
+/// `preview_cancelled` log line, on every thread (this test binary's one subscriber).
+fn cancelled_jobs() -> usize {
+    static CANCELLED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    struct Counter;
+    impl tracing::Subscriber for Counter {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            struct Named(bool);
+            impl tracing::field::Visit for Named {
+                fn record_debug(
+                    &mut self,
+                    field: &tracing::field::Field,
+                    value: &dyn std::fmt::Debug,
+                ) {
+                    if field.name() == "message" && format!("{value:?}") == "preview_cancelled" {
+                        self.0 = true;
+                    }
+                }
+            }
+            let mut named = Named(false);
+            event.record(&mut named);
+            if named.0 {
+                CANCELLED.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+    INSTALLED.call_once(|| {
+        tracing::subscriber::set_global_default(Counter)
+            .expect("the one subscriber of this test binary");
+    });
+    CANCELLED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Rings `gone` when a request's handler is dropped before it answers.
+async fn watch_drops(
+    axum::extract::State(gone): axum::extract::State<Arc<tokio::sync::Notify>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    struct Unanswered(Arc<tokio::sync::Notify>, bool);
+    impl Drop for Unanswered {
+        fn drop(&mut self) {
+            if !self.1 {
+                self.0.notify_one();
+            }
+        }
+    }
+    let mut guard = Unanswered(gone, false);
+    let response = next.run(request).await;
+    guard.1 = true;
+    response
+}
+
+/// A client that leaves while its preview runs: the server drops the request's handler,
+/// and with it the preview job, which the worker then stops (`preview_cancelled`) instead
+/// of finishing; the next preview runs as usual.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_client_that_leaves_stops_its_preview() {
+    use tokio::io::AsyncWriteExt;
+    let before = cancelled_jobs();
+    let gone = Arc::new(tokio::sync::Notify::new());
+    let watch = Arc::clone(&gone);
+    let (_dir, client, gate, release) = gated_client("preview-left", move |router| {
+        router.layer(axum::middleware::from_fn_with_state(watch, watch_drops))
+    })
+    .await;
+    let version = client.version().await;
+    let body = json!({ "query": PREVIEW, "variables": wave_preview(&version) }).to_string();
+    let mut stream = tokio::net::TcpStream::connect(client.addr).await.unwrap();
+    let request = format!(
+        "POST /graphql HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        client.addr,
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let gate = entered(gate).await;
+    drop(stream);
+    tokio::time::timeout(std::time::Duration::from_secs(10), gone.notified())
+        .await
+        .expect("the server drops the handler of a request whose client left");
+    release.send(()).unwrap();
+    // The worker takes the next job only after it has dropped the first
+    let next = spawn_preview(client.addr, wave_preview(&version));
+    let _gate = entered(gate).await;
+    release.send(()).unwrap();
+    assert_eq!(next.await.unwrap()["outcome"]["ok"], true);
+    assert_eq!(cancelled_jobs(), before + 1);
 }

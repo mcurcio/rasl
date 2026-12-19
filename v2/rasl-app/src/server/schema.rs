@@ -2,8 +2,9 @@
 // metrics and server health, merged with the graph editor's part ([`super::editor`]).
 //
 // Resolvers read the [`AppState`] in the schema's data: copies the runtime has published and
-// the config reload's STATUS, never the show thread's own state. The only writes are the editor's
-// mutations, which this server refuses for now.
+// the config reload's STATUS, never the show thread's own state. The writes are the editor's
+// mutations, the clock commands ([`super::live`]) and previews ([`super::preview`]), which
+// write nothing.
 //
 // GraphQL descriptions come from doc comments, and Python's schema has none, so this file
 // uses plain comments.
@@ -16,25 +17,36 @@ use async_graphql::{
 use futures_util::Stream;
 use rasl_runtime::{NodeMonitor, NodeStats};
 
+use super::changes::ChangesSubscription;
 use super::editor::{EditorMutation, EditorQuery, EditorSubscription};
+use super::live::{LiveMutation, LiveSubscription};
+use super::preview::PreviewMutation;
 use super::state::AppState;
 use rasl_graph::GraphEdge;
 
 // The schema the server serves.
-pub(crate) type RaslSchema = Schema<Query, EditorMutation, Subscription>;
+pub(crate) type RaslSchema = Schema<Query, Mutation, Subscription>;
 
 // The schema, its resolvers reading `state`.
 pub(crate) fn schema(state: AppState) -> RaslSchema {
-    Schema::build(Query::default(), EditorMutation, Subscription::default())
-        .data(state)
-        .finish()
+    Schema::build(
+        Query::default(),
+        Mutation::default(),
+        Subscription::default(),
+    )
+    .data(state)
+    .finish()
 }
 
 // The schema's SDL, as `async-graphql` prints it (no data needed).
 pub(crate) fn sdl() -> String {
-    Schema::build(Query::default(), EditorMutation, Subscription::default())
-        .finish()
-        .sdl_with_options(async_graphql::SDLExportOptions::new().include_specified_by())
+    Schema::build(
+        Query::default(),
+        Mutation::default(),
+        Subscription::default(),
+    )
+    .finish()
+    .sdl_with_options(async_graphql::SDLExportOptions::new().include_specified_by())
 }
 
 #[derive(SimpleObject)]
@@ -263,4 +275,12 @@ impl RuntimeSubscription {
 }
 
 #[derive(MergedSubscription, Default)]
-pub(crate) struct Subscription(EditorSubscription, RuntimeSubscription);
+pub(crate) struct Subscription(
+    EditorSubscription,
+    RuntimeSubscription,
+    LiveSubscription,
+    ChangesSubscription,
+);
+
+#[derive(MergedObject, Default)]
+pub(crate) struct Mutation(EditorMutation, LiveMutation, PreviewMutation);

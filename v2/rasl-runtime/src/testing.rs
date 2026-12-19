@@ -121,8 +121,15 @@ pub fn leaks(runtime: &Runtime) -> Leaks {
         "the runtime's own mailbox (the trash's) is not on its first bell: the leak check's \
          mailbox count needs updating"
     );
+    // So does the running clocks' table (`crate::clocks`): one, on the bell of the run that
+    // installed it
     let live: usize = runtime.bells.iter().map(|b| b.live_mailboxes()).sum();
-    leaks.mailboxes = live - 1;
+    assert!(
+        live >= 2,
+        "the clocks' table is on none of the runtime's bells: the leak check's mailbox count \
+         needs updating"
+    );
+    leaks.mailboxes = live - 2;
     leaks.running.sort();
     leaks.unfreed.sort();
     leaks.tasks.sort();

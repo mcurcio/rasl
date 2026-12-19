@@ -1,5 +1,6 @@
-// The graph editor end to end: edits made in the page are written to the config file, and
-// the running graph reloads them.
+// The graph editor end to end, against the Rust server: edits made in the page are written to the config file, the
+// running graph reloads them and the page shows each step, the show's clock is steered live, and the inspector
+// previews an output with the queued changes.
 import { readFileSync, writeFileSync } from "node:fs";
 
 import { expect, type Page, test } from "@playwright/test";
@@ -130,7 +131,8 @@ test("a node added and wired in the page is saved to the file and runs", async (
   const palette = page.getByRole("dialog", { name: "Add a node" });
   await palette.getByRole("combobox", { name: "Add a node" }).fill("console");
   const option = typeOption(page, "ConsoleSink");
-  await expect(option).toContainText("Sink node that logs frame data to the console.");
+  // The Rust server's node types carry no summary yet (v2/README.md, App), so the row is the type's name alone
+  await expect(option).toBeVisible();
   await option.click();
   await expect(palette).toHaveCount(0);
   const dialog = page.getByRole("dialog");
@@ -303,10 +305,11 @@ test("ports on a node queued for removal, and every port of a read-only graph, s
   });
   await open(page);
   await expect(page.getByRole("button", { name: /^Add node/ })).toHaveCount(0);
-  // The cards' 17 ports and the frame's one node's port: a frame has no ports of its own while open
+  // The cards' 18 ports (the Waveform's inputs phase, speed and cycle) and the frame's one node's port: a frame has no
+  // ports of its own while open
   const handles = page.locator(".react-flow__handle");
-  await expect(handles).toHaveCount(18);
-  for (let i = 0; i < 18; i++) expect(await dragsWire(page, handles.nth(i)), `port ${i}`).toBe(false);
+  await expect(handles).toHaveCount(19);
+  for (let i = 0; i < 19; i++) expect(await dragsWire(page, handles.nth(i)), `port ${i}`).toBe(false);
   await expect(palette).toHaveCount(0);
 });
 
@@ -1147,8 +1150,9 @@ test("the add-node dialog marks each setting the new node must write, of a built
   const dialog = page.getByRole("dialog");
   /** The names of the dialog's fields that carry the required mark. */
   const marked = async (): Promise<string[]> =>
-    (await dialog.locator(".required-mark").evaluateAll((marks) => marks.map((m) => m.parentElement?.textContent)))
-      .map((text) => (text ?? "").replace(/required$/, ""));
+    (await dialog.locator(".required-mark").evaluateAll((marks) => marks.map((m) => m.parentElement?.textContent))).map(
+      (text) => (text ?? "").replace(/required$/, ""),
+    );
 
   await page.keyboard.press("a");
   await search.fill("threshold");
@@ -1162,4 +1166,75 @@ test("the add-node dialog marks each setting the new node must write, of a built
   await typeOption(page, "Gate").click();
   await expect(dialog).toHaveAccessibleName("New Gate (graph type)");
   expect(await marked()).toEqual(["level"]);
+});
+
+// -- the live parts: save steps, the show's clock, the preview ------------------------------------------------------
+
+/** The top bar's steps of the latest save (patchbay's StatusWords, a list named "Save"). */
+function saveSteps(page: Page) {
+  return page.getByRole("list", { name: "Save" });
+}
+
+test("a save shows Saved, Reloaded and Settled as each happens", async ({ page }) => {
+  await open(page);
+  await expect(saveSteps(page).getByRole("listitem")).toHaveCount(0);
+  await node(page, "hue").click();
+  const fps = page.getByRole("group", { name: "fps", exact: true });
+  await fps.getByLabel("only here").check();
+  await fps.getByLabel("fps", { exact: true }).fill("1");
+  await fps.getByRole("button", { name: "Set" }).click();
+  await save(page);
+  await expect(saveSteps(page)).toHaveAttribute("data-step", "settled");
+  await expect(saveSteps(page).getByRole("listitem")).toHaveText(["Saved", "Reloaded", "Settled"]);
+});
+
+test("a save that does not load says why, and that the show keeps the last version", async ({ page }) => {
+  await open(page);
+  // Written on disk, as a text editor would: the change events report it like a save made in the page
+  writeFileSync(CONFIG, FIXTURE.replace("node Waveform hue {", "node Nonesuch hue {"));
+  await expect(saveSteps(page)).toHaveAttribute("data-step", "failed");
+  await expect(saveSteps(page).getByRole("listitem")).toHaveText(["Saved", "Reload failed"]);
+  await expect(page.getByRole("alert").filter({ hasText: "did not reload" })).toContainText(
+    /The running graph did not reload: .*Nonesuch.*The show keeps the last version/,
+  );
+  expect((await runningNodes(page)).sort()).toContain("hue");
+});
+
+test("pause on the top bar pauses the show's clock, and Keep writes the held rate into the file", async ({ page }) => {
+  await open(page);
+  const show = page.getByRole("group", { name: "Show clock", exact: true });
+  await expect(show).toHaveAttribute("data-state", "running");
+  await show.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect(show).toHaveAttribute("data-state", "paused");
+  await expect(show.getByRole("status")).toHaveText("set by hand · file says 1");
+  // Each nested graph's box steers its own clock, small
+  await expect(node(page, "fade_a").getByRole("group", { name: "Clock of fade_a" })).toHaveAttribute(
+    "data-state",
+    "running",
+  );
+  await show.getByRole("button", { name: "Keep" }).click();
+  await expect.poll(() => readFileSync(CONFIG, "utf8")).toMatch(/clock \{\s*rate 0;\s*\}/);
+  // The reload that writes the rate ends the hold: the files say it now
+  await expect(show.getByRole("status")).toHaveText("");
+  await expect(show).toHaveAttribute("data-state", "paused");
+});
+
+test("the inspector previews the selected output, and the strip changes with an unsaved change", async ({ page }) => {
+  await open(page);
+  await node(page, "hue").click();
+  const strip = page.getByRole("figure", { name: "hue.out" });
+  await expect(strip).toHaveAttribute("data-status", "frames");
+  const cells = strip.getByRole("img");
+  const before = await cells.innerHTML();
+  const add = page.getByRole("group", { name: "new setting", exact: true });
+  await add.getByLabel("new setting", { exact: true }).fill("frequency_hz");
+  await add.getByLabel("new setting values").fill("0.7");
+  await add.getByRole("button", { name: "Add" }).click();
+  await expect(queued(page)).toHaveCount(1);
+  await expect(strip).toContainText("with your unsaved change");
+  await expect.poll(() => cells.innerHTML()).not.toBe(before);
+  expect(readFileSync(CONFIG, "utf8")).toBe(FIXTURE);
+  // An output that depends on what came before says why it has no preview
+  await node(page, "fade_a").click();
+  await expect(page.getByRole("figure", { name: "fade_a.out" })).toContainText("depends on what came before");
 });

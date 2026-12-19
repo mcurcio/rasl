@@ -92,8 +92,21 @@ import-linter does.
     `Start { seconds }` and `Stop { seconds }`, each eased over wall seconds, on any graph's
     clock, the show's (`""`) included; every graph inside follows. An unknown path is
     `ClockError::NoSuchClock`, and a rate or seconds that is not a finite number
-    `ClockError::Command`, logged (the call does not fail). A command holds until a
-    reload changes that clock's config rate.
+    `ClockError::Command`, both returned at once (a live clock's command is accepted and
+    waits until its input goes absent). An accepted command is still dropped when an update
+    in flight removes its clock or is rolled back. A clock is `commanded` while a `SetRate`
+    or `Stop` left it at a rate its plan does not say; `Start` back to the plan's rate, a
+    reload that edits its config rate, or its removal ends that.
+  - **Reads**: `RuntimeHandle::clocks()` gives every clock of the running plan
+    (`ClockReads`: the tick's wall time `at`, and per clock its path, parent, own rate, wall
+    rate, show time, plan rate, `commanded` and `live`; under a paused parent a clock reports
+    its own rate). The show thread writes its clock table into a triple buffer at the
+    statistics interval (0.1 s), sized by the control side and handed over with the plan,
+    without a lock or an allocation. `RuntimeHandle::clock_changes()` (a tokio watch) bumps
+    on a command, a reload's clocks, the end of an ease, and at the statistics interval while
+    any clock eases or follows a live input: on the show thread each table published wakes
+    the control side through the relayed bell, which bumps it. It closes when the runtime
+    is dropped.
   - **Reloads**: clocks match by path. A kept clock keeps its time, a new one starts at its
     outer graph's time, a removed graph's clock goes with its nodes, and a config rate edit
     eases over the update's transition from the moment the show takes the update (commands
@@ -259,7 +272,32 @@ import-linter does.
   page; unlike Python's, the socket runs subscriptions only and refuses an upgrade from
   another origin) and the built web UI from `RASL_UI_DIR`, else from `src/rasl/app/ui` of the
   checkout it was built from. Its
-  schema is Python's (`parity/schema.graphql`, checked by `rasl-app/tests/server.rs`). It
+  schema is Python's (`parity/schema.graphql`, checked by `rasl-app/tests/server.rs`) plus
+  the live parts Python's lacks: the `clocks` subscription (every clock, then again on each
+  bump of `clock_changes`, until the runtime is dropped), the `clock(graph, command)` mutation (`accepted`, or refused
+  `NO_SUCH_CLOCK` or `NOT_FINITE` at once), the `nodeEvents` subscription (every node's
+  state, then each event, and every node again after falling behind), `clockSources` on
+  `configGraph` (where each graph's rate is written: graph, node, type or nowhere), and the
+  clock edits (`setClockRate`, `removeClockRate`, `setClockInput`, `removeClockInput`), the
+  reload's change events (`changeEvents`, a union: STATUS first with the files and running
+  versions, `settled`, the last failure and the restart set; then SAVED, RELOADED with what
+  the update changed, RELOAD_FAILED with its `ReloadProblem` (a config problem placed in its
+  file, an unreadable root file, a refused update, a stopped run), SUPERSEDED, NEEDS_RESTART
+  and SETTLED as the publisher sends them; STATUS again after falling 64 events behind;
+  nothing under `--no-watch`), and the editor's preview (`previewFrames`: frames of up to 16
+  outputs at up to 600 times over a span of show time from a fresh start, for the saved
+  files or with an unsaved edit batch on the running graph, from `rasl-preview`'s
+  `PreviewService`, which the app starts beside the server for a watched config (one that
+  cannot start is logged and left off, and the preview is refused as under `--no-watch`;
+  the show runs on); a client that leaves drops its request, which stops its job; per output
+  its `seekability` (`SEEKABLE`, `FORWARD_ONLY`, `LIVE`, `UNKNOWN_OUTPUT`), payload type and
+  frames `[sample][row][column]`; a conflict, refused edit or build problem in `outcome`, as
+  `previewEdits` answers them; `stopped` `TOO_LARGE`, `CANCELLED` (a newer preview, from
+  any client, took its place) or `FAILED` with its reason; refused as edits are under
+  `--no-watch`; a request out of bounds is a GraphQL error). The web UI (`js/packages/web`)
+  reads the change events, node events, clocks and preview, and targets this server only (owner, 2026-12-18: "once we
+  switch to rust, I dont see us going backwards to python"); `configChanged` stays for the
+  recorded schema. Counts and sequence numbers past 32 bits are `Counter`, a decimal string. It
   reads only what the runtime publishes: the statistics (ticks run, the last pull of a rate
   driver, per-node metrics), the node ledger (disabled and unstarted nodes) and when ticks
   became due (`RuntimeHandle::run_started_at`), and the config reload's STATUS (the running

@@ -15,6 +15,10 @@
 //! panic's message; and plan updates (rasl-s7d). The failing node here fails with a static
 //! message, so a runtime that copied the message on every failure would be caught.
 //!
+//! The steady check also reads the show's clock table from another thread all along, and
+//! ticks while yet another holds the readers' lock: the show takes no lock to publish it. It
+//! counts each table into the mailbox that wakes the control side on the show thread, too.
+//!
 //! The third check runs nodes that fail and recover in turn: the events they write for the
 //! control side (`crate::ledger`) cost the tick no allocation either; draining them does,
 //! on the control side, between the measured ticks.
@@ -464,6 +468,7 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     };
     let (mut rt, _updater) = Runtime::new(plan, nodes, options).unwrap();
     tokio.block_on(rt.start_nodes()).unwrap();
+    let handle = rt.handle();
 
     // Another thread pushes all along, as an I/O task would
     let stop = Arc::new(AtomicBool::new(false));
@@ -482,6 +487,10 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     };
 
     let show = rt.show_mut();
+    // Each table also counts into the mailbox that wakes the control side, as on the show
+    // thread, on the show's relayed bell
+    let (published, mut tables) = rasl_graph::mailbox::mailbox(0u64, &show.bell);
+    drop(show.executor.clocks.signal_publishes(Some(published)));
     let mut due = show.due_times(false);
     let mut sinks = crate::timing::DueSinks::default();
     let run = |show: &mut crate::show::Show,
@@ -497,10 +506,51 @@ fn test_the_steady_show_loop_allocates_and_frees_nothing() {
     };
     // Warm up: buffers, maps and statistics reach their size
     run(show, &mut due, &mut sinks, 50);
+    tables.latest();
     let calls = allocations(|| run(show, &mut due, &mut sinks, 300));
-    stop.store(true, Ordering::Relaxed);
+    // The clocks' readers wait on nothing the show holds: with one reading all along, and
+    // the readers' lock held by another thread, the show still ticks and allocates nothing
+    let (reads, held, calls_read) = std::thread::scope(|scope| {
+        let reader = scope.spawn(|| {
+            let mut reads = 0usize;
+            while !stop.load(Ordering::Relaxed) {
+                reads += usize::from(handle.clocks().at > 0.0);
+            }
+            reads
+        });
+        let (ticked, done) = std::sync::mpsc::channel::<()>();
+        let (locked, is_locked) = std::sync::mpsc::channel::<()>();
+        let handle = &handle;
+        let holder = scope.spawn(move || {
+            let _guard = handle.clock_hub().hold();
+            locked.send(()).unwrap();
+            // A show that waited for this lock would never tick: let go after a while
+            done.recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok()
+        });
+        is_locked.recv().unwrap();
+        let calls = allocations(|| run(show, &mut due, &mut sinks, 300));
+        ticked.send(()).unwrap();
+        let held = holder.join().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        (reader.join().unwrap(), held, calls)
+    });
     pushing.join().unwrap();
     assert_eq!(calls, 0, "allocator calls in 300 steady ticks");
+    assert_eq!(
+        calls_read, 0,
+        "allocator calls in 300 ticks with clock readers"
+    );
+    assert!(held, "the show ticked while the readers' lock was held");
+    assert!(reads > 0, "the reader read published clock tables");
+    assert!(
+        tables.latest().1,
+        "the show counted the tables it published"
+    );
+    drop(rt.show_mut().executor.clocks.signal_publishes(None));
+    let live = handle.clocks();
+    let live = live.clocks.iter().find(|c| &*c.name == "live").unwrap();
+    assert!(live.live && live.show_time > 0.0, "{live:?}");
     tokio.block_on(rt.stop_nodes());
 }
 

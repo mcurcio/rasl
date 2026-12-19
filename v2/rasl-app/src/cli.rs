@@ -364,6 +364,22 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
     code
 }
 
+/// The editor's preview service, when it started. One that cannot start is logged and the
+/// show is served without it: `previewFrames` is then refused as under `--no-watch`, and
+/// the show and the editor's other parts run as usual.
+fn started_preview(
+    started: std::io::Result<rasl_preview::PreviewService>,
+) -> Option<Arc<rasl_preview::PreviewService>> {
+    match started {
+        Ok(service) => Some(Arc::new(service)),
+        Err(e) => {
+            tracing::error!(error = %e, "preview_start_error");
+            eprintln!("Warning: the editor's preview cannot start, so it is off: {e}");
+            None
+        }
+    }
+}
+
 /// How long exit waits for the runtime's blocking threads (a hung host lookup) after every
 /// node has stopped.
 const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
@@ -373,8 +389,9 @@ type Reload = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 's
 
 /// Run until SIGINT or SIGTERM, then stop every node (at a tick boundary) and close every
 /// resource. With `reload`, apply each load the config's watch hands over; with `api`,
-/// serve the web server on that host and port, reading `changes`, editing the config
-/// through `authoring` (a watched config's) and serving the web UI's files from `ui`; one
+/// serve the web server on that host and port, reading `changes`, editing and previewing
+/// the config through `authoring` (a watched config's; the preview service starts here, and
+/// one that cannot start is left off) and serving the web UI's files from `ui`; one
 /// that cannot listen there ends the run before it starts (exit code 1).
 async fn run_until_signal(
     mut runtime: rasl_runtime::Runtime,
@@ -390,6 +407,15 @@ async fn run_until_signal(
             Ok(listener) => {
                 let mut state = crate::server::AppState::new(runtime.handle(), changes);
                 if let Some(authoring) = authoring {
+                    // The editor's preview of the watched files, on its own idle thread
+                    let drafts = rasl_preview::SavedFiles {
+                        root: authoring.path().to_path_buf(),
+                    };
+                    if let Some(service) =
+                        started_preview(rasl_preview::PreviewService::start(Arc::new(drafts)))
+                    {
+                        state = state.with_preview(service);
+                    }
                     state = state.with_authoring(authoring);
                 }
                 let router = crate::server::router(state, Some(&ui));
@@ -472,6 +498,12 @@ mod tests {
 
     fn args(list: &[&str]) -> Result<Args, Exit> {
         parse(list.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn a_preview_that_cannot_start_is_served_without() {
+        let refused = std::io::Error::other("no threads");
+        assert!(started_preview(Err(refused)).is_none());
     }
 
     #[test]

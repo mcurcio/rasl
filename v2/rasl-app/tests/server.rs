@@ -1,5 +1,6 @@
 //! The web server (Python's `tests/app/server/test_app.py` and `test_graphql_api.py`): its
-//! schema is the one Python serves (`v2/parity/schema.graphql`), and a server on an ephemeral
+//! schema serves all of Python's (`v2/parity/schema.graphql`) and adds the live parts, and a
+//! server on an ephemeral
 //! port over a running graph answers `/health`, GraphQL queries and a `graphql-transport-ws`
 //! subscription.
 
@@ -15,7 +16,8 @@ use std::time::{Duration, Instant};
 use async_graphql::parser::types::{
     InputValueDefinition, ServiceDocument, TypeKind, TypeSystemDefinition,
 };
-use futures_util::{SinkExt, StreamExt};
+use common::{connect, receive, send};
+use futures_util::StreamExt;
 use rasl_app::engine::Engine;
 use rasl_app::server::{self, AppState};
 use rasl_config::reload::{publisher, Changes, FilesWriter, ReloadProblem, RunningWriter, Status};
@@ -39,14 +41,17 @@ fn input_value(v: &InputValueDefinition) -> String {
     format!("{}: {}{default}", v.name.node, v.ty.node)
 }
 
-/// A schema as one line per type and directive, keyed by name: every field with its
-/// arguments and type in written order, every enum value, input field and default, the
-/// directives on each type, and the descriptions. The printer's choices are left out: the
-/// order types are printed in, whitespace, the `schema { ... }` block when its roots are named
-/// `Query`, `Mutation` and `Subscription`, and the definitions of the directives every
-/// GraphQL schema has (`@skip`, `@include`, `@deprecated`, `@specifiedBy`); a directive
-/// definition's description is left out too.
-fn canonical(sdl: &str) -> BTreeMap<String, String> {
+/// A type or directive of a schema: its kind with its directives and description, and its
+/// members (fields with their arguments and type, input fields with their defaults, enum
+/// values; each with its description), in written order.
+type Definition = (String, Vec<String>);
+
+/// A schema as one [`Definition`] per type and directive, keyed by name. The printer's
+/// choices are left out: the order types are printed in, whitespace, the `schema { ... }`
+/// block when its roots are named `Query`, `Mutation` and `Subscription`, and the definitions
+/// of the directives every GraphQL schema has (`@skip`, `@include`, `@deprecated`,
+/// `@specifiedBy`); a directive definition's description is left out too.
+fn canonical(sdl: &str) -> BTreeMap<String, Definition> {
     let doc: ServiceDocument = async_graphql::parser::parse_schema(sdl).expect("SDL parses");
     let mut out = BTreeMap::new();
     for def in doc.definitions {
@@ -77,7 +82,10 @@ fn canonical(sdl: &str) -> BTreeMap<String, String> {
                     .collect();
                 out.insert(
                     format!("@{}", d.name.node),
-                    format!("({}) on {}", args.join(", "), locations.join(" | ")),
+                    (
+                        format!("({}) on {}", args.join(", "), locations.join(" | ")),
+                        Vec::new(),
+                    ),
                 );
             }
             TypeSystemDefinition::Type(t) => {
@@ -96,11 +104,11 @@ fn canonical(sdl: &str) -> BTreeMap<String, String> {
                         format!("@{}({})", d.node.name.node, args.join(", "))
                     })
                     .collect();
-                let body = match t.kind {
-                    TypeKind::Scalar => "scalar".to_owned(),
-                    TypeKind::Object(o) => {
-                        let fields: Vec<String> = o
-                            .fields
+                let (kind, members): (&str, Vec<String>) = match t.kind {
+                    TypeKind::Scalar => ("scalar", Vec::new()),
+                    TypeKind::Object(o) => (
+                        "type",
+                        o.fields
                             .iter()
                             .map(|f| {
                                 let f = &f.node;
@@ -114,27 +122,31 @@ fn canonical(sdl: &str) -> BTreeMap<String, String> {
                                     f.ty.node
                                 )
                             })
-                            .collect();
-                        format!("type {{ {} }}", fields.join("; "))
-                    }
-                    TypeKind::InputObject(i) => {
-                        let fields: Vec<String> =
-                            i.fields.iter().map(|f| input_value(&f.node)).collect();
-                        format!("input {{ {} }}", fields.join("; "))
-                    }
-                    TypeKind::Enum(e) => {
-                        let values: Vec<String> = e
-                            .values
+                            .collect(),
+                    ),
+                    TypeKind::InputObject(i) => (
+                        "input",
+                        i.fields.iter().map(|f| input_value(&f.node)).collect(),
+                    ),
+                    TypeKind::Enum(e) => (
+                        "enum",
+                        e.values
                             .iter()
                             .map(|v| v.node.value.node.to_string())
-                            .collect();
-                        format!("enum {{ {} }}", values.join(" "))
-                    }
-                    TypeKind::Interface(_) | TypeKind::Union(_) => format!("{:?}", t.kind),
+                            .collect(),
+                    ),
+                    TypeKind::Interface(_) => ("interface", Vec::new()),
+                    TypeKind::Union(u) => (
+                        "union",
+                        u.members.iter().map(|m| m.node.to_string()).collect(),
+                    ),
                 };
                 out.insert(
                     t.name.node.to_string(),
-                    format!("{body} {} {description:?}", directives.join(" ")),
+                    (
+                        format!("{kind} {} {description:?}", directives.join(" ")),
+                        members,
+                    ),
                 );
             }
         }
@@ -142,24 +154,97 @@ fn canonical(sdl: &str) -> BTreeMap<String, String> {
     out
 }
 
+/// What the Rust server serves beyond Python's schema: the live clocks, clock commands and
+/// node events, where the files write each clock's rate (with its edits), the reload's change
+/// events and the editor's preview.
+const ADDED: &[&str] = &[
+    "ChangeEvent",
+    "Clock",
+    "ClockCommandInput",
+    "ClockRefusal",
+    "ClockReply",
+    "ClockSource",
+    "ConfigGraph.clockSources",
+    "Counter",
+    "EaseInput",
+    "EditInput.removeClockInput",
+    "EditInput.removeClockRate",
+    "EditInput.setClockInput",
+    "EditInput.setClockRate",
+    "Mutation.clock",
+    "Mutation.previewFrames",
+    "NeedsRestartEvent",
+    "NodeCounts",
+    "NodeEvent",
+    "NodeEventKind",
+    "NodeState",
+    "PreviewInput",
+    "PreviewOutcome",
+    "PreviewOutput",
+    "PreviewStop",
+    "RateHome",
+    "RefusedProblem",
+    "ReloadFailedEvent",
+    "ReloadProblem",
+    "ReloadedEvent",
+    "RemoveClockInputInput",
+    "RemoveClockRateInput",
+    "RuntimeStoppedProblem",
+    "SavedEvent",
+    "Seekability",
+    "SetClockInputInput",
+    "SetClockRateInput",
+    "SetRateInput",
+    "SettledEvent",
+    "StatusEvent",
+    "Subscription.changeEvents",
+    "Subscription.clocks",
+    "Subscription.nodeEvents",
+    "SupersededEvent",
+    "UnreadableProblem",
+    "UpdateSummary",
+];
+
+/// Everything Python's server serves, the Rust server serves the same, so the web UI's
+/// queries stay valid against either; what it adds is [`ADDED`], and nothing else.
 #[test]
-fn test_the_schema_is_the_one_python_serves() {
+fn test_the_schema_serves_all_of_pythons_and_adds_only_the_live_parts() {
     let recorded_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity/schema.graphql");
     let recorded = std::fs::read_to_string(&recorded_path).expect("the recorded schema");
     let (want, got) = (canonical(&recorded), canonical(&server::sdl()));
-    let names: std::collections::BTreeSet<&String> = want.keys().chain(got.keys()).collect();
-    let differences: Vec<String> = names
-        .into_iter()
-        .filter(|name| want.get(*name) != got.get(*name))
-        .map(|name| {
-            format!(
-                "{name}\n  recorded: {:?}\n  served:   {:?}",
-                want.get(name),
-                got.get(name)
-            )
-        })
-        .collect();
+    let mut differences = Vec::new();
+    let mut added = Vec::new();
+    for (name, (head, members)) in &got {
+        let Some((want_head, want_members)) = want.get(name) else {
+            added.push(name.clone());
+            continue;
+        };
+        if head != want_head {
+            differences.push(format!(
+                "{name}\n  recorded: {want_head}\n  served:   {head}"
+            ));
+        }
+        for member in members {
+            if !want_members.contains(member) {
+                let field = member.split(['(', ':']).next().unwrap_or(member);
+                added.push(format!("{name}.{field}"));
+            }
+        }
+    }
+    for (name, (_, members)) in &want {
+        match got.get(name) {
+            None => differences.push(format!("{name} is not served")),
+            Some((_, served)) => differences.extend(
+                members
+                    .iter()
+                    .filter(|m| !served.contains(m))
+                    .map(|m| format!("{name}: {m} is not served as recorded")),
+            ),
+        }
+    }
     assert!(differences.is_empty(), "{}", differences.join("\n"));
+    added.sort();
+    assert_eq!(added, ADDED);
 }
 
 // -- a server over a running graph -----------------------------------------------------
@@ -625,6 +710,124 @@ async fn test_a_watched_config_reports_each_reload() {
     served.stop().await;
 }
 
+const CHANGE_EVENTS: &str = "subscription { changeEvents { __typename
+    ... on StatusEvent { files running settled restartChanges
+        lastFailure { __typename ... on ConfigProblem { message line } } }
+    ... on SavedEvent { files }
+    ... on ReloadedEvent { running update { added removed restarted updatedInPlace rerouted fadeSeconds } }
+    ... on ReloadFailedEvent { files running problem { __typename ... on ConfigProblem { message line } } }
+    ... on SupersededEvent { files }
+    ... on NeedsRestartEvent { files changes }
+    ... on SettledEvent { running } } }";
+
+/// `changeEvents` gives STATUS first, then each step of every change as the reload's
+/// publisher sends it: SAVED, RELOADED, SETTLED, a failure placed in the file, a superseded
+/// version and the restart set.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_change_events_give_status_then_each_step() {
+    let served = Served::start_with(
+        "changes",
+        Setup {
+            watched: true,
+            ..Setup::default()
+        },
+    )
+    .await;
+    let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
+    send(&mut socket, json!({ "type": "connection_init" })).await;
+    assert_eq!(receive(&mut socket).await["type"], "connection_ack");
+    send(
+        &mut socket,
+        json!({ "id": "1", "type": "subscribe", "payload": { "query": CHANGE_EVENTS } }),
+    )
+    .await;
+    let event = |message: Value| message["payload"]["data"]["changeEvents"].clone();
+    let started = served.changes.status().running.to_string();
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "StatusEvent", "files": started, "running": started,
+                "settled": true, "restartChanges": [], "lastFailure": null })
+    );
+    let version = |text: &str| {
+        let Load::Loaded { version, .. } = Load::of_texts(&[("c.conf", text)], "c.conf") else {
+            panic!("the files load");
+        };
+        version
+    };
+    let (files, running) = served.writers.as_ref().unwrap();
+    let v2 = version("graph { }\n");
+    files.saved(v2.clone());
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "SavedEvent", "files": v2.to_string() })
+    );
+    let update = rasl_config::reload::UpdateSummary {
+        removed: vec![Arc::from("a"), Arc::from("out")],
+        fade_seconds: 2.0,
+        ..Default::default()
+    };
+    running.reloaded(
+        v2.clone(),
+        update,
+        rasl_runtime::Generation::START,
+        Arc::default(),
+    );
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "ReloadedEvent", "running": v2.to_string(), "update": {
+            "added": [], "removed": ["a", "out"], "restarted": [], "updatedInPlace": [],
+            "rerouted": [], "fadeSeconds": 2.0 } })
+    );
+    running.settled(v2.clone());
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "SettledEvent", "running": v2.to_string() })
+    );
+    // A version that does not build: the problem placed in the file, the show on v2
+    let v3 = version("graph { node nope x; }\n");
+    files.saved(v3.clone());
+    receive(&mut socket).await;
+    running.reload_failed(
+        Some(v3.clone()),
+        ReloadProblem::Config(ConfigError::new("no such node type", 1, None)),
+    );
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "ReloadFailedEvent", "files": v3.to_string(),
+                "running": v2.to_string(), "problem": {
+                    "__typename": "ConfigProblem", "message": "no such node type", "line": 1 } })
+    );
+    files.superseded(v3.clone());
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "SupersededEvent", "files": v3.to_string() })
+    );
+    running.needs_restart(v2.clone(), vec!["changed ui port".to_owned()]);
+    assert_eq!(
+        event(receive(&mut socket).await),
+        json!({ "__typename": "NeedsRestartEvent", "files": v2.to_string(),
+                "changes": ["changed ui port"] })
+    );
+    // A second subscriber starts from STATUS now: the failure and the restart set
+    let mut late = connect(served.addr, Some("graphql-transport-ws")).await;
+    send(&mut late, json!({ "type": "connection_init" })).await;
+    receive(&mut late).await;
+    send(
+        &mut late,
+        json!({ "id": "1", "type": "subscribe", "payload": { "query": CHANGE_EVENTS } }),
+    )
+    .await;
+    assert_eq!(
+        event(receive(&mut late).await),
+        json!({ "__typename": "StatusEvent", "files": v3.to_string(), "running": v2.to_string(),
+                "settled": true, "restartChanges": ["changed ui port"], "lastFailure": {
+                    "__typename": "ConfigProblem", "message": "no such node type", "line": 1 } })
+    );
+    socket.close(None).await.unwrap();
+    late.close(None).await.unwrap();
+    served.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn test_fastapis_generated_api_pages_are_off() {
     let served = Served::start("pages").await;
@@ -635,42 +838,6 @@ async fn test_fastapis_generated_api_pages_are_off() {
 }
 
 // -- the subscription ------------------------------------------------------------------
-
-type Socket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
-
-async fn connect(addr: SocketAddr, protocol: Option<&str>) -> Socket {
-    let mut request = format!("ws://{addr}/graphql")
-        .into_client_request()
-        .unwrap();
-    if let Some(protocol) = protocol {
-        request
-            .headers_mut()
-            .insert("Sec-WebSocket-Protocol", protocol.parse().unwrap());
-    }
-    tokio_tungstenite::connect_async(request).await.unwrap().0
-}
-
-async fn send(socket: &mut Socket, message: Value) {
-    socket
-        .send(Message::Text(message.to_string().into()))
-        .await
-        .unwrap();
-}
-
-/// The next text message, as JSON (pings skipped), within 10 s.
-async fn receive(socket: &mut Socket) -> Value {
-    loop {
-        let message = tokio::time::timeout(Duration::from_secs(10), socket.next())
-            .await
-            .expect("a message within 10 s")
-            .expect("the socket is open")
-            .expect("a message");
-        if let Message::Text(text) = message {
-            return serde_json::from_str(&text).unwrap();
-        }
-    }
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn test_the_metrics_stream_emits_a_snapshot_at_once() {
@@ -883,5 +1050,82 @@ async fn test_a_subscriber_that_never_initialises_is_closed() {
         }
         other => panic!("{other:?}"),
     }
+    served.stop().await;
+}
+
+/// The next `clocks` list sent on `socket` for subscription `id`.
+async fn next_clocks(socket: &mut common::Socket, id: &str) -> Value {
+    let next = receive(socket).await;
+    assert_eq!(
+        (&next["type"], &next["id"]),
+        (&json!("next"), &json!(id)),
+        "{next}"
+    );
+    next["payload"]["data"]["clocks"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_clock_command_reaches_every_clocks_subscriber() {
+    let served = Served::start("clocks").await;
+    served.ticked(2).await;
+    let mut sockets = Vec::new();
+    for _ in 0..2 {
+        let mut socket = connect(served.addr, Some("graphql-transport-ws")).await;
+        send(&mut socket, json!({ "type": "connection_init" })).await;
+        assert_eq!(receive(&mut socket).await["type"], "connection_ack");
+        send(
+            &mut socket,
+            json!({ "id": "1", "type": "subscribe", "payload": {
+                "query": "subscription { clocks { graph parent rate planRate commanded live } }"
+            }}),
+        )
+        .await;
+        let first = next_clocks(&mut socket, "1").await;
+        assert_eq!(
+            first,
+            json!([{ "graph": "", "parent": null, "rate": 1.0, "planRate": 1.0,
+                     "commanded": false, "live": false }]),
+            "the full list at once"
+        );
+        sockets.push(socket);
+    }
+
+    let reply = served
+        .query(r#"mutation { clock(graph: "", command: { setRate: { rate: 0.5, seconds: 0 } }) { accepted refusal } }"#)
+        .await;
+    assert_eq!(reply["clock"], json!({ "accepted": true, "refusal": null }));
+    for socket in &mut sockets {
+        // The list is sent again on the command, then until the show has moved to it
+        let clocks = next_clocks(socket, "1").await;
+        assert_eq!(clocks[0]["commanded"], true, "{clocks}");
+        loop {
+            let clocks = next_clocks(socket, "1").await;
+            assert_eq!(clocks[0]["commanded"], true, "{clocks}");
+            if clocks[0]["rate"] == 0.5 {
+                assert_eq!(clocks[0]["planRate"], 1.0, "{clocks}");
+                break;
+            }
+        }
+    }
+    for mut socket in sockets {
+        socket.close(None).await.unwrap();
+    }
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_a_command_for_a_clock_the_show_does_not_have_is_refused() {
+    let served = Served::start("no-clock").await;
+    let reply = served
+        .query(r#"mutation { clock(graph: "nope", command: { stop: { seconds: 0 } }) { accepted refusal } }"#)
+        .await;
+    assert_eq!(
+        reply["clock"],
+        json!({ "accepted": false, "refusal": "NO_SUCH_CLOCK" })
+    );
+    assert!(
+        served.handle.clocks().clocks.iter().all(|c| !c.commanded),
+        "nothing was commanded"
+    );
     served.stop().await;
 }

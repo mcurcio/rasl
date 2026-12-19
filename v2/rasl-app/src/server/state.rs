@@ -1,5 +1,7 @@
-//! What the web server reads: the runtime's published statistics and node states (through
-//! its [`RuntimeHandle`]) and the config reload's STATUS and events ([`Changes`]). A port of
+//! What the web server reads: the runtime's published statistics, node states, node events
+//! and clocks (through its [`RuntimeHandle`], which also takes clock commands) and the config
+//! reload's STATUS and events ([`Changes`]), and the editor's preview service
+//! ([`PreviewService`], off the show). A port of
 //! `rasl/app/server/state.py`.
 //!
 //! Every read is of a copy the runtime has published (the statistics' triple buffer, the
@@ -12,6 +14,7 @@ use std::time::Instant;
 
 use rasl_config::edit::Authoring;
 use rasl_config::reload::{Changes, RunningGraph};
+use rasl_preview::PreviewService;
 use rasl_runtime::{NodeState, RuntimeHandle, Stats};
 
 use super::health::{assess, HealthReport, Snapshot};
@@ -22,7 +25,18 @@ pub struct AppState {
     handle: RuntimeHandle,
     changes: Changes,
     authoring: Option<Authoring>,
+    preview: Option<Previews>,
     started: Instant,
+}
+
+/// The preview service, shared by every request.
+#[derive(Clone)]
+struct Previews(Arc<PreviewService>);
+
+impl std::fmt::Debug for Previews {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PreviewService")
+    }
 }
 
 impl AppState {
@@ -33,6 +47,7 @@ impl AppState {
             handle,
             changes,
             authoring: None,
+            preview: None,
             started: Instant::now(),
         }
     }
@@ -43,6 +58,20 @@ impl AppState {
     pub fn with_authoring(mut self, authoring: Authoring) -> Self {
         self.authoring = Some(authoring);
         self
+    }
+
+    /// The same state, previewing the watched config's outputs through `service`
+    /// (`previewFrames`); without it, a preview is refused as edits are (`--no-watch`).
+    #[must_use]
+    pub fn with_preview(mut self, service: Arc<PreviewService>) -> Self {
+        self.preview = Some(Previews(service));
+        self
+    }
+
+    /// The preview service, or `None` when the config is not watched or the service did not
+    /// start.
+    pub fn preview(&self) -> Option<&PreviewService> {
+        self.preview.as_ref().map(|p| &*p.0)
     }
 
     /// The edits of the watched config, or `None` when the config is not watched.
@@ -58,6 +87,12 @@ impl AppState {
     /// The config reload's STATUS and events.
     pub fn changes(&self) -> &Changes {
         &self.changes
+    }
+
+    /// The runtime: its clocks, clock commands and node events, which the server passes on
+    /// as they are.
+    pub fn runtime(&self) -> &RuntimeHandle {
+        &self.handle
     }
 
     /// The statistics the show last published.

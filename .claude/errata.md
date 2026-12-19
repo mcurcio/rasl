@@ -602,3 +602,64 @@ Unit 5 ports `configGraph`, `previewEdits`, `applyEdits` and `previewNode` (Pyth
   3. knobly's `save()` does not return the saved graph's version, so `ConfigEditor::apply`
      loads the files again for it (above).
   4. Python's server runs mutations over the WebSocket and checks no `Origin` (above).
+
+## E27. Editor API unit 4, server half (2026-12-18): where units47/design.html's interfaces differ from what was built
+
+- **The schema parity test.** The page keeps "today's schema otherwise" but adds types and
+  fields Python's SDL (`v2/parity/schema.graphql`) lacks, and `rasl-app/tests/server.rs`
+  required the two to be equal. The test now requires every Python type and member to be
+  served unchanged, and the added types to be exactly the listed live ones
+  (`test_the_schema_serves_all_of_pythons_and_adds_only_the_live_parts`).
+- **Two `ClockSource`s.** `rasl_config::structure::ClockSource` already names a live rate
+  input's source; the page's files-view `ClockSource` lives in `rasl_config::view` beside it.
+  Same name, two meanings, distinct modules.
+- **`ClockCommand` input and `counts` are not given.** Built as a oneof
+  `{ setRate: { rate, seconds }, start: { seconds }, stop: { seconds } }` (seconds required)
+  and `counts: NodeCounts` with `Counter` fields.
+- **`NodeState` has no CREATED.** The runtime's `Created` (a node made, never started) is
+  never what an event or snapshot reports; `nodeEvents` skips one rather than invent a value.
+- **`NOT_FINITE` is nearly unreachable over GraphQL.** JSON and GraphQL's Float carry no NaN
+  or infinity; the refusal stays for completeness (and the runtime test covers NaN).
+- **`NOWHERE` "reaches one clock" is false for a node line in a type body.** Writing a
+  nested node's rate where the files say nowhere writes the type's node line when the node
+  sits in a type body, which moves every instance of that type.
+- **`clock_sources(view)`** is a getter: the sources are computed with the view
+  (`describe_config`), as the expansion knows where each rate came from.
+- **Paused parent.** "A clock under a paused parent reports its own rate" needed a fix in
+  `rasl-signal`'s `ClockSchedule::step`: its closed form derived the own rate as
+  `time.rate / parent.rate`, which kept a stale value while the parent's rate was 0. It now
+  reads the schedule's own rate (`own_rate_at`). Behaviour change on that path only.
+- **"A command ends on a rollback"** is read as: a command held while an update waits is
+  dropped by its rollback (never commanded); a command before the update survives the
+  rollback (the show still runs it). The system page says the same.
+- **Refusal moved from the log to the caller.** `RuntimeHandle::clock` checks the name and
+  numbers against the clocks the control side holds now; `rasl-app/tests/reload.rs`'s test
+  of the logged refusal became `a_command_for_a_graph_a_reload_removed_is_refused`.
+
+## E28. Editor API unit 7 (2026-12-19): where units47/design.html and the system page differ from what was built
+
+- **Q1 is moot.** The page recommended feature detection and a second (Python) path; the
+  owner's answer (2026-12-18: "once we switch to rust, I dont see us going backwards to
+  python, so dont waste cycles on backward compatibilty") made the editor Rust-only. The
+  browser test now starts the Rust binary (`v2/target/release/rasl`, CI builds it in the
+  "Web editor (browser)" job) instead of `uv run rasl`. Two of its expectations were
+  Python's: the ConsoleSink row's summary (Rust node types have none: rasl-w7a1) and 18
+  handles (Rust's Waveform has a third input, `cycle`: 19).
+- **`previewFrames` shape.** The system page sketched `{ outcome: EditOutcome; outputs: {
+  output, seekability, frames } }`. Built with that, plus `payloadType` per output (the
+  strip needs it to draw a colour), `times`, and `stopped` (`TOO_LARGE`, `CANCELLED`,
+  `FAILED`) with `reason`, for the service's errors that are not about the files. A request
+  out of bounds (no outputs, too many samples, a span backwards) is a GraphQL error, not an
+  answer. `graphType` is not taken: the preview service previews only the running graph's
+  batches (rasl-zd1p).
+- **`ReloadedEvent` carries no `generation`**, and STATUS no `watching`: both are
+  runtime-internal; the page lists neither.
+- **The nested graph's header control** (page: "▶ speed 0.5×" on the box) has play and pause
+  only, as patchbay's Transport docs ask for a node header; the rate, the note and Keep are
+  in the inspector's Clock section, and the note is the small control's tooltip.
+- **Clock under a paused parent.** `Clock.rate` is the own rate (the page's rule), so a
+  nested graph inside a paused show reads "running" (rasl-w7a4).
+- **Keep for NOWHERE inside a type body** writes the type's node line (as E27 says), which
+  moves every instance of the type, not one clock.
+- **`configChanged` stays on the server**, unused by the UI, because the schema parity test
+  requires Python's recorded schema (rasl-w7a2).

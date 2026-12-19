@@ -15,6 +15,10 @@
 //! ([`crate::frames`]). Each node of a graph type in the running graph carries its own inner
 //! graph ([`InnerView`]): what the editor shows when it expands that one node in place.
 //!
+//! Each graph's clock says where its rate is written ([`clock_sources`]): the running
+//! graph's own `clock` block, a nested graph's node line, its type's body, or nowhere (rate
+//! 1). That is what the files say, apart from what runs: after a failed reload the two differ.
+//!
 //! The view is what [`crate::edit`] edits: its `version` is the one an edit batch is made
 //! against.
 
@@ -28,6 +32,7 @@ use crate::build::{connect_lines, make_node};
 use crate::connect::parse_connect_directive;
 use crate::document::{children, include_chain, line_of, use_origin};
 use crate::error::ConfigError;
+pub use crate::expand::RateHome;
 use crate::expand::{
     expand, expand_as_written, expand_type, path_id, ExpandedNode, Expansion, NodeOfType,
     OutputTarget, PlanNodeKind, GRAPH_INPUT_PORT,
@@ -247,6 +252,54 @@ pub struct ConfigView {
     pub graph_types: Vec<GraphTypeView>,
     /// The included files that hold the running graph's nodes.
     pub frames: Vec<Frame>,
+    /// Where each graph's clock rate is written ([`clock_sources`]); empty when the graph
+    /// lines do not read.
+    pub clocks: Vec<ClockSource>,
+}
+
+/// Where one graph's clock rate is written in the files: what an edit of that rate
+/// ([`crate::edit::Edit::SetClockRate`]) names. Apart from the running show: after a failed
+/// reload the two differ.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClockSource {
+    /// The graph's path: `""` for the show's, a nested graph's path id (`left/inner`).
+    pub graph: String,
+    /// The rate the files give it, against its outer graph's clock (1 when written nowhere).
+    pub rate: f64,
+    /// Where that rate is written.
+    pub written_at: RateHome,
+    /// The graph type whose body holds it: the type's own `clock` block for
+    /// [`RateHome::Type`]; the body the nested graph's node line is written in for
+    /// [`RateHome::Node`] and [`RateHome::Nowhere`]; `None` in the running graph. An edit
+    /// of the rate is sent with this type as its graph.
+    pub type_name: Option<String>,
+    /// The nested graph's node line, by its id where it is written, for [`RateHome::Node`]
+    /// and [`RateHome::Nowhere`]; `None` for the show's clock and a type's default.
+    pub node: Option<String>,
+}
+
+/// Where each graph's clock rate is written, the show's first, then each nested graph's,
+/// parents first (the order the built plan declares its clocks in).
+pub fn clock_sources(view: &ConfigView) -> Vec<ClockSource> {
+    view.clocks.clone()
+}
+
+/// Every graph's [`ClockSource`] in `expansion`.
+fn clock_sources_of(expansion: &Expansion<'_>) -> Vec<ClockSource> {
+    expansion
+        .clocks
+        .iter()
+        .map(|clock| ClockSource {
+            graph: clock.path_id.clone(),
+            rate: clock.rate,
+            written_at: clock.rate_home,
+            type_name: clock.written_in.clone(),
+            node: match clock.rate_home {
+                RateHome::Node | RateHome::Nowhere => clock.node.clone(),
+                RateHome::Graph | RateHome::Type => None,
+            },
+        })
+        .collect()
 }
 
 /// Why there is no view.
@@ -822,6 +875,7 @@ pub fn describe_written(written: &WrittenConfig) -> Result<ConfigView, ViewError
                 error: Some(error),
                 graph_types: Vec::new(),
                 frames: Vec::new(),
+                clocks: Vec::new(),
             })
         }
     };
@@ -859,6 +913,7 @@ pub fn describe_written(written: &WrittenConfig) -> Result<ConfigView, ViewError
         error,
         graph_types,
         frames: frames_of(&chains),
+        clocks: clock_sources_of(&expansion),
     })
 }
 

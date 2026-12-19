@@ -11,6 +11,12 @@
 //! or, sent with a graph type's name, that type's graph, by its local ids; the type's own
 //! edits ([`Edit::is_type_edit`]) need it.
 //!
+//! A clock edit ([`Edit::SetClockRate`] ... [`Edit::RemoveClockInput`]) writes a
+//! `clock { ... }` block: a nested graph's node line's, or the edited graph's own (the
+//! running graph's sets the show's clock; a graph type's body sets its default). It checks
+//! nothing the build checks: a rate, a live input or a block where the config takes none
+//! is refused by the dry-run build, as in a file written by hand.
+//!
 //! Where a new node goes: in the block of the nodes the batch connects it to; after the last
 //! node it reads from, in the order the graph lists them; else before the first node that
 //! reads from it; else, sent with a frame, at the end of the last unnamed `graph` block in
@@ -38,7 +44,7 @@ use crate::load::FilesVersion;
 use crate::py::repr;
 use crate::structure::{
     built_in_type, node_id_of, parse_port_ref, read_graph_lines, GraphLines, GraphType, NodeLine,
-    PortRef, ROUTING_KEYWORDS, WRITTEN_ID,
+    PortRef, CLOCK, ROUTING_KEYWORDS, WRITTEN_ID,
 };
 use crate::tree::{Directive, Rendered};
 use crate::written::{
@@ -175,6 +181,36 @@ pub enum Edit {
     },
     /// Remove the graph type being edited; refused while any node is of the type.
     RemoveGraphType,
+    /// Set a clock's rate, `rate <r>;` in a `clock { ... }` block: a nested graph's node
+    /// line's, or (`node` `None`) the edited graph's own (the running graph's, the show's
+    /// clock; a graph type's body's, the type's default). The block is added when there is
+    /// none.
+    SetClockRate {
+        /// The nested graph's node, or `None` for the edited graph's own clock.
+        node: Option<String>,
+        /// The rate, as config text (a number, 0 or more).
+        rate: String,
+    },
+    /// Remove a clock's `rate` line (and its `clock` block, when that was its only line):
+    /// the rate falls back to the type's default, then 1.
+    RemoveClockRate {
+        /// The nested graph's node, or `None` for the edited graph's own clock.
+        node: Option<String>,
+    },
+    /// Set a nested graph's live rate input, `connect <node>[.<port>];` in its node line's
+    /// `clock { ... }` block, added when there is none.
+    SetClockInput {
+        /// The nested graph's node.
+        node: String,
+        /// What it reads, in config notation, as its other `connect` lines name nodes.
+        source: String,
+    },
+    /// Remove a nested graph's live rate input (and its `clock` block, when that was its
+    /// only line).
+    RemoveClockInput {
+        /// The nested graph's node.
+        node: String,
+    },
 }
 
 impl Edit {
@@ -197,6 +233,10 @@ impl Edit {
             Edit::RemoveParam { .. } => "RemoveParam",
             Edit::RenameGraphType { .. } => "RenameGraphType",
             Edit::RemoveGraphType => "RemoveGraphType",
+            Edit::SetClockRate { .. } => "SetClockRate",
+            Edit::RemoveClockRate { .. } => "RemoveClockRate",
+            Edit::SetClockInput { .. } => "SetClockInput",
+            Edit::RemoveClockInput { .. } => "RemoveClockInput",
         }
     }
 
@@ -568,6 +608,11 @@ fn apply_edits(
     Ok(nodes_of_type)
 }
 
+/// A `clock` block's rate line.
+const RATE: &str = "rate";
+/// A `clock` block's live rate input line.
+const CONNECT: &str = "connect";
+
 fn refused(index: usize, message: &str) -> EditError {
     EditError::Refused {
         index,
@@ -796,6 +841,12 @@ impl<'a, 't> Batch<'a, 't> {
             Edit::RemoveParam { name } => self.remove_param(name),
             Edit::RenameGraphType { new_name } => self.rename_graph_type(new_name),
             Edit::RemoveGraphType => self.remove_graph_type(),
+            Edit::SetClockRate { node, rate } => self.set_clock_line(node.as_deref(), RATE, rate),
+            Edit::RemoveClockRate { node } => self.remove_clock_line(node.as_deref(), RATE),
+            Edit::SetClockInput { node, source } => {
+                self.set_clock_line(Some(node), CONNECT, source)
+            }
+            Edit::RemoveClockInput { node } => self.remove_clock_line(Some(node), CONNECT),
         }
     }
 
@@ -1717,5 +1768,98 @@ impl<'a, 't> Batch<'a, 't> {
         self.editable(&t.directive, &format!("The line 'graph {}'", t.name))?
             .remove()
             .map_err(|e| self.text_refused(&e, ""))
+    }
+
+    // -- clocks ------------------------------------------------------------------------
+
+    /// A clock edit's `clock` block, if written, and what messages call it: the node
+    /// `node`'s (`None`: the edited graph's own).
+    fn clock_block(
+        &self,
+        node: Option<&str>,
+    ) -> Result<(Option<Directive<'t>>, String), EditError> {
+        match node {
+            Some(id) => {
+                let line = self.node(id)?;
+                let block = children(&line, Some(CLOCK)).first().copied();
+                Ok((block, format!("Node '{id}' clock")))
+            }
+            None => match self.graph_type {
+                None => Ok((
+                    self.lines.clock.as_ref().map(|c| c.directive),
+                    "The show's clock".to_owned(),
+                )),
+                Some(t) => Ok((
+                    t.clock.as_ref().map(|c| c.directive),
+                    format!("graph {}'s clock", t.name),
+                )),
+            },
+        }
+    }
+
+    /// Write `<key> <values>;` in a clock's `clock` block (see [`Edit::SetClockRate`]): on
+    /// its line of that key, else added to the block, else in a new block, which goes into
+    /// the node's block before its `connect` lines, or at the top of the edited graph's
+    /// block.
+    fn set_clock_line(&self, node: Option<&str>, key: &str, values: &str) -> Result<(), EditError> {
+        let (block, what) = self.clock_block(node)?;
+        let line = format!("{key} {values};");
+        let Some(block) = block else {
+            let text = format!("{CLOCK} {{\n    {line}\n}}");
+            return match node {
+                Some(id) => self.add_setting(id, &text, values),
+                None => self.add_to_top(&text, values),
+            };
+        };
+        if let Some(existing) = children(&block, Some(key)).first() {
+            let statement = self.editable(existing, &format!("The line '{key}' of {what}"))?;
+            return set_statement(&statement, values).map_err(|e| self.text_refused(&e, values));
+        }
+        let statement = self.editable(&block, &format!("The block of {what}"))?;
+        let done = match statement.block() {
+            None => add_block(&statement, &line),
+            Some(lines) => lines.add_statements(&config_text(&line)).map(|_| ()),
+        };
+        done.map_err(|e| self.text_refused(&e, values))
+    }
+
+    /// Remove a clock's `<key>` line, and its `clock` block when that was its only line.
+    fn remove_clock_line(&self, node: Option<&str>, key: &str) -> Result<(), EditError> {
+        let (block, what) = self.clock_block(node)?;
+        let lines = block.map(|b| children(&b, None)).unwrap_or_default();
+        let Some(found) = lines.iter().find(|l| l.name() == key) else {
+            return Err(self.refuse(&format!("{what} has no line '{key}'")));
+        };
+        let doomed = match block {
+            Some(block) if lines.len() == 1 => block,
+            _ => *found,
+        };
+        self.editable(&doomed, &format!("The line '{key}' of {what}"))?
+            .remove()
+            .map_err(|e| self.text_refused(&e, ""))
+    }
+
+    /// Add `line` at the top of the edited graph's block: the running graph's, as an added
+    /// node with no connection is placed ([`Batch::add_to_block`]), or the graph type's.
+    fn add_to_top(&self, line: &str, what: &str) -> Result<(), EditError> {
+        let graph_line = match self.graph_type {
+            None => {
+                let in_root: Vec<&Directive<'t>> = self
+                    .lines
+                    .blocks
+                    .iter()
+                    .filter(|b| frame_id(&include_chain(b)).is_none())
+                    .collect();
+                let block = in_root.last().copied().unwrap_or(&self.lines.blocks[0]);
+                self.editable(block, "The graph block")?
+            }
+            Some(t) => self.editable(&t.directive, &format!("The line 'graph {}'", t.name))?,
+        };
+        let block = graph_line.block().expect("a rendered graph block has one");
+        let done = match block.statements().first() {
+            Some(first) => first.insert_before(&config_text(line)).map(|_| ()),
+            None => block.add_statements(&config_text(line)).map(|_| ()),
+        };
+        done.map_err(|e| self.text_refused(&e, what))
     }
 }

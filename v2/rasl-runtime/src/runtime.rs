@@ -18,7 +18,7 @@ use rasl_graph::{commit_update, Node, NodeError, TickContext};
 use tokio::sync::{oneshot, Notify};
 
 use crate::clock::{Clock, SystemClock};
-use crate::clocks::{check_clocks, ClockCommand, ClockControl, ClockError};
+use crate::clocks::{check_clocks, ClockCommand, ClockControl, ClockError, ClockHub, ClockReads};
 use crate::diagnostics::TimingStats;
 use crate::events::event_rings;
 use crate::executor::{panicked, Executor};
@@ -208,6 +208,10 @@ pub(crate) struct Shared {
     /// ([`CONTROL_POLL`]) rather than being woken by them: a test hook (R2).
     #[cfg(test)]
     pub(crate) settled_by_backstop: AtomicU64,
+    /// When not 0, the control side's backstop wait in milliseconds instead of
+    /// [`CONTROL_POLL`]: a test hook that shows what an event, not the poll, drives (R2).
+    #[cfg(test)]
+    pub(crate) control_poll_ms: AtomicU64,
 }
 
 impl Shared {
@@ -217,6 +221,18 @@ impl Shared {
 
     fn stopping(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+
+    /// How long the control side waits, at most, for an event on the show thread.
+    fn control_poll(&self) -> Duration {
+        #[cfg(test)]
+        {
+            let ms = self.control_poll_ms.load(Ordering::SeqCst);
+            if ms > 0 {
+                return Duration::from_millis(ms);
+            }
+        }
+        CONTROL_POLL
     }
 
     /// Note that ticks are due from `now` on: the run began, or a swap installed a new plan
@@ -234,6 +250,7 @@ pub struct RuntimeHandle {
     stats: Arc<Mutex<MailboxReader<Stats>>>,
     ledger: Arc<Ledger>,
     clock: Arc<dyn Clock>,
+    clocks: Arc<ClockHub>,
 }
 
 impl std::fmt::Debug for RuntimeHandle {
@@ -251,19 +268,48 @@ impl RuntimeHandle {
     /// stays continuous unless the control side is late by more than that lead: then a
     /// stepped `SetRate` or `Stop` jumps show time by the rate change times the lateness
     /// (eased commands start at the rate showing, so their error is tiny). A command holds
-    /// until a plan update edits that clock's config rate (decision 9).
+    /// until a plan update edits that clock's config rate (decision 9). On a clock that
+    /// follows a live rate input it is accepted and takes effect once the input goes absent.
     ///
-    /// This call does not fail: the command is checked when it is applied, and refused
-    /// with a logged `clock_command_refused` when the running plan declares no such clock
-    /// ([`ClockError::NoSuchClock`]) or its rate or seconds is not a finite number
-    /// ([`ClockError::Command`]).
-    pub fn clock(&self, clock: &str, command: ClockCommand) {
+    /// # Errors
+    /// Checked at once against the clocks the control side holds now:
+    /// [`ClockError::NoSuchClock`] when there is no clock at path `clock` (while a plan update
+    /// is in flight, its clocks); [`ClockError::Command`] when the rate or seconds is not a
+    /// finite number. An accepted command can still be dropped, and logged
+    /// (`clock_command_refused`, `clock_command_dropped`), when an update in flight removes
+    /// the clock or is rolled back.
+    pub fn clock(&self, clock: &str, command: ClockCommand) -> Result<(), ClockError> {
+        self.clocks.check(clock, &command)?;
         self.shared
             .clock_commands
             .lock()
             .expect("clock commands lock")
             .push((clock.to_owned(), command));
         self.shared.wake.notify_one();
+        Ok(())
+    }
+
+    /// Every clock of the running plan, as the show last published them (at most
+    /// [`Show::STATS_INTERVAL`] seconds old while ticks run, and fresh after a plan update
+    /// that changes the clocks), joined with the names, rates and commands the control side
+    /// keeps for those clocks. The show never waits for a reader.
+    pub fn clocks(&self) -> ClockReads {
+        self.clocks.reads()
+    }
+
+    /// A watch that changes whenever [`RuntimeHandle::clocks`] has news: a command applied
+    /// or held, an update's clocks taken or dropped, and every table the show publishes
+    /// while a clock eases (up to the first table after the ease ends) or follows a live
+    /// rate input. Its value is a counter; only that it changed means anything. It closes
+    /// when the [`Runtime`] is dropped (a handle does not keep it open).
+    pub fn clock_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.clocks.subscribe()
+    }
+
+    /// What this handle reads the clocks through.
+    #[cfg(test)]
+    pub(crate) fn clock_hub(&self) -> &Arc<ClockHub> {
+        &self.clocks
     }
 
     /// Stop the run at the next tick boundary: every node is stopped and every resource closed.
@@ -440,8 +486,11 @@ impl Runtime {
                 .into());
             }
         }
+        // The show's mailboxes (its clock table included) only mark their readers: the relay,
+        // not the show, wakes them
+        let (bell, relay) = Bell::relayed();
         let (clocks, show_clocks) =
-            ClockControl::new(&plan.clocks, &plan.clock_inputs, options.transition);
+            ClockControl::new(&bell, &plan.clocks, &plan.clock_inputs, options.transition);
         let hub = PushHub::new();
         let ledger = Ledger::with_clock(Arc::clone(&clock));
         let mut map = NodeMap::new();
@@ -463,7 +512,6 @@ impl Runtime {
         let plan = Arc::new(plan);
         let mut pushes = PushIntake::new(Arc::clone(&hub));
         pushes.add(hub.take_new());
-        let (bell, relay) = Bell::relayed();
         let (trash, trash_bin) = trash(&bell);
         let mut executor = Executor::new(options.max_consecutive_errors, pushes, trash);
         // Every node has its statistics entry from the start, and so does every slot of the
@@ -565,6 +613,7 @@ impl Runtime {
             stats: Arc::clone(&self.stats),
             ledger: Arc::clone(&self.ledger),
             clock: Arc::clone(&self.clock),
+            clocks: Arc::clone(self.clocks.hub()),
         }
     }
 
@@ -585,9 +634,11 @@ impl Runtime {
         self.ledger.drain()
     }
 
-    /// Send the nodes' latest events if [`Runtime::EVENT_INTERVAL`] has passed.
+    /// Send the nodes' latest events if [`Runtime::EVENT_INTERVAL`] has passed, and take the
+    /// clock watch's turn.
     fn publish_events_due(&mut self) {
         self.apply_clock_commands();
+        self.clocks.watch_due();
         if self.clock.now() - self.events_at >= Self::EVENT_INTERVAL {
             self.publish_events();
         }
@@ -994,6 +1045,9 @@ impl Runtime {
         // A reply wakes this side through the show's bell, so the show takes no lock: the
         // relay thread does the waking
         let (replied, mut replies_seen) = mailbox(0u64, &self.bell);
+        // So does each clock table the show publishes: the clock watch's turn follows it
+        let (published, mut tables_seen) = mailbox(0u64, &self.bell);
+        drop(show.executor.clocks.signal_publishes(Some(published)));
         // The show thread logs into rings the control side drains (crate::events)
         let (subscriber, mut events) = event_rings(tracing::level_filters::LevelFilter::current());
         let thread = std::thread::Builder::new()
@@ -1051,8 +1105,8 @@ impl Runtime {
             // Also lets the show send a reply it held while this side's queue was full
             show_thread.unpark();
             // Woken by a request, a reply, or the next retry; the poll is only a backstop
-            let retry_in =
-                (self.next_retry_at() - self.clock.now()).clamp(0.0, CONTROL_POLL.as_secs_f64());
+            let retry_in = (self.next_retry_at() - self.clock.now())
+                .clamp(0.0, self.shared.control_poll().as_secs_f64());
             let wait = if queued.is_empty() {
                 Duration::from_secs_f64(retry_in)
             } else {
@@ -1064,6 +1118,7 @@ impl Runtime {
                 biased;
                 () = self.shared.wake.notified() => {}
                 _ = replies_seen.next() => {}
+                _ = tables_seen.next() => {}
                 () = self.trash.half_full() => {}
                 () = tokio::time::sleep(wait) => flight.by_backstop = true,
             }
@@ -1074,7 +1129,13 @@ impl Runtime {
         events.drain();
         self.trash.empty();
         match joined {
-            Ok(ShowExit { show, held, panic }) => {
+            Ok(ShowExit {
+                mut show,
+                held,
+                panic,
+            }) => {
+                // Its reader goes with this run; the next run on the show thread sets its own
+                drop(show.executor.clocks.signal_publishes(None));
                 // The show's last replies: a swap it made before the stop still retires
                 // the old nodes, and an update it prepared is dropped unapplied
                 flight.stop_sent = true;
@@ -1112,7 +1173,6 @@ impl Runtime {
                     self.wall_now(),
                     self.generation,
                 );
-                let mut show = show;
                 show.reports = true;
                 self.show = Some(Box::new(show));
                 // A settled reply the show could not send before it stopped
@@ -1322,7 +1382,8 @@ impl Runtime {
                 at,
             );
             clock_edits = next.edits_rates();
-            self.clocks.install(next, &update.plan.clock_inputs)
+            self.clocks
+                .install(next, &update.plan.clock_inputs, &self.bell)
         });
         let plan = Arc::new(std::mem::take(&mut update.plan));
         let stopping: Vec<Arc<str>> = update

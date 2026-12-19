@@ -433,13 +433,15 @@ async fn test_a_clock_command_sent_during_an_update_applies_to_the_clocks_it_ins
         // its clocks, before the show swapped them in. It waits for the swap
         let sender = rt.handle();
         *new.on_start.lock().unwrap() = Some(Box::new(move || {
-            sender.clock(
-                "one",
-                rasl_runtime::ClockCommand::SetRate {
-                    rate: 2.0,
-                    seconds: 0.0,
-                },
-            );
+            sender
+                .clock(
+                    "one",
+                    rasl_runtime::ClockCommand::SetRate {
+                        rate: 2.0,
+                        seconds: 0.0,
+                    },
+                )
+                .expect("both plans have clock one");
         }));
     }
     let (next, _) = plan(&["new", "sink"], &[]).with_clock("one", None, 1.0);

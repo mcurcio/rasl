@@ -446,6 +446,16 @@ impl ClockPiece {
         }
     }
 
+    /// Its own rate (relative to its parent) at wall time `w`: what the piece holds or its own
+    /// ease's, whatever the parent does (a paused parent included). Allocates nothing.
+    fn own_rate(&self, w: f64) -> f64 {
+        match self {
+            Self::Scaled { k, .. } => *k,
+            // An easing piece exists only while its own rate eases: its ease is the first factor
+            Self::Easing { factors, .. } => factors.first().map_or(1.0, |own| own.rate_at(w)),
+        }
+    }
+
     /// The clock's time at wall time `w`, given its parent's then. Allocates nothing.
     fn at(&self, w: f64, parent: ClockTime) -> ClockTime {
         match self {
@@ -545,6 +555,18 @@ impl ClockSchedule {
                 let i = pieces.partition_point(|p| p.w0() <= w).saturating_sub(1);
                 Some(pieces[i].at(w, parent))
             }
+            Self::OnShow(_) => None,
+        }
+    }
+
+    /// Its own rate (relative to its parent) at wall time `w`, read from the schedule, never
+    /// derived from its rate against the wall clock (which says nothing under a paused
+    /// parent): 1 for one that inherits; `None` for [`ClockSchedule::OnShow`], whose own rate
+    /// only the show knows. Allocates nothing.
+    pub fn own_rate_at(&self, w: f64) -> Option<f64> {
+        match self {
+            Self::Inherits => Some(1.0),
+            Self::Pieces(_) => self.piece_at(w).map(|(piece, _)| piece.own_rate(w)),
             Self::OnShow(_) => None,
         }
     }
@@ -675,11 +697,7 @@ impl ClockSchedule {
     pub fn step(&self, w: f64, parent: ClockTime, anchor: &mut Anchor) -> ClockTime {
         let Self::OnShow(curve) = self else {
             let time = self.at(w, parent).expect("a closed-form schedule");
-            let rel = if parent.rate > 0.0 {
-                time.rate / parent.rate
-            } else {
-                anchor.rel
-            };
+            let rel = self.own_rate_at(w).unwrap_or(anchor.rel);
             *anchor = Anchor::new(time.s, parent.s, rel);
             return time;
         };

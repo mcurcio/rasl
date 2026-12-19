@@ -9,8 +9,8 @@
 //! bell's once-a-tick wake of the relay, and allocates and frees nothing (checked by
 //! `alloc_check.rs` with a counting allocator). Pushed frames arrive through one triple
 //! buffer per slot ([`crate::push`]), end-of-tick hooks through a republished list
-//! ([`crate::resources`]), statistics leave through a triple buffer, log events through
-//! preallocated rings (`events.rs`). What still allocates on the show thread is listed in
+//! ([`crate::resources`]), statistics and the clock table leave through triple buffers, log
+//! events through preallocated rings (`events.rs`). What still allocates on the show thread is listed in
 //! bead rasl-s7a: a reload's derive and swap, a failing pull's message, a node's first
 //! appearance in the statistics. It is firm real time, not hard: Linux without
 //! `PREEMPT_RT` gives no bound on a wake-up, and the thread sleeps with
@@ -106,7 +106,9 @@ impl Default for ShowThreadOptions {
 }
 
 /// What the control side may read of the show while it runs: copies taken now and then
-/// ([`Show::STATS_INTERVAL`]), through a triple buffer.
+/// ([`Show::STATS_INTERVAL`]), through a triple buffer. The show's clock table goes out at
+/// the same interval through a triple buffer of its own ([`crate::ClockReads`]), sized for
+/// the plan's clocks and replaced with them at a swap.
 #[derive(Debug, Clone, Default)]
 pub struct Stats {
     /// Per-node pull counts and errors.
@@ -371,6 +373,7 @@ impl Show {
         self.executor.begin_tick(&mut self.nodes, tick.t);
         self.executor.fades.begin_tick(tick.t);
         self.executor.clocks.begin_tick(tick.t);
+        self.executor.clocks.publish_due(tick.wall_time);
         for sink in sinks {
             let now = self.clock.now();
             self.executor
