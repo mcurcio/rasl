@@ -218,7 +218,7 @@ async fn test_with_current_connected_a_reload_takes_the_graph_s_value_not_the_se
     rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
     until(|| s.fake.retained(STATE).as_deref() == Some(&b"OFF"[..])).await;
     s.fake.peer_publish(COMMAND, b"ON", false);
-    assert_eq!(s.fake.retained(STATE).as_deref(), Some(&b"ON"[..]));
+    until(|| s.fake.retained(STATE).as_deref() == Some(&b"ON"[..])).await;
 
     // The new node does not take the session's ON: its outputs start at the initial state,
     // and the graph's first value (still off) becomes the state
