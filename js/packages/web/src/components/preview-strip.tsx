@@ -1,0 +1,91 @@
+// The selected node's preview in the inspector: one patchbay FrameStrip per output over the first seconds of show time
+// from a fresh start, for the saved files plus the queued changes, or the reason an output cannot be previewed. The
+// frames, the reasons and the request are preview.ts's and use-preview.ts's; this only draws them.
+import { FrameStrip } from "@mcurcio/patchbay/composites";
+import { SectionTitle } from "@mcurcio/patchbay/primitives";
+import type { ReactElement } from "react";
+
+import {
+  outcomeReason,
+  PREVIEW_SPAN,
+  type PreviewSkip,
+  type PreviewTarget,
+  stripFrames,
+  unavailableReason,
+} from "../preview";
+import type { PreviewState } from "../use-preview";
+
+export type PreviewStripsProps = {
+  readonly node: string;
+  readonly targets: readonly PreviewTarget[] | PreviewSkip;
+  readonly state: PreviewState;
+  /** How many queued changes the preview includes. */
+  readonly queued: number;
+};
+
+const time = (t: number): string => `${Number(t.toFixed(2))} s`;
+
+export function PreviewStrips({ node, targets, state, queued }: PreviewStripsProps): ReactElement {
+  const caption = `From the files${queued > 0 ? ` with your ${queued === 1 ? "unsaved change" : `${queued} unsaved changes`}` : ""}, from start`;
+  const answer = state.status === "ready" ? state.answer : state.status === "loading" ? state.last : null;
+  const whole =
+    "reason" in targets
+      ? targets.reason
+      : state.status === "failed"
+        ? `No preview: ${state.error}`
+        : answer
+          ? outcomeReason(answer)
+          : null;
+  const list = "reason" in targets ? [] : targets;
+  return (
+    <section
+      className="live-section"
+      aria-label="Preview"
+      data-status={state.status}
+      aria-busy={state.status === "loading"}
+    >
+      <SectionTitle>Preview</SectionTitle>
+      {list.length === 0 && whole === null ? <p className="muted small">This node has no outputs to preview.</p> : null}
+      {whole !== null ? (
+        <p className="muted small" role="note">
+          {whole}
+        </p>
+      ) : (
+        list.map((target) => {
+          const output = answer?.outputs.find((o) => o.output === target.output);
+          const label = `${node}.${target.name}`;
+          if (!output)
+            return (
+              <FrameStrip
+                key={target.output}
+                label={label}
+                frames={[]}
+                start={PREVIEW_SPAN.from}
+                end={PREVIEW_SPAN.to}
+                caption={`${label}: working it out`}
+                labels={{ time, empty: "Working it out…" }}
+              />
+            );
+          const reason = unavailableReason(output);
+          const strip = stripFrames(output);
+          return (
+            <FrameStrip
+              key={target.output}
+              className="preview-strip"
+              data-output={label}
+              label={label}
+              frames={reason === null ? strip.frames : []}
+              min={strip.min}
+              max={strip.max}
+              start={PREVIEW_SPAN.from}
+              end={PREVIEW_SPAN.to}
+              reason={reason ?? undefined}
+              caption={reason === null ? `${label}, ${strip.shows}. ${caption}` : `${label}. ${caption}`}
+              labels={{ time }}
+            />
+          );
+        })
+      )}
+    </section>
+  );
+}

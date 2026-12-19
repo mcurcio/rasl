@@ -82,6 +82,7 @@ const BASE: ConfigGraph = {
   ],
   frames: [],
   graphTypes: [],
+  clockSources: [],
 };
 
 group("parseRef", () => {

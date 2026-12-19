@@ -1,4 +1,5 @@
-// The rasl GraphQL API (docs/web-api.md): the config as written, node types, edits, metrics.
+// The rasl GraphQL API (v2/README.md, App; the Rust server only): the config as written, node types, edits, metrics,
+// and the live parts: change events, node events, clocks and clock commands, and the preview.
 import { createClient } from "graphql-ws";
 
 export type Port = {
@@ -158,6 +159,23 @@ export type ConfigGraph = {
   readonly frames: readonly Frame[];
   /** The node types written as graphs, in reading order. */
   readonly graphTypes: readonly GraphType[];
+  /** Where each graph's clock rate is written in the files, the show's (graph "") first. */
+  readonly clockSources: readonly ClockSource[];
+};
+
+/** Where a graph's clock rate is written: its own block, its nested graph's node line, its type's body, or nowhere. */
+export type RateHome = "GRAPH" | "NODE" | "TYPE" | "NOWHERE";
+
+/** One graph's clock rate as the files write it (1 when written nowhere), and where a rate edit writes it. */
+export type ClockSource = {
+  /** "" for the show's clock, else the nested graph's path id. */
+  readonly graph: string;
+  readonly rate: number;
+  readonly writtenAt: RateHome;
+  /** The graph type a rate edit is sent with (its graphType); null: the running graph. */
+  readonly type: string | null;
+  /** The nested graph's node line the edit names (NODE and NOWHERE); null for the graph's own block. */
+  readonly node: string | null;
 };
 
 export type NodeType = {
@@ -234,7 +252,9 @@ export type Edit =
   | { readonly setParam: { readonly name: string; readonly node: string; readonly key: string } }
   | { readonly removeParam: { readonly name: string } }
   | { readonly renameGraphType: { readonly newName: string } }
-  | { readonly removeGraphType: true };
+  | { readonly removeGraphType: true }
+  // A clock's rate: a nested graph's node line's block, or (node null) the edited graph's own
+  | { readonly setClockRate: { readonly node: string | null; readonly rate: string } };
 
 export type EditOutcome = {
   readonly ok: boolean;
@@ -288,6 +308,7 @@ export async function fetchConfigGraph(): Promise<ConfigGraph | null> {
     path version editable error { ${PROBLEM} }
     nodes { ${NODE} inner { nodes { ${NODE} ${NO_INNER} } edges { ${EDGE} } ports { within kind name node port } } }
     frames { id label path parent }
+    clockSources { graph rate writtenAt type node }
     edges { ${EDGE} }
     graphTypes {
       name place { path line } locked usedBy error
@@ -352,13 +373,149 @@ export function applyEdits(
   return runEdits("applyEdits", baseVersion, edits, graphType);
 }
 
+// -- live --------------------------------------------------------------------------------------------------------
+
+/** Why a reload changed nothing: a problem placed in the files, or the root file unreadable, a refused update, or a stopped run. */
+export type ReloadProblem =
+  | ({ readonly __typename: "ConfigProblem" } & ConfigProblem)
+  | { readonly __typename: "UnreadableProblem" | "RefusedProblem" | "RuntimeStoppedProblem"; readonly message: string };
+
+/** One step of a change to the config's files (`changeEvents`): STATUS first, then each step as it happens. */
+export type ChangeEvent =
+  | {
+      readonly __typename: "StatusEvent";
+      /** The files version on disk; null when the root file cannot be read. */
+      readonly files: string | null;
+      readonly running: string;
+      readonly settled: boolean;
+      readonly lastFailure: ReloadProblem | null;
+      readonly restartChanges: readonly string[];
+    }
+  | { readonly __typename: "SavedEvent"; readonly files: string }
+  | { readonly __typename: "ReloadedEvent"; readonly running: string }
+  | {
+      readonly __typename: "ReloadFailedEvent";
+      readonly files: string | null;
+      readonly running: string;
+      readonly problem: ReloadProblem;
+    }
+  | { readonly __typename: "SupersededEvent"; readonly files: string }
+  | { readonly __typename: "NeedsRestartEvent"; readonly files: string; readonly changes: readonly string[] }
+  | { readonly __typename: "SettledEvent"; readonly running: string };
+
+export type NodeState = "RUNNING" | "FAILING" | "DISABLED" | "FAILED_TO_START" | "STOPPED";
+
+/** One node object's state (`nodeEvents`), self-contained. */
+export type NodeEvent = {
+  /** The plan node's id. */
+  readonly node: string;
+  /** Which object of that id, a decimal count: a restart replaces it with a higher one. */
+  readonly instance: string;
+  readonly state: NodeState;
+  readonly consecutiveFailures: number;
+  /** Orders one object's events: a 32-bit count that wraps (compare as serial numbers), as a decimal string. */
+  readonly seq: string;
+};
+
+/** One graph's clock as the show runs it now (`clocks`). */
+export type Clock = {
+  /** "" for the show's, else the nested graph's path id. */
+  readonly graph: string;
+  readonly parent: string | null;
+  /** Its own rate now, against its parent. */
+  readonly rate: number;
+  /** The running plan's rate. */
+  readonly planRate: number;
+  /** A command set a rate the plan does not say. */
+  readonly commanded: boolean;
+  /** It follows a live rate input: a command waits until that input goes absent. */
+  readonly live: boolean;
+};
+
+/** A clock command, eased over `seconds` of wall time. */
+export type ClockCommand =
+  | { readonly setRate: { readonly rate: number; readonly seconds: number } }
+  | { readonly start: { readonly seconds: number } }
+  | { readonly stop: { readonly seconds: number } };
+
+export type ClockReply = { readonly accepted: boolean; readonly refusal: "NO_SUCH_CLOCK" | "NOT_FINITE" | null };
+
+/** Move the clock of the graph at `graph` ("" the show's); every page's `clocks` shows it. */
+export async function sendClockCommand(graph: string, command: ClockCommand): Promise<ClockReply> {
+  const data = await request<{ clock: ClockReply }>(
+    "mutation($g: String!, $c: ClockCommandInput!) { clock(graph: $g, command: $c) { accepted refusal } }",
+    { g: graph, c: command },
+  );
+  return data.clock;
+}
+
+export type Seekability = "SEEKABLE" | "FORWARD_ONLY" | "LIVE" | "UNKNOWN_OUTPUT";
+
+export type PreviewOutput = {
+  /** `node.port`, as asked. */
+  readonly output: string;
+  readonly seekability: Seekability;
+  /** Its frames' payload type (`matrix`, `color:srgb`); null without a frame. */
+  readonly payloadType: string | null;
+  /** Per sample `[row][column]`, null where it made no frame; null when it is not seekable. */
+  readonly frames: readonly (readonly (readonly number[])[] | null)[] | null;
+};
+
+export type PreviewOutcome = {
+  /** Ok when it ran; else the conflict, refused edit or build problem, as previewEdits answers them. */
+  readonly outcome: Pick<EditOutcome, "ok" | "version" | "conflict" | "refused"> & {
+    readonly error: Pick<ConfigProblem, "message"> | null;
+  };
+  /** Why it stopped without frames though the files built: too large, a newer preview took its place, or a failure. */
+  readonly stopped: "TOO_LARGE" | "CANCELLED" | "FAILED" | null;
+  readonly reason: string | null;
+  readonly times: readonly number[];
+  readonly outputs: readonly PreviewOutput[];
+};
+
+export type PreviewInput = {
+  readonly baseVersion: string;
+  /** An unsaved batch on the running graph; empty: the saved files. */
+  readonly edits: readonly Edit[];
+  readonly outputs: readonly string[];
+  /** Root show seconds from a fresh start. */
+  readonly from: number;
+  readonly to: number;
+  readonly samples: number;
+};
+
+/** Frames of outputs over show time from a fresh start, for the files with an unsaved batch; writes nothing. */
+export async function previewFrames(input: PreviewInput): Promise<PreviewOutcome> {
+  const data = await request<{ previewFrames: PreviewOutcome }>(
+    `mutation($input: PreviewInput!) { previewFrames(input: $input) {
+      outcome { ok version conflict refused { index message } error { message } }
+      stopped reason times outputs { output seekability payloadType frames } } }`,
+    { input },
+  );
+  return data.previewFrames;
+}
+
+const PROBLEM_UNION = `__typename ... on ConfigProblem { ${PROBLEM} }
+  ... on UnreadableProblem { message } ... on RefusedProblem { message } ... on RuntimeStoppedProblem { message }`;
+
+const CHANGE_EVENTS = `subscription { changeEvents { __typename
+  ... on StatusEvent { files running settled restartChanges lastFailure { ${PROBLEM_UNION} } }
+  ... on SavedEvent { files }
+  ... on ReloadedEvent { running }
+  ... on ReloadFailedEvent { files running problem { ${PROBLEM_UNION} } }
+  ... on SupersededEvent { files }
+  ... on NeedsRestartEvent { files changes }
+  ... on SettledEvent { running } } }`;
+
 export type Subscriptions = {
-  readonly onConfigChange: (version: string, lastReloadOk: boolean | null, lastReloadError: string | null) => void;
+  readonly onChangeEvent: (event: ChangeEvent) => void;
+  readonly onNodeEvent: (event: NodeEvent) => void;
+  readonly onClocks: (clocks: readonly Clock[]) => void;
   readonly onMetrics: (metrics: readonly NodeMetrics[]) => void;
   readonly onConnection: (connected: boolean) => void;
 };
 
-/** Subscribe to config changes and metrics; returns a function that stops both. */
+/** Subscribe to the change events, node events, clocks and metrics; returns a function that stops them all. */
 export function subscribe(handlers: Subscriptions): () => void {
   const url = new URL(ENDPOINT, window.location.href);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
@@ -368,39 +525,33 @@ export function subscribe(handlers: Subscriptions): () => void {
     shouldRetry: () => true,
     on: { connected: () => handlers.onConnection(true), closed: () => handlers.onConnection(false) },
   });
-  const stopConfig = client.subscribe<{
-    configChanged: { version: string; lastReloadOk: boolean | null; lastReloadError: string | null };
-  }>(
-    { query: "subscription { configChanged { version lastReloadOk lastReloadError } }" },
-    {
-      next: ({ data }) => {
-        if (data)
-          handlers.onConfigChange(
-            data.configChanged.version,
-            data.configChanged.lastReloadOk,
-            data.configChanged.lastReloadError,
-          );
+  const each = <T>(query: string, next: (data: T) => void): (() => void) =>
+    client.subscribe<T>(
+      { query },
+      {
+        next: ({ data }) => {
+          if (data) next(data);
+        },
+        error: () => undefined,
+        complete: () => undefined,
       },
-      error: () => undefined,
-      complete: () => undefined,
-    },
-  );
-  const stopMetrics = client.subscribe<{ metricsStream: { nodes: NodeMetrics[] } }>(
-    {
-      query:
-        "subscription { metricsStream(intervalMs: 1000) { nodes { nodeId successRate avgExecutionTimeMs lastError handleCount } } }",
-    },
-    {
-      next: ({ data }) => {
-        if (data) handlers.onMetrics(data.metricsStream.nodes);
-      },
-      error: () => undefined,
-      complete: () => undefined,
-    },
-  );
+    );
+  const stops = [
+    each<{ changeEvents: ChangeEvent }>(CHANGE_EVENTS, (d) => handlers.onChangeEvent(d.changeEvents)),
+    each<{ nodeEvents: NodeEvent }>(
+      "subscription { nodeEvents { node instance state consecutiveFailures seq } }",
+      (d) => handlers.onNodeEvent(d.nodeEvents),
+    ),
+    each<{ clocks: Clock[] }>("subscription { clocks { graph parent rate planRate commanded live } }", (d) =>
+      handlers.onClocks(d.clocks),
+    ),
+    each<{ metricsStream: { nodes: NodeMetrics[] } }>(
+      "subscription { metricsStream(intervalMs: 1000) { nodes { nodeId successRate avgExecutionTimeMs lastError handleCount } } }",
+      (d) => handlers.onMetrics(d.metricsStream.nodes),
+    ),
+  ];
   return () => {
-    stopConfig();
-    stopMetrics();
+    for (const stop of stops) stop();
     void client.dispose();
   };
 }

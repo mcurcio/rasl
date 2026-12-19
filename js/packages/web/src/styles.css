@@ -217,3 +217,26 @@ body,
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.frame-box .frame-clock {
+  margin-inline-start: auto;
+}
+
+/* A node card's header end (components/node-card.tsx): a nested graph's small clock control, then its health */
+.node-status {
+  display: inline-flex;
+  gap: var(--pb-space-1);
+  align-items: center;
+}
+/* The top bar's live state: the connection, the latest save's steps, the show's clock */
+.live-status {
+  display: inline-flex;
+  gap: var(--pb-space-3);
+  align-items: center;
+  min-width: 0;
+}
+/* The inspector's live sections: a nested graph's clock, the preview strips (components/preview-strip.tsx) */
+.live-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pb-space-2);
+}
