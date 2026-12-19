@@ -80,6 +80,11 @@ model_type!(
     RGBW, "RgbwColorPayload", "rgbw", 4
 );
 model_type!(
+    /// `RgbwwColorPayload`: sRGB plus a cold white and a warm white channel. Name
+    /// `color:rgbww`.
+    RGBWW, "RgbwwColorPayload", "rgbww", 5
+);
+model_type!(
     /// `HslColorPayload`: hue (turns), saturation, lightness. Name `color:hsl`.
     HSL, "HslColorPayload", "hsl", 3
 );
@@ -119,6 +124,7 @@ register_payload_type!(RGB, "color:srgb", "color:rgb");
 register_payload_type!(LINEAR, "color:linear");
 register_payload_type!(REC709_RGB_PRIME, "color:rec709_rgb_prime");
 register_payload_type!(RGBW, "color:rgbw");
+register_payload_type!(RGBWW, "color:rgbww");
 register_payload_type!(HSL, "color:hsl");
 register_payload_type!(HSV, "color:hsv");
 register_payload_type!(XYY, "color:xyy");
@@ -129,7 +135,7 @@ register_payload_type!(OKLAB, "color:oklab");
 register_payload_type!(OKLCH, "color:oklch");
 
 /// Each model's own type, in [`Model::ALL`]'s order.
-const MODEL_TYPES: [(Model, &PayloadType); 12] = [
+const MODEL_TYPES: [(Model, &PayloadType); 13] = [
     (Model::Hsbk, &HSBK),
     (Model::Hsl, &HSL),
     (Model::Hsv, &HSV),
@@ -140,12 +146,13 @@ const MODEL_TYPES: [(Model, &PayloadType); 12] = [
     (Model::Oklch, &OKLCH),
     (Model::Rec709RgbPrime, &REC709_RGB_PRIME),
     (Model::Rgbw, &RGBW),
+    (Model::Rgbww, &RGBWW),
     (Model::Srgb, &RGB),
     (Model::Xyy, &XYY),
 ];
 
 /// The named channels of the types that have them (Python's properties), by column.
-const CHANNELS: [(&PayloadType, &[(&str, usize)]); 4] = [
+const CHANNELS: [(&PayloadType, &[(&str, usize)]); 5] = [
     (
         &HSBK,
         &[
@@ -157,6 +164,7 @@ const CHANNELS: [(&PayloadType, &[(&str, usize)]); 4] = [
     ),
     (&RGB, &[("red", 0), ("green", 1), ("blue", 2)]),
     (&RGBW, &[("white", 3)]),
+    (&RGBWW, &[("cold_white", 3), ("warm_white", 4)]),
     (&HSL, &[("hue", 0), ("saturation", 1), ("lightness", 2)]),
 ];
 

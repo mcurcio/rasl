@@ -22,9 +22,9 @@ use rasl_color::{convert_into, model_type, new_color, COLOR};
 use rasl_graph::FrameHeader;
 use rasl_signal::Tags;
 
-/// The model names a Color node takes (Python's `ColorModel`, and the Rust-only `hsv` and
-/// `xyy`).
-pub const MODELS: [&str; 14] = [
+/// The model names a Color node takes (Python's `ColorModel`, and the Rust-only `hsv`, `xyy`
+/// and `rgbww`).
+pub const MODELS: [&str; 15] = [
     "oklch",
     "oklab",
     "okhsl",
@@ -39,6 +39,7 @@ pub const MODELS: [&str; 14] = [
     "rec709_rgb_prime",
     "hsv",
     "xyy",
+    "rgbww",
 ];
 
 /// A `Color` node's settings (Python's `ColorNode.Config`).

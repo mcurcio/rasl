@@ -3,8 +3,8 @@
 
 use ndarray::{array, Array2};
 use rasl_color::{
-    convert, kelvin_to_hsbk, model_type, new_color, normalize_model, Model, HSBK_MAX_KELVIN,
-    HSBK_MIN_KELVIN, HSV, XYY,
+    convert, kelvin_to_hsbk, model_type, new_color, normalize_model, peak_luminance, Model,
+    HSBK_MAX_KELVIN, HSBK_MIN_KELVIN, HSV, XYY,
 };
 
 fn conv(data: &Array2<f32>, from: Model, to: Model) -> Array2<f32> {
@@ -142,4 +142,84 @@ fn test_kelvin_maps_onto_hsbk_s_kelvin_column() {
     assert_eq!(kelvin_to_hsbk(5250.0), 0.5);
     assert_eq!(kelvin_to_hsbk(100.0), 0.0);
     assert_eq!(kelvin_to_hsbk(20_000.0), 1.0);
+}
+
+/// Chromaticities as Home Assistant sends them (`color: {x, y}`), all inside sRGB's gamut:
+/// D65, sRGB's red, green and blue primaries, an orange, warm whites, a pink and a teal.
+const HA_CHROMATICITIES: [(f64, f64); 9] = [
+    (0.3127, 0.3290),
+    (0.64, 0.33),
+    (0.30, 0.60),
+    (0.15, 0.06),
+    (0.55, 0.40),
+    (0.45, 0.41),
+    (0.40, 0.38),
+    (0.35, 0.25),
+    (0.25, 0.35),
+];
+
+/// One xyY row at the chromaticity's peak luminance, as HassLight builds it.
+fn at_peak(x: f64, y: f64) -> Array2<f32> {
+    array![[x as f32, y as f32, peak_luminance(x, y) as f32]]
+}
+
+#[test]
+fn test_a_chromaticity_at_its_peak_luminance_is_srgb_with_its_brightest_channel_full() {
+    for (x, y) in HA_CHROMATICITIES {
+        let rgb = conv(&at_peak(x, y), Model::Xyy, Model::Srgb);
+        let max = rgb.iter().copied().fold(f32::MIN, f32::max);
+        // The 4-digit sRGB matrices are not exact inverses: about 6e-4
+        assert!((max - 1.0).abs() < 2e-3, "({x}, {y}): {rgb:?}");
+        assert!(rgb.iter().all(|v| (0.0..=1.0).contains(v)), "({x}, {y})");
+    }
+    // D65 is sRGB's white at Y 1
+    assert!((peak_luminance(0.3127, 0.3290) - 1.0).abs() < 1e-3);
+    // Red's luminance is its row of the matrix
+    assert!((peak_luminance(0.64, 0.33) - 0.2126).abs() < 1e-3);
+}
+
+#[test]
+fn test_ha_chromaticities_round_trip_through_srgb_and_keep_x_and_y() {
+    for (x, y) in HA_CHROMATICITIES {
+        let there = conv(&at_peak(x, y), Model::Xyy, Model::Srgb);
+        let back = conv(&there, Model::Srgb, Model::Xyy);
+        close(&back, &at_peak(x, y), 2e-3);
+        // ... and through the other hubs
+        for hub in [Model::Linear, Model::Oklab, Model::Hsv] {
+            let back = conv(&conv(&at_peak(x, y), Model::Xyy, hub), hub, Model::Xyy);
+            close(&back, &at_peak(x, y), 2e-3);
+        }
+    }
+}
+
+#[test]
+fn test_orange_and_warm_white_keep_their_hue_and_saturation_in_srgb() {
+    // Hue (turns) and saturation (HSV) of each chromaticity's sRGB colour, worked by hand
+    // from the sRGB matrix: linear r, g, b at Y 1, scaled so the brightest is 1, gamma
+    // encoded. A fixed Y of 1 gave orange a hue of 0.125 (17 degrees toward yellow) and warm
+    // white a saturation of 0.287.
+    for ((x, y), (hue, saturation)) in [
+        ((0.55, 0.40), (0.077, 0.979)),
+        ((0.40, 0.38), (0.076, 0.421)),
+    ] {
+        let hsv = conv(
+            &conv(&at_peak(x, y), Model::Xyy, Model::Srgb),
+            Model::Srgb,
+            Model::Hsv,
+        );
+        assert!((hsv[[0, 0]] - hue).abs() < 0.005, "({x}, {y}) hue {hsv:?}");
+        assert!(
+            (hsv[[0, 1]] - saturation).abs() < 0.01,
+            "({x}, {y}) saturation {hsv:?}"
+        );
+        assert!((hsv[[0, 2]] - 1.0).abs() < 2e-3, "({x}, {y}) value {hsv:?}");
+    }
+}
+
+#[test]
+fn test_a_chromaticity_outside_the_gamut_is_clipped_with_its_brightest_channel_full() {
+    // A cyan beyond sRGB's green-blue edge: red is negative at every Y
+    let rgb = conv(&at_peak(0.17, 0.25), Model::Xyy, Model::Srgb);
+    close(&rgb, &array![[0.0, 0.782, 1.0]], 5e-3);
+    assert_eq!(peak_luminance(0.3, 0.0), 1.0);
 }

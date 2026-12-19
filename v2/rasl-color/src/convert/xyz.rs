@@ -156,3 +156,26 @@ pub(crate) fn xyz_to_xyy(xyz: [f64; 3]) -> [f64; 3] {
     }
     [big_x / sum, big_y / sum, big_y]
 }
+
+/// The largest relative luminance Y at which chromaticity `(x, y)` stays inside the sRGB
+/// gamut: the Y that puts the brightest linear-light sRGB channel at exactly 1 (Home
+/// Assistant's `color_xy_to_RGB` scales the same way, so its brightest channel is full). An
+/// xyY colour at that Y converts to sRGB with its hue and saturation kept, where a fixed Y of
+/// 1 would clip each channel on its own and shift them.
+///
+/// A chromaticity outside the gamut (one linear channel negative at every Y) gets the same
+/// rule, so its brightest channel is full; converting it clips the negative channel to 0, as
+/// Home Assistant does. A `y` of 0, or a chromaticity with no positive channel, gives 1.
+pub fn peak_luminance(x: f64, y: f64) -> f64 {
+    if y <= 0.0 {
+        return 1.0;
+    }
+    let peak = xyz_to_linear(xyy_to_xyz([x, y, 1.0]))
+        .into_iter()
+        .fold(f64::NEG_INFINITY, f64::max);
+    if peak > 0.0 && peak.is_finite() {
+        1.0 / peak
+    } else {
+        1.0
+    }
+}

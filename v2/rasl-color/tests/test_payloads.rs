@@ -5,11 +5,11 @@ use ndarray::{array, Array2};
 use rasl_color::payloads::{channel, set_channel, ChannelValue};
 use rasl_color::{
     as_model, convert, new_color, new_generic_color, ColorError, Model, COLOR, HSBK, HSL, HSV,
-    LINEAR, OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW, XYY,
+    LINEAR, OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW, RGBWW, XYY,
 };
 use rasl_signal::{get_payload_type, MatrixPayload, Payload, PayloadType};
 
-const MODEL_TYPES: [&PayloadType; 12] = [
+const MODEL_TYPES: [&PayloadType; 13] = [
     &HSV,
     &XYY,
     &RGB,
@@ -21,6 +21,7 @@ const MODEL_TYPES: [&PayloadType; 12] = [
     &OKHSL,
     &OKHSV,
     &RGBW,
+    &RGBWW,
     &HSBK,
 ];
 
@@ -65,6 +66,7 @@ fn test_the_generic_class_takes_its_component_count_from_the_model() {
         (Model::Srgb, 3),
         (Model::Oklch, 3),
         (Model::Rgbw, 4),
+        (Model::Rgbww, 5),
         (Model::Hsbk, 4),
     ] {
         let payload = new_generic_color(model, Array2::zeros((2, components)), None).unwrap();

@@ -4,17 +4,19 @@
 use ndarray::{array, Array2};
 use rasl_color::{
     difference, mix_into, new_color, new_generic_color, payloads::model_of_type, wrap_hues, Model,
-    COLOR, HSBK, HSL, HSV, LINEAR, OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW, XYY,
+    COLOR, HSBK, HSL, HSV, LINEAR, OKHSL, OKHSV, OKLAB, OKLCH, REC709_RGB_PRIME, RGB, RGBW, RGBWW,
+    XYY,
 };
 use rasl_signal::{MatrixPayload, MixError, PayloadType};
 
-const MODEL_TYPES: [&PayloadType; 12] = [
+const MODEL_TYPES: [&PayloadType; 13] = [
     &HSV,
     &XYY,
     &RGB,
     &LINEAR,
     &REC709_RGB_PRIME,
     &RGBW,
+    &RGBWW,
     &HSL,
     &OKHSL,
     &OKHSV,
