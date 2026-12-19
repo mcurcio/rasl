@@ -95,6 +95,18 @@ mod counter {
         assert_eq!(d.attrs.get("modulus").unwrap(), "100");
         assert_eq!(d.attrs.len(), 2, "the source is not data");
     }
+
+    #[test]
+    fn test_debug_shows_value_and_modulus_and_equality_compares_the_source() {
+        let (a, b) = (RollingCounter::start(), RollingCounter::start());
+        assert_eq!(
+            format!("{a:?}"),
+            "RollingCounter { value: 0, modulus: 65536 }",
+            "the same text every run"
+        );
+        assert_eq!(format!("{a:?}"), format!("{b:?}"));
+        assert_ne!(a, b, "two sources are two counts");
+    }
 }
 
 mod count_reader {

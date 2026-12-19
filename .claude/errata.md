@@ -695,3 +695,17 @@ Unit 5 ports `configGraph`, `previewEdits`, `applyEdits` and `previewNode` (Pyth
   the graph builder's messages, outside units 1-3.
 - **No bead filed.** The brief asked for a child of rasl-5fe; the implementing agent may not
   create beads, and `bd` has no local database in this checkout. The main session files it.
+- **Correction to "Where the source lives" (review follow-up, 2026-12-19):** "by
+  construction" overstated it. `RollingCounter::new` is public and takes any source, so a
+  count at 0 can be made with an old one; new counts are made with `RollingCounter::start()`,
+  which issues a new source, and every owner calls it when its count starts at 0. The
+  guarantee is the owners' use of `start()` (convention, held by their tests), not a type.
+- **sACN's `count` is written at the node's start (review follow-up):** as `pressed` is, so a
+  reader across a make-before-break restart keeps its source. The receiver keeps each
+  universe's count as last delivered to its subscribers (it runs ahead of the accepted count
+  by updates still pending or held for sync), and the node writes that after subscribing, so
+  no later update is behind it and a reader never sees the count go backwards.
+- **A moment before a reader's first pull of a source counts 0 (review follow-up):** by rule 3
+  a first reading never fires, so a press between a reader's start, restart or rewiring and
+  its first pull is in that reading. Kept; docs/nodes.md (Counts) and the doc comments name
+  this one-pull window instead of "every press exactly once".

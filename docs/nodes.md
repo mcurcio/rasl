@@ -121,7 +121,9 @@ of its pulls, and several nodes can read one count. A bool is a **level** instea
 Each count frame names its **source**: one life of the count, from 0. A count that starts again at 0 (its
 owner restarted) comes with a new source, and so does another thing's count. A reader takes nothing from a
 reading of a new source, from its own first reading, or from a reading after a pull with no frame: it never
-fires on a start, a reload, or a rewiring, and it never counts a restarted count's 0 as a wrap.
+fires on a start, a reload, or a rewiring, and it never counts a restarted count's 0 as a wrap. So a moment
+that comes before the reader's first pull of a source (the one pull after the reader starts, restarts or is
+rewired) is not counted: it is in that first reading.
 
 | Writes a count | Reads counts |
 |---|---|
@@ -395,7 +397,8 @@ A button in Home Assistant (MQTT discovery). Its output `pressed` is the button'
 ([Counts](#counts)): a `counter` that advances once per press, pushed from the node's start (0 before any
 press) and after every press. Wire it into an input that takes a count, such as a `CueStack`'s `go`: the
 reader moves once per press, however many presses come between two of its pulls and whatever its rate, and
-two readers both see every press. A count is not on/off, so `pressed` cannot drive a bool input (refused when
+two readers both see every press, except one that comes before a reader's first pull after the reader starts
+or is rewired ([Counts](#counts)). A count is not on/off, so `pressed` cannot drive a bool input (refused when
 the config loads).
 
 The press count belongs to the button in Home Assistant, not to the node: a reload that restarts the node

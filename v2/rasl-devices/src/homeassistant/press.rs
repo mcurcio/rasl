@@ -238,7 +238,8 @@ struct Held {
 /// (counter, pushed) is the entity's press count ([`PressCount`]), from the node's start
 /// (0 before any press; after a restart, the count the old node had, of the same source),
 /// then after every press. A reader takes its steps with a [`rasl_signal::CountReader`]:
-/// every press once, whatever its pull rate, and two readers both see each press. A retained
+/// every press once, whatever its pull rate, and two readers both see each press, except a
+/// press before the reader's first pull after it starts or is rewired. A retained
 /// command never presses; one whose payload is not the press payload is ignored and logged.
 /// It has no state topic and publishes only its discovery config.
 ///

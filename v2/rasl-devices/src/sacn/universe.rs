@@ -357,10 +357,11 @@ impl Receiving {
 /// reload that keeps it).
 ///
 /// Receiving: `dmx` (default output) is `channels` rows of 1 column, each slot / 255; a
-/// packet with fewer slots leaves the rest 0. `count` advances once per data packet
-/// accepted from the winning source; its frames name their source, the receiver's count of
-/// the universe, which a reload that keeps the receiver keeps. `terminated` is true once the winning source ends
-/// its stream (and no other is live), false again when data arrives. The receiver on
+/// packet with fewer slots leaves the rest 0. `count` is written at the node's start, then
+/// advances once per data packet accepted from the winning source; its frames name their
+/// source, the receiver's count of the universe, which a reload that keeps the receiver
+/// keeps. `terminated` is true once the winning source ends its stream (and no other is
+/// live), false again when data arrives. The receiver on
 /// (`bind`, `port`) is shared with every other universe received there.
 pub struct SacnUniverseNode {
     base: NodeBase,
@@ -517,6 +518,23 @@ impl SacnUniverseNode {
             let callback: UpdateCallback =
                 Arc::new(move |u, batch| callback_state.on_update(u, batch));
             let subscription = receiver.get().subscribe(c.universe, callback);
+            // The count is readable from the start: after a restart the new node's output
+            // shows the count the old one did, so a reader keeps its source and misses no
+            // packet. Read after subscribing, so every later update is at least this count.
+            if let (Some(pusher), Some(count)) =
+                (&receiving.count, receiver.get().count(c.universe))
+            {
+                let now = receiving
+                    .clock
+                    .as_ref()
+                    .map_or_else(monotonic, |clock| clock());
+                pusher.push(Frame::with_all(
+                    Arc::clone(&receiving.topic),
+                    now,
+                    count,
+                    Arc::new(receiving.metadata.clone()),
+                ));
+            }
             self.receiver = Some((receiver, subscription, receiving));
         }
         Ok(())

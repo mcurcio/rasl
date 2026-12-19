@@ -2,13 +2,17 @@
 //! they drive. [`RollingCounter`] is a port of `signal/counter.py`, with a source added.
 //!
 //! - [`RollingCounter`]: a count that wraps, and the [`CountSource`] it belongs to: one life
-//!   of the count, from 0. Its owner (a Home Assistant button's press count, an sACN
-//!   receiver's packet count for a universe, a `Rises` node) makes it with
-//!   [`RollingCounter::start`] whenever the count starts at 0, which issues a new source, so
-//!   a count that restarts always comes with a new source.
+//!   of the count, from 0. New counts are made with [`RollingCounter::start`], which issues
+//!   a new source; each owner (a Home Assistant button's press count, an sACN receiver's
+//!   packet count for a universe, a `Rises` node) calls it whenever its count starts (or
+//!   starts again) at 0, so a restarted count comes with a new source.
+//!   [`RollingCounter::new`] takes the source it is given.
 //! - [`CountReader`]: what a node holds for each count it reads: the steps since its last
 //!   reading from the same source. A moment travels as a count that only grows, so a reader
-//!   pulled at any rate, or one pull late, sees every step exactly once.
+//!   pulled at any rate, or one pull late, sees every step once, from its first reading of
+//!   the source on: a step that comes before that reading (one reader pull after the reader
+//!   starts or is rewired, or after its source changes) is part of the first reading, which
+//!   never fires.
 //! - [`rose`]: the one rising-edge rule for a bool read pull by pull.
 //!
 //! A counter is not a matrix: no rows, no columns, no data, so it cannot be sliced,
@@ -43,11 +47,24 @@ impl CountSource {
 ///
 /// Two readings `modulus` or more steps apart alias: with the default modulus of 65536, a
 /// counter advanced once per sACN packet at 44 Hz aliases after more than 24 minutes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// Equal readings have one value, modulus and source. Its `Debug` shows value and modulus
+/// only: the source is process-local and differs run to run, so output that prints a counter
+/// (a console sink) stays the same from run to run.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RollingCounter {
     value: u64,
     modulus: u64,
     source: CountSource,
+}
+
+impl std::fmt::Debug for RollingCounter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RollingCounter")
+            .field("value", &self.value)
+            .field("modulus", &self.modulus)
+            .finish()
+    }
 }
 
 impl RollingCounter {
@@ -158,7 +175,9 @@ impl RollingCounter {
 ///   so the next reading is a first one.
 ///
 /// So a reader never fires on a first reading or a new source, and over any run of readings
-/// from one source it gives each step once, whatever its pull rate. It allocates nothing,
+/// from one source it gives each step once, whatever its pull rate. A step that comes before
+/// the first reading of a run (before the reader's first pull after it starts or is rewired)
+/// is in that reading, so it gives nothing. It allocates nothing,
 /// queues nothing and never fails. A node keeps it as its state: a reader node kept across a
 /// reload keeps it, a restarted one starts fresh.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
