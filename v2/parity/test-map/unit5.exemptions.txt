@@ -1,4 +1,0 @@
-# Unit 5 (the editor API in Rust): Python tests of the editor with no Rust counterpart.
-tests/config/test_shipped.py::TestEdits::test_a_setting_of_a_node_in_a_shipped_file_is_refused  Rust compiles its shipped graph files in and none has nodes of its own (Python's test adds one, lamp.conf); a shipped graph type's lines are refused by rasl-config's test_a_graph_type_edit_is_refused
-tests/config/test_shipped.py::TestEdits::test_a_new_node_in_a_shipped_files_frame_is_refused  Rust compiles its shipped graph files in and none has nodes of its own, so none is a frame (Python's test adds one, lamp.conf)
-tests/config/test_shipped.py::TestEdits::test_an_edit_that_reaches_a_shipped_file_past_the_lock_rule_is_still_refused  monkeypatches the lock rule blind to shipped files, which Rust cannot; the editor's own check (WrittenConfig::changed_shipped) and the save's (SaveRefused::Shipped, test_an_edited_shipped_file_is_refused_and_nothing_is_written) stay

@@ -20,8 +20,8 @@ Renames and changes of behaviour are agreed in an issue first.
 
 <!-- The checks you ran, and how a reviewer can see the change working. Delete the lines that do not apply. -->
 
-- [ ] `uv run ruff check src tests`
-- [ ] `uv run lint-imports`
-- [ ] `uv run pytest`
-- [ ] `pnpm build && pnpm typecheck && pnpm test` in `js/`
-- [ ] `uv run rasl --validate <config>` on the configs this touches
+- [ ] `cargo fmt --all --check`
+- [ ] `cargo clippy --workspace --all-targets --locked -- -D warnings`
+- [ ] `cargo test --workspace --locked`
+- [ ] `pnpm typecheck && pnpm test && pnpm build` in `web/`
+- [ ] `rasl --validate <config>` on the configs this touches

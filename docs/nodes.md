@@ -4,8 +4,8 @@ This page lists the settings of every built-in node type. The [README](../README
 the types, with their inputs and outputs, and [Configuration](../README.md#configuration) explains the
 config file itself.
 
-The tables come from each node's settings model (its `Config` class in `src/rasl/nodes/` or
-`src/rasl/devices/`). "Required" means the config fails to load without it.
+The tables come from each node's settings struct (in `crates/rasl-nodes/` or
+`crates/rasl-devices/`). "Required" means the config fails to load without it.
 
 ## How settings are written
 
@@ -304,8 +304,6 @@ node SacnUniverse wall_2 { universe 11; channels 510; sync 99; connect pattern[5
 
 ### HassLight
 
-The Rust runtime (`v2/`) only; the Python runtime does not have it.
-
 A light in Home Assistant whose settings drive the graph. It appears in Home Assistant through MQTT discovery
 as a light with on/off, brightness, an effect list and, with `color_modes`, a colour (the JSON schema), and
 what Home Assistant sets comes out of its outputs. It needs Home Assistant's MQTT integration and a broker both can reach, which rasl's
@@ -391,8 +389,6 @@ node LifxSink bulb { target "192.0.2.10"; connect lamp_dimmed; }
 
 ### HassButton
 
-The Rust runtime (`v2/`) only.
-
 A button in Home Assistant (MQTT discovery). Its output `pressed` is the button's press count
 ([Counts](#counts)): a `counter` that advances once per press, pushed from the node's start (0 before any
 press) and after every press. Wire it into an input that takes a count, such as a `CueStack`'s `go`: the
@@ -440,8 +436,6 @@ graph {
 
 ### HassScene
 
-The Rust runtime (`v2/`) only.
-
 A scene in Home Assistant (MQTT discovery): `activated` is its activation count, a `counter` that advances
 each time Home Assistant activates it, as [HassButton](#hassbutton)'s `pressed` is for presses (the same rules;
 its command payload is `ON`). A scene has no device class and no state in Home Assistant.
@@ -474,8 +468,6 @@ graph {
 ```
 
 ### MqttIn
-
-The Rust runtime (`v2/`) only.
 
 A vector of numbers that Home Assistant, or any MQTT client, sets: a JSON array of exactly `size` finite numbers
 published on `<client_id>/<object_id>/set` (`rasl/<object_id>/set` with the default client id) comes out of its
@@ -533,7 +525,7 @@ matrix is labelled with the model as it is (raw sACN levels tagged `rec709_rgb_p
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
-| `model` | `oklch`, `oklab`, `okhsl`, `okhsv`, `hsbk`, `srgb`, `rgbw`, `rgb`, `hsl`, `linear`, `rec709`, `rec709_rgb_prime`; in the Rust runtime also `hsv`, `xyy` and `rgbww` (the Python runtime has none of these three, nor a literal of them) | required | Output color model. |
+| `model` | `oklch`, `oklab`, `okhsl`, `okhsv`, `hsbk`, `srgb`, `rgbw`, `rgb`, `hsl`, `linear`, `rec709`, `rec709_rgb_prime`, `hsv`, `xyy`, `rgbww` | required | Output color model. |
 
 ```nginx
 node Color rgb rgb { connect hsl; }
@@ -1019,8 +1011,6 @@ node Threshold tv_off { level 0.05; below_for 30s; above_for 2s; connect picture
 
 ### Rises
 
-The Rust runtime (`v2/`) only.
-
 Counts the off-to-on changes of a bool: its output `out` is a `counter` ([Counts](#counts)) that advances by
 one at each pull whose `input` is on after a pull where it was off. It turns a level (a `cron` schedule, a
 `Threshold`, a switch) into a count, for an input that takes one, such as a `CueStack`'s `go`, `back` or
@@ -1217,8 +1207,6 @@ node Crossfade fade {
 
 ### HassSwitch
 
-The Rust runtime (`v2/`) only.
-
 A switch in Home Assistant (MQTT discovery) whose state comes out of `on`, and which the graph can set
 through `current`. It is an entity Home Assistant controls ([Entities Home Assistant
 controls](#entities-home-assistant-controls)); started with rasl it is off.
@@ -1247,8 +1235,6 @@ graph {
 ```
 
 ### HassSelect
-
-The Rust runtime (`v2/`) only.
 
 A select in Home Assistant (MQTT discovery): one of the options named in `options`, chosen in Home Assistant or
 by the graph through `current`. It is an entity Home Assistant controls ([Entities Home Assistant
@@ -1289,8 +1275,6 @@ graph {
 ```
 
 ### HassNumber
-
-The Rust runtime (`v2/`) only.
 
 A number in Home Assistant (MQTT discovery), `min` to `max`, set in Home Assistant or by the graph through
 `current`. It is an entity Home Assistant controls ([Entities Home Assistant
@@ -1699,8 +1683,6 @@ graph {
 
 ### HassBinarySensor
 
-The Rust runtime (`v2/`) only; the Python runtime does not have it.
-
 Shows a bool from the graph in Home Assistant as a binary sensor (MQTT discovery), such as whether the TV is
 on. `fps` times a second it reads its `state` input (bool, 1 element; a matrix counts as true when any value
 is not 0). When the value differs from the one last published it publishes `ON` or `OFF`, retained. Before
@@ -1729,8 +1711,6 @@ graph {
 ```
 
 ### HassSensor
-
-The Rust runtime (`v2/`) only.
 
 Shows a number from the graph in Home Assistant as a sensor (MQTT discovery). `fps` times a second it reads
 its `value` input (1 element). When the value differs from the one last published it publishes it, retained,
@@ -1771,8 +1751,6 @@ graph {
 
 ### HassEvent
 
-The Rust runtime (`v2/`) only.
-
 Bools from the graph as an event entity in Home Assistant (MQTT discovery): each name in `event_types` is an
 event type and an input (bool, 1 element; a matrix counts as true when any value is not 0). `fps` times a
 second it reads every input; one that was false at the pull before and is true now fires its event, published
@@ -1807,8 +1785,6 @@ graph {
 ```
 
 ### MqttOut
-
-The Rust runtime (`v2/`) only.
 
 Publishes the numbers of its `values` input (any matrix, flattened row by row) as a JSON array on
 `<client_id>/<object_id>/state`, for Home Assistant or any MQTT client to read. `fps` times a second it reads

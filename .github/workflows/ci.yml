@@ -1,7 +1,6 @@
-# Lint and tests for the Python runtime, the JS workspace and the Rust port (v2/), then, on a
-# push to a release channel, the release: the `release` job runs only after every blocking
-# check below has passed for that commit (the parity jobs are non-blocking and not waited
-# for), and `release-image` publishes the released version's container image.
+# Format, lint and tests for the Cargo workspace and the web UI (web/), then, on a push to a
+# release channel, the release: the `release` job runs only after every check below has passed
+# for that commit, and `release-image` publishes the released version's container image.
 #
 # Releases: each channel with semantic-release, then its container image.
 #
@@ -13,7 +12,7 @@
 # (.releaserc.json). While rasl is 0.x, a breaking change bumps the minor version.
 # semantic-release tags the commit (vX.Y.Z...) and writes a GitHub Release with
 # notes. The image is published only when a version is released. The
-# per-commit sha-<commit> image tags stay in image.yml.
+# per-commit sha-<commit> image tags are image.yml's.
 #
 # Versioning starts from the tag v0.1.0. Without it, semantic-release would read
 # the whole history and release 1.0.0, so the first run on alpha tags the commit
@@ -42,77 +41,16 @@ concurrency:
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-    python:
-        name: Python ${{ matrix.python }}
-        runs-on: ubuntu-latest
-        strategy:
-            fail-fast: false
-            matrix:
-                # The oldest version pyproject.toml allows, and the newest tested
-                python: ["3.11", "3.13"]
-        steps:
-            - uses: actions/checkout@v4
-            - uses: astral-sh/setup-uv@v6
-              with:
-                  version: "0.11.32"
-                  python-version: ${{ matrix.python }}
-                  enable-cache: true
-            - name: Install
-              run: uv sync --locked
-            - name: Lint (unused and undefined names, import order, docstrings)
-              run: uv run ruff check src tests
-            - name: Import direction
-              run: uv run lint-imports
-            - name: Test
-              run: uv run pytest
-
-    js:
-        name: JS workspace
-        runs-on: ubuntu-latest
-        defaults:
-            run:
-                working-directory: js
-        steps:
-            - uses: actions/checkout@v4
-            - uses: pnpm/action-setup@v4
-              with:
-                  # The pnpm version comes from "packageManager" in js/package.json
-                  package_json_file: js/package.json
-            - uses: actions/setup-node@v4
-              with:
-                  node-version-file: js/.nvmrc
-                  cache: pnpm
-                  cache-dependency-path: js/pnpm-lock.yaml
-            - name: Install
-              run: pnpm install --frozen-lockfile
-            - name: Build
-              run: pnpm build
-            - name: Typecheck
-              run: pnpm typecheck
-            - name: Test
-              run: pnpm test
-            # Not run yet: `pnpm lint` (37 errors) and `pnpm format:check` fail on alpha (rasl-t57)
-
     rust:
-        # The Rust port in v2/ (one crate per Python domain): format, lint with warnings as
-        # errors (missing docs included), and test.
-        name: Rust (v2)
-        # glibc 2.39, the one the parity fixtures are recorded on: Python's maths calls glibc's
+        # Format, lint with warnings as errors (missing docs included), and test.
+        name: Rust
+        # glibc 2.39, the one the golden traces were recorded on: the colour maths call glibc's
         # libm, which newer glibc (2.41+, ubuntu-26.04) rounds differently (rasl-c3m).
         runs-on: ubuntu-24.04
-        defaults:
-            run:
-                working-directory: v2
         steps:
             - uses: actions/checkout@v4
-            # the workspace's rust-version, installed by the runner's own rustup
-            - name: Toolchain
-              run: |
-                  rustup toolchain install 1.97.0 --profile minimal --component rustfmt,clippy
-                  rustup default 1.97.0
+            # rustup installs the toolchain rust-toolchain.toml pins on first use
             - uses: Swatinem/rust-cache@v2
-              with:
-                  workspaces: v2
             - name: Format
               run: cargo fmt --all --check
             - name: Lint
@@ -123,129 +61,97 @@ jobs:
     rust-cost:
         # What nesting graphs costs, in instructions counted by Valgrind (timing is too noisy
         # on shared runners): nesting adds at most 2% to a tick, and a chain of graph types
-        # twice as deep loads in at most 2.7x (v2/tools/cost_check.py).
+        # twice as deep loads in at most 2.7x (`cargo xtask cost`, xtask/src/cost.rs).
         name: Rust nesting cost
         runs-on: ubuntu-24.04
-        defaults:
-            run:
-                working-directory: v2
         steps:
             - uses: actions/checkout@v4
-            - name: Toolchain
-              run: |
-                  rustup toolchain install 1.97.0 --profile minimal
-                  rustup default 1.97.0
             - uses: Swatinem/rust-cache@v2
-              with:
-                  workspaces: v2
             - name: Valgrind
               # Ubuntu 24.04's package: 3.22
               run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
             - name: Count nesting and deep-load instructions
-              run: python3 tools/cost_check.py
+              run: cargo xtask cost
 
-    rust-parity:
-        # The Rust runtime traced by the same rules as Python (rasl_parity::tracer: the tick
-        # body inline, devices offline) and compared with every golden: the shipped configs,
-        # their long runs and each node graph. Its own job, so a stale Python fixture in
-        # `parity` cannot skip it. Non-blocking like `parity` (owner, 2026-12-17: rasl-p7k).
-        name: Rust parity (non-blocking)
+    golden-traces:
+        # The engine traced tick by tick (rasl_parity::tracer: the tick body inline, devices
+        # offline) and compared with every golden trace in parity/: the example configs, their
+        # long runs and each node graph. The goldens were recorded from the retired Python
+        # runtime and are frozen. Blocking since production switched to Rust: the owner chose
+        # on 2026-12-18 to make parity a required check from the switch.
+        name: Golden traces
         runs-on: ubuntu-24.04
-        continue-on-error: true
-        defaults:
-            run:
-                working-directory: v2
         steps:
             - uses: actions/checkout@v4
-            - name: Toolchain
-              run: |
-                  rustup toolchain install 1.97.0 --profile minimal
-                  rustup default 1.97.0
             - uses: Swatinem/rust-cache@v2
-              with:
-                  workspaces: v2
-            - name: Rust traces against the goldens
+            - name: Traces against the goldens
               run: cargo test --release --locked -p rasl-parity --test rust_parity -- --ignored
 
-    web-editor:
-        # The graph editor in Chromium against a running rasl, the Rust server the editor targets
-        # (js/packages/web/e2e; owner, 2026-12-18: "once we switch to rust, I dont see us going
-        # backwards to python"): edits made in the page are written to the config file, the
-        # running graph reloads them, and the page shows the save's steps, the clocks and the
-        # preview.
-        name: Web editor (browser)
-        runs-on: ubuntu-24.04
+    web:
+        # The web UI (web/): typecheck, unit tests and the production build.
+        name: Web UI
+        runs-on: ubuntu-latest
         defaults:
             run:
-                working-directory: js
+                working-directory: web
         steps:
             - uses: actions/checkout@v4
-            - name: Toolchain
-              run: |
-                  rustup toolchain install 1.97.0 --profile minimal
-                  rustup default 1.97.0
-            - uses: Swatinem/rust-cache@v2
+            - uses: pnpm/action-setup@v4
               with:
-                  workspaces: v2
-            - name: Build the Rust server
-              working-directory: v2
+                  # The pnpm version comes from "packageManager" in web/package.json
+                  package_json_file: web/package.json
+            - uses: actions/setup-node@v4
+              with:
+                  node-version-file: web/.nvmrc
+                  cache: pnpm
+                  cache-dependency-path: web/pnpm-lock.yaml
+            - name: The image builds the page on web/.nvmrc's Node
+              run: grep -qx "FROM node:$(cat .nvmrc)-slim AS web" ../Dockerfile
+            - name: Install
+              run: pnpm install --frozen-lockfile
+            - name: Typecheck
+              run: pnpm typecheck
+            - name: Test
+              run: pnpm test
+            - name: Build
+              run: pnpm build
+
+    web-editor:
+        # The graph editor in Chromium against a running rasl (web/e2e): edits made in the page
+        # are written to the config file, the running graph reloads them, and the page shows the
+        # save's steps, the clocks and the preview.
+        name: Web editor (browser)
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@v4
+            - uses: Swatinem/rust-cache@v2
+            - name: Build the server
               run: cargo build --release --locked --bin rasl
             - uses: pnpm/action-setup@v4
               with:
-                  package_json_file: js/package.json
+                  package_json_file: web/package.json
             - uses: actions/setup-node@v4
               with:
-                  node-version-file: js/.nvmrc
+                  node-version-file: web/.nvmrc
                   cache: pnpm
-                  cache-dependency-path: js/pnpm-lock.yaml
+                  cache-dependency-path: web/pnpm-lock.yaml
             - name: Install
+              working-directory: web
               run: pnpm install --frozen-lockfile
             - name: Build the page
-              run: pnpm --filter @rasl/web build
+              working-directory: web
+              run: pnpm build
             - name: Install Chromium
-              run: pnpm --filter @rasl/web exec playwright install --with-deps chromium
+              working-directory: web
+              run: pnpm exec playwright install --with-deps chromium
             - name: Browser tests
-              run: pnpm --filter @rasl/web e2e
-
-    parity:
-        # The Rust port's parity files (v2/parity/) against the Python runtime: each --check
-        # regenerates its file in memory and fails when the committed one is stale. Ubuntu
-        # 24.04 because the goldens are made on x86_64 glibc 2.39 and the tracer refuses
-        # anything else. Non-blocking until the Rust port is the real target (owner,
-        # 2026-12-17: rasl-p7k); then remove continue-on-error.
-        name: Parity (non-blocking)
-        runs-on: ubuntu-24.04
-        continue-on-error: true
-        steps:
-            - uses: actions/checkout@v4
-            - uses: astral-sh/setup-uv@v6
-              with:
-                  version: "0.11.32"
-                  python-version: "3.11"
-                  enable-cache: true
-            - name: Install
-              run: uv sync --locked
-            - name: Runner CPU (to tell a CPU-dependent golden from a flaky one)
-              run: lscpu | grep -E '^(Model name|Flags):'
-            - name: RNG fixture
-              run: uv run python -m tools.parity.rng_fixture --check
-            - name: sACN stimulus fixture
-              run: uv run python -m tools.parity.stimulus_fixture --check
-            - name: GraphQL schema
-              run: uv run python -m tools.parity.sdl --check
-            - name: Golden traces
-              run: uv run python -m tools.parity.goldens --check
-            - name: Plan dumps
-              run: uv run python -m tools.parity.plans --check
-            - name: Config diagnostics expectations
-              run: uv run python v2/rasl-config/tests/parity/generate.py --check
-            - name: Test coverage (report only)
-              run: uv run python -m tools.parity.coverage
+              working-directory: web
+              run: pnpm e2e
 
     release:
         # After every blocking check above, on a push (or a run by hand), never on a pull
         # request
-        needs: [python, js, rust, rust-cost, web-editor]
+        needs: [rust, rust-cost, golden-traces, web, web-editor]
         if: github.event_name != 'pull_request'
         runs-on: ubuntu-latest
         concurrency:
@@ -281,7 +187,7 @@ jobs:
             - uses: actions/setup-node@v4
               if: steps.baseline.outputs.ok == 'true'
               with:
-                  node-version-file: js/.nvmrc
+                  node-version-file: web/.nvmrc
                   cache: npm
                   cache-dependency-path: .github/release/package-lock.json
 

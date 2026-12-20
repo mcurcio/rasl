@@ -1,0 +1,6 @@
+# The toolchain CI, the image and every contributor build with; rust-version in Cargo.toml
+# names the same release.
+[toolchain]
+channel = "1.97.0"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

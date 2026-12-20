@@ -8,8 +8,8 @@ rules agents follow on top of this page.
 
 Open an [issue](https://github.com/mcurcio/rasl/issues). For a bug, include:
 
-- the version (`uv run rasl --version`) or the container image tag;
-- how you run rasl (from a checkout with uv, or the container);
+- the version (`rasl --version`) or the container image tag;
+- how you run rasl (a binary built from a checkout, or the container);
 - the smallest config that shows the problem;
 - the full error, including the `file:line:col` location when there is one;
 - what you expected, and what happened instead.
@@ -18,39 +18,43 @@ Report a security problem privately, not in an issue: see [SECURITY.md](SECURITY
 
 ## Layout
 
+rasl is a Cargo workspace. Its web UI is a separate TypeScript package.
+
 | Path | What it is |
 |---|---|
-| `src/rasl/` | The Python runtime: the `rasl` command, the engine, the nodes, the web UI and API. This is the product |
-| `tests/` | The Python tests. Its folders mirror the packages in `src/rasl/` |
-| `docker/`, `Dockerfile` | The container image: entrypoint, health check, and the starter config it seeds |
-| `js/` | A JavaScript/TypeScript implementation as a pnpm workspace ([js/README.md](js/README.md)) |
-| `v2/` | A Rust experiment |
-| `docs/` | Reference documentation ([docs/README.md](docs/README.md) says which pages are current) |
-| `virtual.conf`, `hyperhdr.conf`, `family_room.conf` | Sample configs from real setups. `virtual.conf` is the one the image smoke test uses. A test keeps all three loading |
-| `tools/logo.py` | Draws the logo in `docs/assets/`. Change the script and rerun it; do not edit the SVGs |
+| `Cargo.toml`, `Cargo.lock` | The workspace: its members, shared dependencies, lints and profiles |
+| `rust-toolchain.toml` | The Rust release everyone builds with; rustup installs it on first use |
+| `crates/` | The crates, one per domain (below) |
+| `xtask/` | The repository's own tasks, run as `cargo xtask <task>` (`cargo xtask --help`) |
+| `web/` | The web UI (React, TypeScript, Vite), which the server serves at `/` |
+| `docker/`, `Dockerfile` | The container image: entrypoint, smoke test, and the starter config it seeds |
+| `docs/` | Reference documentation ([docs/README.md](docs/README.md)) |
+| `examples/` | Example configs from real setups. `virtual.conf` is the one the image smoke test uses. Tests keep all three loading |
+| `parity/` | Golden traces recorded from the retired Python runtime, which the engine is held to ([parity/README.md](parity/README.md)) |
 | `.beads/` | The issue tracker the maintainers' agents use (`bd`); `issues.jsonl` is its shared copy |
 
-### The Python packages
+### The crates
 
-The packages under `src/rasl/` are domains:
-
-| Package | What it owns |
+| Crate | What it owns |
 |---|---|
-| `units` | `Duration` and `Frequency`, the typed quantities in node config |
-| `signal` | What flows between nodes: `Frame`, matrix and bool payloads, the payload registry |
-| `color` | Color models, conversions and color payloads |
-| `graph` | The topology and the node contract: `BaseNode` and its config bases, ports, edges, slices, `GraphBuilder`, `ExecutionPlan` |
-| `runtime` | Running a plan: `Runtime`, `Scheduler`, `Executor`, `NodeHost`, diagnostics, timing, plan updates |
-| `nodes` | The built-in nodes: effects, color, debug, literal |
-| `devices` | One package per protocol: `sacn`, `ddp`, `lifx`, `govee` |
-| `config` | The config language on top of [knobly](https://github.com/mcurcio/knobly): node and connect directives, building the graph, reload and the file watcher |
-| `app` | The `rasl` command, the web server (GraphQL and `GET /health`) and the built web UI (`ui/`, from `js/packages/web`) |
+| `rasl-units` | `Duration` and `Frequency`, the typed quantities in node settings |
+| `rasl-signal` | What flows between nodes: frames, matrix, bool and counter payloads, the payload registry, random numbers |
+| `rasl-color` | Color models, conversions and color payloads |
+| `rasl-graph` | The node contract (`Node`, `NodeType`, ports), the plan builder and `ExecutionPlan` |
+| `rasl-runtime` | Running a plan: the show thread, clocks, plan updates, node events |
+| `rasl-nodes` | The built-in nodes: effects, color, debug, literal |
+| `rasl-devices` | One module per protocol: `sacn`, `ddp`, `lifx`, `govee`, and MQTT with Home Assistant |
+| `rasl-config` | The config language on top of [knobly](https://github.com/mcurcio/knobly): node and connect directives, building the graph, the shipped graph types (`shipped/`), the watch, reload and the editor |
+| `rasl-preview` | The editor's preview: a headless run of a draft at chosen show times |
+| `rasl-app` | The `rasl` and `rasl-healthcheck` binaries, the engine that puts the crates together, the web server (GraphQL and `GET /health`) |
+| `rasl-parity` | The golden-trace tracer and comparer |
 
-They import each other in one direction only. A package may import only from the packages on the lines below
-its own, and packages on the same line may not import each other:
+They depend on each other in one direction only. A crate may depend only on the crates on the lines below its
+own, and crates on the same line may not depend on each other:
 
 ```text
 app
+preview
 config
 runtime | nodes | devices
 graph | color
@@ -58,47 +62,30 @@ signal
 units
 ```
 
-The config language also reaches nodes only through the node registry: `config` may not import `nodes` or
-`devices`. Both rules are set in `pyproject.toml` under `[tool.importlinter]` and checked by `uv run lint-imports`
-(and by `tests/test_import_layers.py`). An import that breaks them fails the checks. Move the code instead of
-adding an exception.
-
-Only `src/rasl/config/document.py` imports knobly (a contract allows direct imports only, so the rest of
-`config` reaches it through `document`).
-
-Inside `config`, each part of the graph language has one owner:
-
-- `structure.py` is the one reader of graph lines: which directives make the running graph and the node types
-  written as named graphs, their ids and their checks. Building, reloading and the editor take the lines from it.
-- `expand.py` makes path ids (`left/mix`) and the record of which plan nodes each node runs as. It is pure: it reads
-  graph lines and builds no node, plan or runtime.
-- `locks.py` holds the lock rule (why a line may not be edited) and `version_of` (the files' version an edit is
-  made against). The editor's view imports it, never the edits (`view.py` may not import `edit.py`).
-- `frames.py` is pure: include chains in, the frames the editor draws out. Building, expanding and reloading
-  never import it.
-- `structure`, `locks`, `expand` and `frames` may not import the graph builder, the plan or the runtime. All of
-  these are import-linter contracts in `pyproject.toml`, checked by direct imports only.
+`crates/rasl-app/tests/layers.rs` checks it (`rasl-parity` sits above `app`, and `xtask` uses no crate). A
+dependency that breaks it fails the tests: move the code instead of adding an exception. The config language
+reaches nodes only through the node registry: `rasl-config` does not depend on `rasl-nodes` or `rasl-devices`
+(only its tests do). Only `crates/rasl-config/src/load.rs` names knobly.
+[docs/architecture.md](docs/architecture.md) describes the contracts between the crates.
 
 ## Setting up
 
-The Python runtime needs Python 3.11 or later and [uv](https://docs.astral.sh/uv/). From the repository root:
+rasl needs [rustup](https://rustup.rs/), which installs the toolchain `rust-toolchain.toml` pins, and `python3`,
+which knobly's build script runs. From the repository root:
 
 ```bash
-uv sync
+cargo build
 ```
 
-This creates `.venv/` with rasl, its dependencies and the `dev` group (pytest, ruff, import-linter). uv installs
-the `dev` group by default, so no flag is needed. Run the command through uv (`uv run rasl ...`), or activate
-`.venv` first.
-
-The JavaScript workspace needs the Node version in `js/.nvmrc` (24) and pnpm 8.12.0, the version in
-`packageManager` in `js/package.json`:
+The web UI needs the Node version in `web/.nvmrc` (24) and pnpm 8.12.0, the version in `packageManager` in
+`web/package.json`, through corepack:
 
 ```bash
-cd js && pnpm install
+cd web && corepack enable && pnpm install
 ```
 
-You only need it if you change something in `js/`.
+You only need it if you change something in `web/`, or want a binary built from the checkout to serve the page
+(`pnpm build` writes it to `web/dist`).
 
 ## Checks
 
@@ -106,64 +93,56 @@ CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs on every pull r
 `beta` and `main`. It runs these steps, and all of them must pass. Run the ones for the parts you changed before
 you open a pull request.
 
-Python, on Python 3.11 and 3.13, from the repository root:
+Rust, from the repository root:
 
 ```bash
-uv sync --locked              # install exactly what uv.lock pins
-uv run ruff check src tests   # unused and undefined names, import order, docstrings
-uv run lint-imports           # the import direction above
-uv run pytest                 # the tests
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings   # missing docs included
+cargo test --workspace --locked
+cargo test --release --locked -p rasl-parity --test rust_parity -- --ignored   # the golden traces
+cargo xtask cost   # what nesting graphs costs, counted by Valgrind (needs valgrind)
 ```
 
-JavaScript, in `js/`:
+The web UI, in `web/`:
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm build
 pnpm typecheck
 pnpm test
+pnpm build
+pnpm e2e   # the editor in Chromium against target/release/rasl (cargo build --release first)
 ```
 
-`pnpm lint` and `pnpm format:check` also exist, but they fail on `alpha` today, so CI does not run them yet.
-
 The image workflow ([`.github/workflows/image.yml`](.github/workflows/image.yml)) also runs on a pull request that
-changes the `Dockerfile`, `.dockerignore`, `docker/`, `pyproject.toml`, `uv.lock`, `src/` or the workflow itself.
-It builds the image and smoke-tests it (see [The container image](#the-container-image)).
+changes the `Dockerfile`, `.dockerignore`, `docker/`, the workspace, `web/` or the workflow itself. It builds the
+image and smoke-tests it (see [The container image](#the-container-image)).
 
-## Docstrings
+## Doc comments
 
-Every public Python module, class, method and function has a docstring; `uv run ruff check src tests` fails
-without one (rules D100 to D104 and D106 in `pyproject.toml`). Tests are exempt: a test's name says what it
-checks.
+Every public item has a doc comment: the workspace lints warn on a missing one (`missing_docs`), and CI's clippy
+step turns warnings into errors. Tests are exempt: a test's name says what it checks.
 
-Say what the code does, in which units and shapes, what it returns and what it raises. Do not restate the name.
-The built-in nodes are good examples: see `src/rasl/nodes/effects/smooth.py`.
+Say what the code does, in which units and shapes, what it returns and what errors it gives. Do not restate the
+name. The built-in nodes are good examples: see `crates/rasl-nodes/src/effects/smooth.rs`.
 
 ## Writing a node
 
-[docs/writing-nodes.md](docs/writing-nodes.md) explains how to write a node type: the class it extends, its
-settings and ports, what it does on each tick, its lifecycle, and how a package registers it. A node added to
-this repository goes in the package that owns its domain (see [The Python packages](#the-python-packages)),
-follows the docstring rule above, and gets tests under the matching folder in `tests/`.
+[docs/writing-nodes.md](docs/writing-nodes.md) explains how to write a node type: its settings and ports, what
+it does on each tick, its lifecycle, and how it registers. A node added to this repository goes in the crate that
+owns its domain (see [The crates](#the-crates)), follows the doc comment rule above, and gets tests beside it.
 
 ## The container image
 
-The image is built from the `Dockerfile` on `python:3.11-slim-bookworm`. The image workflow pushes it to
-`ghcr.io/mcurcio/rasl`, tagged `sha-<commit>`, on every push to `alpha`, and CI's release job pushes it with
-version and channel tags (see [Branches and releases](#branches-and-releases)). It is the only release package:
-rasl is not on PyPI.
-
-Beside it, until production switches to the Rust port, the image workflow builds `Dockerfile.rust` (the `rasl`
-binary from `v2/` on Ubuntu 24.04, with the same entrypoint, starter config, volume, ports, variables and
-`rasl-healthcheck` command), runs the same smoke test on it, and on every push to `alpha` pushes it to the same
-image name tagged `rust-sha-<commit>`. It gets no version or channel tags. Build it with
-`docker build -f Dockerfile.rust -t rasl:rust .` ([v2/README.md](v2/README.md#run)).
+The image is built from the `Dockerfile` on Ubuntu 24.04 (glibc 2.39, the golden traces' C library): the `rasl`
+and `rasl-healthcheck` binaries and the built web UI. The image workflow pushes it to `ghcr.io/mcurcio/rasl`,
+tagged `sha-<commit>`, on every push to `alpha`, and CI's release job pushes it with version and channel tags
+(see [Branches and releases](#branches-and-releases)). It is the only release package: rasl is not on crates.io.
 
 To build it and run a short version of the workflow's smoke test locally:
 
 ```bash
 docker build -t rasl:smoke .
-docker run -d --name smoke -p 8080:8080 -v "$PWD/virtual.conf:/config/rasl.conf:ro" \
+docker run -d --name smoke -p 8080:8080 -v "$PWD/examples/virtual.conf:/config/rasl.conf:ro" \
     rasl:smoke /config/rasl.conf --api-host 0.0.0.0 --api-port 8080
 curl -fsS http://127.0.0.1:8080/health
 curl -fsS -H 'content-type: application/json' -d '{"query":"{health{status}}"}' \
@@ -176,7 +155,7 @@ docker rm -f smoke
 the default user 1000 and not as root, that an empty volume is seeded with a starter config owned by `PUID` and
 `PGID`, and that the image runs as another user with a read-only root and no capabilities.
 
-The container's settings (`PUID`, `PGID`, `UMASK`, `TZ`, `RASL_PORT`) are described in
+The container's settings (`PUID`, `PGID`, `UMASK`, `TZ`, `RASL_PORT` and the MQTT variables) are described in
 [README.md](README.md#container).
 
 ## Branches and releases

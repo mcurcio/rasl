@@ -1,8 +1,7 @@
 # rasl documentation
 
 rasl is a real-time lighting engine. You describe a graph of nodes (sources, effects, color conversions and
-outputs) in a config file, and the `rasl` command runs it, reloading when the file changes. The Python runtime in
-`src/rasl/` is the product. This page says where each topic is documented.
+outputs) in a config file, and the `rasl` command runs it, reloading when the file changes. This page says where each topic is documented.
 
 ## Where each topic is documented
 
@@ -26,11 +25,10 @@ Most of the user documentation is in the repository's [README](../README.md):
 | The dashboard, GraphQL at `/graphql` and `GET /health` | [README: Web UI and API](../README.md#web-ui-and-api), and the full reference in [web-api.md](web-api.md) |
 | What a config change does to a running graph | [README: Live reload](../README.md#live-reload) |
 | The repository layout, the checks, building the image, branches and releases | [CONTRIBUTING.md](../CONTRIBUTING.md) |
+| The crates and the contracts between them | [architecture.md](architecture.md) |
+| The golden traces the engine is held to | [parity/README.md](../parity/README.md) |
 | Reporting a vulnerability, and what to know before exposing rasl on a network | [SECURITY.md](../SECURITY.md) |
 
-The docstrings in `src/rasl/` are the detailed reference for the code: every public module, class and function
-has one. For writing a config, use [nodes.md](nodes.md): several node docstrings
-have no example yet.
-
-The JavaScript workspace in `js/` is a separate implementation with its own documentation:
-[js/README.md](../js/README.md) and the README in each `js/packages/*` folder.
+The doc comments in `crates/` are the detailed reference for the code: every public item has one
+(`cargo doc --workspace --no-deps --open`). For writing a config, use [nodes.md](nodes.md). The web UI has
+its own README: [web/README.md](../web/README.md).

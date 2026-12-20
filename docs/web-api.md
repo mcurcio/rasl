@@ -39,7 +39,7 @@ How they interact:
 When the server starts, rasl prints its address:
 
 ```bash
-uv run rasl virtual.conf --api-port 18200
+rasl examples/virtual.conf --api-port 18200
 # Dashboard: http://127.0.0.1:18200/
 ```
 
@@ -63,12 +63,12 @@ a proxy that checks who is signing in. [SECURITY.md](../SECURITY.md) says more.
 |---|---|
 | `GET /` | The web UI: the graph editor. |
 | `GET /health` | The health report as JSON. |
-| `/graphql` | GraphQL: `POST` or `GET` for queries, WebSocket for the subscription, and the GraphiQL editor in a browser. |
+| `/graphql` | GraphQL: `POST` or `GET` for queries and mutations, WebSocket (`graphql-transport-ws`) for subscriptions. |
 
 ## The dashboard: `GET /`
 
-`GET /` serves the graph editor, a single-page app built from `js/packages/web` (`@rasl/web`, TypeScript, React
-and React Flow) into `src/rasl/app/ui/`. Those built files are not committed: `pnpm build` in `js/` writes them,
+`GET /` serves the graph editor, a single-page app built from `web/` (`@rasl/web`, TypeScript, React
+and React Flow) into `web/dist/`. Those built files are not committed: `pnpm build` in `web/` writes them,
 and the container image builds them. The page uses only the GraphQL API below and loads nothing from the
 internet.
 
@@ -95,8 +95,8 @@ selection where it is written, its settings and metrics. Editing:
   **Detach** writes the snippet's nodes out in place of the `@use` line so each line can be edited (rasl-6sr.7).
 - When the files change on disk while changes are queued, the page says so and checks them again.
 
-For development, `pnpm --filter @rasl/web dev`
-in `js/` serves the page with hot reload and forwards `/graphql` to a running rasl (`RASL_API`, default
+For development, `pnpm dev`
+in `web/` serves the page with hot reload and forwards `/graphql` to a running rasl (`RASL_API`, default
 `http://127.0.0.1:8080`).
 
 ## Health: `GET /health`
@@ -130,7 +130,7 @@ content-type: application/json
 
 ### Status rules
 
-The rules are in `src/rasl/app/server/health.py`. The worst one that applies wins.
+The rules are in `crates/rasl-app/src/server/health.rs`. The worst one that applies wins.
 
 | Status | When | HTTP |
 |---|---|---|
@@ -232,7 +232,7 @@ type Subscription {
 | Field | Type | Meaning |
 |---|---|---|
 | `id` | `String!` | The node's name in the config. |
-| `type` | `String!` | The Python class that implements it, such as `WaveformNode`, not the type name the config used. |
+| `type` | `String!` | The name of the type that implements it, such as `WaveformNode`, not the type name the config used. |
 | `inputs` | `[String!]!` | Its input port names. |
 | `outputs` | `[String!]!` | Its output port names. |
 
@@ -281,7 +281,7 @@ consecutive failures starts over.
 
 ### Examples
 
-The server for these was started with `uv run rasl virtual.conf --api-port 18200`. In that config the
+The server for these was started with `rasl examples/virtual.conf --api-port 18200`. In that config the
 `twinkle` and `static_hsl` nodes feed no sink, so they are never pulled and have no metrics.
 
 `health`:
@@ -471,8 +471,8 @@ curl -sS -H 'content-type: application/json' -d '{"query":"{ health { nope } }"}
 
 ## Graph editor
 
-The editor changes the config files, never the running graph (`src/rasl/config/edit.py`, `view.py`;
-`src/rasl/app/server/editor_api.py`). A saved edit reaches the running graph by the watcher's reload, as an edit in
+The editor changes the config files, never the running graph (`crates/rasl-config/src/edit.rs`, `view.rs`;
+`crates/rasl-app/src/server/editor.rs`). A saved edit reaches the running graph by the watcher's reload, as an edit in
 a text editor does. Without a watched config (`--no-watch`), `configGraph` is null and every edit is refused.
 
 | Field | What it does |
@@ -590,7 +590,7 @@ The exchange, as JSON text messages:
    subscriptions.
 5. Either side may send `ping`; the other answers `pong`.
 
-A session recorded with this script, which uses the `websockets` package that rasl depends on:
+A session recorded with this script (Python, with the `websockets` package):
 
 ```python
 import asyncio

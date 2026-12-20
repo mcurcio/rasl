@@ -1,57 +1,35 @@
-# Build the container images and push them to ghcr: the Python runtime's (Dockerfile) and,
-# until production switches to it, the Rust port's (Dockerfile.rust) beside it.
+# Build the container image (Dockerfile) and push it to ghcr:
 #
-#   Dockerfile      -> ghcr.io/<owner>/rasl:sha-<full-git-sha>
-#   Dockerfile.rust -> ghcr.io/<owner>/rasl:rust-sha-<full-git-sha>
+#   Dockerfile -> ghcr.io/<owner>/rasl:sha-<full-git-sha>
 #
 # Pull requests build and smoke-test without pushing, so a broken image fails the PR; a push
 # to alpha, or a run by hand on alpha, publishes; a run by hand on any other branch only tests.
 # The smoke test is docker/smoke-test.sh. Versioned releases and their image tags are the
-# release job's (ci.yml), for the Python image only.
+# release job's (ci.yml).
 #
-# Tags: `sha-<full-git-sha>` (Python) and `rust-sha-<full-git-sha>` (Rust) only, tying each
-# image to the commit that built it. No floating tag: the deployment (mcurcio/iac,
-# workloads/rasl) pins a tag and its digest. A change to either image's inputs builds both.
+# Tags: `sha-<full-git-sha>` only, tying each image to the commit that built it. No floating
+# tag: the deployment (mcurcio/iac, workloads/rasl) pins a tag and its digest. Before the
+# Python runtime was removed, the Rust image was tagged `rust-sha-<sha>` and `sha-<sha>` was
+# the Python one's.
+
 name: image
 
 on:
     push:
         branches: [alpha]
-        paths:
+        paths: &paths
             - Dockerfile
             - .dockerignore
             - docker/**
-            - pyproject.toml
-            - uv.lock
-            - src/**
-            # The web UI the image builds in its web stage (Dockerfile)
-            - js/package.json
-            - js/pnpm-lock.yaml
-            - js/pnpm-workspace.yaml
-            - js/packages/web/**
-            # The Rust image (Dockerfile.rust): the workspace, and the shipped graph files it
-            # compiles in (src/rasl/config/shipped, under src/** above)
-            - Dockerfile.rust
-            - v2/**
+            - Cargo.toml
+            - Cargo.lock
+            - rust-toolchain.toml
+            - crates/**
+            - xtask/**
+            - web/**
             - .github/workflows/image.yml
     pull_request:
-        paths:
-            - Dockerfile
-            - .dockerignore
-            - docker/**
-            - pyproject.toml
-            - uv.lock
-            - src/**
-            # The web UI the image builds in its web stage (Dockerfile)
-            - js/package.json
-            - js/pnpm-lock.yaml
-            - js/pnpm-workspace.yaml
-            - js/packages/web/**
-            # The Rust image (Dockerfile.rust): the workspace, and the shipped graph files it
-            # compiles in (src/rasl/config/shipped, under src/** above)
-            - Dockerfile.rust
-            - v2/**
-            - .github/workflows/image.yml
+        paths: *paths
     workflow_dispatch: {}
 
 concurrency:
@@ -64,18 +42,8 @@ env:
 
 jobs:
     build:
-        name: ${{ matrix.image }} image
+        name: Image
         runs-on: ubuntu-latest
-        strategy:
-            fail-fast: false
-            matrix:
-                include:
-                    - image: Python
-                      dockerfile: Dockerfile
-                      tag-prefix: sha-
-                    - image: Rust
-                      dockerfile: Dockerfile.rust
-                      tag-prefix: rust-sha-
         permissions:
             contents: read
             packages: write
@@ -96,7 +64,7 @@ jobs:
               with:
                   images: ghcr.io/${{ github.repository_owner }}/rasl
                   tags: |
-                      type=sha,format=long,prefix=${{ matrix.tag-prefix }}
+                      type=sha,format=long,prefix=sha-
 
             # Build into the local daemon first and smoke-test that image, so a broken image
             # never reaches the registry
@@ -104,7 +72,6 @@ jobs:
               uses: docker/build-push-action@v6
               with:
                   context: .
-                  file: ${{ matrix.dockerfile }}
                   platforms: ${{ env.PLATFORMS }}
                   load: true
                   tags: rasl:smoke
@@ -123,7 +90,6 @@ jobs:
               uses: docker/build-push-action@v6
               with:
                   context: .
-                  file: ${{ matrix.dockerfile }}
                   platforms: ${{ env.PLATFORMS }}
                   push: true
                   build-args: |
@@ -138,7 +104,7 @@ jobs:
               if: github.event_name != 'pull_request' && github.ref == 'refs/heads/alpha'
               run: |
                   {
-                      echo "### rasl image (${{ matrix.image }})"
+                      echo "### rasl image"
                       echo
                       echo "| tags | digest |"
                       echo "| --- | --- |"

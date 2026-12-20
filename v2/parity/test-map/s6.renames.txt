@@ -1,4 +1,0 @@
-# S6 Devices (PR 40): device tests ported under other names. Format: <pytest id>  <rust name>[, ...].
-# test_round_trip is two Python tests (module level, and in TestSyncPackets)
-tests/devices/sacn/test_protocol.py::test_round_trip  test_round_trip
-tests/devices/sacn/test_protocol.py::TestSyncPackets::test_round_trip  test_round_trip_sync
