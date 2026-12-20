@@ -6,51 +6,56 @@ Claude Code reads `CLAUDE.md` and not `AGENTS.md`. Edit this file; `CLAUDE.md` f
 
 ## Repository layout
 
-- `src/rasl/`, `tests/`: Python runtime (Python 3.11, `uv`; `pyproject.toml`).
-- `js/`: pnpm workspace (`js/packages/*`: engine, config, color, lighting, server, govee,
-  lifx, web). Node version in `js/.nvmrc`. Style guide: `js/STYLE.md`. `web` (`@rasl/web`) is rasl's web
-  UI, which targets the Rust server (`v2/`): `pnpm build` writes it into `src/rasl/app/ui/` (git-ignored), which
-  the server serves.
-- `v2/`: Rust experiment.
-- `docs/`: reference documentation.
+rasl is a Rust project (owner, 2026-12-20: "Rust should be the only server/engine implementation.
+The UI should stay typescript"). The Python runtime and the JavaScript engine packages were removed
+on 2026-12-20; do not add another implementation of the engine or the server.
+
+- `Cargo.toml`: the workspace. `crates/rasl-*`: one crate per domain. `xtask/`: the repository's own
+  tasks (`cargo xtask cost`, `lifx-products`, `logo`). `rust-toolchain.toml` pins the toolchain.
+- `web/`: the web UI (TypeScript, React, patchbay; pnpm through corepack, Node in `web/.nvmrc`).
+  `pnpm build` writes it into `web/dist/` (git-ignored), which the server serves.
+- `examples/`: example configs, which tests load. `parity/`: frozen golden traces recorded from
+  the retired Python runtime (`parity/README.md`); they cannot be regenerated.
+- `docs/`: reference documentation; `docs/architecture.md` is the crates and their contracts.
 - `.claude/skills/`: load `generic-nodes/SKILL.md` before adding, splitting or generalising a node or a graph
   type, and `payload-types/SKILL.md` before adding a payload type, a column layout or a coercion.
 
 ## Build and test
 
 ```bash
-cd js && pnpm install && pnpm build && pnpm test   # JS: also pnpm lint, pnpm typecheck
-uv run pytest                                      # Python (repo root)
-uv run ruff check src tests                        # Python: unused or undefined names, import order, docstrings
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings   # missing docs included
+cargo test --workspace --locked
+cargo test --release --locked -p rasl-parity --test rust_parity -- --ignored   # golden traces
+cd web && pnpm install && pnpm typecheck && pnpm test && pnpm build              # web UI; pnpm e2e for the browser tests
 ```
 
-The Python packages under `src/rasl/` are domains, and import each other in one direction:
-`app` → `config` → `runtime` | `nodes` | `devices` → `graph` | `color` → `signal` → `units`
-(packages joined by `|` do not import each other). `CONTRIBUTING.md` says what each owns. The order is
-set in `pyproject.toml` under `[tool.importlinter]` and checked by `tests/test_import_layers.py`
-(or `uv run lint-imports`). A new import that goes against it fails the tests: move the code, do
-not add an exception. `tests/` mirrors the packages.
+The crates are domains, and depend on each other in one direction:
+`app` → `preview` → `config` → `runtime` | `nodes` | `devices` → `graph` | `color` → `signal` → `units`
+(crates joined by `|` do not depend on each other). `CONTRIBUTING.md` says what each owns.
+`crates/rasl-app/tests/layers.rs` checks the order. A new dependency that goes against it fails the
+tests: move the code, do not add an exception.
 
-The Python runtime reads config files with [knobly](https://github.com/mcurcio/knobly) (`src/rasl/config/document.py`
-is the one module that imports it). knobly comes from PyPI (`knobly>=1.1,<2` in `pyproject.toml`), so `uv sync` needs nothing beyond `uv`.
+rasl reads config files with [knobly](https://github.com/mcurcio/knobly)'s Rust binding, pinned by
+commit in `Cargo.toml` (`crates/rasl-config/src/load.rs` is the one module that names it). Its build
+script runs `python3`.
 
-Every public Python module, class, method and function has a docstring (ruff checks it): say
-what it does, its units and shapes, what it returns and raises. Do not restate the name.
+Every public item has a doc comment (`missing_docs`, an error under CI's clippy): say what it does,
+its units and shapes, what it returns and what errors it gives. Do not restate the name.
 
 CI (`.github/workflows/ci.yml`, owner 2026-11-15: "add ... GHA CI") runs on pull requests and on
-pushes to `alpha`, `beta` and `main`: the Python checks above plus `uv run lint-imports` on Python
-3.11 and 3.13, `pnpm install`, `build`, `typecheck` and `test` in `js/`, and the graph editor's
-browser tests (`pnpm --filter @rasl/web e2e`: Playwright in Chromium against a running rasl). On a
-push to a channel branch, once those pass, its release jobs publish (below).
-`pnpm lint` and `pnpm format:check` are not in CI because they fail today (`rasl-t57`).
+pushes to `alpha`, `beta` and `main`: the Rust checks above, the golden traces, the nesting cost
+(`cargo xtask cost`, under Valgrind), the web UI's checks and build, and the graph editor's
+browser tests (`pnpm e2e` in `web/`: Playwright in Chromium against a running rasl). All are
+blocking. On a push to a channel branch, once those pass, its release jobs publish (below).
 
-`.github/workflows/image.yml` builds the Python runtime's container image (`Dockerfile`; its
-entrypoint, `docker/entrypoint.sh`, drops from root to `PUID`:`PGID`, applies `UMASK`, and seeds
+`.github/workflows/image.yml` builds the container image (`Dockerfile`; its entrypoint,
+`docker/entrypoint.sh`, drops from root to `PUID`:`PGID`, applies `UMASK`, and seeds
 `/config/rasl.conf` with `docker/rasl.conf`, an empty graph, when the file is missing; its
-`HEALTHCHECK` runs `docker/healthcheck.py` against `GET /health`) and smoke-tests it on pull
-requests; on a push to `alpha` it pushes `ghcr.io/mcurcio/rasl:sha-<sha>`, and the Rust runtime's image
-(`Dockerfile.rust`) as `ghcr.io/mcurcio/rasl:rust-sha-<sha>`, for trials before the switch. The container's
-variables are listed in `README.md` (Installation, Container).
+`HEALTHCHECK` runs `rasl-healthcheck` against `GET /health`) and smoke-tests it on pull requests;
+on a push to `alpha` it pushes `ghcr.io/mcurcio/rasl:sha-<sha>` (Rust images built before
+2026-12-20 were tagged `rust-sha-<sha>`, and `sha-<sha>` then meant the Python image). The
+container's variables are listed in `README.md` (Installation, Container).
 mcurcio/iac (`workloads/rasl`) deploys it by tag and digest.
 
 The `release` and `release-image` jobs in `.github/workflows/ci.yml` release each channel with
@@ -63,9 +68,8 @@ on main). While rasl is 0.x, a breaking change bumps the minor version (`release
 `.releaserc.json`; remove that rule to go to 1.0.0). Versions count from the tag `v0.1.0`, which
 the first run on `alpha` creates on the commit it builds (owner, 2026-11-16: "Can't it be
 automated via the workflow?"); the job's token cannot tag an older commit whose workflow files
-differ. The container image is the only release package; the Python package is not published
-(`rasl` is taken on PyPI by another project) and neither are the `js/` packages (owner,
-2026-11-16).
+differ. The container image is the only release package; the crates are not published
+(`publish = false`; owner, 2026-11-16, of the Python and JS packages then).
 
 ## Branches and worktrees
 

@@ -22,10 +22,9 @@ Govee. rasl runs the graph at the rate the sinks ask for, serves a web dashboard
 applies your edits to the config without a restart.
 
 **Status.** rasl is early (0.x): releases come from the `alpha`, `beta` and `main` channels as container images
-(see [Container](#container)). It is not published to PyPI.
-Install it from a checkout with [uv](https://docs.astral.sh/uv/), or run the container image. The Python
-runtime in `src/rasl/` is the product. `js/` (a pnpm workspace, see [js/README.md](js/README.md)) and `v2/`
-(a Rust experiment) are other implementations, not needed to run rasl.
+(see [Container](#container)). It is not published to crates.io. Build it from a checkout with Cargo, or run
+the container image. rasl is written in Rust (a Cargo workspace under `crates/`); its web UI is TypeScript
+(`web/`).
 
 ## Features
 
@@ -41,27 +40,27 @@ runtime in `src/rasl/` is the product. `js/` (a pnpm workspace, see [js/README.m
   to the config file (comments kept) when you save. A GraphQL API at `/graphql`, and `GET /health` for monitors.
 - **Container image.** `ghcr.io/mcurcio/rasl`, with a health check, a seeded starter config and
   `PUID`/`PGID` support.
-- **Pluggable nodes.** Other packages can add node types through the `rasl.nodes` entry-point group, the
-  same way the built-in nodes register.
+- **Your own nodes.** A node type is a Rust type that registers itself; a crate the binary links can add
+  more the same way the built-in nodes do ([docs/writing-nodes.md](docs/writing-nodes.md)).
 
 ## Installation
 
 ### From source
 
-rasl needs Python 3.11 or later and [uv](https://docs.astral.sh/uv/).
+rasl needs [Rust](https://rustup.rs/) (rustup installs the version `rust-toolchain.toml` pins) and
+`python3`, which the config library's build script runs. The web UI needs Node 24 and pnpm (through
+corepack).
 
 ```bash
 git clone https://github.com/mcurcio/rasl.git
 cd rasl
-uv sync
-uv run rasl --version      # rasl 0.1.0
+cargo build --release              # target/release/rasl and target/release/rasl-healthcheck
+(cd web && corepack enable && pnpm install && pnpm build)   # the web UI, into web/dist
+target/release/rasl --version      # rasl 0.0.0
 ```
 
-`uv sync` puts the `rasl` command in `.venv/`. Run it with `uv run rasl`, or activate the environment
-(`source .venv/bin/activate`) and run `rasl`.
-
-Loading a config prints two `ColourUsageWarning` warnings from colour-science about SciPy and Matplotlib not
-being installed. They are harmless.
+`cargo install --path crates/rasl-app` puts `rasl` on your `PATH` instead. A binary built from a checkout
+serves the web UI from that checkout's `web/dist`; set `RASL_UI_DIR` to serve it from elsewhere.
 
 ### Container
 
@@ -91,7 +90,7 @@ bridge network does not forward it; where the join fails, rasl logs a warning an
 | `UMASK` | `022` | The umask for files rasl and the seed create (`002` makes them group-writable). |
 | `TZ` | UTC | The time zone, e.g. `America/New_York`. |
 | `RASL_PORT` | `8080` | The web UI and API port of the default command and the health check. |
-| `MQTT_HOST` | unset | The Rust runtime only: the MQTT broker that the Home Assistant nodes (`HassLight`, `HassSwitch`, `HassSensor` and the rest) use ([docs](docs/nodes.md#home-assistant-over-mqtt)). A config with one fails to load while it is unset. |
+| `MQTT_HOST` | unset | The MQTT broker that the Home Assistant nodes (`HassLight`, `HassSwitch`, `HassSensor` and the rest) use ([docs](docs/nodes.md#home-assistant-over-mqtt)). A config with one fails to load while it is unset. |
 | `MQTT_PORT` | `8883` with TLS, else `1883` | The broker's TCP port. |
 | `MQTT_TLS` | `false` | `true` to connect over TLS, checking the broker's certificate against the public web roots. |
 | `MQTT_TLS_CA` | unset | A CA certificate file (PEM) to check the broker against instead, for a private CA. Needs `MQTT_TLS=true`. |
@@ -146,10 +145,10 @@ graph {
 Check it, then run it with the dashboard:
 
 ```bash
-uv run rasl --validate rainbow.conf
+rasl --validate rainbow.conf
 # Config valid: 4 nodes, order: ('hue', 'hsl', 'rgb', 'console')
 
-uv run rasl rainbow.conf --api-port 8080
+rasl rainbow.conf --api-port 8080
 # Dashboard: http://127.0.0.1:8080/
 ```
 
@@ -194,17 +193,14 @@ syntax. rasl reads these directives:
 - **`runtime { max_consecutive_errors 10; }`**, at the top level: a node whose pull fails this many times in a
   row is disabled (no longer pulled) until a config reload changes it or rasl restarts. The default is 10, and
   0 means never. A node's own `max_consecutive_errors` setting overrides it.
-  `debug_frames true;` in the same block checks frame lifetimes while you develop a node: a node that keeps or
-  passes on a frame after its port reused the buffer behind it fails (see `docs/writing-nodes.md`, Frame lifetimes).
+  `debug_frames true;` in the same block is read but has no effect yet (rasl logs that it is not built).
   `transition 500ms;` (a duration with a unit, default `0s`, at most `1h`) shows a reload over that time instead of
-  at once, in the Rust runtime (`v2/rasl-runtime`). Two mechanisms share it. When a reload adds, removes, restarts
+  at once. Two mechanisms share it. When a reload adds, removes, restarts
   or rewires a node upstream of an output device (a sink) that it keeps, the device fades from the last frame it
   showed, held still, to the new graph's live output, on a smooth curve; each fade lasts at least two of the
   device's update periods, so a short transition still blends on a slow device. A node that takes new settings in
   place eases the ones whose change would jump its output (levels, rates); other settings, and nodes that do not
-  ease, still step. The Rust app does not reload its config yet, so only code that drives the runtime directly
-  fades today. The Python runtime checks the value, logs a warning when it is not `0s`, and applies every reload
-  at once.
+  ease, still step.
 
 A larger example, with a variable, a snippet and a slice:
 
@@ -391,7 +387,7 @@ Graph types shipped with rasl, read with `@include "rasl:palette";` ([docs/nodes
 | `Palette` | A picture's main colors at full brightness, their shares with an off row for the dark part, its brightness, its most colorful cell at full brightness (colors and accent are OKLab), and the smoothed hue table and slots for readers | `cells`, `response` | `colors`, `shares`, `brightness`, `accent`, `table`, `slots` |
 | `PaletteString` | A string of lights in a picture's main colors, as many lights per color as its share, at the picture's brightness, each easing to a new color (`easing`), all OKLab with no conversion inside; takes every Palette setting | `cells`, `response` | `out` |
 
-`uv run rasl --describe <file>` prints the nodes, their ports and the edges of a config as JSON.
+`rasl --describe <file>` prints the nodes, their ports and the edges of a config as JSON.
 
 ## Command line
 
@@ -407,7 +403,7 @@ rasl [-h] [-v] [--validate] [--describe] [--api-port PORT] [--api-host HOST] [--
 | `--api-port PORT` | Start the web server on this port. Overrides the `ui` block. |
 | `--api-host HOST` | The address the web server binds when `--api-port` is given. Default `127.0.0.1`. Without `--api-port`, the `ui` block's `host` is used. |
 | `--no-watch` | Do not reload the config when it changes. |
-| `--profile` | Turn on runtime profiling. |
+| `--profile` | Accepted, but profiling is not built yet: rasl says so and runs. |
 | `-v`, `--version` | Print the version. |
 
 Without `--api-port` or a `ui` block, no web server runs.
@@ -421,8 +417,8 @@ When the web server runs, it serves:
   empty canvas (or press ⌘K) to add a node, select and press Delete to remove, and edit a node's settings in
   the inspector, at a `$variable`'s definition or only on its line. Changes queue, drawn dashed, with the diff they make to the file and any
   error; **Save** writes the file and the running graph reloads it. Editing needs a watched config (no
-  `--no-watch`). The page is built from `js/packages/web` and needs no internet access.
-- **`/graphql`**: a GraphQL API. Open it in a browser for the GraphiQL editor. It reads the running graph, its
+  `--no-watch`). The page is built from `web/` and needs no internet access.
+- **`/graphql`**: a GraphQL API. It reads the running graph, its
   metrics and health, and the config as written; its mutations are the editor's edits to the config files
   ([docs/web-api.md](docs/web-api.md)). Subscriptions run over the graphql-transport-ws protocol.
 - **`GET /health`**: JSON with `status`, uptime, tick count, time since the last tick, disabled nodes and the
@@ -461,7 +457,7 @@ Run with `--no-watch` to turn this off.
 - [docs/](docs/README.md): the documentation index.
 - [knobly language reference](https://mcurcio.github.io/knobly/language/): the config file syntax.
 - [CONTRIBUTING.md](CONTRIBUTING.md): the repository layout, building, testing and writing a node.
-- [js/README.md](js/README.md): the JavaScript workspace.
+- [docs/architecture.md](docs/architecture.md): the crates and the contracts between them.
 
 ## Contributing
 

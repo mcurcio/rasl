@@ -1,0 +1,103 @@
+# rasl: one crate per domain under crates/, and xtask/ for the repository's own tasks
+# (`cargo xtask --help`).
+#
+# The crates depend on each other in one direction
+# (`app` -> `preview` -> `config` -> `runtime` | `nodes` | `devices` -> `graph` | `color` -> `signal` -> `units`);
+# crates joined by `|` never depend on each other (crates/rasl-app/tests/layers.rs checks it).
+[workspace]
+resolver = "2"
+members = [
+    "crates/rasl-units",
+    "crates/rasl-signal",
+    "crates/rasl-color",
+    "crates/rasl-graph",
+    "crates/rasl-nodes",
+    "crates/rasl-devices",
+    "crates/rasl-runtime",
+    "crates/rasl-config",
+    "crates/rasl-preview",
+    "crates/rasl-app",
+    "crates/rasl-parity",
+    "xtask",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.97"
+license = "MIT"
+repository = "https://github.com/mcurcio/rasl"
+publish = false
+
+[workspace.dependencies]
+rasl-units = { path = "crates/rasl-units" }
+rasl-signal = { path = "crates/rasl-signal" }
+rasl-color = { path = "crates/rasl-color" }
+rasl-graph = { path = "crates/rasl-graph" }
+rasl-nodes = { path = "crates/rasl-nodes" }
+rasl-devices = { path = "crates/rasl-devices" }
+rasl-runtime = { path = "crates/rasl-runtime" }
+rasl-config = { path = "crates/rasl-config" }
+rasl-preview = { path = "crates/rasl-preview" }
+rasl-app = { path = "crates/rasl-app" }
+
+ndarray = "0.16"
+thiserror = "2"
+inventory = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_path_to_error = "0.1"
+triple_buffer = "9"
+rtrb = "0.4"
+libc = "0.2"
+atomic-waker = "1"
+# The handoff slot's one atomic swap (rasl-graph handoff.rs); already built for triple_buffer.
+crossbeam-utils = "0.8"
+schemars = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
+tracing = "0.1"
+async-trait = "0.1"
+base64 = "0.22"
+flate2 = "1"
+approx = "0.5"
+socket2 = { version = "0.5", features = ["all"] }
+getrandom = "0.3"
+crc32fast = "1"
+num-traits = "0.2"
+regex = "1"
+# The web server (rasl-app): HTTP, the GraphQL API and its graphql-transport-ws subscriptions,
+# the built web UI's files.
+axum = { version = "0.8.9", features = ["ws"] }
+async-graphql = { version = "7.2.1", default-features = false }
+async-graphql-axum = "7.2.1"
+tower-http = { version = "0.7.1", features = ["fs"] }
+futures-util = "0.3.34"
+tokio-tungstenite = "0.30.0"
+# MQTT (rasl-devices `mqtt`, the Home Assistant nodes): the one client library, pinned exactly,
+# over rustls with the ring provider (no cmake needed) and the public web roots.
+rumqttc = { version = "=0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+webpki-roots = "1"
+# An in-process MQTT broker for rasl-devices' session tests (dev only).
+rumqttd = { version = "=0.20.0", default-features = false, features = ["use-rustls"] }
+# knobly's Rust binding: a commit on mcurcio/knobly main, pinned by full SHA.
+# Only rasl-config depends on it. Its build script runs python3.
+knobly = { git = "https://github.com/mcurcio/knobly", rev = "4afbd912417d548be590938803099cc2a67a3c72" }
+
+[workspace.lints.rust]
+# deny, not forbid: ndarray's s! macro allows unsafe_code locally, which forbid refuses.
+unsafe_code = "deny"
+missing_docs = "warn"
+# inventory's submit! names target_os = "qnx", which this rustc does not list.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("qnx"))'] }
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The runtime contains a panicking node (a node failure, not a crash) and the config layer
+# a panicking plan check with catch_unwind, which needs unwinding: never set panic = "abort".
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

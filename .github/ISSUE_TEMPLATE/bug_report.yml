@@ -10,7 +10,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: The output of `uv run rasl --version`, or the container image tag (`sha-...`).
+      description: The output of `rasl --version`, or the container image tag (`sha-...`).
       placeholder: rasl 0.1.0
     validations:
       required: true
@@ -37,7 +37,7 @@ body:
     attributes:
       label: Command
       description: The exact command you ran, with its flags.
-      placeholder: uv run rasl my.conf --api-port 8080
+      placeholder: rasl my.conf --api-port 8080
   - type: textarea
     id: output
     attributes:

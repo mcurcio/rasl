@@ -1,16 +1,11 @@
-# Only these go into the images: the Python image's pyproject.toml, uv.lock, README.md,
-# LICENSE, src/ and docker/, and the Rust image's v2/ (Dockerfile.rust)
+# Only these go into the image (Dockerfile): the Cargo workspace, the web UI's sources, which
+# the image's web stage builds, and docker/
 *
-!pyproject.toml
-!uv.lock
-!README.md
-!LICENSE
-!src/
+!Cargo.toml
+!Cargo.lock
+!crates/
+!xtask/
+!web/
 !docker/
-!v2/
-v2/target
-# The web UI's sources, built in the image's web stage
-!js/
-js/**/node_modules
-js/**/dist
-**/__pycache__
+web/node_modules
+web/dist

@@ -14,11 +14,11 @@ config that show the problem.
 
 ## What is in scope
 
-- The Python runtime in `src/rasl/`: the `rasl` command, the config loader, the nodes and device drivers, and the
+- The `rasl` command (the crates in `crates/`): the config loader, the nodes and device drivers, and the
   web server (the dashboard, `/graphql` and `GET /health`).
 - The container image `ghcr.io/mcurcio/rasl`, built from the `Dockerfile` and `docker/`.
 
-The JavaScript workspace (`js/`) and the Rust experiment (`v2/`) are not published and are out of scope.
+The web UI (`web/`) is in scope as the server serves it.
 
 ## Supported versions
 

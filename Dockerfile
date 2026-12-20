@@ -1,45 +1,50 @@
-# The Python runtime (`rasl`) as a container: the engine plus its web UI and GraphQL API.
+# rasl as a container: the `rasl` binary (the engine, its GraphQL API and web server) and the
+# built web UI. Built, smoke-tested and published by .github/workflows/image.yml, and by the
+# release job in ci.yml for each released version.
 #
+#   docker build -t rasl .
 #   docker run -p 8080:8080 -p 5568:5568/udp -v ./conf:/config \
-#       -e PUID=1000 -e PGID=1000 -e TZ=America/New_York ghcr.io/mcurcio/rasl
+#       -e PUID=1000 -e PGID=1000 -e TZ=America/New_York rasl
 #
-# The config lives in the /config volume. The entrypoint (docker/entrypoint.sh) starts as
-# root, gives /config to PUID:PGID (default 1000:1000) and runs rasl as that user; UMASK sets
-# the mode of the files it creates. If /config/rasl.conf does not exist it writes a starter
-# config there, an empty graph, and never overwrites an existing one. With no arguments it
-# runs that file with the web UI and API on RASL_PORT (default 8080); arguments replace that
-# and go to `rasl` (e.g. `--validate /config/rasl.conf`). HEALTHCHECK asks GET /health,
-# which fails when the graph stops ticking. The config is reloaded when its files change
-# (the watcher polls their modification time, so it also sees edits made on an NFS server).
+# The entrypoint (docker/entrypoint.sh) sets PUID, PGID and UMASK, seeds the starter config
+# docker/rasl.conf when /config/rasl.conf is missing, and runs rasl on RASL_PORT; the health
+# check is `rasl-healthcheck`, which asks GET /health.
+#
+# Ubuntu 24.04, for glibc 2.39: the colour maths call the C library's, and the golden traces
+# were recorded on that glibc; on another, rasl warns at start that colours may differ
+# (rasl_color::maths_drift).
 
-ARG PYTHON_VERSION=3.11
+ARG UBUNTU_VERSION=24.04
 
-FROM ghcr.io/astral-sh/uv:0.11.32 AS uv
-
-# The web UI (js/packages/web, @rasl/web) is TypeScript built with Vite into the Python
-# package's src/rasl/app/ui, which the server serves at GET /. The built files are not
-# committed, so the image builds them here.
+# The web UI (web/): Vite writes it into web/dist.
 FROM node:24-slim AS web
-WORKDIR /repo/js
+WORKDIR /repo/web
 RUN corepack enable
-COPY js ./
-RUN pnpm install --frozen-lockfile --filter @rasl/web... && pnpm --filter @rasl/web build
+COPY web ./
+RUN pnpm install --frozen-lockfile && pnpm build
 
-FROM python:${PYTHON_VERSION}-slim-bookworm AS build
-COPY --from=uv /uv /usr/local/bin/uv
-ENV UV_COMPILE_BYTECODE=1 \
-    UV_LINK_MODE=copy \
-    UV_PYTHON_DOWNLOADS=never \
-    UV_PROJECT_ENVIRONMENT=/opt/rasl
-WORKDIR /src
-# Dependencies first, so a source change reuses this layer
-COPY pyproject.toml uv.lock README.md LICENSE ./
-RUN uv sync --locked --no-dev --no-install-project
-COPY src ./src
-COPY --from=web /repo/src/rasl/app/ui ./src/rasl/app/ui
-RUN uv sync --locked --no-dev --no-editable
+FROM ubuntu:${UBUNTU_VERSION} AS build
+# The toolchain rust-toolchain.toml pins
+ARG RUST_VERSION=1.97.0
+# The release version `rasl --version` prints ("dev" on a local build)
+ARG VERSION=dev
+# python3: knobly's build script generates its parser
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gcc libc6-dev python3 \
+    && rm -rf /var/lib/apt/lists/*
+ENV RUSTUP_HOME=/opt/rustup \
+    CARGO_HOME=/opt/cargo \
+    PATH=/opt/cargo/bin:$PATH
+RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+    | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"
+WORKDIR /repo
+COPY Cargo.toml Cargo.lock ./
+COPY crates ./crates
+COPY xtask ./xtask
+RUN RASL_VERSION="$VERSION" cargo build --release --locked -p rasl-app \
+    && install -m 755 target/release/rasl target/release/rasl-healthcheck /usr/local/bin/
 
-FROM python:${PYTHON_VERSION}-slim-bookworm
+FROM ubuntu:${UBUNTU_VERSION}
 # Set by the image workflow; "dev" and "unknown" on a local build
 ARG VERSION=dev
 ARG REVISION=unknown
@@ -50,22 +55,24 @@ LABEL org.opencontainers.image.title="rasl" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.licenses="MIT"
-COPY --from=build /opt/rasl /opt/rasl
+# tzdata: the Cron node reads local time from TZ, which needs the zone files. The
+# entrypoint's setpriv comes with util-linux, which the base image already has.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /usr/local/bin/rasl /usr/local/bin/rasl-healthcheck /usr/local/bin/
+COPY --from=web /repo/web/dist /usr/share/rasl/ui
 COPY docker/rasl.conf /usr/share/rasl/rasl.conf
 COPY --chmod=755 docker/entrypoint.sh /usr/local/bin/rasl-entrypoint
-COPY --chmod=755 docker/healthcheck.py /usr/local/bin/rasl-healthcheck
-# PUID and PGID default to 1000 in the entrypoint, not here, so it can tell when they
-# were set and say they do nothing for a container started as another user
-ENV PATH=/opt/rasl/bin:$PATH \
-    PYTHONUNBUFFERED=1 \
+# PUID and PGID default to 1000 in the entrypoint, not here
+ENV RASL_UI_DIR=/usr/share/rasl/ui \
     UMASK=022 \
     RASL_PORT=8080
-# Owned by the default PUID:PGID, so a new named volume (which copies this directory's
-# ownership) is writable even before the entrypoint changes its owner
+# Owned by the default PUID:PGID, so a new named volume is writable before the entrypoint
+# changes its owner
 RUN mkdir /config && chown 1000:1000 /config
 # No USER: the entrypoint starts as root only to set the owner of /config, then runs rasl
-# as PUID:PGID. Started as another user (docker --user, Kubernetes runAsUser), it runs as
-# that user.
+# as PUID:PGID.
 WORKDIR /config
 VOLUME /config
 # 8080: web UI and API (RASL_PORT). 5568/udp: sACN (E1.31).

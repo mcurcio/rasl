@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Smoke-test a rasl container image: docker/smoke-test.sh IMAGE
 #
-# Run by the image workflow (image.yml) on the Python and Rust images, and by CI's release job
+# Run by the image workflow (image.yml) on the image it builds, and by CI's release job
 # (ci.yml) on the image it is about to push. Needs Docker, curl, and free host ports 8080-8082.
 #
-# (1) virtual.conf (no network devices) with explicit arguments: the UI and the API answer, and
+# (1) examples/virtual.conf (no network devices) with explicit arguments: the UI and the API answer, and
 # rasl runs as the default PUID:PGID, not root. (2) An empty named volume with PUID/PGID/UMASK
 # set: the entrypoint seeds an empty graph owned by them, the health check passes, and a restart
 # keeps an edit. (3) Started as another user with a read-only root and no capabilities (as
 # Kubernetes runs it): it runs as that user and still seeds a writable volume. The JSON match
-# allows any spacing: Python's server pretty-prints, Rust's does not.
+# allows any spacing.
 set -euo pipefail
 
 if [ "$#" -ne 1 ]; then
@@ -17,7 +17,7 @@ if [ "$#" -ne 1 ]; then
     exit 2
 fi
 image=$1
-conf="$(cd "$(dirname "$0")/.." && pwd)/virtual.conf"
+conf="$(cd "$(dirname "$0")/.." && pwd)/examples/virtual.conf"
 
 wait_ui() {
     for _ in $(seq 1 30); do

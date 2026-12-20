@@ -1,1 +1,0 @@
-tests/config/test_required_settings.py::TestTheView::test_through_a_type_inside_a_type  test_the_view_through_a_type_inside_a_type
