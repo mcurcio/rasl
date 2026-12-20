@@ -1,5 +1,5 @@
 //! The builder-level graphs of `parity/plans/fixtures/graphs.json`, built on test nodes
-//! from the same specs Python builds them from (`tools/parity/plans.py`).
+//! from the same specs Python built them from (its dumps are recorded beside them).
 
 use std::path::PathBuf;
 

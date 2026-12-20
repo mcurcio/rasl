@@ -105,6 +105,8 @@ jobs:
                   node-version-file: web/.nvmrc
                   cache: pnpm
                   cache-dependency-path: web/pnpm-lock.yaml
+            - name: The image builds the page on web/.nvmrc's Node
+              run: grep -qx "FROM node:$(cat .nvmrc)-slim AS web" ../Dockerfile
             - name: Install
               run: pnpm install --frozen-lockfile
             - name: Typecheck
@@ -185,7 +187,7 @@ jobs:
             - uses: actions/setup-node@v4
               if: steps.baseline.outputs.ok == 'true'
               with:
-                  node-version: "24"
+                  node-version-file: web/.nvmrc
                   cache: npm
                   cache-dependency-path: .github/release/package-lock.json
 

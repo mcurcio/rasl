@@ -15,7 +15,7 @@
 //! cargo test --release -p rasl-app --test load_cost -- --ignored --nocapture
 //! ```
 //!
-//! CI counts instructions instead (`tools/cost_check.py`, under Valgrind's callgrind): the
+//! CI counts instructions instead (`cargo xtask cost`, under Valgrind's callgrind): the
 //! ignored test `counted` loads a chain [`DEEP`] levels deep in [`load_deep`] and one twice
 //! as deep in [`load_deeper`], and the check holds the deeper to at most 2.7 times the
 //! instructions (2.3 today; 5.0 and 3.1 with the two walks per level rasl-5u93 removed).
@@ -155,9 +155,9 @@ fn load_deeper(path: &Path) -> Engine {
 }
 
 /// The loads CI counts: a chain [`DEEP`] levels deep in [`load_deep`], one twice as deep
-/// in [`load_deeper`] (`tools/cost_check.py` reads their instructions).
+/// in [`load_deeper`] (`cargo xtask cost` reads their instructions).
 #[test]
-#[ignore = "counted under callgrind by tools/cost_check.py"]
+#[ignore = "counted under callgrind by cargo xtask cost"]
 fn counted() {
     let (small, large) = (
         Config::written("deep", &deep(DEEP)),

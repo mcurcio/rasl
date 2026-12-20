@@ -1,6 +1,6 @@
 //! The plan dump the parity harness compares: what [`GraphBuilder::build`] decided for a
-//! config, as JSON, in the format `tools/parity/plans.py` writes from Python's plan (the
-//! format is described there; the dumps are under `parity/plans/`).
+//! config, as JSON, in the format the retired Python runtime recorded its plans in (the dumps
+//! are under `parity/plans/`).
 //!
 //! [`GraphBuilder::build`]: crate::GraphBuilder::build
 
@@ -13,11 +13,10 @@ use crate::edge::Slice;
 use crate::plan::ExecutionPlan;
 use crate::routing::{EdgeOp, InputPortProgram};
 
-/// The format version `tools/parity/plans.py` writes.
+/// The format version of the recorded plan dumps (`parity/plans/`).
 pub const PLAN_DUMP_FORMAT: u64 = 1;
 
-/// A Rust plan dump without what Python's has no counterpart for, to compare with a dump
-/// `tools/parity/plans.py` wrote: today `describe.time` (each node's time model and each
+/// A plan dump without what the recorded dumps (`parity/plans/`) lack, to compare with them: today `describe.time` (each node's time model and each
 /// output's seekability, which only Rust nodes declare) and `describe.clocks` (each graph's
 /// show clock, which only the Rust runtime has).
 pub fn python_comparable(dump: &Value) -> Value {

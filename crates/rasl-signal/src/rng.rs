@@ -7,7 +7,7 @@
 //! (SeedSequence), `pcg64.h` (XSL-RR 128/64), `distributions.c` (bounded integers, Lemire's
 //! method, buffered 32-bit draws) and `_generator.pyx` (shuffle, Floyd's sampling).
 //! `parity/fixtures/rng.json` holds numpy's own draws, and the tests replay them; it is
-//! written by `tools/parity/rng_fixture.py`, which lands with the parity harness (PR 34).
+//! was recorded from numpy and is frozen.
 
 /// A draw numpy refuses with `ValueError`; the message is numpy's.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

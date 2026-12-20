@@ -15,7 +15,8 @@ on 2026-12-20; do not add another implementation of the engine or the server.
 - `web/`: the web UI (TypeScript, React, patchbay; pnpm through corepack, Node in `web/.nvmrc`).
   `pnpm build` writes it into `web/dist/` (git-ignored), which the server serves.
 - `examples/`: example configs, which tests load. `parity/`: frozen golden traces recorded from
-  the retired Python runtime (`parity/README.md`); they cannot be regenerated.
+  the retired Python runtime (`parity/README.md`); a deliberate change in behaviour re-records
+  the goldens it breaks with `rasl-parity trace`, never drops them.
 - `docs/`: reference documentation; `docs/architecture.md` is the crates and their contracts.
 - `.claude/skills/`: load `generic-nodes/SKILL.md` before adding, splitting or generalising a node or a graph
   type, and `payload-types/SKILL.md` before adding a payload type, a column layout or a coercion.

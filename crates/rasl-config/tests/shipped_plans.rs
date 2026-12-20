@@ -1,7 +1,6 @@
-//! The three configs at the repository root, and every per-node parity graph, build the same
-//! plan as Python: the plan dump
-//! (`ExecutionPlan::plan_dump`) of each equals the one `tools/parity/plans.py` wrote from
-//! Python (`parity/plans/<name>.json`).
+//! The three example configs (`examples/`), and every per-node graph in `parity/graphs/`, build
+//! the plan Python built: the plan dump (`ExecutionPlan::plan_dump`) of each equals the one
+//! recorded from Python (`parity/plans/<name>.json`).
 //!
 //! The node crates (`rasl-nodes`, `rasl-devices`) are dev-dependencies, so every node type the
 //! configs name is registered.

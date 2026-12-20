@@ -15,7 +15,7 @@
 //!
 //! Each conversion runs in the precision numpy uses for it in Python (most of it float32), so a
 //! result matches Python's within a few float32 ULP (`tests/parity.rs` measures it against
-//! fixtures written by `fixtures/gen.py`).
+//! fixtures recorded from Python, frozen).
 
 #![warn(missing_docs)]
 

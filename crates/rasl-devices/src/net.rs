@@ -3,7 +3,7 @@
 //! Every device sends through [`UdpOut`] (DDP, Govee, LIFX) or a [`crate::sacn::transport`]
 //! sender, and every sACN receiver is opened through this module. Normally that is a real
 //! socket. With [`set_offline`] it is an [`Offline`] network instead, for the parity tracer
-//! (Python's `tools/parity/trace.py` patches the same places): every packet is handed to a
+//! (the places the retired Python tracer patched): every packet is handed to a
 //! [`PacketTap`] and nothing leaves the process, sACN's CID and LIFX's source id are fixed,
 //! and sACN receivers are opened without a socket so the caller can feed them packets
 //! ([`Offline::receivers`]).

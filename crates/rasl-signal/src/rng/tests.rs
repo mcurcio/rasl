@@ -1,5 +1,5 @@
-//! Replays numpy's draws from `parity/fixtures/rng.json` (written by S1's
-//! `tools/parity/rng_fixture.py` with the project's numpy) and checks every bit.
+//! Replays numpy's draws from `parity/fixtures/rng.json` (recorded from numpy, frozen) and
+//! checks every bit.
 
 use super::*;
 use base64::Engine;

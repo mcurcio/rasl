@@ -10,7 +10,7 @@
 //! cargo test --release -p rasl-app --test nesting_cost -- --ignored --nocapture
 //! ```
 //!
-//! CI counts instructions instead (`tools/cost_check.py`, under Valgrind's callgrind): the
+//! CI counts instructions instead (`cargo xtask cost`, under Valgrind's callgrind): the
 //! ignored test `counted` runs the same ticks on each plan in [`flat_ticks`] and
 //! [`nested_ticks`], and the check holds nested to at most 2% more than flat (owner,
 //! 2026-12-18: "Gate at 2% now").
@@ -223,9 +223,9 @@ fn nested_ticks(rt: &tokio::runtime::Runtime, timed: &mut Timed, ticks: u32) {
 }
 
 /// The ticks CI counts: both plans warmed up, then [`COUNTED_TICKS`] on each, in
-/// [`flat_ticks`] and [`nested_ticks`] (`tools/cost_check.py` reads their instructions).
+/// [`flat_ticks`] and [`nested_ticks`] (`cargo xtask cost` reads their instructions).
 #[test]
-#[ignore = "counted under callgrind by tools/cost_check.py"]
+#[ignore = "counted under callgrind by cargo xtask cost"]
 fn counted() {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

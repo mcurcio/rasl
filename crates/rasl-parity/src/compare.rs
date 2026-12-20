@@ -323,9 +323,11 @@ pub fn compare(golden: &Trace, candidate: &Trace, tol: &Tolerance, limit: usize)
         limit: limit.max(1),
     };
 
-    // A golden made on dispatched numpy kernels depends on the CPU it was made on
+    // A golden Python made on dispatched numpy kernels depends on the CPU it was made on; one
+    // the engine re-recorded (`"runtime": "rust"`) used no numpy
+    let rerecorded = golden.header.get("runtime").and_then(Value::as_str) == Some("rust");
     let kernels = golden.header.get("numpy_kernels").and_then(Value::as_str);
-    if kernels != Some("baseline") {
+    if !rerecorded && kernels != Some("baseline") {
         cx.push(Divergence::Header {
             field: "numpy_kernels".into(),
             golden: show(golden.header.get("numpy_kernels")),

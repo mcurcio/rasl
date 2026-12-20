@@ -38,7 +38,7 @@ path = "src/lib.rs"
 name = "rasl"
 path = "src/main.rs"
 
-# The container's health check (Dockerfile.rust's HEALTHCHECK)
+# The container's health check (the Dockerfile's HEALTHCHECK)
 [[bin]]
 name = "rasl-healthcheck"
 path = "src/bin/healthcheck.rs"

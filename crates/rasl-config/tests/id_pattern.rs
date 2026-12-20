@@ -1,5 +1,5 @@
 //! Ported from Python's `tests/config/test_id_pattern.py`: the node-name pattern and the
-//! path separator are kept equal to the web editor's copies (`js/packages/web/src/model.ts`).
+//! path separator are kept equal to the web editor's copies (`web/src/model.ts`).
 
 use rasl_config::structure::{ID_PATTERN, PATH_SEPARATOR, WRITTEN_ID};
 use regex::Regex;

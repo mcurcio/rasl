@@ -3,8 +3,20 @@
 The retired Python runtime recorded what rasl does, tick by tick, before the Rust engine replaced
 it. This folder holds those recordings, frozen, and `crates/rasl-parity` traces the engine the
 same way and compares (CI's `golden-traces` job: `cargo test --release -p rasl-parity --test
-rust_parity -- --ignored`). The goldens cannot be regenerated: when a change in behaviour is
-deliberate, update or drop the golden it breaks in the same commit, and say why.
+rust_parity -- --ignored`).
+
+The Python reference is gone, so a golden is no longer regenerated from it. When a change in
+behaviour is deliberate, re-record each golden it breaks with the engine's own tracer, in the same
+commit, and say in the commit why the output changed:
+
+```bash
+cargo run --release -p rasl-parity -- trace parity/graphs/<name>.conf -o /tmp/<name>.jsonl
+gzip -9n < /tmp/<name>.jsonl > parity/golden/graphs/<name>.jsonl.gz
+```
+
+A re-recorded golden's header says `"runtime": "rust"`; give `--ticks` and `--record-every` as
+the old header had them (`golden/long/` uses 12,000 and 40). Never drop a golden to get past the
+check.
 
 | Path | What |
 |---|---|
@@ -17,9 +29,9 @@ deliberate, update or drop the golden it breaks in the same commit, and say why.
 | `fixtures/stimulus.json` | Every packet the stimulus delivers over 610 ticks, decoded, for `rasl_parity::SacnStimulus` |
 | `fixtures/rng.json` | numpy's `SeedSequence`, `PCG64` and `Generator` draws, for `rasl-signal::rng` |
 
-A golden's header names its config as it was given when it was recorded: `family_room.conf` for
-an example config, `v2/parity/graphs/<name>.conf` for a graph (the folder's path before the
-repository took its Cargo layout). `rust_parity.rs` maps each to where it is now.
+A golden's header names its config by its path from the repository root (`examples/family_room.conf`,
+`parity/graphs/<name>.conf`); the headers were rewritten once when the repository took its Cargo layout,
+and no data row changed.
 
 ## Trace format (version 1)
 

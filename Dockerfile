@@ -16,7 +16,8 @@
 
 ARG UBUNTU_VERSION=24.04
 
-# The web UI (web/): Vite writes it into web/dist.
+# The web UI (web/): Vite writes it into web/dist. Node's major version is web/.nvmrc's (CI's
+# Web UI job checks that they agree).
 FROM node:24-slim AS web
 WORKDIR /repo/web
 RUN corepack enable
@@ -24,8 +25,6 @@ COPY web ./
 RUN pnpm install --frozen-lockfile && pnpm build
 
 FROM ubuntu:${UBUNTU_VERSION} AS build
-# The toolchain rust-toolchain.toml pins
-ARG RUST_VERSION=1.97.0
 # The release version `rasl --version` prints ("dev" on a local build)
 ARG VERSION=dev
 # python3: knobly's build script generates its parser
@@ -36,8 +35,11 @@ ENV RUSTUP_HOME=/opt/rustup \
     CARGO_HOME=/opt/cargo \
     PATH=/opt/cargo/bin:$PATH
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_VERSION"
+    | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
 WORKDIR /repo
+# The toolchain rust-toolchain.toml pins, as CI and every checkout build with
+COPY rust-toolchain.toml ./
+RUN rustup toolchain install
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 COPY xtask ./xtask

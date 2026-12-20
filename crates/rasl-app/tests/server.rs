@@ -920,7 +920,7 @@ async fn test_only_graphql_transport_ws_is_spoken() {
 /// Not in Python, whose strawberry runs any operation sent as `subscribe`: the socket runs
 /// subscriptions only, so a page that opens one cannot change the config through it. A
 /// mutation or query sent there gets an error and runs nothing; the UI's own subscriptions
-/// (`js/packages/web/src/api.ts`) still stream on the same socket.
+/// (`web/src/api.ts`) still stream on the same socket.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_the_socket_runs_subscriptions_only() {
     let served = Served::start("socket-subscriptions-only").await;

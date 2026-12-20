@@ -7,13 +7,13 @@ use std::sync::OnceLock;
 use ndarray::Array2;
 use serde_json::Value;
 
-/// The fixtures `fixtures/gen.py` writes from the Python runtime.
+/// The fixtures recorded from the retired Python runtime (frozen).
 pub fn fixtures() -> &'static Value {
     static DATA: OnceLock<Value> = OnceLock::new();
     DATA.get_or_init(|| {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/color.json");
-        let text =
-            std::fs::read_to_string(path).expect("fixtures/color.json (run fixtures/gen.py)");
+        let text = std::fs::read_to_string(path)
+            .expect("fixtures/color.json (recorded from Python, frozen)");
         serde_json::from_str(&text).expect("fixtures/color.json is JSON")
     })
 }

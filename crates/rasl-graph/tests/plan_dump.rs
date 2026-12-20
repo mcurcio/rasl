@@ -1,6 +1,5 @@
 //! The plan dump against Python's. Each graph of `parity/plans/fixtures/graphs.json` is
-//! built here on test nodes from the same specs Python builds it from (`tools/parity/plans.py`,
-//! which writes the expected dumps beside it; `--check` fails when one is stale), and its
+//! built here on test nodes from the same specs Python built it from (its dumps are recorded beside it), and its
 //! `plan_dump` must equal Python's. The shipped configs are compared once the config layer
 //! builds plans (`parity/plans/*.json`).
 

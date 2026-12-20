@@ -1,4 +1,4 @@
-//! Reading parity traces: the JSON Lines files `tools/parity/trace.py` writes.
+//! Reading golden traces: the JSON Lines files in `parity/golden/` (format in `parity/README.md`).
 //!
 //! A trace is a header row, then per tick a `tick` row followed by the `frame`, `packet` and
 //! `error` rows that tick produced, in the order they happened. Rows after the last tick

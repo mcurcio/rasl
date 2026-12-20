@@ -1,7 +1,7 @@
 //! The CIE XYZ hub: what colour-science 0.4.7 computes for `sRGB_to_XYZ`, `XYZ_to_sRGB`,
 //! `RGB_to_XYZ(.., "sRGB")`, `XYZ_to_RGB(.., "sRGB")`, `Oklab_to_XYZ` and `XYZ_to_Oklab`, in float64.
 //!
-//! The matrices are colour-science's own values (read from it with `fixtures/gen.py --matrices`). Its
+//! The matrices are colour-science's own values (read from it when the fixtures were recorded). Its
 //! RGB conversions apply a CAT02 chromatic adaptation from D65 to D65, which is the identity up to
 //! about 3e-17; it is kept, as a second product, so the arithmetic is the same.
 

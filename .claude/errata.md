@@ -3,6 +3,10 @@
 Where the code proved an approved design wrong or incomplete. Each entry: what the design says,
 what the code shows, how it is resolved, and the cost.
 
+A history log, not a map of the current code: entries written before 2026-12-20 cite the retired
+Python runtime (`src/rasl/...`) and the Rust code under its old folder (`v2/rasl-*`, now
+`crates/rasl-*`). The Python files are in git history (alpha at `4e77b87`).
+
 ## E1. Palette split (interfaces rev 2): a hue-table port takes a plain matrix by coercion
 
 - **Design** (§2): `HueTablePayload.coerces_from(t) = false`, "a plain matrix wired in fails the build".

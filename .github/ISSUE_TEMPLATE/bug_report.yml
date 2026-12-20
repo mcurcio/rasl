@@ -19,7 +19,7 @@ body:
     attributes:
       label: How you run rasl
       options:
-        - From a checkout, with uv
+        - Built from a checkout, with cargo
         - The container image (ghcr.io/mcurcio/rasl)
         - Other (say below)
     validations:

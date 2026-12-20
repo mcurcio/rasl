@@ -1,8 +1,7 @@
 //! The engine against the golden traces recorded from Python: each golden's config is traced
 //! (`rasl_parity::tracer`) and compared with the golden.
 //!
-//! The example configs are in `examples/`, the per-node graphs in `parity/graphs/`
-//! ([`config_path`]). Govee is checked apart: its golden was recorded from Python before
+//! The example configs are in `examples/`, the per-node graphs in `parity/graphs/`. Govee is checked apart: its golden was recorded from Python before
 //! mcurcio/rasl PR 32, which the engine follows (UDP `colorwc` datagrams instead of TCP
 //! lines with segments), so the frames are compared and, of the packets, only the colours sent (rasl-p9g).
 //!
@@ -21,20 +20,10 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Where the config a golden's header names (`label`, its path when it was recorded, before the
-/// repository took its Cargo layout) is now: `examples/` for the example configs, `parity/graphs/`
-/// for the per-node graphs.
-fn config_path(label: &str) -> PathBuf {
-    match label.strip_prefix("v2/") {
-        Some(graph) => root().join(graph),
-        None => root().join("examples").join(label),
-    }
-}
-
-/// The Rust trace of `label`'s config ([`config_path`]) over `ticks` ticks, keeping every
-/// `every`-th; the trace's header names `label`, as the golden's does.
+/// The trace of `label`'s config (its path from the repository root, as the golden's header
+/// names it) over `ticks` ticks, keeping every `every`-th.
 fn rust_trace(label: &str, ticks: i64, every: i64) -> Trace {
-    let config = config_path(label);
+    let config = root().join(label);
     let run = tracer::Run {
         config: &config,
         label,
@@ -149,7 +138,7 @@ fn test_every_node_graph_matches_python() {
 #[ignore = "golden traces: CI's golden-traces job runs them in release"]
 fn test_govee_sends_python_s_colours_as_pr_32_datagrams() {
     let golden = Trace::read_path(root().join("parity/golden/graphs/govee.jsonl.gz")).unwrap();
-    let candidate = rust_trace("v2/parity/graphs/govee.conf", 300, 1);
+    let candidate = rust_trace("parity/graphs/govee.conf", 300, 1);
     let colours = |trace: &Trace| -> Vec<(i64, serde_json::Value)> {
         trace
             .ticks

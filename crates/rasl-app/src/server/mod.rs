@@ -70,8 +70,8 @@ pub fn sdl() -> String {
     schema::sdl()
 }
 
-/// Where the built web UI is: `src/rasl/app/ui` in the repository this binary was built
-/// from, which `pnpm build` in `js/` writes.
+/// Where the built web UI is: `web/dist` in the repository this binary was built from, which
+/// `pnpm build` in `web/` writes.
 pub fn default_ui_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/dist")
 }
@@ -275,7 +275,7 @@ async fn subscribe(schema: RaslSchema, ws: WebSocketUpgrade, offered: bool) -> R
 /// The schema as the WebSocket serves it: subscriptions only. A query or mutation sent as
 /// `subscribe` is answered with one error and runs nothing; queries and mutations go by
 /// `POST` (or a query by `GET`), where the CSRF checks are. The UI sends only subscriptions
-/// over the socket (`subscribe` in `js/packages/web/src/api.ts`).
+/// over the socket (`subscribe` in `web/src/api.ts`).
 #[derive(Clone)]
 struct SubscriptionsOnly(RaslSchema);
 

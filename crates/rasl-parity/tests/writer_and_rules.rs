@@ -162,3 +162,25 @@ fn the_stimulus_matches_python() {
         }
     }
 }
+
+/// A golden re-recorded by the engine (`rasl-parity trace`, `"runtime": "rust"`) has no numpy
+/// header and is still a golden; one from Python must say it used numpy's baseline kernels.
+#[test]
+fn a_re_recorded_golden_needs_no_numpy_kernels() {
+    let header = Header {
+        config: "parity/graphs/none.conf".into(),
+        ticks: 0,
+        record_every: 1,
+        rates: Default::default(),
+        order: Vec::new(),
+    };
+    let w = TraceWriter::new(Vec::new(), &header, &RunRules::load()).unwrap();
+    let bytes = w.finish().unwrap();
+    let rust = Trace::read(&bytes[..]).unwrap();
+    assert_eq!(rust.header["runtime"], "rust");
+    assert!(compare(&rust, &rust, &Tolerance::default(), 5).passed());
+
+    let mut python = rust.clone();
+    python.header.as_object_mut().unwrap().remove("runtime");
+    assert!(!compare(&python, &rust, &Tolerance::default(), 5).passed());
+}

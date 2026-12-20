@@ -590,7 +590,7 @@ The exchange, as JSON text messages:
    subscriptions.
 5. Either side may send `ping`; the other answers `pong`.
 
-A session recorded with this script, which uses the `websockets` package that rasl depends on:
+A session recorded with this script (Python, with the `websockets` package):
 
 ```python
 import asyncio

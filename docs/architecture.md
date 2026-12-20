@@ -246,9 +246,9 @@ and crates joined by `|` never depend on each other. Cargo refuses a cycle;
   recorded tick by tick on x86_64 with glibc 2.39 and numpy on its baseline kernels, is frozen
   there, and CI's `golden-traces` job holds the engine to it (`crates/rasl-parity/tests/rust_parity.rs`,
   bit-exact today). The colour maths call the C library's to match; deterministic pure-Rust
-  maths compared by OKLab ΔE is the planned replacement (owner, 2026-12-17; rasl-c3x). The
-  goldens cannot be regenerated: a deliberate change in behaviour updates or drops the golden
-  it breaks. `parity/README.md` describes the format and the run rules.
+  maths compared by OKLab ΔE is the planned replacement (owner, 2026-12-17; rasl-c3x). A
+  deliberate change in behaviour re-records each golden it breaks with `rasl-parity trace`;
+  none is dropped. `parity/README.md` describes the format and the run rules.
 
 - **Preview** (`rasl-preview`): `PreviewService` answers "what would these outputs show at
   these show times?" for the editor without touching the show. One worker thread at idle

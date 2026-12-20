@@ -1,5 +1,5 @@
 //! rasl-color against the Python runtime: every conversion, the sRGB transfer function and light,
-//! on the fixtures `fixtures/gen.py` writes. Prints the largest difference per conversion (run with
+//! on the fixtures recorded from it (frozen). Prints the largest difference per conversion (run with
 //! `--nocapture` to see it).
 
 mod common;
@@ -67,7 +67,7 @@ fn the_maths_functions_are_the_c_library_s() {
 #[test]
 fn the_fixtures_are_from_the_parity_reference() {
     // Owner, 2026-12-17 (rasl-c3m): until cutover the reference is Python on x86_64 with glibc
-    // 2.39 and numpy's baseline kernels; gen.py refuses another host unless told to
+    // 2.39 and numpy's baseline kernels, where the fixtures were recorded
     let data = fixtures();
     assert_eq!(data["machine"], "x86_64");
     assert_eq!(data["libc"], "glibc 2.39");

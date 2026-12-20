@@ -2,15 +2,8 @@
 //! description, default and bounds, and the required settings, which the web UI reads.
 //! The base settings (`kind`, `metadata`, `max_consecutive_errors`) are rasl-graph's.
 //!
-//! `python_schemas.json` is Python's output, cut to those keys. Regenerate it from the
-//! repository root with:
-//!
-//! ```text
-//! uv run python -c "import json; from rasl.graph.node.registry import export_node_schemas as e; \
-//!   json.dump(e(), open('/tmp/py.json', 'w'))"
-//! ```
-//!
-//! then keep, for each node named in the file, `required` and each property's
+//! `python_schemas.json` is the retired Python runtime's output, cut to those keys, and frozen:
+//! a deliberate change to a schema edits the file by hand. It kept, for each node named in the file, `required` and each property's
 //! `description`, `default`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`
 //! and `minItems`.
 

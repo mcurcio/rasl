@@ -196,8 +196,8 @@ fn set_by_name<V>(map: &mut std::collections::BTreeMap<String, V>, name: &str, v
     }
 }
 
-/// Told what each tick does, as it happens, for tools that record a run (the parity
-/// tracer, as Python's `tools/parity/trace.py` patches the same places). The calls run on
+/// Told what each tick does, as it happens, for tools that record a run (the golden-trace
+/// tracer). The calls run on
 /// whatever thread ticks, inside the tick: an observer must be quick, and is meant for
 /// runs on a simulated clock ([`crate::ShowMode::Inline`]), not for a live show.
 pub trait TickObserver: Send {
