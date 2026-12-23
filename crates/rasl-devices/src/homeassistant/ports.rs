@@ -4,7 +4,7 @@
 
 use ndarray::Array2;
 use rasl_graph::ports::names::{is_port_name, LabeledName};
-use rasl_graph::{CountSpec, InputPortSpec, NodeConfigError, OutputPortSpec, PortSpecs};
+use rasl_graph::{CountSpec, NodeConfigError, OutputPortSpec, PortSpecs};
 use rasl_signal::{MatrixPayload, Payload, Tags, BOOL, MATRIX};
 
 use crate::common::value_error;
@@ -179,13 +179,6 @@ pub fn push_selection_outputs(outputs: &mut PortSpecs<OutputPortSpec>, names: &[
     }
 }
 
-/// A bool input of 1 element (a matrix counts as true when any value is not 0).
-pub fn flag_input(description: impl Into<std::borrow::Cow<'static, str>>) -> InputPortSpec {
-    InputPortSpec::new(&BOOL)
-        .count(CountSpec::Fixed(1))
-        .describe(description)
-}
-
 /// A bool of 1 element.
 pub fn flag(value: bool) -> Payload {
     MatrixPayload::of_type(
@@ -211,11 +204,6 @@ pub fn selection_flags<'a>(
     names
         .iter()
         .map(move |name| flag(selected == Some(name.as_str())))
-}
-
-/// Whether a bool input's matrix is true: any value is not 0.
-pub fn is_true(data: &Array2<f32>) -> bool {
-    data.iter().any(|&v| v != 0.0)
 }
 
 #[cfg(test)]

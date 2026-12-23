@@ -58,6 +58,7 @@ fn hsbk(rows: &[[f32; 4]]) -> MatrixPayload {
 
 async fn pull(node: &mut LifxSinkNode, payload: MatrixPayload) {
     let mut io = TestIo::for_node(node);
+    io.disconnect("enabled");
     io.set("color", Frame::new("src", 0.0, payload));
     rasl_graph::testing::pull(node, &TICK, &mut io).unwrap();
 }
@@ -131,6 +132,7 @@ async fn a_nan_component_fails_the_pull_as_python_does() {
     let ctx = crate::testutil::io_context("l");
     node.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(&node);
+    io.disconnect("enabled");
     io.set(
         "color",
         Frame::new("src", 0.0, hsbk(&[[f32::NAN, 0.5, 0.5, 0.5]])),
@@ -235,4 +237,63 @@ async fn under_warn_a_failing_target_still_gets_its_colour() {
     pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
     assert_eq!(strip.arrived(Duration::from_millis(30)).len(), 1);
     node.stop(&ctx).await.unwrap();
+}
+
+/// `enabled` as a bool frame.
+fn flag(on: bool) -> Frame {
+    let data = Array2::from_elem((1, 1), if on { 1.0 } else { 0.0 });
+    let payload =
+        MatrixPayload::of_type(&rasl_signal::BOOL, data, rasl_signal::Tags::default()).unwrap();
+    Frame::new("switch", 0.0, payload)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn while_enabled_is_off_or_unknown_nothing_is_sent_or_counted_and_on_sends_again() {
+    let device = Device::new();
+    let mut node = sink(&[&device]);
+    let ctx = crate::testutil::io_context("l");
+    node.start(&ctx).await.unwrap();
+    let mut io = TestIo::for_node(&node);
+    let colour = |level: f32| Frame::new("src", 0.0, hsbk(&[[0.0, 0.0, level, 0.0]]));
+    let quiet = Duration::from_millis(20);
+
+    // Connected, no frame yet
+    io.set("color", colour(0.25));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    assert!(device.drain(quiet).is_empty(), "no frame on enabled");
+
+    // On: the colour of this pull
+    io.set("enabled", flag(true)).set("color", colour(0.5));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    assert_eq!(brightness(&device.recv()), 32768);
+
+    // Off: nothing, not even a power or a last colour, and a bad frame is not read
+    io.set("enabled", flag(false))
+        .set("color", colour(f32::NAN));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    assert!(device.drain(quiet).is_empty(), "enabled is off");
+    assert_eq!(node.stats(), (1, 0), "skipped frames are not dropped ones");
+
+    // On again: the colour now, not one from before
+    io.set("enabled", flag(true)).set("color", colour(1.0));
+    rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    assert_eq!(brightness(&device.recv()), 65535);
+    node.stop(&ctx).await.unwrap();
+}
+
+/// The brightness a `LightSetColor` packet carries.
+fn brightness(packet: &[u8]) -> u16 {
+    u16::from_le_bytes([packet[41], packet[42]])
+}
+
+#[test]
+fn color_stays_the_input_a_bare_connect_names() {
+    let node = LifxSinkNode::new(
+        LifxSinkConfig::parse(&json!({"id": "l", "target": "10.0.0.1"})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        node.inputs().get_default().map(|(name, _)| name),
+        Some("color")
+    );
 }

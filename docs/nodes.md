@@ -1633,6 +1633,11 @@ Its input takes colors of any model, because the bulb's format (HSBK) is its own
 conversion: it converts each frame to HSBK itself (`hsbk` input is sent as it is). A plain k x 3 matrix is read
 as sRGB.
 
+| Port | Type | Meaning |
+|---|---|---|
+| `color` (input, the default) | color or matrix | The colors to send. |
+| `enabled` (input, optional) | bool, 1 element (a matrix counts as true when any value is not 0) | Whether to send. Not connected, the sink always sends. Connected, it sends nothing while the value is false or before its first frame: the bulbs keep the color they have, and another controller can set them ([below](#handing-the-bulbs-to-another-controller)). |
+
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `target` | string | required | Comma-separated bulb addresses: `ip`, `ip:port`, or `mac@ip:port`. |
@@ -1652,6 +1657,35 @@ graph {
     }
 }
 ```
+
+#### Handing the bulbs to another controller
+
+The sink sends every frame, so nothing else can hold a color on its bulbs. `enabled` lets it stop: here a
+Home Assistant switch decides whether the bulbs follow the picture.
+
+```nginx
+graph {
+    node literal picture color:srgb [[0.1, 0.2, 0.9]];
+    node HassSwitch follow_tv { name "Lights follow the TV"; }
+    node LifxSink bulbs {
+        target "192.168.1.60,192.168.1.61";
+        fps 10;
+        connect picture;
+        connect follow_tv.on enabled;
+    }
+    node HassBinarySensor following { name "Lights following the TV"; connect follow_tv.on state; }
+}
+```
+
+- **Off sends nothing at all.** A LIFX bulb keeps the last color it was sent, often a dark one, so the other
+  controller sets the color it wants once the sink has stopped.
+- **When it has stopped.** The switch echoes `OFF` to Home Assistant as the command arrives, up to a pull before
+  the sink sees it, so a color set on the switch's own change can be overwritten once. `following` reads the
+  same value inside the graph's ticks: after it reports off, no later pull sends. An automation that sets the
+  bulbs should trigger on it.
+- **Restarts.** A switch starts off and takes its last setting from the broker, so a restarted rasl sends
+  nothing until it has it. Home Assistant can see the switch and the sensor go unavailable, off, then on.
+- **Power.** The sink never switches bulbs on or off, whatever `enabled` is.
 
 ### GoveeLight
 

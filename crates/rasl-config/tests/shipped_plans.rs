@@ -12,23 +12,35 @@ use rasl_devices as _;
 use rasl_nodes as _;
 
 /// Input ports the Rust runtime adds that Python's node types lack (time model T5: phase
-/// from a Cycle), by node type. The comparison leaves them out of Rust's description; every
+/// from a Cycle; a sink's `enabled`), by node type. The comparison leaves them out of Rust's description; every
 /// other port must match.
-const RUST_ONLY_INPUTS: &[(&str, &str)] =
-    &[("WaveformNode", "cycle"), ("TwinkleEffectNode", "cycle")];
+const RUST_ONLY_INPUTS: &[(&str, &str)] = &[
+    ("WaveformNode", "cycle"),
+    ("TwinkleEffectNode", "cycle"),
+    ("LifxSinkNode", "enabled"),
+];
 
-/// `dump` without the [`RUST_ONLY_INPUTS`].
+/// `dump` without the [`RUST_ONLY_INPUTS`]: neither described nor counted.
 fn without_rust_only_inputs(mut dump: serde_json::Value) -> serde_json::Value {
+    let mut removed = Vec::new();
     if let Some(nodes) = dump["describe"]["nodes"].as_array_mut() {
         for node in nodes {
-            let ty = node["type"].as_str().unwrap_or_default().to_string();
-            if let Some(inputs) = node["inputs"].as_array_mut() {
-                inputs.retain(|port| {
-                    !RUST_ONLY_INPUTS
-                        .iter()
-                        .any(|(t, p)| *t == ty && port.as_str() == Some(p))
-                });
+            let id = node["id"].as_str().unwrap_or_default().to_string();
+            let node_type = node["type"].as_str().unwrap_or_default().to_string();
+            for (_, port) in RUST_ONLY_INPUTS.iter().filter(|(ty, _)| *ty == node_type) {
+                if let Some(inputs) = node["inputs"].as_array_mut() {
+                    inputs.retain(|input| input.as_str() != Some(port));
+                }
+                removed.push((id.clone(), *port));
             }
+        }
+    }
+    for (id, port) in removed {
+        if let Some(counts) = dump["input_counts"]
+            .get_mut(&id)
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            counts.remove(port);
         }
     }
     dump

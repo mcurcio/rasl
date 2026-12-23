@@ -13,8 +13,8 @@ use serde::Deserialize;
 
 use super::discovery::{binary_sensor_discovery, binary_state_payload, BinarySensorDiscovery};
 use super::entity::{entity_conflicts, whole_seconds, Component, EntityIdentity};
-use super::ports::{flag_input, is_true};
 use super::reported::{Reported, ReportedNode};
+use crate::common::{flag_input, is_true};
 
 fn default_fps() -> Frequency {
     Frequency::from_hz(10.0).expect("10 Hz is a frequency")

@@ -639,6 +639,25 @@ fn test_each_home_assistant_example_builds_its_entity_wired_as_the_docs_say() {
     }
 }
 
+#[test]
+fn test_the_handover_example_wires_the_switch_to_the_bulbs_and_the_sensor() {
+    let config = docs_example_at("### LifxSink", 1);
+    let plan = with_mqtt_env(BROKER, || parse_config(&config)).expect("loads");
+    for (source, port, target, target_port) in [
+        ("picture", "out", "bulbs", "color"),
+        ("follow_tv", "on", "bulbs", "enabled"),
+        ("follow_tv", "on", "following", "state"),
+    ] {
+        assert!(
+            plan.edges().any(|e| &*e.source == source
+                && &*e.source_port == port
+                && &*e.target == target
+                && &*e.target_port == target_port),
+            "no edge {source}.{port} -> {target}.{target_port}"
+        );
+    }
+}
+
 const TWO_ENTITIES: &str =
     "graph {\n    node HassBinarySensor tv { name TV; }\n    node HassLight living { }\n}\n";
 

@@ -10,7 +10,8 @@ use serde::Deserialize;
 use super::controlled::{Commanded, Controlled, ControlledNode, CurrentInput};
 use super::discovery::{binary_state_payload, switch_discovery, PAYLOAD_OFF, PAYLOAD_ON};
 use super::entity::{entity_conflicts, Component, EntityIdentity};
-use super::ports::{flag, flag_input, flag_output, is_true};
+use super::ports::{flag, flag_output};
+use crate::common::{flag_input, is_true};
 
 /// How often a controlled node reads `current` unless its `fps` says otherwise.
 pub(crate) fn default_current_fps() -> Frequency {

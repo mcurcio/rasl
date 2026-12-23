@@ -3,7 +3,9 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use rasl_graph::NodeConfigError;
+use ndarray::Array2;
+use rasl_graph::{CountSpec, InputPortSpec, NodeConfigError};
+use rasl_signal::BOOL;
 
 /// pydantic's message for a number below a `ge` bound, on `field`.
 pub(crate) fn check_ge<T: PartialOrd + std::fmt::Display>(
@@ -49,6 +51,18 @@ pub(crate) fn check_range<T: PartialOrd + std::fmt::Display + Copy>(
 /// A `field_validator`'s `ValueError`, as pydantic words it.
 pub(crate) fn value_error(field: &str, message: impl std::fmt::Display) -> NodeConfigError {
     NodeConfigError::field(field, format!("Value error, {message}"))
+}
+
+/// A bool input of 1 element (a matrix counts as true when any value is not 0).
+pub(crate) fn flag_input(description: impl Into<std::borrow::Cow<'static, str>>) -> InputPortSpec {
+    InputPortSpec::new(&BOOL)
+        .count(CountSpec::Fixed(1))
+        .describe(description)
+}
+
+/// Whether a bool input's data is true: any value not 0.
+pub(crate) fn is_true(data: &Array2<f32>) -> bool {
+    data.iter().any(|&v| v != 0.0)
 }
 
 /// numpy's `(np.clip(v, 0, 1) * 255.0).astype(np.uint8)` on float32: clip, scale in
