@@ -31,8 +31,8 @@ struct TypeCache {
     loops: HashMap<PortKey, usize>,
     /// The feeds of joining outputs ([`OutputPortSpec::joins`]) left out of `loops`, as
     /// (output, the output feeding it): those that close a loop at an input after the first,
-    /// and at the first when another is fed from outside the loop. The joining output takes its type from its other feeds, and the outputs round the loop
-    /// take theirs from it.
+    /// and at the first when another is fed from outside the loop. The joining output takes its
+    /// type from its other feeds, and the outputs round the loop take theirs from it.
     closing: HashSet<(PortKey, PortKey)>,
 }
 

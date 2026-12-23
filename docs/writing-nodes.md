@@ -226,7 +226,8 @@ input, or sources of different types, the output has its `produces` type. The pl
 once, and a node reads it with `io.carries(port)`, so the type the plan reported is the type the frame has.
 `same_as` may name several inputs (`Math` does): the first one a type feeds sets it. `joins(rule)` makes the
 one type from all of them instead (`Crossfade`, with `rasl_color::payloads::common_type`), and the node converts its inputs to
-`io.carries(port)`; a feed that brings the output's own type back round a loop is left out. `keeps` (a `Keeps`) limits
+`io.carries(port)`. In a loop the type
+comes from the inputs fed from outside it. `keeps` (a `Keeps`) limits
 what is passed on: `Keeps::Family("color".into())` makes the output follow only a feed that is a color type, so
 a plain matrix or a bool beside a color does not set it (`Math`, `Reshape`); `Keeps::OneOf(types)` names the
 types. A node that passes a type through writes it with `crate::support::clone_payload_like(payload, data)`.

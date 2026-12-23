@@ -1211,7 +1211,8 @@ A port that takes three channels, such as `Lift`'s, refuses the output when eith
 `Color` node on that input, or on the output, to choose the model yourself. An input whose model is only known when a color arrives
 (`HassLight`'s `color`) counts as three channels. As `input1` it is converted, so its white or kelvin is lost unless `input0`'s
 model has it. As `input0`, unless `input1` has more than three channels, the output is in the model of whatever color arrives there.
-In a loop, an input that carries the fade's own output back does not count.
+In a loop the model comes from the inputs fed from outside it; what comes back round is converted to that model, so a white or
+kelvin added inside the loop can be lost.
 
 Hue columns fade the short way round the wheel, so hues 0.95
 and 0.05 meet at 0, and two sRGB inputs blend in sRGB. A gray (white and black among them)

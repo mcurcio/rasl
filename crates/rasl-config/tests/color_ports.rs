@@ -322,9 +322,24 @@ async fn test_a_fade_comes_out_in_the_type_the_plan_gave_for_every_pair_of_model
     }
 }
 
+/// Checks that the plan gives every one of `nodes`' `out` as OKLab, and that a frame of it
+/// comes out as that.
+async fn all_oklab(config: &str, nodes: &[&str]) {
+    let plan = parse_config(config).unwrap_or_else(|e| panic!("{e}"));
+    let (runtime, seen) = ticked(config).await;
+    assert!(seen.failures.is_empty(), "{:?}", seen.failures);
+    for node in nodes {
+        let port = key(node, "out");
+        let ty = plan.output_types[&port];
+        assert!(std::ptr::eq(ty, &OKLAB), "{node}: {}", ty.class_name);
+        let out = runtime.executor().latest.get(&port);
+        assert!(out.is_some_and(|f| is(f, &OKLAB)), "{node}'s frame");
+    }
+}
+
 /// A loop back into a fade takes the model of the fade's other input all the way round.
-#[test]
-fn test_a_fade_fed_by_its_own_output_takes_its_other_inputs_model() {
+#[tokio::test]
+async fn test_a_fade_fed_by_its_own_output_takes_its_other_inputs_model() {
     for (first, second, select) in [("lab", "dimmed", 0), ("dimmed", "lab", 1)] {
         let config = graph(&[
             "node literal lab color:oklab [[0.6, 0.1, 0.05]];",
@@ -335,12 +350,26 @@ fn test_a_fade_fed_by_its_own_output_takes_its_other_inputs_model() {
             "node Lift up { connect dimmed input; }",
             &sink("up"),
         ]);
-        let plan = parse_config(&config).unwrap_or_else(|e| panic!("{e}"));
-        for port in [key("fade", "out"), key("dimmed", "out")] {
-            let ty = plan.output_types[&port];
-            assert!(std::ptr::eq(ty, &OKLAB), "{port:?}: {}", ty.class_name);
-        }
+        all_oklab(&config, &["fade", "dimmed"]).await;
     }
+}
+
+/// Two fades feeding each other: the later input's feed is cut first, so `f1` still takes the
+/// model of its `input0`, `f2`'s, and not of the sRGB beside it.
+#[tokio::test]
+async fn test_two_fades_feeding_each_other_keep_their_input0s_model() {
+    let config = graph(&[
+        "node literal lab color:oklab [[0.6, 0.1, 0.05]];",
+        "node literal rgb color:srgb [[1, 0, 0]];",
+        "node literal half matrix [[0.5, 0.5, 0.5]];",
+        SELECT,
+        "node Crossfade f1 { connect m2 input0; connect rgb input1; connect sel selector; }",
+        "node Crossfade f2 { connect lab input0; connect m1 input1; connect sel selector; }",
+        "node Math m1 { operation multiply; connect f1 a; connect half b; }",
+        "node Math m2 { operation multiply; connect f2 a; connect half b; }",
+        &sink("f1"),
+    ]);
+    all_oklab(&config, &["f1", "f2", "m1", "m2"]).await;
 }
 
 #[test]
