@@ -363,7 +363,7 @@ defaults, and has a working example for each sink.
 | `Energy` | How fast the input picture is changing (0 to 1), and a flag for a hard scene cut | `input` | `energy`, `cut` |
 | `Propagate` | Delays each row more than the one before, so a change travels along the rows as a wave | `input` | `out` |
 | `TwinkleEffect` | Per-pixel twinkle over a color input (writes rgb, or OkHSL in `whiteness` mode) | `input` | `out` |
-| `Crossfade` | Fades between two colors when a selector changes, in the first input's model | `input0`, `input1`, `selector` | `out` |
+| `Crossfade` | Fades between two colors when a selector changes, in the model that carries both | `input0`, `input1`, `selector` | `out` |
 | `HassSwitch` | Rust only: a switch in Home Assistant whose state drives the graph; a change in `current` sets it | `current` | `on` |
 | `HassSelect` | Rust only: a select in Home Assistant (one of named options); a change in `current` (an index) selects | `current` | `index`, one per option |
 | `HassNumber` | Rust only: a number in Home Assistant, min to max; a change in `current` sets it | `current` | `value` |

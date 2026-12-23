@@ -185,6 +185,18 @@ impl Model {
         }
     }
 
+    /// How far the colour in `row` is from a gray, 0 for a gray, for a model with a hue; `None`
+    /// for one without. HSL's saturation says nothing near black and white, nor HSV's near
+    /// black, so it counts for less there: this is roughly the spread of the colour's RGB values.
+    fn colourfulness(self, row: ndarray::ArrayView1<'_, f32>) -> Option<f32> {
+        match self {
+            Model::Hsl | Model::Okhsl => Some(row[1] * (1.0 - (2.0 * row[2] - 1.0).abs())),
+            Model::Hsv | Model::Okhsv | Model::Hsbk => Some(row[1] * row[2]),
+            Model::Oklch => Some(row[1]),
+            _ => None,
+        }
+    }
+
     pub(crate) fn is_hue(self, column: usize) -> bool {
         self.hue_columns().contains(&column)
     }
@@ -390,11 +402,20 @@ pub fn difference(
     Ok(delta)
 }
 
+/// The most [`Model::colourfulness`] a gray has. An 8-bit gray converted from another model keeps
+/// up to 4.35e-4 of rounding; the least colourful 8-bit colour that is not a gray has 4.55e-4.
+const GRAY: f32 = 4.5e-4;
+
 /// `from` moved `w` of the way to `to`, written into `out`: hue columns of `model` go the
 /// short way round the wheel and are wrapped into 0 up to 1, every other column (and every
-/// column when `model` is `None`) blends linearly. The same numbers, bit for bit, as
-/// `wrap_hues(from + difference(to, from, model) * w, model)`, which the Crossfade node
-/// computes, but with no broadcasting and nothing allocated. NaN stays NaN.
+/// column when `model` is `None`) blends linearly. Nothing is broadcast or allocated. NaN stays
+/// NaN, except in the hue of a gray.
+///
+/// A gray has no hue, whatever its hue column holds, so on the way
+/// between a gray and a colour the colour's hue holds: a blue that fades to white pales, and does
+/// not pass through the hues between blue and the white's stored 0. At `w` 0 and 1 the result is
+/// `from` and `to`, their hues included. Other than that, the numbers are those of
+/// `wrap_hues(from + difference(to, from, model) * w, model)`, bit for bit.
 ///
 /// # Errors
 /// [`ColorError::Value`] if the three arrays differ in shape or do not have the model's
@@ -415,13 +436,23 @@ pub fn mix_into(
         )));
     }
     check_width(model, from.ncols())?;
+    let under_way = w > 0.0 && w < 1.0;
     Zip::indexed(&mut out)
         .and(&from)
         .and(&to)
-        .for_each(|(_, j), o, &y, &x| {
+        .for_each(|(i, j), o, &y, &x| {
             let plain = x - y;
             *o = match model {
-                Some(m) if m.is_hue(j) => wrap_hue(y + (np::rem(plain + 0.5, 1.0) - 0.5) * w),
+                Some(m) if m.is_hue(j) => {
+                    let gray = |side: &ArrayView2<'_, f32>| {
+                        under_way && m.colourfulness(side.row(i)).is_some_and(|c| c <= GRAY)
+                    };
+                    match (gray(&from), gray(&to)) {
+                        (false, true) => wrap_hue(y),
+                        (true, false) => wrap_hue(x),
+                        _ => wrap_hue(y + (np::rem(plain + 0.5, 1.0) - 0.5) * w),
+                    }
+                }
                 _ => y + plain * w,
             };
         });

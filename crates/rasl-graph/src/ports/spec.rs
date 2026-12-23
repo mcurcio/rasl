@@ -290,6 +290,31 @@ pub struct OutputPortSpec {
     /// With `same_as`, the family a carried type must belong to (a strict descendant of
     /// one type) or the types it must be one of.
     pub keeps: Option<Keeps>,
+    /// With `same_as`, how the types of several inputs make the one carried; without it, the
+    /// first input's is.
+    pub joins: Option<Joins>,
+}
+
+/// The one payload type that carries what two inputs bring: given the type so far and the
+/// next input's, in `same_as` order. The node that sets it makes its output by the same rule.
+#[derive(Clone, Copy)]
+pub struct Joins(
+    /// The rule.
+    pub fn(&'static PayloadType, &'static PayloadType) -> &'static PayloadType,
+);
+
+impl PartialEq for Joins {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.0, other.0)
+    }
+}
+
+impl Eq for Joins {}
+
+impl std::fmt::Debug for Joins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Joins(..)")
+    }
 }
 
 /// What a carried type must be for `same_as` to pass it on.
@@ -322,6 +347,7 @@ impl OutputPortSpec {
             pushed: false,
             count_of: None,
             keeps: None,
+            joins: None,
         }
     }
 
@@ -368,6 +394,23 @@ impl OutputPortSpec {
             "OutputPortSpec.keeps needs same_as"
         );
         self.keeps = Some(keeps);
+        self
+    }
+
+    /// With [`OutputPortSpec::same_as`] (set first), the rule that makes the one carried type
+    /// of every input's, in place of taking the first input's.
+    ///
+    /// # Panics
+    /// If `same_as` is not set yet.
+    pub fn joins(
+        mut self,
+        rule: fn(&'static PayloadType, &'static PayloadType) -> &'static PayloadType,
+    ) -> Self {
+        assert!(
+            !self.same_as.is_empty(),
+            "OutputPortSpec.joins needs same_as"
+        );
+        self.joins = Some(Joins(rule));
         self
     }
 

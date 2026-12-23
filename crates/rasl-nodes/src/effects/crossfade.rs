@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use rasl_color::{
     coerce_color, difference, mix_into,
-    payloads::{as_model_rows, model_of, type_of_model},
+    payloads::{as_model, as_model_rows, common_type, model_of, model_of_type, type_of_model},
     wrap_hues,
 };
 use rasl_graph::{
@@ -53,15 +53,20 @@ impl CrossfadeConfig {
 /// Fades between two colour inputs when a selector changes: a false `selector` shows
 /// `input0`, a true one `input1`; on a change the mix moves linearly over `seconds`.
 ///
-/// The blend is done in `input0`'s colour model and the output is in that model; a hue column
-/// goes the short way round the wheel. A plain k x 3 matrix is taken as sRGB.
+/// The blend and the output are in the one model that carries what both inputs can
+/// ([`common_type`]): the model with more than a colour's three components (HSBK, RGBW) if one
+/// input has it, whichever input that is, else `input0`'s; the other input is converted to it.
+/// The model follows from the two inputs' types when the graph is built; only where that names
+/// no model (an input that may send any) does it follow from the colours that arrive. A hue column
+/// goes the short way round the wheel, and holds while a colour fades to or from a gray, which
+/// has no hue. A plain k x 3 matrix is taken as sRGB.
 pub struct CrossfadeNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
     seconds: f64,
     mix: Option<f64>,
-    /// `input1` converted to `input0`'s model, when it must be, and the output's header:
+    /// The input converted to the other's model, when one must be, and the output's header:
     /// kept so a pull allocates nothing.
     scratch: ndarray::Array2<f32>,
     header: rasl_graph::FrameHeader,
@@ -82,7 +87,9 @@ impl CrossfadeNode {
             ]),
             outputs: PortSpecs::new([(
                 "out",
-                OutputPortSpec::new(&rasl_color::COLOR).same_as(&["input0"]),
+                OutputPortSpec::new(&rasl_color::COLOR)
+                    .same_as(&["input0", "input1"])
+                    .joins(common_type),
             )]),
             seconds: config.seconds,
             mix: None,
@@ -167,33 +174,53 @@ impl Node for CrossfadeNode {
         let target = if first != 0.0 { 1.0 } else { 0.0 };
         let mix = self.step(target, tick.dt);
         let fail = |e: rasl_color::ColorError| NodeError::new(e.to_string());
-        let c0 = coerce_color(frame0.payload()).map_err(fail)?;
-        let model = model_of(&c0).expect("a coerced colour has a model");
-        // Input side: input1 in input0's model; the blend and the output stay in that model
+        let mut c0 = coerce_color(frame0.payload()).map_err(fail)?;
+        let c1 = coerce_color(frame1.payload()).map_err(fail)?;
+        let [m0, m1] = [&c0, &c1].map(|c| model_of(c).expect("a coerced colour has a model"));
+        // The plan's type, which the ports after this one were checked against. It names no
+        // model when an input's is only known now: then the two that arrived make it
+        let planned = io.carries("out").filter(|ty| model_of_type(ty).is_some());
+        let target_type =
+            planned.unwrap_or_else(|| common_type(type_of_model(m0), type_of_model(m1)));
+        let model = model_of_type(target_type).expect("a model's type");
+        if m0 != model && m1 != model {
+            c0 = as_model(frame0.payload(), target_type).map_err(fail)?;
+        }
+        // Input side: one input in the other's model; the blend and the output stay in that model
+        let in_first = m0 == model || m1 != model;
+        let kept = if in_first { &c0 } else { &c1 };
         let mut scratch = std::mem::take(&mut self.scratch);
         let result = (|| {
-            let d1 = as_model_rows(frame1.payload(), type_of_model(model), &mut scratch)
-                .map_err(fail)?;
-            if c0.count() != d1.nrows() {
+            let other = if in_first { &frame1 } else { &frame0 };
+            let converted =
+                as_model_rows(other.payload(), target_type, &mut scratch).map_err(fail)?;
+            let (d0, d1) = if in_first {
+                (kept.data().view(), converted)
+            } else {
+                (converted, kept.data().view())
+            };
+            if d0.nrows() != d1.nrows() {
                 return Err(NodeError::new(format!(
                     "Crossfade inputs must have matching count, got input0={}, input1={}",
-                    c0.count(),
+                    d0.nrows(),
                     d1.nrows()
                 )));
             }
-            let d0 = c0.data();
             if d0.dim() != d1.dim() || d0.ncols() != model.components() {
                 // The blend's own error (a width that is not the model's)
-                let delta = difference(d1, d0.view(), Some(model)).map_err(fail)?;
-                let blended = d0 + &(delta * mix as f32);
+                let delta = difference(d1, d0, Some(model)).map_err(fail)?;
+                let blended = &d0 + &(delta * mix as f32);
                 wrap_hues(blended.view(), Some(model)).map_err(fail)?;
                 return Err(NodeError::new("Crossfade inputs do not blend"));
             }
-            // from + difference(to, from) * mix, hues wrapped: computed into the buffer
+            // The blend, computed into the buffer
             stamp_from(&mut self.header, &frame0);
-            retag(&mut self.header, &c0);
+            retag(&mut self.header, kept);
+            if let Some(planned) = planned {
+                self.header.payload_type = planned;
+            }
             let out = io.acquire_with("out", d0.nrows(), Some(d0.ncols()))?.buf;
-            mix_into(d0.view(), d1, mix as f32, Some(model), out).map_err(fail)?;
+            mix_into(d0, d1, mix as f32, Some(model), out).map_err(fail)?;
             io.commit("out", &self.header)
         })();
         self.scratch = scratch;
@@ -214,7 +241,7 @@ mod tests {
     use super::*;
     use crate::support::testing::*;
     use ndarray::{array, Array2};
-    use rasl_color::{color_rows, new_color, HSL, OKLAB, RGB};
+    use rasl_color::{color_rows, new_color, HSBK, HSL, OKLAB, RGB, RGBW};
     use rasl_graph::testing::TestIo;
     use rasl_signal::{Frame, MatrixPayload, Payload};
     use serde_json::json;
@@ -289,12 +316,13 @@ mod tests {
 
     #[test]
     fn test_crossfade_progresses_over_seconds() {
-        let c1 = hsl(array![[0.5, 1.0, 1.0]]);
+        let c1 = hsl(array![[0.5, 1.0, 0.5]]);
         let (mut node, mut io) = start(hsl(array![[0.0, 0.0, 0.0]]), c1.clone(), 1.0, false);
         pulled(&mut node, &mut io, 0.1);
         select(&mut io, true); // after 0.5 s, halfway
         let out = pulled(&mut node, &mut io, 0.5);
-        close(data(&out), &array![[0.75, 0.5, 0.5]], 0.0);
+        // The black has no hue of its own, so the colour's holds
+        close(data(&out), &array![[0.5, 0.5, 0.25]], 0.0);
         let out = pulled(&mut node, &mut io, 0.5); // another 0.5 s: all the way
         close(data(&out), c1.data(), 0.0);
     }
@@ -422,6 +450,40 @@ mod tests {
         ));
         let expected = color_rows(&Payload::Matrix(rgb), &OKLAB).unwrap();
         close(data(&out), &expected, 1e-6);
+    }
+
+    #[test]
+    fn test_an_input_with_more_than_a_color_sets_the_model_whichever_it_is() {
+        let lab = || new_color(&OKLAB, array![[0.4, 0.1, -0.05]], None).unwrap();
+        let white = || new_color(&HSBK, array![[0.0, 0.0, 1.0, 0.25]], None).unwrap();
+        let as_hsbk = color_rows(&Payload::Matrix(lab()), &HSBK).unwrap();
+        let is_hsbk = |f: &Frame| std::ptr::eq(f.payload().payload_type(), &HSBK);
+        for (c0, c1, first, last) in [
+            (lab(), white(), &as_hsbk, white().data()),
+            (white(), lab(), white().data(), &as_hsbk),
+        ] {
+            let (mut node, mut io) = start(c0, c1, 1.0, false);
+            let out = pulled(&mut node, &mut io, 0.0);
+            assert!(is_hsbk(&out));
+            close(data(&out), first, 0.0);
+            select(&mut io, true);
+            let out = pulled(&mut node, &mut io, 0.5);
+            assert!(is_hsbk(&out));
+            let kelvin = (as_hsbk[[0, 3]] + 0.25) / 2.0;
+            assert!((data(&out)[[0, 3]] - kelvin).abs() < 1e-6);
+            let out = pulled(&mut node, &mut io, 0.5);
+            close(data(&out), last, 0.0);
+        }
+    }
+
+    #[test]
+    fn test_two_inputs_that_each_have_more_than_a_color_stay_in_input0s_model() {
+        let hsbk = new_color(&HSBK, array![[0.0, 0.0, 1.0, 0.25]], None).unwrap();
+        let rgbw = new_color(&RGBW, array![[0.2, 0.4, 0.6, 0.5]], None).unwrap();
+        for (c0, c1, ty) in [(hsbk.clone(), rgbw.clone(), &HSBK), (rgbw, hsbk, &RGBW)] {
+            let out = halfway(c0, c1, 0.5);
+            assert!(std::ptr::eq(out.payload().payload_type(), ty));
+        }
     }
 
     #[test]

@@ -19,6 +19,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use rasl_signal::PayloadType;
+
 use crate::edge::Edge;
 use crate::errors::{ConnectError, ConnectProblem, GraphError};
 use crate::node::{InputCountError, InputSize};
@@ -65,6 +67,8 @@ pub struct CountResolver<'a> {
     incoming: &'a HashMap<Arc<str>, Vec<Edge>>,
     order: &'a [Arc<str>],
     back: &'a BTreeSet<EdgeKey>,
+    /// The payload type each output port carries, where known.
+    types: &'a BTreeMap<PortKey, &'static PayloadType>,
     /// Each counted input port's element count.
     pub inputs: BTreeMap<PortKey, usize>,
     /// Each counted output port's element count, `None` where unknown.
@@ -80,12 +84,14 @@ impl<'a> CountResolver<'a> {
         incoming: &'a HashMap<Arc<str>, Vec<Edge>>,
         order: &'a [Arc<str>],
         back: &'a BTreeSet<EdgeKey>,
+        types: &'a BTreeMap<PortKey, &'static PayloadType>,
     ) -> Self {
         Self {
             nodes,
             incoming,
             order,
             back,
+            types,
             inputs: BTreeMap::new(),
             outputs: BTreeMap::new(),
             uncounted: BTreeSet::new(),
@@ -262,7 +268,13 @@ impl<'a> CountResolver<'a> {
                 .or(hooked.count)
                 .or_else(|| follows.and_then(|f| f.count));
             self.outputs.insert(k.clone(), count);
-            let mut components = spec.known_components().or(hooked.components);
+            // A pass-through declared as a base type (a color of any model) is as wide as the
+            // type it carries (HSBK has 4 columns), not as the base
+            let carried = self.types.get(&k).and_then(|t| t.components);
+            let mut components = match (spec.components, spec.known_components(), carried) {
+                (None, Some(_), Some(width)) if spec.is_pass_through() => Some(width),
+                (_, known, _) => known.or(hooked.components),
+            };
             if components.is_none() && spec.is_pass_through() {
                 components = follows.and_then(|f| f.components);
             }

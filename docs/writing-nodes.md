@@ -224,7 +224,9 @@ built, the output is typed as whatever feeds that input, followed through chains
 `Color -> Smooth -> LifxSink` loads and `Waveform -> Smooth -> LifxSink` is refused. With nothing feeding the
 input, or sources of different types, the output has its `produces` type. The plan fixes each output's type
 once, and a node reads it with `io.carries(port)`, so the type the plan reported is the type the frame has.
-`same_as` may name several inputs (`Math` does): the first one a type feeds sets it. `keeps` (a `Keeps`) limits
+`same_as` may name several inputs (`Math` does): the first one a type feeds sets it. `joins(rule)` makes the
+one type from all of them instead (`Crossfade`, with `rasl_color::payloads::common_type`), and the node converts its inputs to
+`io.carries(port)`. `keeps` (a `Keeps`) limits
 what is passed on: `Keeps::Family("color".into())` makes the output follow only a feed that is a color type, so
 a plain matrix or a bool beside a color does not set it (`Math`, `Reshape`); `Keeps::OneOf(types)` names the
 types. A node that passes a type through writes it with `crate::support::clone_payload_like(payload, data)`.
@@ -644,8 +646,8 @@ All of them are guidance, not rules.
 
 6. **Convert on input only when the maths needs it, and write the model you worked in.** A node does not
    convert its output unless converting is its purpose (`Color`, `ColorCorrection`'s device levels) or a setting
-   asks for it. Work with whatever model arrives where the maths allows (`Smooth` and `Crossfade` blend in the
-   input's model, `Math` keeps its color operand's model), convert an input only to the model the maths is
+   asks for it. Work with whatever model arrives where the maths allows (`Smooth` blends in the
+   input's model, `Crossfade` in its two inputs' common one, `Math` keeps its color operand's model), convert an input only to the model the maths is
    defined in (`Bands` mixes in OKLab, so reads OKLab and writes OKLab; `ColorCorrection` works in linear RGB),
    and write that model, so a chain converts as little as it can. Where the maths holds in several models, take
    all of them and pass the model through (`Lift` takes five and writes the one it got). *Why:* every conversion
