@@ -1,4 +1,5 @@
-//! HSBK (hue, saturation, brightness, kelvin), to and from sRGB. Port of `convert/hsbk.py`.
+//! HSBK (hue, saturation, brightness, kelvin), to and from sRGB. Port of
+//! `convert/hsbk.py`, but for the split from sRGB (`srgb_to_hsbk`).
 
 use super::hsl::{hsv_to_srgb, srgb_to_hsv};
 use crate::np::{self, Real};
