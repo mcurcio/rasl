@@ -188,7 +188,7 @@ syntax. rasl reads these directives:
 - **`connect <source> [<port>];`**, inside the node that receives, wires an input. The source is a node,
   optionally with an output port and a slice: `hue`, `input.universe_1`, `pixels[0~150]`,
   `input.channels[0~150]`. The port is the receiving node's input port; leave it out when the node has only
-  one input.
+  one input, or a default one (`LifxSink`'s is `color`).
 - **`ui { host "127.0.0.1"; port 8080; }`**, at the top level, starts the web server without `--api-port`.
 - **`runtime { max_consecutive_errors 10; }`**, at the top level: a node whose pull fails this many times in a
   row is disabled (no longer pulled) until a config reload changes it or rasl restarts. The default is 10, and
@@ -371,7 +371,7 @@ defaults, and has a working example for each sink.
 | `ConsoleSink` | Prints frames to the log | `dmx` | |
 | `SacnUniverse` | Sends one sACN universe when `dmx` is connected (see Sources) | `dmx` | |
 | `DdpSink` | Sends pixels over DDP; converts colors to rgb on input, sends a plain matrix as it is | `input` | |
-| `LifxSink` | Sets LIFX bulbs | `color` | |
+| `LifxSink` | Sets LIFX bulbs, while `enabled` is true when it is connected | `color`, `enabled` | |
 | `GoveeLight` | Sets a Govee light over its LAN API | `light` | |
 | `HassBinarySensor` | Rust only: shows a bool in Home Assistant as a binary sensor | `state` | |
 | `HassSensor` | Rust only: shows a number in Home Assistant as a sensor | `value` | |

@@ -63,6 +63,13 @@ fn colours(n: usize) -> Frame {
     Frame::new("src", 0.0, rgb.unwrap())
 }
 
+/// A true bool, as a switch writes it.
+fn on() -> Frame {
+    let on = Array2::from_elem((1, 1), 1.0);
+    let on = MatrixPayload::of_type(&rasl_signal::BOOL, on, rasl_signal::Tags::default());
+    Frame::new("switch", 0.0, on.unwrap())
+}
+
 // The bell is the runtime's relayed one, so a pull's mailbox put only marks it; its relay
 // never runs here, so the sending tasks stay asleep and only the show side is measured.
 #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
@@ -118,6 +125,9 @@ async fn a_running_device_sink_pull_allocates_and_frees_nothing() {
         .with_bell(bell.clone());
         node.start(&ctx).await.unwrap();
         let mut io = TestIo::for_node(node.as_ref());
+        if node.inputs().contains("enabled") {
+            io.set("enabled", on());
+        }
         run(node.as_mut(), &mut io, input, frame, &resources, 1); // the first pull starts the stream
         let calls = run(node.as_mut(), &mut io, input, frame, &resources, 50);
         assert_eq!(calls, 0, "{} allocated in its steady pull", node.id());

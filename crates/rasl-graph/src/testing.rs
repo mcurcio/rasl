@@ -2,7 +2,7 @@
 //! records output frames, and a [`NodeContext`] whose background tasks and resources do
 //! nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use ndarray::ArrayView2;
@@ -26,6 +26,7 @@ use crate::ports::spec::{InputPortSpec, OutputPortSpec};
 #[derive(Debug, Default)]
 pub struct TestIo {
     inputs: BTreeMap<String, Option<Frame>>,
+    disconnected: BTreeSet<String>,
     outputs: BTreeMap<String, Vec<Frame>>,
     specs: BTreeMap<String, OutputPortSpec>,
     widths: BTreeMap<String, usize>,
@@ -47,6 +48,7 @@ impl TestIo {
     ) -> Self {
         Self {
             inputs: inputs.names().map(|n| (n.to_string(), None)).collect(),
+            disconnected: BTreeSet::new(),
             outputs: BTreeMap::new(),
             specs: outputs
                 .iter()
@@ -69,6 +71,7 @@ impl TestIo {
 
     /// Give an input a frame for the next pull.
     pub fn set(&mut self, port: &str, frame: Frame) -> &mut Self {
+        self.disconnected.remove(port);
         self.inputs.insert(port.to_string(), Some(frame));
         self
     }
@@ -88,7 +91,16 @@ impl TestIo {
 
     /// Mark an input as having no frame (connected, nothing this tick).
     pub fn clear(&mut self, port: &str) -> &mut Self {
+        self.disconnected.remove(port);
         self.inputs.insert(port.to_string(), None);
+        self
+    }
+
+    /// Leave an input unconnected: it reads no frame, and [`PortIo::connected`] is false.
+    /// [`TestIo::set`] and [`TestIo::clear`] connect it again.
+    pub fn disconnect(&mut self, port: &str) -> &mut Self {
+        self.inputs.insert(port.to_string(), None);
+        self.disconnected.insert(port.to_string());
         self
     }
 
@@ -220,7 +232,7 @@ impl PortIo for TestIo {
     }
 
     fn connected(&self, port: &str) -> bool {
-        self.inputs.contains_key(port)
+        self.inputs.contains_key(port) && !self.disconnected.contains(port)
     }
 
     fn carries(&self, port: &str) -> Option<&'static PayloadType> {

@@ -18,7 +18,8 @@ use super::discovery::{event_discovery, event_payload};
 use super::entity::{
     entity_conflicts, entity_node_schema, parse_entity_node, Component, EntityConfig, HassEntity,
 };
-use super::ports::{flag_input, is_true, Choices};
+use super::ports::Choices;
+use crate::common::{flag_input, is_true};
 
 /// How many edges the publishing task may fall behind by before the pull holds them back
 /// (they are then published type by type, never lost).

@@ -21,8 +21,12 @@ use crate::check::{self, CheckMode, Gates};
 /// The source id the capability check's GetVersion carries ("rasl").
 const CHECK_SOURCE: u32 = 0x6c73_6172;
 use crate::common::{
-    check_ge, check_range, spawn_outlet, Events, Outbox, Outlet, RawMatrix, SinkStats,
+    check_ge, check_range, flag_input, is_true, spawn_outlet, Events, Outbox, Outlet, RawMatrix,
+    SinkStats,
 };
+
+/// The input that says whether the sink sends.
+const ENABLED: &str = "enabled";
 
 const UINT16_MAX: f32 = 65535.0;
 const MIN_KELVIN: f32 = 1500.0;
@@ -105,6 +109,11 @@ impl LifxSinkConfig {
 /// target; one target gets the first row. Any other combination drops the frame. A frame
 /// counts as sent when at least one target was sent a packet.
 ///
+/// The optional `enabled` input hands the bulbs to another controller: while it is
+/// connected and false, or has no frame yet, a pull sends nothing and counts nothing, and
+/// the bulbs keep the colour they have. Unconnected, the sink always sends. A change takes
+/// effect at the next pull; a frame an earlier pull handed over is still sent.
+///
 /// At start a background task runs the capability check ([`crate::check`], `check`
 /// setting): each target is asked its product ([`super::version`]), and a white-only,
 /// multizone or matrix product is logged, or under `refuse` no longer sent to.
@@ -138,7 +147,17 @@ impl LifxSinkNode {
         }
         Ok(Self {
             base: NodeBase::new(&base),
-            inputs: PortSpecs::new([("color", InputPortSpec::new(TypeRef::from("color")))]),
+            inputs: PortSpecs::new([
+                ("color", InputPortSpec::new(TypeRef::from("color"))),
+                (
+                    ENABLED,
+                    flag_input(
+                        "Whether to send: while false, or before its first frame, nothing is \
+                         sent and the bulbs are left as they are. Not connected: always send",
+                    ),
+                ),
+            ])
+            .with_default("color"),
             outputs: PortSpecs::default(),
             config,
             endpoints,
@@ -273,8 +292,12 @@ impl Node for LifxSinkNode {
     /// Copy the input's colours into the sending task's mailbox; the task converts them to
     /// HSBK, assigns rows to targets and sends. Python's `int(round(nan))` raised and
     /// failed the pull; a NaN anywhere in the input fails the pull here, before anything is
-    /// handed over. Allocates nothing in the steady state.
+    /// handed over. While `enabled` is off nothing is read or sent. Allocates nothing in the
+    /// steady state.
     fn pull(&mut self, _tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
+        if !enabled(io)? {
+            return Ok(());
+        }
         let Some(frame) = io.read("color")? else {
             return Ok(());
         };
@@ -319,6 +342,17 @@ impl Node for LifxSinkNode {
     fn as_any(&self) -> &dyn Any {
         self
     }
+}
+
+/// Whether the `enabled` input lets the sink send: it is not connected, or its frame is true.
+fn enabled(io: &dyn PortIo) -> Result<bool, NodeError> {
+    if !io.connected(ENABLED) {
+        return Ok(true);
+    }
+    Ok(io
+        .read(ENABLED)?
+        .and_then(|frame| frame.payload().as_matrix())
+        .is_some_and(|flag| is_true(flag.data())))
 }
 
 /// The sending task's side of a [`LifxSinkNode`]: its started clients.
