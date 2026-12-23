@@ -251,8 +251,9 @@ connection is refused at load, on its connect line, when its source's count cann
 another number of elements than its target slice takes, or when it writes past the end of its port. A frame
 built for an input always has the input's count; elements a source has not written yet are zero.
 
-`connect <source>;` with no port name works only when the receiving node has exactly one input. Give a node
-with several inputs a short, clear name for each.
+`connect <source>;` with no port name works only when the receiving node has exactly one input, or
+declares one of them the default (`PortSpecs::with_default`). Give a node with several inputs a short,
+clear name for each.
 
 ### Checking connections
 

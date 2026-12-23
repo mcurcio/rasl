@@ -67,7 +67,8 @@ the port.
 
 ### Connecting to a node with more than one input
 
-`connect <source>;` with no port works only when the receiving node has one input. `Waveform` (`phase`,
+`connect <source>;` with no port works only when the receiving node has one input, or a default one: `input` on
+`Lift` and `TwinkleEffect`, `color` on `LifxSink`. `Waveform` (`phase`,
 `speed`), `Math` (`a`, `b`), `Smooth` (`input`, `reset`, `rate`), `HueDistance` (`a`, `b`), `SlotPicker`
 (`cover`, `score`, `part`), `SlotSum` (`table`,
 `slots`), `HueColor` (`sums`, `slots`), `Shares` (`parts`, `off`), `Allocate` (`colors`, `shares`), `Crossfade`
@@ -1677,12 +1678,13 @@ graph {
 }
 ```
 
-- **Off sends nothing at all.** A LIFX bulb keeps the last color it was sent, often a dark one, so the other
+- **Off sends no colors.** A LIFX bulb keeps the last color it was sent, often a dark one, so the other
   controller sets the color it wants once the sink has stopped.
 - **When it has stopped.** The switch echoes `OFF` to Home Assistant as the command arrives, up to a pull before
   the sink sees it, so a color set on the switch's own change can be overwritten once. `following` reads the
   same value inside the graph's ticks: after it reports off, no later pull sends. An automation that sets the
-  bulbs should trigger on it.
+  bulbs should trigger on it. (A config reload that itself changes the value, under a `runtime` `transition`, is
+  the exception: each reader fades to it on its own, so the sink can stop after `following` reports off.)
 - **Restarts.** A switch starts off and takes its last setting from the broker, so a restarted rasl sends
   nothing until it has it. Home Assistant can see the switch and the sensor go unavailable, off, then on.
 - **Power.** The sink never switches bulbs on or off, whatever `enabled` is.
