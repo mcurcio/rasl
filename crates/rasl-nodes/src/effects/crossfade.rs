@@ -56,8 +56,8 @@ impl CrossfadeConfig {
 /// The blend and the output are in the one model that carries what both inputs can
 /// ([`common_type`]): the model with more than a colour's three components (HSBK, RGBW) if one
 /// input has it, whichever input that is, else `input0`'s; the other input is converted to it.
-/// The model follows from the two inputs' types when the graph is built; only where that names
-/// no model (an input that may send any) does it follow from the colours that arrive. A hue column
+/// The model follows from the two inputs' types when the graph is built; where that names no
+/// model (an `input0` that may send any), it is the model of the colour that arrives there. A hue column
 /// goes the short way round the wheel, and holds while a colour fades to or from a gray, which
 /// has no hue. A plain k x 3 matrix is taken as sRGB.
 pub struct CrossfadeNode {
@@ -178,10 +178,9 @@ impl Node for CrossfadeNode {
         let c1 = coerce_color(frame1.payload()).map_err(fail)?;
         let [m0, m1] = [&c0, &c1].map(|c| model_of(c).expect("a coerced colour has a model"));
         // The plan's type, which the ports after this one were checked against. It names no
-        // model when an input's is only known now: then the two that arrived make it
+        // model when input0's is only known now, and the output is then in that one
         let planned = io.carries("out").filter(|ty| model_of_type(ty).is_some());
-        let target_type =
-            planned.unwrap_or_else(|| common_type(type_of_model(m0), type_of_model(m1)));
+        let target_type = planned.unwrap_or_else(|| type_of_model(m0));
         let model = model_of_type(target_type).expect("a model's type");
         if m0 != model && m1 != model {
             c0 = as_model(frame0.payload(), target_type).map_err(fail)?;
@@ -288,6 +287,7 @@ mod tests {
         on: bool,
     ) -> (CrossfadeNode, TestIo) {
         let (node, mut io) = fade(seconds);
+        io.set_carries("out", common_type(c0.payload_type(), c1.payload_type()));
         io.set("input0", frame(0.0, c0));
         io.set("input1", frame(0.0, c1));
         select(&mut io, on);

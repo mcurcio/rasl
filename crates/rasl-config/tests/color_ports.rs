@@ -284,7 +284,8 @@ async fn test_a_fade_comes_out_in_the_type_the_plan_gave_for_every_pair_of_model
     };
     for m0 in Model::ALL {
         for m1 in Model::ALL {
-            for (generic0, generic1) in [(false, false), (true, false), (false, true)] {
+            for (generic0, generic1) in [(false, false), (true, false), (false, true), (true, true)]
+            {
                 let [t0, t1] = [(m0, generic0), (m1, generic1)].map(|(m, generic)| {
                     if generic {
                         &COLOR
@@ -311,7 +312,8 @@ async fn test_a_fade_comes_out_in_the_type_the_plan_gave_for_every_pair_of_model
                 let out = &runtime.executor().latest[&key("fade", "out")];
                 let got = out.payload().payload_type();
                 if std::ptr::eq(planned, &COLOR) {
-                    assert!(got.is_a(&COLOR), "{config}");
+                    let model = rasl_color::payloads::model_of(out.payload().as_matrix().unwrap());
+                    assert_eq!(model, Some(m0), "{config}");
                 } else {
                     assert!(is(out, planned), "{} from {config}", got.class_name);
                 }
@@ -320,23 +322,24 @@ async fn test_a_fade_comes_out_in_the_type_the_plan_gave_for_every_pair_of_model
     }
 }
 
-/// A loop through `input1` takes `input0`'s model all the way round.
-#[tokio::test]
-async fn test_a_fade_fed_by_its_own_output_keeps_input0s_model() {
-    let config = graph(&[
-        "node literal lab color:oklab [[0.6, 0.1, 0.05]];",
-        "node literal half matrix [[0.5, 0.5, 0.5]];",
-        SELECT,
-        "node Crossfade fade { seconds 0; connect lab input0; connect dimmed input1; connect sel selector; }",
-        "node Math dimmed { operation multiply; connect fade a; connect half b; }",
-        "node Lift up { connect dimmed input; }",
-        &sink("up"),
-    ]);
-    let (runtime, seen) = ticked(&config).await;
-    assert!(seen.failures.is_empty(), "{:?}", seen.failures);
-    let latest = &runtime.executor().latest;
-    for port in [key("fade", "out"), key("dimmed", "out")] {
-        assert!(is(&latest[&port], &OKLAB));
+/// A loop back into a fade takes the model of the fade's other input all the way round.
+#[test]
+fn test_a_fade_fed_by_its_own_output_takes_its_other_inputs_model() {
+    for (first, second, select) in [("lab", "dimmed", 0), ("dimmed", "lab", 1)] {
+        let config = graph(&[
+            "node literal lab color:oklab [[0.6, 0.1, 0.05]];",
+            "node literal half matrix [[0.5, 0.5, 0.5]];",
+            &format!("node literal sel matrix [[{select}]];"),
+            &format!("node Crossfade fade {{ seconds 0; connect {first} input0; connect {second} input1; connect sel selector; }}"),
+            "node Math dimmed { operation multiply; connect fade a; connect half b; }",
+            "node Lift up { connect dimmed input; }",
+            &sink("up"),
+        ]);
+        let plan = parse_config(&config).unwrap_or_else(|e| panic!("{e}"));
+        for port in [key("fade", "out"), key("dimmed", "out")] {
+            let ty = plan.output_types[&port];
+            assert!(std::ptr::eq(ty, &OKLAB), "{port:?}: {}", ty.class_name);
+        }
     }
 }
 

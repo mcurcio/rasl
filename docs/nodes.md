@@ -1198,7 +1198,7 @@ envelope. `whiteness` mode converts to OkHSL and writes OkHSL.
 Fades between `input0` and `input1` when the `selector` changes: false shows `input0`, true shows `input1`.
 The inputs take colors of any model, or a plain k x 3 matrix as sRGB
 ([a matrix into a color port](#a-matrix-into-a-color-port)). The blend is done in one model and the output is in that model: the other input is converted to it on
-arrival, and nothing is converted on the way out. The model is fixed when the config loads, so a fade never changes it:
+arrival, and nothing is converted on the way out. The model follows from what is connected, not from the selector, so a fade never changes it:
 
 | `input0` and `input1` | Output |
 |---|---|
@@ -1209,9 +1209,9 @@ arrival, and nothing is converted on the way out. The model is fixed when the co
 
 A port that takes three channels, such as `Lift`'s, refuses the output when either input is `hsbk`, `rgbw` or `rgbww`: put a
 `Color` node on that input, or on the output, to choose the model yourself. An input whose model is only known when a color arrives
-(`HassLight`'s `color`) counts as three channels. As `input1` it is converted to the model above, so beside an `rgb` `input0` it
-loses its white or kelvin. As `input0`, unless `input1` has more than three channels, the output's model follows the colors that
-arrive.
+(`HassLight`'s `color`) counts as three channels. As `input1` it is converted, so its white or kelvin is lost unless `input0`'s
+model has it. As `input0`, unless `input1` has more than three channels, the output is in the model of whatever color arrives there.
+In a loop, an input that carries the fade's own output back does not count.
 
 Hue columns fade the short way round the wheel, so hues 0.95
 and 0.05 meet at 0, and two sRGB inputs blend in sRGB. A gray (white and black among them)

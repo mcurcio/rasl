@@ -30,10 +30,21 @@ struct TypeCache {
     /// inputs it follows. Two outputs in one component follow each other's types.
     loops: HashMap<PortKey, usize>,
     /// The feeds of joining outputs ([`OutputPortSpec::joins`]) left out of `loops`, as
-    /// (output, the output feeding it): those that close a loop at an input after the first.
-    /// The joining output takes its type from its other feeds, and the outputs round the loop
+    /// (output, the output feeding it): those that close a loop at an input after the first,
+    /// and at the first when another is fed from outside the loop. The joining output takes its type from its other feeds, and the outputs round the loop
     /// take theirs from it.
     closing: HashSet<(PortKey, PortKey)>,
+}
+
+/// What feeds the inputs one output's type follows.
+struct TypeFeeds {
+    /// Whether it joins them ([`OutputPortSpec::joins`]).
+    joins: bool,
+    /// The outputs among them whose own type follows inputs, by index, each with whether it
+    /// feeds the first input followed.
+    followed: Vec<(usize, bool)>,
+    /// Whether an output with a type of its own feeds one.
+    fed_by_source: bool,
 }
 
 impl TypeCache {
@@ -557,44 +568,68 @@ impl GraphBuilder {
                 }
             }
         }
-        // Per output: the outputs it follows, and whether by an input a joining output only adds
-        let feeds: Vec<Vec<(usize, bool)>> = keys
+        let feeds: Vec<TypeFeeds> = keys
             .iter()
             .map(|(node_id, port)| {
                 let spec = self.output_spec(node_id, port);
                 let followed = spec.map(OutputPortSpec::follows_types).unwrap_or_default();
-                let joins = spec.is_some_and(|spec| spec.joins.is_some());
-                incoming
-                    .get(node_id)
-                    .map_or(&[][..], Vec::as_slice)
-                    .iter()
-                    .filter(|e| followed.contains(&&*e.target_port))
-                    .filter_map(|e| {
-                        at.get(&(Arc::clone(&e.source), Arc::clone(&e.source_port)))
-                            .map(|&n| (n, joins && followed[0] != &*e.target_port))
-                    })
-                    .collect()
+                let mut feeds = TypeFeeds {
+                    joins: spec.is_some_and(|spec| spec.joins.is_some()),
+                    followed: Vec::new(),
+                    fed_by_source: false,
+                };
+                for e in incoming.get(node_id).map_or(&[][..], Vec::as_slice) {
+                    if !followed.contains(&&*e.target_port) {
+                        continue;
+                    }
+                    match at.get(&(Arc::clone(&e.source), Arc::clone(&e.source_port))) {
+                        Some(&n) => feeds.followed.push((n, followed[0] == &*e.target_port)),
+                        None => feeds.fed_by_source = true,
+                    }
+                }
+                feeds
             })
             .collect();
-        let mut next: Vec<Vec<usize>> = feeds
-            .iter()
-            .map(|feeds| feeds.iter().map(|(n, _)| *n).collect())
-            .collect();
-        let mut loops = strong_components(&next);
-        let mut closing = HashSet::new();
-        for (at, feeds) in feeds.iter().enumerate() {
-            for &(n, added) in feeds {
-                if added && loops[n] == loops[at] {
-                    closing.insert((keys[at].clone(), keys[n].clone()));
+        let components = |closing: &HashSet<(usize, usize)>| {
+            let next: Vec<Vec<usize>> = feeds
+                .iter()
+                .enumerate()
+                .map(|(at, feeds)| {
+                    let kept = feeds.followed.iter().map(|(n, _)| *n);
+                    kept.filter(|&n| !closing.contains(&(at, n))).collect()
+                })
+                .collect();
+            strong_components(&next)
+        };
+        let mut closing: HashSet<(usize, usize)> = HashSet::new();
+        let mut loops = components(&closing);
+        // A joining output in a loop takes its type from outside it: first cut what closes the
+        // loop at an input after the first; then, where the first input still does, that too,
+        // if another feed is left to give the type
+        for first_too in [false, true] {
+            let mut cut = Vec::new();
+            for (at, feeds) in feeds.iter().enumerate().filter(|(_, f)| f.joins) {
+                let closes = |n: usize| loops[n] == loops[at];
+                let outside = feeds.fed_by_source
+                    || feeds
+                        .followed
+                        .iter()
+                        .any(|&(n, _)| !closes(n) && !closing.contains(&(at, n)));
+                for &(n, first) in &feeds.followed {
+                    if closes(n) && if first_too { outside } else { !first } {
+                        cut.push((at, n));
+                    }
                 }
             }
-        }
-        if !closing.is_empty() {
-            for (at, next) in next.iter_mut().enumerate() {
-                next.retain(|&n| !closing.contains(&(keys[at].clone(), keys[n].clone())));
+            if !cut.is_empty() {
+                closing.extend(cut);
+                loops = components(&closing);
             }
-            loops = strong_components(&next);
         }
+        let closing = closing
+            .into_iter()
+            .map(|(at, n)| (keys[at].clone(), keys[n].clone()))
+            .collect();
         TypeCache {
             resolved: HashMap::new(),
             closing,
