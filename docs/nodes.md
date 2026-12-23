@@ -1219,6 +1219,10 @@ and 0.05 meet at 0, and two sRGB inputs blend in sRGB. A gray (white and black a
 has no hue, whatever its hue column holds: while a color fades to or from one, the color's hue holds, so a blue
 pales to white and does not pass through other hues on the way.
 
+An input that has sent nothing yet (a `SacnUniverse` whose sender is off) holds back only what needs it. The other input is
+shown while the selector picks it, and a fade towards the silent one starts when its first color arrives. The exception is a
+silent `input0` whose model is only known when a color arrives: nothing is shown until then.
+
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `seconds` | float | `1.0` | Fade time in seconds. |

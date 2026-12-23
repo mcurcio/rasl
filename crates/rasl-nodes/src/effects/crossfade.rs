@@ -61,6 +61,9 @@ impl CrossfadeConfig {
 ///
 /// A hue column goes the short way round the wheel, and holds while a colour fades to or from a
 /// gray, which has no hue. A plain k x 3 matrix is taken as sRGB.
+///
+/// While one input has sent nothing yet, the other is shown whenever the selector picks it; a
+/// fade towards the one that is missing starts when its first frame arrives.
 pub struct CrossfadeNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
@@ -103,9 +106,9 @@ impl CrossfadeNode {
         Ok(Box::new(Self::new(&CrossfadeConfig::parse(value)?)))
     }
 
-    /// The mix after one pull towards `target` (0 or 1).
-    fn step(&mut self, target: f64, dt: f64) -> f64 {
-        let mix = match self.mix {
+    /// The mix after one more pull towards `target` (0 or 1).
+    fn step(&self, target: f64, dt: f64) -> f64 {
+        match self.mix {
             None => target,
             Some(_) if self.seconds <= 0.0 => target,
             Some(mix) => {
@@ -118,9 +121,7 @@ impl CrossfadeNode {
                     mix
                 }
             }
-        };
-        self.mix = Some(mix);
-        mix
+        }
     }
 }
 
@@ -158,11 +159,9 @@ impl Node for CrossfadeNode {
     }
 
     fn pull(&mut self, tick: &TickContext, io: &mut dyn PortIo) -> Result<(), NodeError> {
-        let (Some(frame0), Some(frame1), Some(selector)) = (
-            io.read("input0")?.cloned(),
-            io.read("input1")?.cloned(),
-            io.read("selector")?.cloned(),
-        ) else {
+        let frame0 = io.read("input0")?.cloned();
+        let frame1 = io.read("input1")?.cloned();
+        let Some(selector) = io.read("selector")?.cloned() else {
             return Ok(());
         };
         let Some(first) = selector
@@ -173,14 +172,32 @@ impl Node for CrossfadeNode {
             return Ok(());
         };
         let target = if first != 0.0 { 1.0 } else { 0.0 };
-        let mix = self.step(target, tick.dt);
+        // The plan's type, which the ports after this one were checked against. It names no
+        // model when input0's is only known as it runs, and the output is then in that one
+        let planned = io.carries("out").filter(|ty| model_of_type(ty).is_some());
+        // An input that has sent nothing yet is needed only to blend with it: at either end the
+        // other stands in for it, and a fade towards it waits
+        let (has0, has1) = (frame0.is_some(), frame1.is_some());
+        let ready = |mix: f64| (has0 || (mix >= 1.0 && planned.is_some())) && (has1 || mix <= 0.0);
+        let next = self.step(target, tick.dt);
+        let Some(mix) = [Some(next), self.mix]
+            .into_iter()
+            .flatten()
+            .find(|mix| ready(*mix))
+        else {
+            return Ok(());
+        };
+        self.mix = Some(mix);
+        let (Some(frame0), Some(frame1)) = (
+            frame0.as_ref().or(frame1.as_ref()),
+            frame1.as_ref().or(frame0.as_ref()),
+        ) else {
+            return Ok(());
+        };
         let fail = |e: rasl_color::ColorError| NodeError::new(e.to_string());
         let mut c0 = coerce_color(frame0.payload()).map_err(fail)?;
         let c1 = coerce_color(frame1.payload()).map_err(fail)?;
         let [m0, m1] = [&c0, &c1].map(|c| model_of(c).expect("a coerced colour has a model"));
-        // The plan's type, which the ports after this one were checked against. It names no
-        // model when input0's is only known now, and the output is then in that one
-        let planned = io.carries("out").filter(|ty| model_of_type(ty).is_some());
         let target_type = planned.unwrap_or_else(|| type_of_model(m0));
         let model = model_of_type(target_type).expect("a model's type");
         if m0 != model && m1 != model {
@@ -191,7 +208,7 @@ impl Node for CrossfadeNode {
         let kept = if in_first { &c0 } else { &c1 };
         let mut scratch = std::mem::take(&mut self.scratch);
         let result = (|| {
-            let other = if in_first { &frame1 } else { &frame0 };
+            let other = if in_first { frame1 } else { frame0 };
             let converted =
                 as_model_rows(other.payload(), target_type, &mut scratch).map_err(fail)?;
             let (d0, d1) = if in_first {
@@ -214,7 +231,7 @@ impl Node for CrossfadeNode {
                 return Err(NodeError::new("Crossfade inputs do not blend"));
             }
             // The blend, computed into the buffer
-            stamp_from(&mut self.header, &frame0);
+            stamp_from(&mut self.header, frame0);
             retag(&mut self.header, kept);
             if let Some(planned) = planned {
                 self.header.payload_type = planned;
@@ -484,6 +501,36 @@ mod tests {
         for (c0, c1, ty) in [(hsbk.clone(), rgbw.clone(), &HSBK), (rgbw, hsbk, &RGBW)] {
             let out = halfway(c0, c1, 0.5);
             assert!(std::ptr::eq(out.payload().payload_type(), ty));
+        }
+    }
+
+    #[test]
+    fn test_an_input_that_has_sent_nothing_holds_back_only_a_fade_towards_it() {
+        let (c0, c1) = (array![[0.1, 0.5, 0.5]], array![[0.3, 0.5, 0.5]]);
+        for missing in ["input0", "input1"] {
+            let (mut node, mut io) = start(hsl(c0.clone()), hsl(c1.clone()), 1.0, false);
+            io.clear(missing);
+            let (there, late) = if missing == "input0" {
+                (&c1, &c0)
+            } else {
+                (&c0, &c1)
+            };
+            let mut pull = |io: &mut TestIo, dt| {
+                rasl_graph::testing::pull(&mut node, &tick(0, 0.0, dt), io).unwrap();
+                io.last("out").map(|f| data(f).clone())
+            };
+            // Nothing to show while the selector picks the missing one
+            select(&mut io, missing == "input1");
+            assert!(pull(&mut io, 0.1).is_none(), "{missing}");
+            // The other is shown at once: nothing was shown to fade from
+            select(&mut io, missing == "input0");
+            close(&pull(&mut io, 0.1).unwrap(), there, 0.0);
+            // A fade towards the missing one waits for it, showing the other
+            select(&mut io, missing == "input1");
+            close(&pull(&mut io, 0.5).unwrap(), there, 0.0);
+            io.set(missing, frame(0.0, hsl(late.clone())));
+            close(&pull(&mut io, 0.5).unwrap(), &array![[0.2, 0.5, 0.5]], 1e-6);
+            close(&pull(&mut io, 0.5).unwrap(), late, 1e-6);
         }
     }
 
