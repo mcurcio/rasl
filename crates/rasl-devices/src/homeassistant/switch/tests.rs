@@ -216,7 +216,9 @@ async fn test_with_current_connected_a_reload_takes_the_graph_s_value_not_the_se
     let mut io = TestIo::for_node(&s.node);
     io.set("current", bool_frame(false));
     rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
-    until(|| s.fake.retained(STATE).as_deref() == Some(&b"OFF"[..])).await;
+    // The connect publishes the initial OFF; the second is the graph's value, taken. A
+    // command sent before that would be overwritten by it
+    until(|| s.fake.on(STATE) == [b"OFF", b"OFF"]).await;
     s.fake.peer_publish(COMMAND, b"ON", false);
     until(|| s.fake.retained(STATE).as_deref() == Some(&b"ON"[..])).await;
 
