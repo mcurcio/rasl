@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use rasl_color::{
-    coerce_color, difference, mix_into,
-    payloads::{as_model, as_model_rows, common_type, model_of, model_of_type, type_of_model},
+    coerce_color, difference, mix_into, new_color,
+    payloads::{as_model_rows, common_type, model_of, model_of_type, type_of_model},
     wrap_hues,
 };
 use rasl_graph::{
@@ -13,7 +13,7 @@ use rasl_graph::{
     InputSize, Node, NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, OutputSize,
     PortIo, PortSpecs, TickContext,
 };
-use rasl_signal::BOOL;
+use rasl_signal::{MatrixPayload, BOOL};
 use serde::Deserialize;
 
 use crate::support::{
@@ -70,9 +70,11 @@ pub struct CrossfadeNode {
     outputs: PortSpecs<OutputPortSpec>,
     seconds: f64,
     mix: Option<f64>,
-    /// The input converted to the other's model, when one must be, and the output's header:
-    /// kept so a pull allocates nothing.
-    scratch: ndarray::Array2<f32>,
+    /// Each input converted to the output's model, when it must be, the labels of a colour in
+    /// that model, when no input has them, and the output's header: kept so a pull allocates
+    /// nothing.
+    scratch: [ndarray::Array2<f32>; 2],
+    labels: Option<MatrixPayload>,
     header: rasl_graph::FrameHeader,
 }
 
@@ -97,7 +99,8 @@ impl CrossfadeNode {
             )]),
             seconds: config.seconds,
             mix: None,
-            scratch: ndarray::Array2::zeros((0, 0)),
+            scratch: Default::default(),
+            labels: None,
             header: blank_header(&NodeBase::new(&config.base), &rasl_color::COLOR),
         }
     }
@@ -195,26 +198,44 @@ impl Node for CrossfadeNode {
             return Ok(());
         };
         let fail = |e: rasl_color::ColorError| NodeError::new(e.to_string());
-        let mut c0 = coerce_color(frame0.payload()).map_err(fail)?;
+        let c0 = coerce_color(frame0.payload()).map_err(fail)?;
         let c1 = coerce_color(frame1.payload()).map_err(fail)?;
         let [m0, m1] = [&c0, &c1].map(|c| model_of(c).expect("a coerced colour has a model"));
         let target_type = planned.unwrap_or_else(|| type_of_model(m0));
         let model = model_of_type(target_type).expect("a model's type");
-        if m0 != model && m1 != model {
-            c0 = as_model(frame0.payload(), target_type).map_err(fail)?;
+        // The labels of what comes out: an input's that is in the model, else that model's own
+        // (the input in it has sent nothing yet), made when the model changes
+        if m0 == model {
+            retag(&mut self.header, &c0);
+        } else if m1 == model {
+            retag(&mut self.header, &c1);
+        } else {
+            let labels = match self.labels.take() {
+                Some(labels) if std::ptr::eq(labels.payload_type(), target_type) => labels,
+                _ => {
+                    let none = ndarray::Array2::zeros((0, model.components()));
+                    new_color(target_type, none, None).map_err(fail)?
+                }
+            };
+            retag(&mut self.header, self.labels.insert(labels));
         }
-        // Input side: one input in the other's model; the blend and the output stay in that model
-        let in_first = m0 == model || m1 != model;
-        let kept = if in_first { &c0 } else { &c1 };
+        if let Some(planned) = planned {
+            self.header.payload_type = planned;
+        }
+        stamp_from(&mut self.header, frame0);
+        // Input side: each input in the one model; the blend and the output stay in it
         let mut scratch = std::mem::take(&mut self.scratch);
         let result = (|| {
-            let other = if in_first { frame1 } else { frame0 };
-            let converted =
-                as_model_rows(other.payload(), target_type, &mut scratch).map_err(fail)?;
-            let (d0, d1) = if in_first {
-                (kept.data().view(), converted)
+            let [scratch0, scratch1] = &mut scratch;
+            let d0 = if m0 == model {
+                c0.data().view()
             } else {
-                (converted, kept.data().view())
+                as_model_rows(frame0.payload(), target_type, scratch0).map_err(fail)?
+            };
+            let d1 = if m1 == model {
+                c1.data().view()
+            } else {
+                as_model_rows(frame1.payload(), target_type, scratch1).map_err(fail)?
             };
             if d0.nrows() != d1.nrows() {
                 return Err(NodeError::new(format!(
@@ -231,11 +252,6 @@ impl Node for CrossfadeNode {
                 return Err(NodeError::new("Crossfade inputs do not blend"));
             }
             // The blend, computed into the buffer
-            stamp_from(&mut self.header, frame0);
-            retag(&mut self.header, kept);
-            if let Some(planned) = planned {
-                self.header.payload_type = planned;
-            }
             let out = io.acquire_with("out", d0.nrows(), Some(d0.ncols()))?.buf;
             mix_into(d0, d1, mix as f32, Some(model), out).map_err(fail)?;
             io.commit("out", &self.header)
@@ -258,9 +274,9 @@ mod tests {
     use super::*;
     use crate::support::testing::*;
     use ndarray::{array, Array2};
-    use rasl_color::{color_rows, new_color, HSBK, HSL, OKLAB, RGB, RGBW};
+    use rasl_color::{color_rows, HSBK, HSL, OKLAB, RGB, RGBW};
     use rasl_graph::testing::TestIo;
-    use rasl_signal::{Frame, MatrixPayload, Payload};
+    use rasl_signal::{Frame, Payload};
     use serde_json::json;
 
     fn fade(seconds: f64) -> (CrossfadeNode, TestIo) {

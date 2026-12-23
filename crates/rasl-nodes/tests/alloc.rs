@@ -305,22 +305,28 @@ fn a_crossfade_pull_allocates_nothing_whichever_input_it_converts() {
     };
     let (lab, hsbk) = (&rasl_color::OKLAB, &rasl_color::HSBK);
     for (first, second) in [(hsbk, hsbk), (lab, hsbk), (hsbk, lab)] {
-        let mut node = build("Crossfade", json!({"id": "x", "seconds": 0.5}));
-        let mut io = TestIo::for_node(node.as_ref());
-        io.set("input0", color(first)).set("input1", color(second));
-        let on = MatrixPayload::of_type(
-            &rasl_signal::BOOL,
-            Array2::from_elem((1, 1), 1.0),
-            Default::default(),
-        );
-        io.set("selector", Frame::new("s", 0.0, on.unwrap()));
-        io.set_width("out", 4).set_carries("out", hsbk);
-        assert_eq!(
-            steady_pull_calls(node.as_mut(), &mut io),
-            0,
-            "{} to {}",
-            first.class_name,
-            second.class_name
-        );
+        // Both there, then the one the selector does not pick silent
+        for (silent, picked) in [(None, 1.0), (Some("input0"), 1.0), (Some("input1"), 0.0)] {
+            let mut node = build("Crossfade", json!({"id": "x", "seconds": 0.5}));
+            let mut io = TestIo::for_node(node.as_ref());
+            io.set("input0", color(first)).set("input1", color(second));
+            if let Some(port) = silent {
+                io.clear(port);
+            }
+            let select = MatrixPayload::of_type(
+                &rasl_signal::BOOL,
+                Array2::from_elem((1, 1), picked),
+                Default::default(),
+            );
+            io.set("selector", Frame::new("s", 0.0, select.unwrap()));
+            io.set_width("out", 4).set_carries("out", hsbk);
+            assert_eq!(
+                steady_pull_calls(node.as_mut(), &mut io),
+                0,
+                "{} to {}, {silent:?} silent",
+                first.class_name,
+                second.class_name
+            );
+        }
     }
 }
