@@ -374,7 +374,8 @@ node HassLight living_room {
 A colour light: Home Assistant shows a colour wheel and a white temperature slider, and a LIFX bulb follows
 it. The `Color` node puts whichever model arrives (`hsv` from the wheel, `hsbk` from the slider) into sRGB, so
 `Math` can dim it by `brightness`; `LifxSink` converts that to HSBK. (`color` can also go straight to a sink,
-which converts any model itself.)
+which converts any model itself. Straight there, the slider's white reaches the bulb at its own temperature;
+through sRGB it arrives as the same color at 6600 K, a tint the bulb mixes itself.)
 
 ```nginx
 node HassLight lamp {
@@ -1631,7 +1632,9 @@ frame.
 
 Its input takes colors of any model, because the bulb's format (HSBK) is its own and the sink manages the
 conversion: it converts each frame to HSBK itself (`hsbk` input is sent as it is). A plain k x 3 matrix is read
-as sRGB.
+as sRGB. A converted color keeps its own hue, saturation and brightness (its HSV), at a white temperature of
+6600 K, the neutral at which HSBK is plain HSV. No other model carries a white's temperature, so to have the bulb
+make a white at another one, send it `hsbk`.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|

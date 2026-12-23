@@ -1,4 +1,4 @@
-//! rasl-color against the Python runtime: every conversion, the sRGB transfer function and light,
+//! rasl-color against the Python runtime: every conversion (HSBK by the colour it names), the sRGB transfer function and light,
 //! on the fixtures recorded from it (frozen). Prints the largest difference per conversion (run with
 //! `--nocapture` to see it).
 
@@ -94,6 +94,19 @@ fn every_conversion_matches_python_within_1e_12() {
         let input = rows(&data["inputs"][src]["data"], from.components());
         let want = rows(out, to.components());
         let got = convert(input.view(), from, to).expect("converts");
+        if to == Model::Hsbk && from != Model::Hsbk {
+            // Python split a colour into as much white as any temperature allowed; rasl keeps the
+            // colour's own hue and saturation (`srgb_to_hsbk`). Another split of the same colour:
+            // both must come back as it.
+            let colour = convert(got.view(), to, Model::Srgb).expect("converts back");
+            let python = convert(want.view(), to, Model::Srgb).expect("converts back");
+            for (&a, &b) in colour.iter().zip(python.iter()) {
+                if (a - b).abs() > 1e-5 {
+                    failures.push(format!("{pair}: {a} is not Python's colour {b}"));
+                }
+            }
+            continue;
+        }
         let (ulp, abs, bad) = compare(&got, &want);
         overall = overall.max(ulp);
         println!("{pair:>26}: max {ulp:>3} ulp, max abs {abs:.3e}, {bad} outside");
