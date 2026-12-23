@@ -15,7 +15,8 @@
 //!
 //! Each conversion runs in the precision numpy uses for it in Python (most of it float32), so a
 //! result matches Python's within a few float32 ULP (`tests/parity.rs` measures it against
-//! fixtures recorded from Python, frozen).
+//! fixtures recorded from Python, frozen). A conversion to HSBK is the exception: it names the same
+//! colour as Python's, with another hue, saturation, brightness and kelvin.
 
 #![warn(missing_docs)]
 

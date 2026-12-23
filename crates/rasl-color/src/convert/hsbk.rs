@@ -1,6 +1,5 @@
-//! HSBK (hue, saturation, brightness, kelvin), to and from sRGB. Port of `convert/hsbk.py`.
-
-use std::sync::OnceLock;
+//! HSBK (hue, saturation, brightness, kelvin), to and from sRGB. Port of
+//! `convert/hsbk.py`, but for the split from sRGB (`srgb_to_hsbk`).
 
 use super::hsl::{hsv_to_srgb, srgb_to_hsv};
 use crate::np::{self, Real};
@@ -14,19 +13,10 @@ const KELVIN_RANGE: f64 = MAX_KELVIN - MIN_KELVIN;
 /// The temperature whose white is (1, 1, 1): at it, HSBK is plain HSV.
 const NEUTRAL_KELVIN: f64 = 6600.0;
 
-/// Temperatures [`srgb_to_hsbk`] chooses from: 1500 K to 9000 K, 50 K apart (6600 K is one of them).
-const KELVIN_STEPS: usize = 151;
-
 /// A colour temperature in kelvin as HSBK's kelvin column: 0 at [`MIN_KELVIN`], 1 at
 /// [`MAX_KELVIN`], clipped to that range (float32, as the column holds it).
 pub fn kelvin_to_hsbk(kelvin: f64) -> f32 {
     np::clip((kelvin - MIN_KELVIN) / KELVIN_RANGE, 0.0, 1.0) as f32
-}
-
-#[inline]
-fn kelvin_at(step: usize) -> f64 {
-    // numpy's linspace(1500, 9000, 151): step * 50.0 + 1500.0, all exact
-    step as f64 * 50.0 + MIN_KELVIN
 }
 
 /// The approximate sRGB colour, 0..1, of white at a temperature in kelvin (clipped to 1500..9000 K).
@@ -53,88 +43,17 @@ pub(crate) fn kelvin_to_srgb_white<F: Real>(kelvin: F) -> [f32; 3] {
     [red, green, blue].map(|c| np::clip(c / 255.0, 0.0, 1.0) as f32)
 }
 
-fn grid_whites() -> &'static [[f64; 3]; KELVIN_STEPS] {
-    static WHITES: OnceLock<[[f64; 3]; KELVIN_STEPS]> = OnceLock::new();
-    WHITES.get_or_init(|| {
-        let mut whites = [[0.0; 3]; KELVIN_STEPS];
-        for (step, white) in whites.iter_mut().enumerate() {
-            *white = kelvin_to_srgb_white(kelvin_at(step)).map(f64::from);
-        }
-        whites
-    })
-}
-
-/// sRGB to HSBK such that [`hsbk_to_srgb`] gives the colour back.
+/// sRGB, clipped to 0..1, to HSBK: the colour's own HSV hue, saturation and brightness, at the
+/// neutral 6600 K.
 ///
-/// HSBK describes a colour as white light of temperature K plus a fully saturated hue:
-/// `rgb = B * (1 - S) * white(K) + B * S * hue(H)`. Of the descriptions of a colour this picks the one
-/// with as much white as possible, at whatever temperature allows the most (on a tie, the one nearest
-/// the neutral 6600 K), and the hue for the rest.
+/// Many HSBK values name one colour: any white it holds can be given another temperature, with the
+/// hue making up the rest. This is the one whose hue and saturation are the colour's, because a
+/// device mixes white and hue in its own way: a split that leans on a tinted white (an orange as
+/// 1500 K white and a little violet) shows as white on a bulb. A white's temperature is not read
+/// back from sRGB; give a device HSBK to choose it. [`hsbk_to_srgb`] gives the colour back.
 pub(crate) fn srgb_to_hsbk(srgb: [f32; 3]) -> [f32; 4] {
-    let rgb = srgb.map(|v| np::clip(f64::from(v), 0.0, 1.0));
-    let whites = grid_whites();
-
-    let mut white_share = [0.0_f64; KELVIN_STEPS];
-    let mut rest = [[0.0_f64; 3]; KELVIN_STEPS];
-    let mut hue_share = [0.0_f64; KELVIN_STEPS];
-    let mut score = [0.0_f64; KELVIN_STEPS];
-    for (step, white) in whites.iter().enumerate() {
-        let ratio: [f64; 3] = std::array::from_fn(|c| {
-            if white[c] > 1e-6 {
-                rgb[c] / white[c]
-            } else {
-                f64::INFINITY
-            }
-        });
-        let share = np::min3(ratio);
-        let left: [f64; 3] = std::array::from_fn(|c| np::maximum(rgb[c] - share * white[c], 0.0));
-        let hue = np::max3(left);
-        white_share[step] = share;
-        rest[step] = left;
-        hue_share[step] = hue;
-        score[step] = if share + hue <= 1.0 + 1e-6 {
-            share
-        } else {
-            -1.0
-        };
-    }
-    let best = score.iter().copied().fold(f64::NEG_INFINITY, np::maximum);
-    let mut chosen = 0;
-    let mut nearest = f64::INFINITY;
-    for (step, &s) in score.iter().enumerate() {
-        let distance = if s >= best - 1e-6 {
-            (kelvin_at(step) - NEUTRAL_KELVIN).abs()
-        } else {
-            f64::INFINITY
-        };
-        if distance < nearest {
-            nearest = distance;
-            chosen = step;
-        }
-    }
-    let (share, left, hue) = (white_share[chosen], rest[chosen], hue_share[chosen]);
-    let brightness = share + hue;
-    let saturation = if brightness > 1e-9 {
-        hue / np::maximum(brightness, 1e-9)
-    } else {
-        0.0
-    };
-    let pure = left.map(|c| {
-        if hue > 1e-9 {
-            c / np::maximum(hue, 1e-9)
-        } else {
-            0.0
-        }
-    });
-    let h = srgb_to_hsv(pure)[0];
-    let kelvin = np::clip((kelvin_at(chosen) - MIN_KELVIN) / KELVIN_RANGE, 0.0, 1.0);
-    [
-        f64::from(h),
-        saturation,
-        np::clip(brightness, 0.0, 1.0),
-        kelvin,
-    ]
-    .map(|v| v as f32)
+    let [h, s, v] = srgb_to_hsv(srgb);
+    [h, s, v, kelvin_to_hsbk(NEUTRAL_KELVIN)]
 }
 
 /// HSBK, components clipped to 0..1, to sRGB in 0..1.

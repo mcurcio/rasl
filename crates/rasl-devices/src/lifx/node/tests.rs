@@ -107,7 +107,7 @@ fn a_target_list_with_no_address_is_refused() {
 }
 
 #[test]
-fn an_rgb_matrix_is_converted_to_the_lifx_units_python_sends() {
+fn an_rgb_matrix_is_converted_to_lifx_units_with_its_own_hue_and_saturation() {
     let rgb = MatrixPayload::new(
         Array2::from_shape_vec((2, 3), vec![1.0, 0.0, 0.0, 0.2, 0.4, 0.9]).unwrap(),
     );
@@ -118,10 +118,9 @@ fn an_rgb_matrix_is_converted_to_the_lifx_units_python_sends() {
         .into_iter()
         .map(|r| LifxSinkNode::row_to_lifx_color(&r.to_vec()).unwrap())
         .collect();
-    // Python: RgbColorPayload(rows).to_model(HsbkColorPayload), then _row_to_lifx_color
     assert_eq!(
         got,
-        vec![[0, 65535, 65535, 6600], [40574, 47816, 58982, 9000]]
+        vec![[0, 65535, 65535, 6600], [40569, 50972, 58982, 6600]]
     );
 }
 

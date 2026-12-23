@@ -373,9 +373,10 @@ node HassLight living_room {
 ```
 
 A colour light: Home Assistant shows a colour wheel and a white temperature slider, and a LIFX bulb follows
-it. The `Color` node puts whichever model arrives (`hsv` from the wheel, `hsbk` from the slider) into sRGB, so
-`Math` can dim it by `brightness`; `LifxSink` converts that to HSBK. (`color` can also go straight to a sink,
-which converts any model itself.)
+it. The `Color` node puts whichever model arrives (`hsv` from the wheel, `hsbk` from the slider) into `hsbk`, the
+one model that carries a white's temperature, and `Math` dims it by multiplying its brightness column alone. So a
+white stays the bulb's own white at the slider's temperature. Dimmed in sRGB instead, it would reach the bulb as
+the same color at 6600 K: a tint, not a white. (Where nothing dims it, `color` can go straight to the sink.)
 
 ```nginx
 node HassLight lamp {
@@ -383,8 +384,15 @@ node HassLight lamp {
     color_modes { hs; color_temp; }
     min_kelvin 2200;
 }
-node Color lamp_rgb srgb { connect lamp.color; }
-node Math lamp_dimmed { operation multiply; connect lamp_rgb a; connect lamp.brightness b; }
+node Color lamp_hsbk hsbk { connect lamp.color; }
+node Compose lamp_level {
+    ports { hue; saturation; brightness; kelvin; }
+    fill hue 1;
+    fill saturation 1;
+    fill kelvin 1;
+    connect lamp.brightness brightness;
+}
+node Math lamp_dimmed { operation multiply; connect lamp_hsbk a; connect lamp_level b; }
 node LifxSink bulb { target "192.0.2.10"; connect lamp_dimmed; }
 ```
 
@@ -1632,7 +1640,9 @@ frame.
 
 Its input takes colors of any model, because the bulb's format (HSBK) is its own and the sink manages the
 conversion: it converts each frame to HSBK itself (`hsbk` input is sent as it is). A plain k x 3 matrix is read
-as sRGB.
+as sRGB. A converted color keeps its own hue, saturation and brightness (its HSV), at a white temperature of
+6600 K, the neutral at which HSBK is plain HSV. No other model carries a white's temperature, so to have the bulb
+make a white at another one, send it `hsbk`.
 
 | Port | Type | Meaning |
 |---|---|---|

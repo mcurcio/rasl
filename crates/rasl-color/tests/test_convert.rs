@@ -181,28 +181,19 @@ mod test_color_convert {
 
     #[test]
     fn test_hsbk_roundtrip_preserves_channels() {
+        // At the neutral temperature HSBK is plain HSV, so every channel comes back.
+        let neutral = (6600.0 - 1500.0) / 7500.0;
         let hsbk = array![
-            [0.0_f32, 1.0, 1.0, 0.2],
-            [0.33, 0.5, 0.8, 0.5],
-            [0.66, 0.75, 0.6, 0.9],
-            [0.0, 0.0, 0.5, 0.0]
+            [0.0_f32, 1.0, 1.0, neutral],
+            [0.33, 0.5, 0.8, neutral],
+            [0.66, 0.75, 0.6, neutral],
+            [0.0, 0.0, 0.5, neutral]
         ];
         let srgb = conv(&hsbk, "hsbk", "srgb");
         assert_eq!(srgb.shape(), &[4, 3]);
         assert!(in_unit(&srgb));
         let recovered = conv(&srgb, "srgb", "hsbk");
-        assert_eq!(recovered.shape(), &[4, 4]);
-        let first3 = |a: &Array2<f32>| a.slice(ndarray::s![.., ..3]).to_owned();
-        assert_allclose(&flat(&first3(&recovered)), &wide(&first3(&hsbk)), 0.05);
-        // Kelvin tints only the white share of a color. The first row is fully saturated: it has
-        // no white, so no temperature can be read back from it.
-        for row in 0..4 {
-            if hsbk[[row, 1]] < 1.0 {
-                assert_allclose(&[recovered[[row, 3]]], &[f64::from(hsbk[[row, 3]])], 0.15);
-            }
-        }
-        // And the recovered HSBK is the same color
-        assert_allclose(&flat(&conv(&recovered, "hsbk", "srgb")), &wide(&srgb), 1e-5);
+        assert_allclose(&flat(&recovered), &wide(&hsbk), 1e-5);
     }
 }
 
@@ -372,15 +363,37 @@ mod test_hsbk_inverse {
     }
 
     #[test]
-    fn test_a_white_keeps_its_temperature() {
+    fn test_a_tinted_white_keeps_its_color_but_not_its_temperature() {
         let kelvin: Vec<f32> = (0..40).map(|i| (f64::from(i) / 39.0) as f32).collect();
         let white = Array2::from_shape_fn((40, 4), |(i, j)| [0.0, 0.0, 0.7, kelvin[i]][j]);
-        let recovered = conv(&conv(&white, "hsbk", "srgb"), "srgb", "hsbk");
+        let srgb = conv(&white, "hsbk", "srgb");
+        let recovered = conv(&srgb, "srgb", "hsbk");
+        assert_allclose(&flat(&conv(&recovered, "hsbk", "srgb")), &wide(&srgb), 1e-5);
+        let neutral = (6600.0 - 1500.0) / 7500.0;
         for i in 0..40 {
-            assert_allclose(&[recovered[[i, 1]]], &[0.0], 0.02); // still white
-            assert_allclose(&[recovered[[i, 2]]], &[0.7], 0.02);
-            assert_allclose(&[recovered[[i, 3]]], &[f64::from(kelvin[i])], 0.02);
+            assert_allclose(&[recovered[[i, 3]]], &[neutral], 1e-6);
         }
+    }
+
+    /// A color near the warm whites is that color, never a warm white with another hue mixed in:
+    /// a bulb shows such a split as white.
+    #[test]
+    fn test_a_warm_color_keeps_its_own_hue_and_saturation() {
+        let warm = array![
+            [0.633_f32, 0.259, 0.117], // orange
+            [0.4, 0.22, 0.15],         // brown
+            [0.6, 0.1, 0.1],           // red
+            [0.24, 0.3, 0.52]          // muted blue
+        ];
+        let hsbk = conv(&warm, "srgb", "hsbk");
+        let hsv = conv(&warm, "srgb", "hsv");
+        assert_allclose(
+            &flat(&hsbk.slice(ndarray::s![.., ..3]).to_owned()),
+            &wide(&hsv),
+            1e-6,
+        );
+        // the orange: hue 16.5 degrees, 82% saturated
+        assert_allclose(&[hsbk[[0, 0]], hsbk[[0, 1]]], &[16.5 / 360.0, 0.815], 1e-3);
     }
 
     #[test]

@@ -1,13 +1,13 @@
-//! rasl-color against the Python runtime: every conversion, the sRGB transfer function and light,
-//! on the fixtures recorded from it (frozen). Prints the largest difference per conversion (run with
+//! rasl-color against the Python runtime: every conversion (those to HSBK by the colour they
+//! name, see `conversions_to_hsbk_name_python_s_colours`), the sRGB transfer function and light, on the fixtures recorded from it (frozen). Prints the largest difference per conversion (run with
 //! `--nocapture` to see it).
 
 mod common;
 
 use common::{close64, f64s, fixtures, rows, ulps32};
-use ndarray::Array2;
+use ndarray::{s, Array2};
 use rasl_color::light::{peak_light_rows, scale_light_rows, srgb_decode, srgb_encode, Factor};
-use rasl_color::{convert, normalize_model, Model};
+use rasl_color::{convert, kelvin_to_hsbk, normalize_model, Model};
 
 /// The plan's S3 bound: equal (NaN to NaN), or within 1e-12 absolute (only matmul sums near 0
 /// differ, by about 1e-15).
@@ -80,9 +80,51 @@ fn the_fixtures_are_from_the_parity_reference() {
     );
 }
 
+/// Python wrote a colour as the most white any temperature allows plus a hue; rasl writes the
+/// colour's own HSV at the neutral 6600 K (`srgb_to_hsbk`). Both must name the same colour.
 #[test]
-fn every_conversion_matches_python_within_1e_12() {
-    if !on_reference_host("every_conversion_matches_python_within_1e_12") {
+fn conversions_to_hsbk_name_python_s_colours() {
+    let data = fixtures();
+    let neutral = kelvin_to_hsbk(6600.0);
+    let near = |a: f32, b: f32, bound: f32| (a.is_nan() && b.is_nan()) || (a - b).abs() <= bound;
+    let mut pairs = 0;
+    for (pair, out) in data["convert"].as_object().expect("convert pairs") {
+        let (src, dst) = pair.split_once('>').expect("from>to");
+        let (from, to) = (normalize_model(src).unwrap(), normalize_model(dst).unwrap());
+        if to != Model::Hsbk || from == Model::Hsbk {
+            continue;
+        }
+        pairs += 1;
+        let input = rows(&data["inputs"][src]["data"], from.components());
+        let got = convert(input.view(), from, to).expect("converts");
+        // RGB with white channels keeps its own red, green and blue
+        let srgb = match from {
+            Model::Rgbw | Model::Rgbww => input.slice(s![.., ..3]).to_owned(),
+            _ => convert(input.view(), from, Model::Srgb).expect("converts"),
+        };
+        let hsv = convert(srgb.view(), Model::Srgb, Model::Hsv).expect("converts");
+        let colour = convert(got.view(), to, Model::Srgb).expect("converts back");
+        let want = rows(out, to.components());
+        let python = convert(want.view(), to, Model::Srgb).expect("converts back");
+        for row in 0..got.nrows() {
+            for column in 0..3 {
+                let (a, b) = (got[[row, column]], hsv[[row, column]]);
+                assert!(near(a, b, 1e-6), "{pair} row {row}: {a} is not HSV's {b}");
+                let (a, b) = (colour[[row, column]], python[[row, column]]);
+                assert!(
+                    near(a, b, 1e-5),
+                    "{pair} row {row}: {a} is not Python's {b}"
+                );
+            }
+            assert_eq!(got[[row, 3]], neutral, "{pair} row {row}");
+        }
+    }
+    assert_eq!(pairs, 9);
+}
+
+#[test]
+fn conversions_match_python_within_1e_12() {
+    if !on_reference_host("conversions_match_python_within_1e_12") {
         return;
     }
     let data = fixtures();
@@ -91,6 +133,9 @@ fn every_conversion_matches_python_within_1e_12() {
     for (pair, out) in data["convert"].as_object().expect("convert pairs") {
         let (src, dst) = pair.split_once('>').expect("from>to");
         let (from, to) = (normalize_model(src).unwrap(), normalize_model(dst).unwrap());
+        if to == Model::Hsbk && from != Model::Hsbk {
+            continue; // conversions_to_hsbk_name_python_s_colours
+        }
         let input = rows(&data["inputs"][src]["data"], from.components());
         let want = rows(out, to.components());
         let got = convert(input.view(), from, to).expect("converts");
