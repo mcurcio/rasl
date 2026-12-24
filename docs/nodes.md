@@ -1036,10 +1036,13 @@ picture, such as the test pattern a video source sends when it has no signal.
 
 - `reference` must have the input's shape: another number of rows or columns is refused when the config loads.
   To compare every row with one color, repeat it: `connect one_color reference { repeat 144; }`.
-- The numbers are compared as they are. Colors are not converted, so give both sides the same model.
+- The numbers are compared as they are. Colors are not converted: two colors of different models are an error
+  on each frame, fixed by a `Color` node before one of them. A hue is a plain number here, so 0.99 and 0.01 are
+  far apart.
 - A NaN never matches, and neither does a matrix with no values: the difference is then infinite.
 - It writes once both inputs have a frame. Both outputs carry the input's timestamp, so when the source stops,
-  a node after this one sees no new frames, however often the reference is written.
+  a node after this one sees no new frames, however often the reference is written. A reference that changes
+  while the input stands still changes the outputs, but not their timestamp.
 
 `matches` answers for this tick alone. For a signal that must hold for a while before it counts, feed
 `difference` to a [Threshold](#threshold), whose `level` is then the tolerance. The `Threshold` also counts a

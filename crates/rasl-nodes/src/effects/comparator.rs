@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 
+use rasl_color::payloads::model_of;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputCountError, InputPortSpec,
     InputSize, Node, NodeConfigError, NodeError, NodeKind, NodeType, OutputPortSpec, OutputSize,
@@ -43,7 +44,11 @@ impl ComparatorConfig {
 
 /// Compares `input` with `reference`, a matrix of the same shape, value by value: `difference`
 /// is the largest absolute difference ([`largest_difference`]), `matches` whether it is at most
-/// `tolerance`. No state, and no color conversion: the numbers are compared as they are.
+/// `tolerance`. No state, and no color conversion: the numbers are compared as they are, and
+/// two colors of different models are refused.
+///
+/// `matches` is the answer for this tick; `difference` is for a node with a rule of its own,
+/// such as a `Threshold` that holds its answer for a time (its `level` is then the tolerance).
 ///
 /// Both outputs carry `input`'s timestamp, not the newer of the two inputs': a reference is
 /// often a literal, stamped anew at every tick, and a reader that watches for new frames (a
@@ -152,8 +157,18 @@ impl Node for ComparatorNode {
         else {
             return Ok(());
         };
-        let a = matrix_of(&input, self.base.id())?.data();
-        let b = matrix_of(&reference, self.base.id())?.data();
+        let a = matrix_of(&input, self.base.id())?;
+        let b = matrix_of(&reference, self.base.id())?;
+        if let (Some(x), Some(y)) = (model_of(a), model_of(b)) {
+            if x != y {
+                return Err(NodeError::new(format!(
+                    "Comparator {}: input is {x:?} and reference is {y:?}; convert one with a \
+                     Color node",
+                    self.base.id()
+                )));
+            }
+        }
+        let (a, b) = (a.data(), b.data());
         let Some(apart) = largest_difference(a.view(), b.view()) else {
             return Err(NodeError::new(format!(
                 "Comparator {}: reference must have the input's shape, got {:?} for {:?}",
@@ -162,7 +177,9 @@ impl Node for ComparatorNode {
                 a.dim()
             )));
         };
-        let matches = f64::from(apart) <= self.tolerance;
+        // In the values' own float32, so that a difference of 0.05 is within a tolerance of 0.05
+        #[allow(clippy::cast_possible_truncation)]
+        let matches = apart <= self.tolerance as f32;
         stamp(&mut self.matches, &self.base, input.timestamp());
         stamp(&mut self.difference, &self.base, input.timestamp());
         io.acquire_with("matches", 1, Some(1))?
@@ -244,9 +261,37 @@ mod tests {
     }
 
     #[test]
+    fn a_difference_equal_to_a_decimal_tolerance_matches() {
+        for v in [0.05, 0.1, 0.02, 0.3] {
+            let mut c = node(json!({ "tolerance": v }));
+            #[allow(clippy::cast_possible_truncation)]
+            let input = col(&[v as f32]);
+            assert!(compare(&mut c, input, col(&[0.0])).0, "{v}");
+        }
+    }
+
+    #[test]
+    fn colors_of_different_models_are_refused_and_a_plain_matrix_is_not() {
+        let red = || ndarray::array![[1.0_f32, 0.0, 0.0]];
+        let srgb = || rasl_color::new_color(&rasl_color::RGB, red(), None).unwrap();
+        let oklab = rasl_color::new_color(&rasl_color::OKLAB, red(), None).unwrap();
+        let mut c = node(json!({}));
+        assert!(compare(&mut c, srgb(), srgb()).0);
+        assert!(compare(&mut c, srgb(), MatrixPayload::new(red())).0);
+        let mut io = TestIo::for_node(&c);
+        io.set("input", frame(1.0, srgb()));
+        io.set("reference", frame(1.0, oklab));
+        let e = rasl_graph::testing::pull(&mut c, &tick(0, 0.0, 0.0), &mut io).unwrap_err();
+        assert!(e.to_string().contains("Color node"), "{e}");
+    }
+
+    #[test]
     fn nan_never_matches() {
         let mut c = node(json!({"tolerance": 100.0}));
-        assert!(!compare(&mut c, col(&[f32::NAN, 0.0]), col(&[f32::NAN, 0.0])).0);
+        let (nan, one) = (|| col(&[f32::NAN, 0.0]), || col(&[0.0, 0.0]));
+        for (input, reference) in [(nan(), nan()), (nan(), one()), (one(), nan())] {
+            assert!(!compare(&mut c, input, reference).0);
+        }
     }
 
     #[test]
