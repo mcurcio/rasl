@@ -228,7 +228,7 @@ impl PayloadType {
     ///
     /// `out` holds numbers only. They are in `a`'s type and tags (for a colour, `a`'s
     /// model), which `b` shares whenever the mix succeeds, so a caller publishes them under
-    /// `a`'s type and tags, as the Crossfade node keeps `input0`'s.
+    /// `a`'s type and tags.
     ///
     /// Mixing is for matrix payloads ([`Payload::as_matrix`]); a caller holding another
     /// kind (a [`COUNTER`]) has nothing to blend and cuts from one to the other.

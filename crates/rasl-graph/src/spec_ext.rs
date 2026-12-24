@@ -47,16 +47,20 @@ impl OutputPortSpec {
             .or_else(|| self.primary_type().and_then(|t| t.components))
     }
 
-    /// The type it carries given what feeds the inputs it follows (Python's `carried_type`).
+    /// The type it carries given what feeds the inputs it follows: the first one it keeps, or
+    /// with [`OutputPortSpec::joins`] the one made of all it keeps. An input fed by an unknown
+    /// type ends the search: with `joins`, the carried type is then the produced one.
     pub fn carried_type(
         &self,
         feeds: &BTreeMap<String, Option<&'static PayloadType>>,
     ) -> Option<&'static PayloadType> {
+        let mut joined: Option<&'static PayloadType> = None;
         for name in &self.same_as {
             let Some(fed) = feeds.get(name.as_ref()) else {
                 continue;
             };
             let Some(fed) = *fed else {
+                joined = None;
                 break;
             };
             match &self.keeps {
@@ -77,9 +81,12 @@ impl OutputPortSpec {
             if self.components.is_some() && fed.components != self.components {
                 continue;
             }
-            return Some(fed);
+            let Some(joins) = &self.joins else {
+                return Some(fed);
+            };
+            joined = Some(joined.map_or(fed, |so_far| (joins.0)(so_far, fed)));
         }
-        self.primary_type()
+        joined.or_else(|| self.primary_type())
     }
 }
 
@@ -220,6 +227,35 @@ mod tests {
         assert!(is(spec.carried_type(&feeds(&[("x", Some(&RGB))])), &RGB));
         assert!(is(
             spec.carried_type(&feeds(&[("x", Some(&RGBW))])),
+            &MATRIX
+        ));
+    }
+
+    #[test]
+    fn test_a_joining_output_makes_one_type_of_every_input_it_keeps() {
+        fn wider(a: &'static PayloadType, b: &'static PayloadType) -> &'static PayloadType {
+            if b.components > a.components {
+                b
+            } else {
+                a
+            }
+        }
+        let spec = keep_colors().joins(wider);
+        for (a, b, want) in [
+            (&RGB, &RGBW, &RGBW),
+            (&RGBW, &RGB, &RGBW),
+            (&RGB, &HSL, &RGB),
+            (&MATRIX, &HSL, &HSL), // not one it keeps
+        ] {
+            assert!(is(
+                spec.carried_type(&feeds(&[("a", Some(a)), ("b", Some(b))])),
+                want
+            ));
+        }
+        assert!(is(spec.carried_type(&feeds(&[("b", Some(&HSL))])), &HSL));
+        // A type that is not known may be the wider one
+        assert!(is(
+            spec.carried_type(&feeds(&[("a", Some(&RGB)), ("b", None)])),
             &MATRIX
         ));
     }

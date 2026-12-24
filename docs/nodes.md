@@ -359,8 +359,8 @@ the variables, the topics and the shared connection.
 - **A change of mode cuts.** Each command's colour comes out in its own mode's model (the owner chose that the
   model follows the mode), so when Home Assistant changes mode (the wheel, then the temperature slider) the
   `color` output changes model. A `CueStack` fade or a `Smooth` needs one model on both sides, so it cuts
-  (a `Smooth` restarts) across that change instead of fading; a `Crossfade` blends in its first input's model,
-  so its output's model flips with the mode. To fade across modes, put a `Color` node first, which gives one
+  (a `Smooth` restarts) across that change instead of fading; a `Crossfade` with it as `input0` flips
+  its output's model with the mode, unless `input1`'s model has more than three channels ([Crossfade](#crossfade)). To fade across modes, put a `Color` node first, which gives one
   model whatever arrives.
 - **Echo, pushed outputs and outages** as every entity Home Assistant controls
   ([Entities Home Assistant controls](#entities-home-assistant-controls)).
@@ -1197,9 +1197,31 @@ envelope. `whiteness` mode converts to OkHSL and writes OkHSL.
 
 Fades between `input0` and `input1` when the `selector` changes: false shows `input0`, true shows `input1`.
 The inputs take colors of any model, or a plain k x 3 matrix as sRGB
-([a matrix into a color port](#a-matrix-into-a-color-port)). The blend is done in `input0`'s model and the output is in that model: `input1` is converted to it on
-arrival, and nothing is converted on the way out. Hue columns fade the short way round the wheel, so hues 0.95
-and 0.05 meet at 0, and two sRGB inputs blend in sRGB.
+([a matrix into a color port](#a-matrix-into-a-color-port)). The blend is done in one model and the output is in that model: the other input is converted to it on
+arrival, and nothing is converted on the way out. The model follows from what is connected, not from the selector, so a fade never changes it:
+
+| `input0` and `input1` | Output |
+|---|---|
+| the same model | that model |
+| one has channels beyond a color's three (`hsbk`'s kelvin, `rgbw`'s and `rgbww`'s whites), the other has not | the one with more, whichever input it is |
+| two models of three channels (`rgb`, `hsv`, `oklab`) | `input0`'s; colors outside sRGB, which `oklab`, `oklch` and `xyy` hold, are clipped if it is another |
+| two different models that each have more (`hsbk` and `rgbw`) | `input0`'s: neither holds the other, so `input1`'s kelvin or white is lost |
+
+A port that takes three channels, such as `Lift`'s, refuses the output when either input is `hsbk`, `rgbw` or `rgbww`: put a
+`Color` node on that input, or on the output, to choose the model yourself. An input whose model is only known when a color arrives
+(`HassLight`'s `color`) counts as three channels. As `input1` it is converted, so its white or kelvin is lost unless `input0`'s
+model has it. As `input0`, unless `input1` has more than three channels, the output is in the model of whatever color arrives there.
+In a loop the model comes from the inputs fed from outside it; what comes back round is converted to that model, so a white or
+kelvin added inside the loop can be lost.
+
+Hue columns fade the short way round the wheel, so hues 0.95
+and 0.05 meet at 0, and two sRGB inputs blend in sRGB. A gray (white and black among them)
+has no hue, whatever its hue column holds: while a color fades to or from one, the color's hue holds, so a blue
+pales to white and does not pass through other hues on the way.
+
+An input that has sent nothing yet (a `SacnUniverse` whose sender is off) holds back only what needs it. The other input is
+shown while the selector picks it, and a fade towards the silent one starts when its first color arrives. The exception is a
+silent `input0` whose model is only known when a color arrives: nothing is shown until then.
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|

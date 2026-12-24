@@ -29,6 +29,22 @@ struct TypeCache {
     /// connected component of the graph from each such output to the outputs feeding the
     /// inputs it follows. Two outputs in one component follow each other's types.
     loops: HashMap<PortKey, usize>,
+    /// The feeds of joining outputs ([`OutputPortSpec::joins`]) left out of `loops`, as
+    /// (output, the output feeding it): those that close a loop at an input after the first,
+    /// and at the first when another is fed from outside the loop. The joining output takes its
+    /// type from its other feeds, and the outputs round the loop take theirs from it.
+    closing: HashSet<(PortKey, PortKey)>,
+}
+
+/// What feeds the inputs one output's type follows.
+struct TypeFeeds {
+    /// Whether it joins them ([`OutputPortSpec::joins`]).
+    joins: bool,
+    /// The outputs among them whose own type follows inputs, by index, each with whether it
+    /// feeds the first input followed.
+    followed: Vec<(usize, bool)>,
+    /// Whether an output with a type of its own feeds one.
+    fed_by_source: bool,
 }
 
 impl TypeCache {
@@ -37,6 +53,7 @@ impl TypeCache {
     /// they are in one loop.
     fn follows_back(&self, source: &PortKey, goal: &PortKey) -> bool {
         source == goal
+            || (!self.closing.is_empty() && self.closing.contains(&(goal.clone(), source.clone())))
             || matches!(
                 (self.loops.get(source), self.loops.get(goal)),
                 (Some(a), Some(b)) if a == b
@@ -551,28 +568,71 @@ impl GraphBuilder {
                 }
             }
         }
-        let next: Vec<Vec<usize>> = keys
+        let feeds: Vec<TypeFeeds> = keys
             .iter()
             .map(|(node_id, port)| {
-                let followed = self
-                    .output_spec(node_id, port)
-                    .map(OutputPortSpec::follows_types)
-                    .unwrap_or_default();
-                incoming
-                    .get(node_id)
-                    .map_or(&[][..], Vec::as_slice)
-                    .iter()
-                    .filter(|e| followed.contains(&&*e.target_port))
-                    .filter_map(|e| {
-                        at.get(&(Arc::clone(&e.source), Arc::clone(&e.source_port)))
-                            .copied()
-                    })
-                    .collect()
+                let spec = self.output_spec(node_id, port);
+                let followed = spec.map(OutputPortSpec::follows_types).unwrap_or_default();
+                let mut feeds = TypeFeeds {
+                    joins: spec.is_some_and(|spec| spec.joins.is_some()),
+                    followed: Vec::new(),
+                    fed_by_source: false,
+                };
+                for e in incoming.get(node_id).map_or(&[][..], Vec::as_slice) {
+                    if !followed.contains(&&*e.target_port) {
+                        continue;
+                    }
+                    match at.get(&(Arc::clone(&e.source), Arc::clone(&e.source_port))) {
+                        Some(&n) => feeds.followed.push((n, followed[0] == &*e.target_port)),
+                        None => feeds.fed_by_source = true,
+                    }
+                }
+                feeds
             })
             .collect();
-        let loops = strong_components(&next);
+        let components = |closing: &HashSet<(usize, usize)>| {
+            let next: Vec<Vec<usize>> = feeds
+                .iter()
+                .enumerate()
+                .map(|(at, feeds)| {
+                    let kept = feeds.followed.iter().map(|(n, _)| *n);
+                    kept.filter(|&n| !closing.contains(&(at, n))).collect()
+                })
+                .collect();
+            strong_components(&next)
+        };
+        let mut closing: HashSet<(usize, usize)> = HashSet::new();
+        let mut loops = components(&closing);
+        // A joining output in a loop takes its type from outside it: first cut what closes the
+        // loop at an input after the first; then, where the first input still does, that too,
+        // if another feed is left to give the type
+        for first_too in [false, true] {
+            let mut cut = Vec::new();
+            for (at, feeds) in feeds.iter().enumerate().filter(|(_, f)| f.joins) {
+                let closes = |n: usize| loops[n] == loops[at];
+                let outside = feeds.fed_by_source
+                    || feeds
+                        .followed
+                        .iter()
+                        .any(|&(n, _)| !closes(n) && !closing.contains(&(at, n)));
+                for &(n, first) in &feeds.followed {
+                    if closes(n) && if first_too { outside } else { !first } {
+                        cut.push((at, n));
+                    }
+                }
+            }
+            if !cut.is_empty() {
+                closing.extend(cut);
+                loops = components(&closing);
+            }
+        }
+        let closing = closing
+            .into_iter()
+            .map(|(at, n)| (keys[at].clone(), keys[n].clone()))
+            .collect();
         TypeCache {
             resolved: HashMap::new(),
+            closing,
             loops: keys.into_iter().zip(loops).collect(),
         }
     }
@@ -1105,19 +1165,15 @@ impl GraphBuilder {
     pub fn output_shapes(&self) -> BTreeMap<PortKey, OutputShape> {
         let incoming = self.incoming();
         let (_, order, _, back) = self.ordering();
-        let mut counts = CountResolver::new(&self.nodes, &incoming, &order, &back);
+        let types = self.output_types(&incoming);
+        let mut counts = CountResolver::new(&self.nodes, &incoming, &order, &back, &types);
         counts.settle();
-        let mut resolved = self.type_cache(&incoming);
         let mut shapes = BTreeMap::new();
         for (node_id, node) in self.nodes.iter() {
             for (port, _) in node.outputs().iter() {
-                shapes.insert(
-                    (Arc::clone(node_id), Arc::from(port)),
-                    (
-                        self.fresh_type(node_id, port, &incoming, &mut resolved),
-                        counts.components(node_id, port),
-                    ),
-                );
+                let key = (Arc::clone(node_id), Arc::from(port));
+                let shape = (types.get(&key).copied(), counts.components(node_id, port));
+                shapes.insert(key, shape);
             }
         }
         shapes
@@ -1174,7 +1230,9 @@ impl GraphBuilder {
                 })?;
         }
 
-        let mut counts = CountResolver::new(&self.nodes, &incoming, &order, &back_edges);
+        let output_types = self.output_types(&incoming);
+        let mut counts =
+            CountResolver::new(&self.nodes, &incoming, &order, &back_edges, &output_types);
         counts.resolve()?;
         self.check_pass_through_widths(&incoming, &counts)?;
         let input_programs =
@@ -1185,7 +1243,6 @@ impl GraphBuilder {
             .iter()
             .filter_map(|(k, v)| v.map(|v| (k.clone(), v)))
             .collect();
-        let output_types = self.output_types(&incoming);
         let GraphBuilder { nodes, edges, .. } = self;
         Ok(ExecutionPlan::new(
             nodes,

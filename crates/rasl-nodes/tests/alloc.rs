@@ -1,5 +1,5 @@
 //! The real-time rule for the effect nodes that keep their output buffers (SeededRandom,
-//! Waveform, cron, CueStack): once running, a pull allocates and frees nothing. The other
+//! Waveform, cron, CueStack, Crossfade): once running, a pull allocates and frees nothing. The other
 //! effect nodes write a fresh array on every pull, as Python's do, until bead rasl-r7t.
 
 use ndarray::Array2;
@@ -295,4 +295,38 @@ fn a_cue_stack_pull_that_steps_allocates_nothing() {
         stepped.windows(2).any(|w| w[0] != w[1]),
         "the presses in the window moved the stack: {stepped:?}"
     );
+}
+
+#[test]
+fn a_crossfade_pull_allocates_nothing_whichever_input_it_converts() {
+    let color = |ty: &'static rasl_signal::PayloadType| {
+        let row = Array2::from_elem((200, ty.components.unwrap()), 0.5);
+        Frame::new("c", 0.0, rasl_color::new_color(ty, row, None).unwrap())
+    };
+    let (lab, hsbk) = (&rasl_color::OKLAB, &rasl_color::HSBK);
+    for (first, second) in [(hsbk, hsbk), (lab, hsbk), (hsbk, lab)] {
+        // Both there, then the one the selector does not pick silent
+        for (silent, picked) in [(None, 1.0), (Some("input0"), 1.0), (Some("input1"), 0.0)] {
+            let mut node = build("Crossfade", json!({"id": "x", "seconds": 0.5}));
+            let mut io = TestIo::for_node(node.as_ref());
+            io.set("input0", color(first)).set("input1", color(second));
+            if let Some(port) = silent {
+                io.clear(port);
+            }
+            let select = MatrixPayload::of_type(
+                &rasl_signal::BOOL,
+                Array2::from_elem((1, 1), picked),
+                Default::default(),
+            );
+            io.set("selector", Frame::new("s", 0.0, select.unwrap()));
+            io.set_width("out", 4).set_carries("out", hsbk);
+            assert_eq!(
+                steady_pull_calls(node.as_mut(), &mut io),
+                0,
+                "{} to {}, {silent:?} silent",
+                first.class_name,
+                second.class_name
+            );
+        }
+    }
 }

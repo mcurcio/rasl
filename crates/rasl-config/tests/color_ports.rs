@@ -13,7 +13,7 @@
 use std::any::Any;
 
 use ndarray::Array2;
-use rasl_color::{convert, Model, COLOR, HSL, OKLAB, RGB};
+use rasl_color::{convert, Model, COLOR, HSBK, HSL, OKLAB, RGB};
 use rasl_config::{parse_config, ConfigError, ConfigValue};
 use rasl_graph::{
     parse_node_config, register_node, InputPortSpec, Node, NodeBase, NodeConfigError, NodeError,
@@ -216,6 +216,174 @@ async fn test_a_plain_k_x_3_matrix_feeds_crossfade_as_srgb() {
         .expect("a model");
     let rgb = convert(data(out).view(), model, Model::Srgb).expect("converts");
     assert_close(&rgb, &[&[1.0, 0.0, 0.0], &[0.0, 0.0, 1.0]], 1e-5);
+}
+
+/// A color four columns wide passes through a node declared for a color of any model.
+#[tokio::test]
+async fn test_lifx_colors_fade_to_one_white_repeated_and_feed_a_port_of_their_model() {
+    let hsbk = |select: &str| {
+        graph(&[
+            "node literal colors color:hsbk [[0.625, 1, 0.5, 0.75], [0.25, 1, 0.5, 0.75]];",
+            "node literal white color:hsbk [[0, 0, 1, 0.25]];",
+            select,
+            "node Crossfade fade { seconds 0; connect colors input0; connect white input1 { repeat 2; } connect sel selector; }",
+            "node Smooth ease { smooth_period 0ms; connect fade input; }",
+            &sink("ease"),
+        ])
+    };
+    let white: &[f32] = &[0.0, 0.0, 1.0, 0.25];
+    let cases: [(&str, [&[f32]; 2]); 2] = [
+        (
+            "node literal sel matrix [[0]];",
+            [&[0.625, 1.0, 0.5, 0.75], &[0.25, 1.0, 0.5, 0.75]],
+        ),
+        ("node literal sel matrix [[1]];", [white, white]),
+    ];
+    for (select, want) in cases {
+        let (runtime, _) = ticked(&hsbk(select)).await;
+        let out = &runtime.executor().latest[&key("ease", "output")];
+        assert!(
+            is(out, &HSBK),
+            "{}",
+            out.payload().payload_type().class_name
+        );
+        assert_close(&data(out), &want, 0.0);
+    }
+}
+
+/// A color with nothing but a color, faded to one with more, comes out as the latter: the
+/// type a sink is checked against at load is the type that arrives.
+#[tokio::test]
+async fn test_oklab_colors_and_a_lifx_white_fade_as_lifx_colors_in_either_order() {
+    for (first, second) in [("colors", "white"), ("white", "colors")] {
+        let config = graph(&[
+            "node literal colors color:oklab [[0.4, 0.1, -0.05], [0.7, 0, 0.1]];",
+            "node literal white color:hsbk [[0, 0, 1, 0.25], [0, 0, 1, 0.25]];",
+            SELECT,
+            &format!(
+                "node Crossfade fade {{ seconds 0; connect {first} input0; connect {second} input1; connect sel selector; }}"
+            ),
+            "node Smooth ease { smooth_period 0ms; connect fade input; }",
+            &sink("ease"),
+        ]);
+        let (runtime, _) = ticked(&config).await;
+        let latest = &runtime.executor().latest;
+        for port in [key("fade", "out"), key("ease", "output")] {
+            assert!(is(&latest[&port], &HSBK), "{first} first");
+        }
+    }
+}
+
+/// What the plan says a Crossfade makes is what it makes, for every pair of models, and with
+/// an input whose model is known only as it runs.
+#[tokio::test]
+async fn test_a_fade_comes_out_in_the_type_the_plan_gave_for_every_pair_of_models() {
+    let literal = |id: &str, model: Model| {
+        let row = vec!["0.5"; model.components()].join(", ");
+        format!("node literal {id} color:{model} [[{row}]];")
+    };
+    for m0 in Model::ALL {
+        for m1 in Model::ALL {
+            for (generic0, generic1) in [(false, false), (true, false), (false, true), (true, true)]
+            {
+                let [t0, t1] = [(m0, generic0), (m1, generic1)].map(|(m, generic)| {
+                    if generic {
+                        &COLOR
+                    } else {
+                        rasl_color::payloads::type_of_model(m)
+                    }
+                });
+                let planned = rasl_color::payloads::common_type(t0, t1);
+                let config = graph(&[
+                    &literal("a", m0),
+                    &literal("b", m1),
+                    "node TestAnyColor any_a { connect a; }",
+                    "node TestAnyColor any_b { connect b; }",
+                    SELECT,
+                    &format!(
+                        "node Crossfade fade {{ connect {} input0; connect {} input1; connect sel selector; }}",
+                        if generic0 { "any_a" } else { "a" },
+                        if generic1 { "any_b" } else { "b" },
+                    ),
+                    &sink("fade"),
+                ]);
+                let (runtime, seen) = ticked(&config).await;
+                assert!(seen.failures.is_empty(), "{config}{:?}", seen.failures);
+                let out = &runtime.executor().latest[&key("fade", "out")];
+                let got = out.payload().payload_type();
+                if std::ptr::eq(planned, &COLOR) {
+                    let model = rasl_color::payloads::model_of(out.payload().as_matrix().unwrap());
+                    assert_eq!(model, Some(m0), "{config}");
+                } else {
+                    assert!(is(out, planned), "{} from {config}", got.class_name);
+                }
+            }
+        }
+    }
+}
+
+/// Checks that the plan gives every one of `nodes`' `out` as OKLab, and that a frame of it
+/// comes out as that.
+async fn all_oklab(config: &str, nodes: &[&str]) {
+    let plan = parse_config(config).unwrap_or_else(|e| panic!("{e}"));
+    let (runtime, seen) = ticked(config).await;
+    assert!(seen.failures.is_empty(), "{:?}", seen.failures);
+    for node in nodes {
+        let port = key(node, "out");
+        let ty = plan.output_types[&port];
+        assert!(std::ptr::eq(ty, &OKLAB), "{node}: {}", ty.class_name);
+        let out = runtime.executor().latest.get(&port);
+        assert!(out.is_some_and(|f| is(f, &OKLAB)), "{node}'s frame");
+    }
+}
+
+/// A loop back into a fade takes the model of the fade's other input all the way round.
+#[tokio::test]
+async fn test_a_fade_fed_by_its_own_output_takes_its_other_inputs_model() {
+    for (first, second, select) in [("lab", "dimmed", 0), ("dimmed", "lab", 1)] {
+        let config = graph(&[
+            "node literal lab color:oklab [[0.6, 0.1, 0.05]];",
+            "node literal half matrix [[0.5, 0.5, 0.5]];",
+            &format!("node literal sel matrix [[{select}]];"),
+            &format!("node Crossfade fade {{ seconds 0; connect {first} input0; connect {second} input1; connect sel selector; }}"),
+            "node Math dimmed { operation multiply; connect fade a; connect half b; }",
+            "node Lift up { connect dimmed input; }",
+            &sink("up"),
+        ]);
+        all_oklab(&config, &["fade", "dimmed"]).await;
+    }
+}
+
+/// Two fades feeding each other: the later input's feed is cut first, so `f1` still takes the
+/// model of its `input0`, `f2`'s, and not of the sRGB beside it.
+#[tokio::test]
+async fn test_two_fades_feeding_each_other_keep_their_input0s_model() {
+    let config = graph(&[
+        "node literal lab color:oklab [[0.6, 0.1, 0.05]];",
+        "node literal rgb color:srgb [[1, 0, 0]];",
+        "node literal half matrix [[0.5, 0.5, 0.5]];",
+        SELECT,
+        "node Crossfade f1 { connect m2 input0; connect rgb input1; connect sel selector; }",
+        "node Crossfade f2 { connect lab input0; connect m1 input1; connect sel selector; }",
+        "node Math m1 { operation multiply; connect f1 a; connect half b; }",
+        "node Math m2 { operation multiply; connect f2 a; connect half b; }",
+        &sink("f1"),
+    ]);
+    all_oklab(&config, &["f1", "f2", "m1", "m2"]).await;
+}
+
+#[test]
+fn test_a_faded_lifx_color_is_refused_by_a_port_of_three_columns() {
+    refused(
+        &graph(&[
+            "node literal white color:hsbk [[0, 0, 1, 0.25]];",
+            SELECT,
+            "node Crossfade fade { connect white input0; connect white input1; connect sel selector; }",
+            "node Lift up { connect fade input; }",
+            &sink("up"),
+        ]),
+        r"HsbkColorPayload",
+    );
 }
 
 #[test]

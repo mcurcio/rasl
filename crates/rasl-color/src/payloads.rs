@@ -194,6 +194,23 @@ pub fn model_type(name: &str) -> Result<&'static PayloadType, ColorError> {
     Ok(type_of_model(crate::normalize_model(name)?))
 }
 
+/// The colour type that carries what both `a` and `b` can: the one type two colours of these
+/// types are blended in.
+///
+/// Every model of three components holds a colour and nothing else, so any of them converts
+/// into a model with more (HSBK's kelvin, RGBW's white), and not back without losing that: the
+/// model with more is the common one, whichever comes first. Otherwise it is `a`. Two models
+/// of three components hold each other's colours, but for those outside sRGB, which only
+/// OKLab, OKLCH and xyY hold. Of two that each have more (HSBK, RGBW, RGBWW) neither holds
+/// the other, and converting drops `b`'s white or kelvin. [`COLOR`] counts as a model of three.
+pub fn common_type(a: &'static PayloadType, b: &'static PayloadType) -> &'static PayloadType {
+    if a.components == COLOR.components && b.components > a.components {
+        b
+    } else {
+        a
+    }
+}
+
 /// Whether `ty` is a colour type: [`COLOR`] or one of its descendants.
 pub fn is_color(ty: &'static PayloadType) -> bool {
     ty.is_a(&COLOR)
