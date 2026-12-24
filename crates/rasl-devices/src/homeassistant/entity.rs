@@ -432,7 +432,7 @@ pub fn parse_entity_node<T: DeserializeOwned>(
     {
         return Err(NodeConfigError::field("object_id", segment));
     }
-    if !is_discovery_prefix(&entity.discovery_prefix) {
+    if !is_topic_levels(&entity.discovery_prefix) {
         return Err(NodeConfigError::field(
             "discovery_prefix",
             "String should match pattern '^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$'",
@@ -470,8 +470,8 @@ pub fn parse_entity_node<T: DeserializeOwned>(
     Ok((base, EntityConfig { broker, identity }, own))
 }
 
-/// Whether `s` is a discovery prefix: topic levels joined by `/`.
-fn is_discovery_prefix(s: &str) -> bool {
+/// Whether `s` is topic levels joined by `/` (a discovery prefix, a base topic).
+pub(crate) fn is_topic_levels(s: &str) -> bool {
     s.split('/').all(is_topic_segment)
 }
 

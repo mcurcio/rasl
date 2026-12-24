@@ -335,6 +335,7 @@ defaults, and has a working example for each sink.
 | `HassLight` | Rust only: a light in Home Assistant (MQTT) whose on/off, brightness and effect drive the graph | | `on`, `brightness`, one per effect |
 | `HassButton` | Rust only: a button in Home Assistant; counts its presses | | `pressed` |
 | `HassScene` | Rust only: a scene in Home Assistant; counts its activations | | `activated` |
+| `HassState` | Rust only: follows an on/off entity Home Assistant owns, through its MQTT Statestream | | `on` |
 | **Transforms** | | | |
 | `Compose` | Interleaves named inputs into one payload, such as a color | the names in `ports { }` | `out` |
 | `Color` | Converts to a color model, e.g. `node Color rgb rgb { ... }` | `color` | `color` |

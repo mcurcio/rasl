@@ -234,8 +234,11 @@ and crates joined by `|` never depend on each other. Cargo refuses a cycle;
   lifecycles: `ControlledNode` (Home Assistant sets the state, which rasl restores and echoes:
   light, switch, select, number, `MqttIn`, each a `Controlled` model), `ReportedNode` (rasl
   publishes a value on change: binary sensor, sensor, `MqttOut`, each a `Reported` model) and `PressNode` (button,
-  scene: its output is the entity's press count, a `PressCount` shared resource with one
-  subscription, so a restart keeps it); `HassEvent` publishes rising edges. The Home Assistant
+  scene: its output is the entity's press count, so a restart keeps it); `HassEvent` publishes
+  rising edges. `HassState` goes the other way: it follows an on/off entity Home Assistant owns
+  (published by its MQTT Statestream) and publishes nothing. A press count and a followed state
+  are each a `TopicValue`: a shared resource that folds one topic's messages into a value, with
+  one subscription, held by every node that reads it, so a reload keeps the value. The Home Assistant
   topics, discovery JSON and each model's messages are pure (`homeassistant::discovery`,
   `light_state`, `light_color`, the models' functions).
   `mqtt::testing::FakeSession` is the in-memory broker the node tests use;

@@ -223,6 +223,27 @@ async fn test_a_scene_is_activated_by_on() {
     lease.release().await;
 }
 
+#[tokio::test]
+async fn test_a_button_and_a_scene_on_one_topic_count_their_own_payloads() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let (mut go, go_pushes, fake, lease, ctx) = button(&registry, json!({"id": "go"})).await;
+    let mut scene =
+        HassSceneNode::new(HassSceneNode::parse(&json!({"id": "s", "object_id": "go"})).unwrap());
+    let scene_pushes = Pushes::new();
+    let scene_ctx = context(&registry, "s", &scene_pushes);
+    scene.start(&scene_ctx).await.unwrap();
+    fake.connect();
+    fake.peer_publish(COMMAND, b"PRESS", false);
+    assert_eq!(values(&counts(&go_pushes, "pressed")), [0, 1]);
+    assert_eq!(values(&counts(&scene_pushes, "activated")), [0]);
+    fake.peer_publish(COMMAND, b"ON", false);
+    assert_eq!(values(&counts(&go_pushes, "pressed")), [0, 1]);
+    assert_eq!(values(&counts(&scene_pushes, "activated")), [0, 1]);
+    go.stop(&ctx).await.unwrap();
+    scene.stop(&scene_ctx).await.unwrap();
+    lease.release().await;
+}
+
 #[test]
 fn test_their_output_is_a_pushed_count_and_a_scene_takes_no_device_class() {
     crate::mqtt::settings::tests::test_env();
