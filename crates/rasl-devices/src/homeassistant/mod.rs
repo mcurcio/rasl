@@ -23,6 +23,10 @@
 //!   (`HassButton`), [`HassSceneNode`] (`HassScene`).
 //! - [`reported`]: values the graph reports ([`reported::ReportedNode`]):
 //!   [`HassBinarySensorNode`] (`HassBinarySensor`), [`HassSensorNode`] (`HassSensor`).
+//! - [`state`]: an on/off entity Home Assistant owns, which rasl only follows:
+//!   [`HassStateNode`] (`HassState`).
+//! - [`topic_value`]: a value folded from one topic, shared by the nodes that read it (what
+//!   [`press`] and [`state`] hold).
 //! - [`HassEventNode`] (`HassEvent`): rising edges of bool inputs, as events.
 //! - [`values`]: float vectors on rasl's topics, with no discovery: [`MqttInNode`] (`MqttIn`,
 //!   a [`controlled::Controlled`] model) and [`MqttOutNode`] (`MqttOut`, a
@@ -32,7 +36,7 @@
 //! - [`discovery`], [`light_state`], [`light_color`] and each model's functions: the discovery configs and the
 //!   messages (pure).
 //!
-//! All use Home Assistant's MQTT discovery and share rasl's one broker session
+//! All but [`state`] and [`values`] use Home Assistant's MQTT discovery, and all share rasl's one broker session
 //! ([`crate::mqtt`]); none waits on the network in `start` or `pull`.
 
 pub mod binary_sensor;
@@ -49,9 +53,11 @@ pub mod press;
 pub mod reported;
 pub mod select;
 pub mod sensor;
+pub mod state;
 pub mod switch;
 #[cfg(test)]
 pub(crate) mod test_support;
+pub mod topic_value;
 pub mod values;
 
 pub use binary_sensor::{HassBinarySensorConfig, HassBinarySensorNode};
@@ -61,5 +67,6 @@ pub use number::{HassNumberConfig, HassNumberNode};
 pub use press::{HassButtonConfig, HassButtonNode, HassSceneConfig, HassSceneNode};
 pub use select::{HassSelectConfig, HassSelectNode};
 pub use sensor::{HassSensorConfig, HassSensorNode};
+pub use state::{HassStateConfig, HassStateNode};
 pub use switch::{HassSwitchConfig, HassSwitchNode};
 pub use values::{MqttInConfig, MqttInNode, MqttOutConfig, MqttOutNode};

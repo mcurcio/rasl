@@ -525,6 +525,7 @@ fn test_the_home_assistant_examples_load_with_no_warning() {
             "### HassButton",
             "### HassScene",
             "### HassSwitch",
+            "### HassState",
             "### HassSelect",
             "### HassNumber",
             "### HassSensor",
@@ -598,6 +599,12 @@ fn test_each_home_assistant_example_builds_its_entity_wired_as_the_docs_say() {
             "ambient",
             "HassSwitchNode",
             ("tv_dark", "below", "ambient", "current"),
+        ),
+        (
+            "### HassState",
+            "movie_mode",
+            "HassStateNode",
+            ("movie_mode", "on", "bulbs", "enabled"),
         ),
         (
             "### HassSelect",
@@ -675,6 +682,26 @@ fn test_a_password_without_tls_loads_with_one_cleartext_warning() {
         .collect();
     assert_eq!(cleartext.len(), 1, "{warnings:?}");
     assert!(!cleartext[0].contains("test-password"));
+    // One warning, too, for a plan whose only MQTT nodes follow Home Assistant's entities
+    let followed = "graph {\n    node HassState a { entity_id switch.a; }\n    \
+                    node HassState b { entity_id switch.b; }\n}\n";
+    for config in [
+        followed.to_string(),
+        followed.replace(
+            "node HassState a { entity_id switch.a; }",
+            "node HassLight a { }",
+        ),
+        followed.replace(
+            "node HassState a { entity_id switch.a; }",
+            "node MqttIn a { size 1; }",
+        ),
+    ] {
+        let warnings = with_mqtt_env(&plain, || load_warnings(&config));
+        let cleartext = warnings
+            .iter()
+            .filter(|w| w.contains("rasl/mqtt-cleartext-password"));
+        assert_eq!(cleartext.count(), 1, "{warnings:?}");
+    }
     assert_eq!(
         with_mqtt_env(BROKER, || load_warnings(TWO_ENTITIES)),
         Vec::<String>::new()

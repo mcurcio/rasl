@@ -1,18 +1,17 @@
 //! [`PressNode`]: a Home Assistant entity that Home Assistant presses (a button, a scene),
 //! coming out of the graph as the count of its presses.
 //!
-//! - [`PressCount`]: the press count of one entity, a shared resource with one subscription
-//!   to the entity's command topic: it outlives the restart of a node that holds it.
+//! - [`PressCount`]: the press count of one entity, a [`TopicValue`] on its command topic: it
+//!   outlives the restart of a node that holds it.
 //! - [`HassButtonNode`] (`HassButton`): a button; output `pressed`.
 //! - [`HassSceneNode`] (`HassScene`): a scene; output `activated`.
 
 use std::any::Any;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Lease, Node, NodeBase,
-    NodeConfigError, NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortSpecs,
-    ResourceError, ResourceKey, Wiring,
+    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError,
+    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortSpecs, ResourceError, Wiring,
 };
 use rasl_signal::{Frame, RollingCounter, COUNTER};
 use serde::de::DeserializeOwned;
@@ -23,7 +22,8 @@ use super::entity::{
     entity_conflicts, entity_node_schema, parse_entity_node, Component, EntityConfig,
     EntityIdentity, HassEntity,
 };
-use crate::mqtt::{acquire_session, MessageHandler, MqttMessage, SessionLease, Subscription};
+use super::topic_value::{Held, TopicSource, TopicValue};
+use crate::mqtt::MqttMessage;
 
 /// One kind of pressable entity.
 pub trait Pressable: Sized + Send + Sync + 'static {
@@ -55,183 +55,49 @@ pub fn is_press(message: &MqttMessage, payload: &[u8]) -> bool {
     !message.retained && message.payload == payload
 }
 
-/// The resource kind of a press count.
+/// The resource kind of a press count, before its component: a button and a scene on one
+/// command topic count different payloads, so each has its own.
 pub const PRESS_COUNT_KIND: &str = "homeassistant.press";
 
-/// Told the count when it starts watching, then after every press.
-pub type CountWatcher = Box<dyn Fn(RollingCounter) + Send + Sync>;
+/// The presses of one entity since its count opened: a [`TopicValue`] on the entity's command
+/// topic, held by every node that is that entity, so a node's restart keeps the count and its
+/// source, and no press is lost or counted twice between the two. A retained command never
+/// counts. It opens at 0 of a new source ([`RollingCounter::start`]) and closes when the last
+/// node lets go, so another entity, or the same one after nobody held it, is a new source.
+pub type PressCount = TopicValue<RollingCounter>;
 
-/// The count and who watches it, under one lock.
-struct Counted {
-    count: RollingCounter,
-    watchers: Vec<(u64, CountWatcher)>,
-    next_id: u64,
-}
-
-/// The presses of one entity since its count opened: a shared resource per entity (its
-/// broker and command topic), held by every node that is that entity, so a node's restart,
-/// which takes it up before the old node lets go (make-before-break), keeps the count and
-/// its source, and no press is lost or counted twice between the two. It subscribes to the
-/// command topic once, whoever holds it; a retained command never counts. It opens at 0 of
-/// a new source ([`RollingCounter::start`]) and closes when the last node lets go, so
-/// another entity, or the same one after nobody held it, is a new source.
-pub struct PressCount {
-    counted: Mutex<Counted>,
-    session: Mutex<Option<(SessionLease, Subscription)>>,
-}
-
-impl PressCount {
-    /// The key of the press count of the entity `config` names.
-    pub fn key(component: Component, config: &EntityConfig) -> ResourceKey {
-        let mut params = vec![
-            component.as_str().to_string(),
-            config.identity.topics.command.clone().unwrap_or_default(),
-        ];
-        params.extend(config.broker.key_params());
-        ResourceKey {
-            kind: PRESS_COUNT_KIND.into(),
-            params,
-        }
-    }
-
-    /// A hold on the press count of the entity `config` names, which counts commands that
-    /// are `payload`, opened (on its own share of the session) if nobody holds it.
-    ///
-    /// # Errors
-    /// [`ResourceError`] if the entity has no command topic, or the session cannot be opened.
-    pub async fn acquire(
-        ctx: &NodeContext,
-        component: Component,
-        config: &EntityConfig,
-        payload: &'static [u8],
-    ) -> Result<(Lease, Arc<PressCount>), ResourceError> {
-        let key = Self::key(component, config);
-        let what = key.to_string();
-        let (opener, config) = (ctx.clone(), config.clone());
-        let lease = ctx
-            .acquire(
-                key,
-                Box::new(move || {
-                    Box::pin(async move {
-                        Self::open(&opener, &config, payload)
-                            .await
-                            .map(|c| c as Arc<dyn Any + Send + Sync>)
-                    })
-                }),
-                Box::new(|shared| {
-                    Box::pin(async move {
-                        if let Ok(count) = shared.downcast::<PressCount>() {
-                            count.close().await;
-                        }
-                    })
-                }),
-            )
-            .await?;
-        match lease.get::<PressCount>() {
-            Some(count) => Ok((lease, count)),
-            None => {
-                lease.release().await;
-                Err(ResourceError(format!("{what} holds something else")))
-            }
-        }
-    }
-
-    async fn open(
-        ctx: &NodeContext,
-        config: &EntityConfig,
-        payload: &'static [u8],
-    ) -> Result<Arc<PressCount>, ResourceError> {
-        let command = config
-            .identity
-            .topics
-            .command
-            .clone()
-            .ok_or_else(|| ResourceError("a pressable entity has a command topic".into()))?;
-        let session = acquire_session(ctx, &config.broker).await?;
-        let count = Arc::new(PressCount {
-            counted: Mutex::new(Counted {
-                count: RollingCounter::start(),
-                watchers: Vec::new(),
-                next_id: 0,
-            }),
-            session: Mutex::new(None),
-        });
-        // The handler holds the count weakly: the resource, not its subscription, keeps it
-        let weak = Arc::downgrade(&count);
-        let entity = config.identity.unique_id();
-        let handler: MessageHandler = Arc::new(move |m| {
+/// How the press count of the entity `config` names opens: it counts commands that are
+/// `payload`.
+///
+/// # Errors
+/// [`ResourceError`] if the entity has no command topic.
+fn press_source(
+    config: &EntityConfig,
+    payload: &'static [u8],
+) -> Result<TopicSource<RollingCounter>, ResourceError> {
+    let topic = config
+        .identity
+        .topics
+        .command
+        .clone()
+        .ok_or_else(|| ResourceError("a pressable entity has a command topic".into()))?;
+    let entity = config.identity.unique_id();
+    Ok(TopicSource {
+        broker: config.broker.clone(),
+        topic,
+        initial: RollingCounter::start,
+        fold: Box::new(move |count, m| {
             if is_press(m, payload) {
-                if let Some(count) = weak.upgrade() {
-                    count.press();
-                }
-            } else if !m.retained {
+                return Some(count.advanced(1));
+            }
+            if !m.retained {
                 tracing::warn!(event = "hass_command_refused", entity = %entity,
                     error = %format!("{:?} is not {:?}", String::from_utf8_lossy(&m.payload),
                         String::from_utf8_lossy(payload)));
             }
-        });
-        match session.session().subscribe(&command, handler) {
-            Ok(subscription) => {
-                *count.session.lock().expect("press count session") = Some((session, subscription));
-                Ok(count)
-            }
-            Err(e) => {
-                session.release().await;
-                Err(ResourceError(e.0))
-            }
-        }
-    }
-
-    /// Count a press and tell every watcher.
-    fn press(&self) {
-        let mut counted = self.counted.lock().expect("press count");
-        counted.count = counted.count.advanced(1);
-        let count = counted.count;
-        for (_, watcher) in &counted.watchers {
-            watcher(count);
-        }
-    }
-
-    /// The count now.
-    pub fn count(&self) -> RollingCounter {
-        self.counted.lock().expect("press count").count
-    }
-
-    /// Tell `watcher` the count now, then after every press, until [`PressCount::unwatch`]:
-    /// under one lock, so no press falls between the two.
-    pub fn watch(&self, watcher: CountWatcher) -> u64 {
-        let mut counted = self.counted.lock().expect("press count");
-        watcher(counted.count);
-        let id = counted.next_id;
-        counted.next_id += 1;
-        counted.watchers.push((id, watcher));
-        id
-    }
-
-    /// Stop telling the watcher `id`; it is never called again once this returns.
-    pub fn unwatch(&self, id: u64) {
-        self.counted
-            .lock()
-            .expect("press count")
-            .watchers
-            .retain(|(w, _)| *w != id);
-    }
-
-    /// Unsubscribe and give back the session: the last holder's release runs it.
-    async fn close(&self) {
-        let session = self.session.lock().expect("press count session").take();
-        if let Some((session, subscription)) = session {
-            subscription.close();
-            session.release().await;
-        }
-    }
-}
-
-/// What a started node holds of its entity's press count.
-struct Held {
-    lease: Lease,
-    count: Arc<PressCount>,
-    watch: Option<u64>,
+            None
+        }),
+    })
 }
 
 /// An entity in Home Assistant (MQTT discovery) that Home Assistant presses: its one output
@@ -250,7 +116,7 @@ pub struct PressNode<P: Pressable> {
     entity: HassEntity,
     inputs: PortSpecs<InputPortSpec>,
     outputs: PortSpecs<OutputPortSpec>,
-    held: Option<Held>,
+    held: Option<Held<RollingCounter>>,
     _model: std::marker::PhantomData<P>,
 }
 
@@ -292,7 +158,7 @@ impl<P: Pressable> PressNode<P> {
 
     /// The press count it holds, while started.
     pub fn press_count(&self) -> Option<&Arc<PressCount>> {
-        self.held.as_ref().map(|h| &h.count)
+        self.held.as_ref().map(Held::value)
     }
 
     /// Build a node from its settings: the node type's build function.
@@ -311,11 +177,7 @@ impl<P: Pressable> PressNode<P> {
     /// Stop writing the count and let go of it.
     async fn release(&mut self) {
         if let Some(held) = self.held.take() {
-            if let Some(id) = held.watch {
-                held.count.unwatch(id);
-            }
-            drop(held.count);
-            held.lease.release().await;
+            held.release().await;
         }
     }
 }
@@ -350,32 +212,34 @@ impl<P: Pressable> Node for PressNode<P> {
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.release().await;
         self.entity.open(ctx, Arc::new(|_| {})).await?;
-        let (lease, count) =
-            match PressCount::acquire(ctx, P::COMPONENT, self.entity.config(), P::PAYLOAD).await {
-                Ok(held) => held,
-                Err(e) => {
-                    self.entity.close().await;
-                    return Err(NodeError::new(e.0));
-                }
-            };
-        let watch = ctx.pusher(P::OUTPUT).map(|pusher| {
+        let opened = match press_source(self.entity.config(), P::PAYLOAD) {
+            Ok(source) => {
+                let kind = format!("{PRESS_COUNT_KIND}.{}", P::COMPONENT.as_str());
+                PressCount::hold(ctx, &kind, source).await
+            }
+            Err(e) => Err(e),
+        };
+        let mut held = match opened {
+            Ok(held) => held,
+            Err(e) => {
+                self.entity.close().await;
+                return Err(NodeError::new(e.0));
+            }
+        };
+        if let Some(pusher) = ctx.pusher(P::OUTPUT) {
             let topic: Arc<str> = P::COMPONENT.frame_topic(self.base.id()).into();
             let metadata = Arc::clone(self.base.metadata_arc());
             let clock = ctx.clone();
-            count.watch(Box::new(move |counted| {
+            held.watch(Box::new(move |counted| {
                 pusher.push(Frame::with_all(
                     Arc::clone(&topic),
                     clock.now(),
                     counted,
                     Arc::clone(&metadata),
                 ));
-            }))
-        });
-        self.held = Some(Held {
-            lease,
-            count,
-            watch,
-        });
+            }));
+        }
+        self.held = Some(held);
         Ok(())
     }
 

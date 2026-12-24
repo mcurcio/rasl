@@ -1265,6 +1265,57 @@ graph {
 }
 ```
 
+### HassState
+
+Follows an on/off entity that Home Assistant owns (a toggle helper, a switch, a binary sensor): `on` is the last
+state Home Assistant published for it. rasl only reads it: the node publishes nothing, and adds nothing to Home
+Assistant. (An entity rasl should own and offer to Home Assistant is a [HassSwitch](#hassswitch).)
+
+It reads what Home Assistant's [MQTT Statestream](https://www.home-assistant.io/integrations/mqtt_statestream/)
+integration publishes, retained, on `<base_topic>/<domain>/<object_id>/state`. Turn that on in Home Assistant's
+`configuration.yaml`, for the entities rasl follows, and restart it:
+
+```yaml
+mqtt_statestream:
+  base_topic: homeassistant
+  include:
+    entities:
+      - input_boolean.movie_mode
+```
+
+- **Before a state has been read**, `on` is false. Statestream publishes changes, not the states it starts with,
+  so a newly included entity has to change once before rasl can follow it.
+- **`unavailable`, `unknown`, or a lost connection** leave `on` as it was. A state other than `on` and `off` (a
+  media player's `playing`) changes nothing either, and a run of them is logged once (`hass_state_refused`).
+- **A restart of rasl, or a reconnect,** reads the state the broker retained, so a change made meanwhile arrives
+  then; a live reload keeps the state of the same entity. If the entity was `unavailable` when rasl started, `on` is false until its next state.
+- **A restart of Home Assistant** publishes nothing for the states entities start with. If one comes back different
+  from the last state published (a crash restored an older one, a helper has `initial`, or a device changed while
+  Home Assistant was down), `on` differs from it until it next changes.
+- **An entity renamed, deleted or no longer included** keeps its last state on the broker, and `on` with it: change
+  `entity_id` here too, and clear the old topic by publishing an empty retained message to it.
+- **Broker permissions.** The user rasl signs in as needs to read `<base_topic>/+/+/state`; Home Assistant's needs to
+  write it. Sharing the prefix `homeassistant` with MQTT discovery is fine: discovery reads topics that end in
+  `/config`, and Statestream writes only `/state` topics unless `publish_attributes` or `publish_timestamps` is on.
+
+| Port | Type | Meaning |
+|---|---|---|
+| `on` (output) | bool, 1 element (pushed) | Whether the entity is on; false until its state has been read. |
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `entity_id` | string | required | The entity, by its id in Home Assistant: `<domain>.<object_id>`. |
+| `base_topic` | string | `homeassistant` | Statestream's `base_topic`. |
+
+```nginx
+graph {
+    # A toggle in Home Assistant decides whether rasl drives the bulbs.
+    node HassState movie_mode { entity_id input_boolean.movie_mode; }
+    node literal look color:srgb [[1, 0.6, 0.2]];
+    node LifxSink bulbs { target 192.0.2.10; connect look color; connect movie_mode enabled; }
+}
+```
+
 ### HassSelect
 
 A select in Home Assistant (MQTT discovery): one of the options named in `options`, chosen in Home Assistant or
@@ -1892,6 +1943,9 @@ The Home Assistant nodes (the Rust runtime only) are entities in Home Assistant 
 | [HassSensor](#hasssensor) | sensor | The graph reports a number |
 | [HassEvent](#hassevent) | event | The graph's rising edges are events |
 
+[HassState](#hassstate) goes the other way on the same connection: it follows an on/off entity Home Assistant
+already has, and adds none (no discovery, and none of the settings or topics below).
+
 Two more nodes exchange plain vectors of numbers on the same topics and connection, and are not entities (no
 discovery, and only the `object_id` setting): [MqttIn](#mqttin) (Home Assistant sets numbers; the graph reads
 them) and [MqttOut](#mqttout) (the graph publishes numbers); see
@@ -1908,7 +1962,7 @@ Home Assistant names it: `light`, `switch`, `binary_sensor` ...):
 | `<client_id>/<object_id>/set` | no | Home Assistant's commands (light, switch, select, number, button, scene; `MqttIn`'s numbers). |
 | `<client_id>/status` | yes | `online` while rasl is connected, `offline` once it is not (MQTT's last will covers a crash). |
 
-Every Home Assistant node takes these entity settings, beside its own:
+Every node that is an entity takes these entity settings, beside its own:
 
 | Setting | Type | Default | Meaning |
 |---|---|---|---|

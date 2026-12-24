@@ -22,6 +22,7 @@ fn every_device_node_type_is_external() {
         ("HassSceneNode", json!({"id": "n"})),
         ("HassSelectNode", json!({"id": "n", "options": ["o"]})),
         ("HassSensorNode", json!({"id": "n"})),
+        ("HassStateNode", json!({"id": "n", "entity_id": "a.b"})),
         ("HassSwitchNode", json!({"id": "n"})),
         ("LifxSinkNode", json!({"id": "n", "target": "192.0.2.1"})),
         ("MqttInNode", json!({"id": "n", "size": 2})),
