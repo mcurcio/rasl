@@ -14,6 +14,28 @@ use ndarray::{Array1, Array2, ArrayView2, Axis};
 
 use crate::payload::{Payload, PayloadDescriptor, PayloadError, PayloadKind, PayloadType, MATRIX};
 
+/// The largest absolute difference between two matrices, value by value (the Chebyshev
+/// distance): 0 when they are equal. A NaN on either side counts as infinitely far, and so do
+/// two matrices with no values, so neither reads as a match. `None` when the shapes differ.
+#[must_use]
+pub fn largest_difference(a: ArrayView2<'_, f32>, b: ArrayView2<'_, f32>) -> Option<f32> {
+    if a.dim() != b.dim() {
+        return None;
+    }
+    if a.is_empty() {
+        return Some(f32::INFINITY);
+    }
+    let mut largest = 0.0_f32;
+    for (x, y) in a.iter().zip(b.iter()) {
+        let apart = (x - y).abs();
+        if apart.is_nan() {
+            return Some(f32::INFINITY);
+        }
+        largest = largest.max(apart);
+    }
+    Some(largest)
+}
+
 /// Labels a matrix carries beside its type: a color's model and encoding.
 ///
 /// Python keeps these as instance attributes of color payloads (`_model`, `_encoding`);

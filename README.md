@@ -346,6 +346,7 @@ defaults, and has a working example for each sink.
 | `Reshape` | Regroups values into rows of N components, e.g. DMX channels into RGB pixels | `input` | `output` |
 | `RandomMap` | Scatters the input's rows over the output at random, drawn once (a shuffle when the output has at most as many rows), optionally seeded | `input` | `out` |
 | `Smooth` | Smoothing and slew limiting over time, optionally sped up by a `rate` input or stepped once per new frame | `input`, `reset`, `rate` | `output` |
+| `Comparator` | Rust only: whether the input matches a reference of the same shape, every value within a tolerance, and the largest difference | `input`, `reference` | `matches`, `difference` |
 | `Threshold` | True once the input (its largest or mean value) has stayed below a level for a set time; no new frames count as below | `input` | `below` |
 | `Rises` | Rust only: counts a bool's off-to-on changes, so a level can drive an input that takes a count (a `CueStack`'s `go`) | `input` | `out` |
 | `SelectColumns` | Chosen columns of every row, in the order given, as a plain matrix | `input` | `out` |

@@ -88,6 +88,7 @@ const MODELS: &[(&str, TimeModel, &str, &str)] = &[
     ("ReshapeNode", Pure, r#"{"components": 2}"#, ""),
     ("SeededRandomNode", Pure, r#"{"output_channels": 12}"#, ""),
     ("SelectColumnsNode", Pure, r#"{"columns": [1, 0]}"#, ""),
+    ("ComparatorNode", Pure, "{}", ""),
     ("SharesNode", Pure, "{}", ""),
     (
         "SineSourceNode",
@@ -445,6 +446,19 @@ fn select_columns_is_pure() {
         no_ports,
         |t, io| {
             io.set("input", plain(grid(t, 4, 3, 1.0)));
+        },
+    );
+}
+
+#[test]
+fn comparator_is_pure() {
+    prove(
+        "ComparatorNode",
+        r#"{"tolerance": 0.3}"#,
+        no_ports,
+        |t, io| {
+            io.set("input", plain(grid(t, 4, 3, 1.0)));
+            io.set("reference", plain(grid(0.0, 4, 3, 1.0)));
         },
     );
 }

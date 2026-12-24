@@ -4,6 +4,7 @@ pub mod allocate;
 pub mod bands;
 #[cfg(test)]
 mod colour_payloads;
+pub mod comparator;
 pub mod cron;
 pub mod crossfade;
 pub mod cue_stack;
@@ -39,9 +40,10 @@ mod unknown_settings {
     use crate::support::testing::{reload, Reloaded};
     use serde_json::json;
 
-    const TYPES: [&str; 22] = [
+    const TYPES: [&str; 23] = [
         "AllocateNode",
         "BandsNode",
+        "ComparatorNode",
         "CrossfadeNode",
         "EnergyNode",
         "MathNode",

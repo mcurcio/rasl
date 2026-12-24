@@ -71,7 +71,7 @@ the port.
 `Lift` and `TwinkleEffect`, `color` on `LifxSink`. `Waveform` (`phase`,
 `speed`), `Math` (`a`, `b`), `Smooth` (`input`, `reset`, `rate`), `HueDistance` (`a`, `b`), `SlotPicker`
 (`cover`, `score`, `part`), `SlotSum` (`table`,
-`slots`), `HueColor` (`sums`, `slots`), `Shares` (`parts`, `off`), `Allocate` (`colors`, `shares`), `Crossfade`
+`slots`), `HueColor` (`sums`, `slots`), `Shares` (`parts`, `off`), `Comparator` (`input`, `reference`), `Allocate` (`colors`, `shares`), `Crossfade`
 and `Compose` have more than one, so name the port:
 `connect m input;`. `HassEvent` has one input per event type: name it too. Without it the config fails with `No default port`. A node of a graph type reads its first
 input by default (`cells` on `Palette`); `HueSlice` has two (`table`, `slots`), so name the port there too.
@@ -1017,6 +1017,48 @@ It writes false on its first pull and a value on every pull, so it can drive a `
 ```nginx
 node Threshold tv_off { level 0.05; below_for 30s; above_for 2s; connect picture; }
 ```
+
+### Comparator
+
+Compares its input with a reference, value by value, and says whether the two match: to recognise a known
+picture, such as the test pattern a video source sends when it has no signal.
+
+| Port | Type | Meaning |
+|---|---|---|
+| `input` (input) | matrix, R x C | The matrix to compare. |
+| `reference` (input) | matrix, R x C | What it is compared with: a `literal`, or any other output. |
+| `matches` (output) | bool, 1 element | Whether every value is within `tolerance` of the reference's. |
+| `difference` (output) | matrix, 1 x 1, 0 or more | The largest difference of any one value. |
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `tolerance` | float, 0 or more | `0` | The largest difference any one value may have for `matches` to be true. `0` is an exact match. |
+
+- `reference` must have the input's shape: another number of rows or columns is refused when the config loads.
+  To compare every row with one color, repeat it: `connect one_color reference { repeat 144; }`.
+- The numbers are compared as they are. Colors are not converted, so give both sides the same model.
+- A NaN never matches, and neither does a matrix with no values: the difference is then infinite.
+- It writes once both inputs have a frame. Both outputs carry the input's timestamp, so when the source stops,
+  a node after this one sees no new frames, however often the reference is written.
+
+`matches` answers for this tick alone. For a signal that must hold for a while before it counts, feed
+`difference` to a [Threshold](#threshold), whose `level` is then the tolerance. The `Threshold` also counts a
+source that stops as a match, which suits a source that shows its pattern for a while and then goes quiet:
+
+```nginx
+graph {
+    node SacnUniverse capture { universe 1; channels 6; }
+    node Reshape cells { components 3; connect capture; }
+    node literal no_signal matrix [[1, 0.94, 0], [0, 0.9, 1]];    # the source's test pattern, cell by cell
+    node Comparator pattern { connect cells input; connect no_signal reference; }
+    # True a second after the pattern appears, or after the source stops
+    node Threshold tv_off { level 0.05; below_for 1s; above_for 2s; connect pattern.difference; }
+    node ConsoleSink show { fps 1; connect tv_off; }
+}
+```
+
+If the source sends something else between its pattern and stopping (a moment of black), keep `above_for`
+longer than `below_for` plus that moment, or the output turns false in between.
 
 ### Rises
 
