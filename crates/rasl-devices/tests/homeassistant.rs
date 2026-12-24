@@ -203,7 +203,7 @@ async fn test_home_assistant_turns_the_light_off_the_graph_reports_it_and_a_relo
         retained_until(port, &mode, |p| p == Some(b"evening")).await;
 
         // The followed entity: on from the retained state, then what Home Assistant publishes;
-        // a restart of Home Assistant (unavailable) leaves it alone
+        // an entity that becomes unavailable leaves it alone
         let seen = format!("{id}/seen/state");
         retained_until(port, &seen, |p| p == Some(b"ON")).await;
         publish_on(port, followed, b"off", true).await;

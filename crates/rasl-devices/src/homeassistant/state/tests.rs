@@ -176,3 +176,44 @@ async fn test_a_reload_keeps_a_state_that_changed_since_the_subscription() {
     new.stop(&new_ctx).await.unwrap();
     lease.release().await;
 }
+
+#[tokio::test]
+async fn test_a_reload_that_changes_the_entity_reads_the_new_ones_retained_state() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let (fake, lease) = fake_session(&registry).await;
+    let other = "homeassistant/switch/projector/state";
+    fake.peer_publish(TOPIC, b"on", true);
+    fake.peer_publish(other, b"on", true);
+    let mut old = movie();
+    let (old_ctx, _) = start(&mut old, &registry).await;
+    fake.connect();
+    let mut new = node(json!({"id": "movie", "entity_id": "switch.projector"})).unwrap();
+    let (new_ctx, pushes) = start(&mut new, &registry).await;
+    old.stop(&old_ctx).await.unwrap();
+    assert!(!fake.filters().contains(TOPIC));
+    assert_eq!(pushed(&pushes).last(), Some(&true));
+    fake.peer_publish(TOPIC, b"off", true);
+    assert_eq!(pushed(&pushes).last(), Some(&true));
+    fake.peer_publish(other, b"off", true);
+    assert_eq!(pushed(&pushes).last(), Some(&false));
+    new.stop(&new_ctx).await.unwrap();
+    lease.release().await;
+}
+
+#[tokio::test]
+async fn test_two_nodes_on_one_entity_stop_apart() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let (fake, lease) = fake_session(&registry).await;
+    fake.connect();
+    let (mut one, mut two) = (movie(), movie());
+    let (one_ctx, one_pushes) = start(&mut one, &registry).await;
+    let (two_ctx, two_pushes) = start(&mut two, &registry).await;
+    fake.peer_publish(TOPIC, b"on", true);
+    one.stop(&one_ctx).await.unwrap();
+    fake.peer_publish(TOPIC, b"off", true);
+    assert_eq!(pushed(&one_pushes), [false, true]);
+    assert_eq!(pushed(&two_pushes), [false, true, false]);
+    two.stop(&two_ctx).await.unwrap();
+    assert!(!fake.filters().contains(TOPIC));
+    lease.release().await;
+}

@@ -10,7 +10,9 @@
 //! Statestream publishes an entity's state as plain text on
 //! `<base_topic>/<domain>/<object_id>/state`, retained, at every change (not when Home
 //! Assistant starts). The broker's retained message is therefore the state after a restart of
-//! rasl; across a live reload the shared [`TopicValue`] keeps it.
+//! rasl; across a live reload the shared [`TopicValue`] keeps it. An entity that comes back from a
+//! restart of Home Assistant with another state than the last published is not seen until it next
+//! changes.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};

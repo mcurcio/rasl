@@ -1288,9 +1288,12 @@ mqtt_statestream:
 - **`unavailable`, `unknown`, or a lost connection** leave `on` as it was. A state other than `on` and `off` (a
   media player's `playing`) changes nothing either, and a run of them is logged once (`hass_state_refused`).
 - **A restart of rasl, or a reconnect,** reads the state the broker retained, so a change made meanwhile arrives
-  then; a live reload keeps the state. If the entity was `unavailable` when rasl started, `on` is false until its next state.
-- **A crash of Home Assistant** can bring an entity back with an older state than the last one published; `on` then
-  differs from it until it next changes.
+  then; a live reload keeps the state of the same entity. If the entity was `unavailable` when rasl started, `on` is false until its next state.
+- **A restart of Home Assistant** publishes nothing for the states entities start with. If one comes back different
+  from the last state published (a crash restored an older one, a helper has `initial`, or a device changed while
+  Home Assistant was down), `on` differs from it until it next changes.
+- **An entity renamed, deleted or no longer included** keeps its last state on the broker, and `on` with it: change
+  `entity_id` here too, and clear the old topic by publishing an empty retained message to it.
 - **Broker permissions.** The user rasl signs in as needs to read `<base_topic>/+/+/state`; Home Assistant's needs to
   write it. Sharing the prefix `homeassistant` with MQTT discovery is fine: discovery reads topics that end in
   `/config`, and Statestream writes only `/state` topics unless `publish_attributes` or `publish_timestamps` is on.

@@ -691,6 +691,10 @@ fn test_a_password_without_tls_loads_with_one_cleartext_warning() {
             "node HassState a { entity_id switch.a; }",
             "node HassLight a { }",
         ),
+        followed.replace(
+            "node HassState a { entity_id switch.a; }",
+            "node MqttIn a { size 1; }",
+        ),
     ] {
         let warnings = with_mqtt_env(&plain, || load_warnings(&config));
         let cleartext = warnings
