@@ -130,6 +130,28 @@ fn test_copies_stop_at_the_destination_end() {
     assert_eq!(flat(&dst), [7.0, 8.0, 7.0, -1.0, -1.0]);
 }
 
+/// Between two bounded slices a repeat is the copies it stands for, each at its own rows,
+/// whatever length the source arrives at.
+#[test]
+fn test_a_bounded_repeat_writes_what_its_copies_would() {
+    for arrived in [0, 1, 3, 4, 6, 9] {
+        let src = rows(arrived, 1, 0.0);
+        let mut once = filled(12);
+        repeat(1, Some(5), 2, Some(10), 2, None).populate(&mut once, src.view());
+        let mut each = filled(12);
+        copy(1, Some(5), 2, Some(6)).populate(&mut each, src.view());
+        copy(1, Some(5), 6, Some(10)).populate(&mut each, src.view());
+        assert_eq!(once, each, "{arrived} rows arrived");
+    }
+}
+
+#[test]
+fn test_a_short_source_leaves_the_rest_of_each_copy_unwritten() {
+    let mut dst = filled(8);
+    repeat(0, Some(4), 0, Some(8), 2, None).populate(&mut dst, rows(1, 1, 7.0).view());
+    assert_eq!(flat(&dst), [7.0, -1.0, -1.0, -1.0, 7.0, -1.0, -1.0, -1.0]);
+}
+
 // TestInputPortProgram
 
 fn node(id: &str, count: Option<usize>) -> Mock {

@@ -169,9 +169,8 @@ fn slice_text(slice: &Slice) -> String {
 
 /// Turn one node line's connect descriptors into edges of the graph, once every node is added.
 ///
-/// Port names left out are the node's default ports, and a repeat becomes one edge per copy
-/// (or one repeated edge, when the copies are sized from the source at run time). `scope`
-/// turns the names the lines write into plan ids.
+/// Port names left out are the node's default ports, and each descriptor becomes one edge,
+/// repeated or not. `scope` turns the names the lines write into plan ids.
 ///
 /// # Errors
 /// The [`ConnectError`] of the first descriptor that does not resolve, or that the graph refuses.
@@ -361,37 +360,41 @@ pub fn resolve_connections(
                 target_end,
             ));
         }
-        for i in 0..desc.repeat {
-            let target_slice = match (desc.repeat > 1, slice_length) {
-                (true, Some(length)) => {
-                    let offset = i * length;
-                    Some(match target_slice_base {
-                        Some(base) => {
-                            let start = base.start + offset;
-                            Slice {
-                                start,
-                                end: base.end.map(|_| start + length),
-                            }
-                        }
-                        None => Slice {
-                            start: offset,
-                            end: Some(offset + length),
-                        },
-                    })
-                }
-                _ => target_slice_base,
-            };
-            builder.connect(
-                &source_node_id,
-                &source_port,
-                &target_node_id,
-                &target_port,
-                source_slice,
-                target_slice,
-                1,
-                None,
-            )?;
+        if desc.repeat == 0 {
+            continue;
         }
+        // One edge however many copies: they lie back to back from the target slice's start,
+        // so its end is the last copy's. The end as written does not bound them (what it
+        // should mean is open: rasl-awz)
+        let target_slice = match (target_slice_base, slice_length) {
+            (Some(base), Some(length)) if desc.repeat > 1 => {
+                let Some(end) = length
+                    .checked_mul(desc.repeat)
+                    .and_then(|rows| rows.checked_add(base.start))
+                else {
+                    return Err(bad_reference(
+                        format!("repeat {} is too large", desc.repeat),
+                        source_end,
+                        target_end,
+                    ));
+                };
+                Some(Slice {
+                    start: base.start,
+                    end: Some(end),
+                })
+            }
+            (base, _) => base,
+        };
+        builder.connect(
+            &source_node_id,
+            &source_port,
+            &target_node_id,
+            &target_port,
+            source_slice,
+            target_slice,
+            desc.repeat,
+            None,
+        )?;
     }
     Ok(())
 }
