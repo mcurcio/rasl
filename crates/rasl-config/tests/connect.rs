@@ -207,6 +207,44 @@ fn test_a_repeat_of_a_source_with_a_count_from_config_loads() {
 }
 
 #[test]
+fn test_a_repeat_into_a_target_slice_is_one_edge() {
+    let p = plan(
+        "graph {\n    node TestChannels quads { output_channels 4; }\n    node TestDmx sink {\n        \
+         fps 1;\n        connect quads[0~1] dmx[0~33] { repeat 33; }\n        \
+         connect quads[1~3] dmx[33~43] { repeat 5; }\n        \
+         connect quads[2~] dmx[43~47] { repeat 2; }\n    }\n}\n",
+    );
+    let edges: Vec<_> = edges_from(&p, "quads")
+        .iter()
+        .map(|e| (e.source_slice, e.target_slice, e.repeat))
+        .collect();
+    assert_eq!(
+        edges,
+        [
+            (slice(0, Some(1)), slice(0, Some(33)), 33),
+            (slice(1, Some(3)), slice(33, Some(43)), 5),
+            (slice(2, Some(4)), slice(43, Some(47)), 2),
+        ]
+    );
+    assert_eq!(
+        p.input_counts.get(&(Arc::from("sink"), Arc::from("dmx"))),
+        Some(&47)
+    );
+}
+
+/// What the end should mean is open (rasl-awz); until then every copy is written.
+#[test]
+fn test_the_end_of_a_target_slice_does_not_bound_the_copies() {
+    let p = plan(
+        "graph {\n    node TestChannels quads { output_channels 4; }\n    node TestDmx sink {\n        \
+         fps 1;\n        connect quads[0~3] dmx[0~3] { repeat 2; }\n    }\n}\n",
+    );
+    let edges = edges_from(&p, "quads");
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].target_slice, slice(0, Some(6)));
+}
+
+#[test]
 fn test_an_unknown_source_node_is_a_config_error_on_its_connect_line() {
     let e = parse_config(
         "\ngraph {\n    node TestDmx sink {\n        fps 1;\n        connect nowhere;\n    }\n}\n",
