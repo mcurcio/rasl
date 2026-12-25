@@ -367,10 +367,22 @@ pub fn resolve_connections(
         // so its end is the last copy's. The end as written does not bound them (what it
         // should mean is open: rasl-awz)
         let target_slice = match (target_slice_base, slice_length) {
-            (Some(base), Some(length)) if desc.repeat > 1 => Some(Slice {
-                start: base.start,
-                end: Some(base.start + length * desc.repeat),
-            }),
+            (Some(base), Some(length)) if desc.repeat > 1 => {
+                let Some(end) = length
+                    .checked_mul(desc.repeat)
+                    .and_then(|rows| rows.checked_add(base.start))
+                else {
+                    return Err(bad_reference(
+                        format!("repeat {} is too large", desc.repeat),
+                        source_end,
+                        target_end,
+                    ));
+                };
+                Some(Slice {
+                    start: base.start,
+                    end: Some(end),
+                })
+            }
             (base, _) => base,
         };
         builder.connect(

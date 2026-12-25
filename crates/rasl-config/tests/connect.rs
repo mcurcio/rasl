@@ -232,6 +232,17 @@ fn test_a_repeat_into_a_target_slice_is_one_edge() {
     );
 }
 
+#[test]
+fn test_a_repeat_too_large_to_count_is_a_config_error() {
+    let e = parse_config(
+        "\ngraph {\n    node TestChannels quads { output_channels 4; }\n    node TestDmx sink {\n        \
+         fps 1;\n        connect quads[0~4] dmx[0~4] { repeat 4611686018427387904; }\n    }\n}\n",
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("is too large"), "{e}");
+    assert_eq!(e.line, 6);
+}
+
 /// What the end should mean is open (rasl-awz); until then every copy is written.
 #[test]
 fn test_the_end_of_a_target_slice_does_not_bound_the_copies() {

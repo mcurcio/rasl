@@ -118,6 +118,10 @@ impl RepeatSliceOp {
     }
 
     /// Tile the slice of `src` into `dst`.
+    ///
+    /// Between two slices with an end, every copy has its own rows: one that arrives short (a
+    /// source not at its planned count yet) leaves the rest of them as they are. Otherwise the
+    /// copies lie back to back at the length that arrived.
     pub fn populate(&self, dst: &mut Array2<f32>, src: ArrayView2<'_, f32>) {
         let src_rows = src.nrows();
         let src_end = self.src_end.unwrap_or(src_rows).min(src_rows);
@@ -133,31 +137,21 @@ impl RepeatSliceOp {
         if dst_end <= self.dst_start {
             return;
         }
-        let window = dst_end - self.dst_start;
         let block_rows = src_view.nrows();
-        let (rep, total) = match self.repeat_until {
-            Some(until) => {
-                let total = window.min(until);
-                if total == 0 {
-                    return;
-                }
-                (total.div_ceil(block_rows), total)
-            }
-            None => (self.repeat, window.min(block_rows * self.repeat)),
+        let step = match (self.src_end, self.dst_end) {
+            (Some(end), Some(_)) => end - self.src_start,
+            _ => block_rows,
+        };
+        let (copies, end) = match self.repeat_until {
+            Some(until) => (until.div_ceil(step), dst_end.min(self.dst_start + until)),
+            None => (self.repeat, dst_end),
         };
         let cols = dst.ncols().min(src_view.ncols());
         let block = src_view.slice(s![.., ..cols]);
-        for i in 0..rep {
-            let base = self.dst_start + i * block_rows;
-            if base >= dst_end {
-                break;
-            }
-            let end = (base + block_rows).min(self.dst_start + total).min(dst_end);
-            if end > base {
-                let len = end - base;
-                dst.slice_mut(s![base..end, ..cols])
-                    .assign(&block.slice(s![..len, ..]));
-            }
+        for base in (self.dst_start..end).step_by(step).take(copies) {
+            let len = block_rows.min(end - base);
+            dst.slice_mut(s![base..base + len, ..cols])
+                .assign(&block.slice(s![..len, ..]));
         }
     }
 }
