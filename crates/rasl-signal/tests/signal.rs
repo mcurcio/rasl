@@ -376,3 +376,38 @@ mod color_width {
             .is_err());
     }
 }
+
+mod difference {
+    use super::*;
+
+    #[test]
+    fn it_is_the_largest_absolute_difference_either_way_round() {
+        let (a, b) = (
+            array![[0.5, 0.25], [1.0, 0.0]],
+            array![[0.5, 0.5], [0.25, 0.0]],
+        );
+        assert_eq!(largest_difference(a.view(), b.view()), Some(0.75));
+        assert_eq!(largest_difference(b.view(), a.view()), Some(0.75));
+        assert_eq!(largest_difference(a.view(), a.view()), Some(0.0));
+    }
+
+    #[test]
+    fn nan_and_no_values_are_infinitely_far() {
+        let (nan, one) = (array![[f32::NAN], [0.0]], array![[f32::NAN], [0.0]]);
+        assert_eq!(
+            largest_difference(nan.view(), one.view()),
+            Some(f32::INFINITY)
+        );
+        let none = Array2::<f32>::zeros((0, 3));
+        assert_eq!(
+            largest_difference(none.view(), none.view()),
+            Some(f32::INFINITY)
+        );
+    }
+
+    #[test]
+    fn other_shapes_are_not_compared() {
+        let (a, b) = (Array2::<f32>::zeros((2, 3)), Array2::<f32>::zeros((3, 2)));
+        assert_eq!(largest_difference(a.view(), b.view()), None);
+    }
+}

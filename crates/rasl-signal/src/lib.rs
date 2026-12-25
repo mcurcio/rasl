@@ -27,7 +27,7 @@ pub mod timewarp;
 pub use clock::monotonic;
 pub use counter::{rose, CountReader, CountSource, RollingCounter};
 pub use frame::{Frame, MetaValue, Metadata};
-pub use matrix::{MatrixPayload, Tags};
+pub use matrix::{largest_difference, MatrixPayload, Tags};
 pub use payload::{
     get_payload_type, list_payload_types, mix_linear, payload_registry, MixError, MixFn, Payload,
     PayloadCoercionError, PayloadDescriptor, PayloadError, PayloadKind, PayloadRegistration,

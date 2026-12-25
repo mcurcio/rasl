@@ -487,6 +487,40 @@ fn test_a_reshape_to_one_column_into_a_k_x_3_colour_port_is_refused_at_load() {
     );
 }
 
+// --- Comparator -------------------------------------------------------------------------------
+
+/// The example in docs/nodes.md loads, read from the page itself.
+#[test]
+fn the_comparator_docs_example_loads() {
+    let docs = include_str!("../../../docs/nodes.md");
+    let section = docs.split("### Comparator\n").nth(1).expect("the section");
+    let example = section
+        .split("```nginx\n")
+        .nth(1)
+        .and_then(|rest| rest.split("```").next())
+        .expect("its example");
+    let plan = built(example);
+    assert!(plan.nodes().ids().any(|id| &*id.to_string() == "pattern"));
+}
+
+#[test]
+fn a_comparator_reference_of_another_shape_is_refused_at_load() {
+    let config = |reference: &str| {
+        graph(&[
+            "node literal picture matrix [[0, 0, 0], [1, 1, 1]];",
+            &format!("node literal known matrix {reference};"),
+            "node Comparator c {",
+            "    connect picture input;",
+            "    connect known reference;",
+            "}",
+        ])
+    };
+    built(&config("[[0, 0, 0], [1, 1, 1]]"));
+    let rows = refused(&config("[[0, 0, 0]]"), "got 1 rows for the input's 2");
+    assert_eq!(rows.line, 6);
+    refused(&config("[[0], [1]]"), "got 1 columns for the input's 3");
+}
+
 // --- A same-as hue table in a plan -----------------------------------------------------------
 
 /// A valid hue table: every cell in `row`.
