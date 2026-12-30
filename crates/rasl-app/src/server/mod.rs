@@ -1,7 +1,9 @@
-//! The web server: `GET /health`, the GraphQL API at `/graphql` and the built web UI. A port
+//! The web server: `GET /health`, `GET /metrics`, the GraphQL API at `/graphql` and the built web UI. A port
 //! of `rasl/app/server/` (`app.py`).
 //!
 //! - `GET /health`: the health report as JSON ([`health`]); 503 when the graph has stalled.
+//! - `GET /metrics`: what every node costs and how it fails, and the state of the show and
+//!   the config, in the Prometheus text format ([`metrics`]).
 //! - `/graphql`: queries and mutations by `POST` with a JSON body, queries by `GET` too (a
 //!   mutation by `GET`, or a `POST` of any other body, is refused with 400, as Python's:
 //!   no page on another site can change the config), and subscriptions over a
@@ -23,6 +25,7 @@
 //! writes the watched config's files, on blocking threads of that runtime.
 
 pub mod health;
+pub mod metrics;
 pub mod state;
 
 mod changes;
@@ -85,6 +88,7 @@ pub fn router(state: AppState, ui_dir: Option<&Path>) -> Router {
     };
     let routes = Router::new()
         .route("/health", get(health_route))
+        .route("/metrics", get(metrics_route))
         .route("/graphql", get(graphql_get).post(graphql_post))
         .with_state(served);
     match ui_dir.filter(|dir| dir.is_dir()) {
@@ -117,6 +121,11 @@ struct Served {
 async fn health_route(State(served): State<Served>) -> Response {
     let (code, body) = health::health_response(&served.state.health());
     (code, [(CONTENT_TYPE, "application/json")], body).into_response()
+}
+
+async fn metrics_route(State(served): State<Served>) -> Response {
+    let body = metrics::Scrape::of(&served.state).text();
+    ([(CONTENT_TYPE, metrics::CONTENT_TYPE)], body).into_response()
 }
 
 /// A `POST`: JSON only. Any other body (a form, multipart, plain text: what a page on

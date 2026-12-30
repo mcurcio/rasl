@@ -217,3 +217,20 @@ async fn test_two_nodes_on_one_entity_stop_apart() {
     assert!(!fake.filters().contains(TOPIC));
     lease.release().await;
 }
+
+#[tokio::test]
+async fn a_state_it_cannot_read_is_counted_and_one_with_nothing_to_go_by_is_not() {
+    let registry = Arc::new(ResourceRegistry::new());
+    let (fake, lease) = fake_session(&registry).await;
+    let mut node = movie();
+    let (ctx, counts) = crate::testutil::counting(context(&registry, "movie", &Pushes::new()));
+    node.start(&ctx).await.unwrap();
+    fake.connect();
+    for payload in [&b"on"[..], b"unavailable", b"playing", b"1"] {
+        fake.peer_publish(TOPIC, payload, true);
+    }
+    let refused = rasl_graph::NodeCount::Problem("hass_state_refused");
+    assert_eq!(counts.get(refused), 2);
+    node.stop(&ctx).await.unwrap();
+    lease.release().await;
+}

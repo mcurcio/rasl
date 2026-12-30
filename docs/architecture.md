@@ -273,7 +273,7 @@ and crates joined by `|` never depend on each other. Cargo refuses a cycle;
   first load the show starts from; the watch is closed and its thread joined on exit), or
   under `--no-watch` a STATUS that never changes (`Changes::fixed`). Its web server (`server`, axum and async-graphql on the control
   side's tokio tasks) serves the API (`--api-port`/`--api-host` or the `ui`
-  block; [web-api.md](web-api.md)): `GET /health`, `/graphql` (queries and
+  block; [web-api.md](web-api.md)): `GET /health`, `GET /metrics`, `/graphql` (queries and
   mutations by POST or GET, subscriptions over `graphql-transport-ws` only, no GraphiQL
   page; the socket runs subscriptions only and refuses an upgrade from another origin) and
   the built web UI from `RASL_UI_DIR`, else from `web/dist` of the checkout it was built
@@ -304,7 +304,12 @@ and crates joined by `|` never depend on each other. Cargo refuses a cycle;
   reads only what the runtime publishes: the statistics (ticks run, the last pull of a rate
   driver, per-node metrics), the node ledger (disabled and unstarted nodes) and when ticks
   became due (`RuntimeHandle::run_started_at`), and the config reload's STATUS (the running
-  graph, the last reload, which `/health` reports). A subscriber that sends no
+  graph, the last reload, which `/health` reports). `/metrics` (`server::metrics`, encoded by
+  `prometheus-client`; [metrics.md](metrics.md)) collects nothing of its own: each node's
+  numbers are in its ledger cell (`rasl_runtime::NodeMeasures`), where the show thread and the
+  node's background tasks write them with relaxed atomic operations, and a node counts what
+  only it knows (`rasl_graph::NodeCount`: frames, problems) on counters it reports in `start`.
+  The labels come from STATUS's running graph. A subscriber that sends no
   `connection_init` within 60 s is closed with 4408. A mutation by GET, or a
   POST whose body is not JSON (a form, multipart, plain text), is refused with 400, so no page on another site can change the config. The editor's part of the API:
   with a watched config, `configGraph` is the config as written,

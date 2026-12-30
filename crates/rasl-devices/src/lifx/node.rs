@@ -133,6 +133,20 @@ pub struct LifxSinkNode {
     pub(crate) events: Arc<Events>,
 }
 
+/// The problems the sink counts, by their log events' names.
+const PROBLEMS: [&str; 10] = [
+    "lifx_client_start_failed",
+    "lifx_target_unresolved",
+    "lifx_invalid_payload",
+    "lifx_hsbk_convert_failed",
+    "lifx_channel_mismatch",
+    "lifx_payload_light_mismatch",
+    "lifx_send_failed",
+    check::UNKNOWN,
+    check::NO_ANSWER,
+    check::FAILED,
+];
+
 impl LifxSinkNode {
     /// A node from its base and own settings (as [`LifxSinkConfig::parse`] gives them).
     ///
@@ -165,7 +179,7 @@ impl LifxSinkNode {
             targets: 0,
             span: tracing::Span::none(),
             node_id: Arc::from(""),
-            stats: Arc::default(),
+            stats: SinkStats::new(&PROBLEMS),
             last_unresolved_log: f64::NEG_INFINITY,
             events: Arc::default(),
         })
@@ -234,12 +248,14 @@ impl Node for LifxSinkNode {
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.span = ctx.span.clone();
         self.node_id = Arc::clone(&ctx.node_id);
+        self.stats.report(ctx);
         let mut clients = Vec::new();
         let mut failures = 0;
         for endpoint in &self.endpoints {
             let mut client = LifxLanClient::new(endpoint.clone(), None);
             if let Err(e) = client.start().await {
                 failures += 1;
+                self.stats.met("lifx_client_start_failed");
                 tracing::error!(parent: &self.span, event = "lifx_client_start_failed", target = %endpoint.ip,
                     port = endpoint.port, error = %e);
                 continue;
@@ -256,6 +272,7 @@ impl Node for LifxSinkNode {
             let span = self.span.clone();
             let targets: Vec<LifxEndpoint> = clients.iter().map(|c| c.endpoint().clone()).collect();
             let gates = gates.clone();
+            let stats = Arc::clone(&self.stats);
             ctx.start_background(async move {
                 for (i, endpoint) in targets.iter().enumerate() {
                     let Ok(port) = u16::try_from(endpoint.port) else {
@@ -266,7 +283,7 @@ impl Node for LifxSinkNode {
                     };
                     let verdict = version::check(addr, endpoint.mac.as_deref(), CHECK_SOURCE).await;
                     let what = format!("{}:{}", endpoint.ip, endpoint.port);
-                    check::apply(mode, &span, &what, i, &verdict, &gates);
+                    check::apply(mode, &span, &what, i, &verdict, &gates, &stats);
                 }
             });
         }
@@ -302,11 +319,11 @@ impl Node for LifxSinkNode {
             return Ok(());
         };
         let Some(matrix) = frame.payload().as_matrix() else {
-            self.stats.reject();
+            self.stats.reject("lifx_invalid_payload");
             return Ok(());
         };
         let Some(outbox) = self.outbox.as_mut() else {
-            self.stats.reject();
+            self.stats.reject("lifx_target_unresolved");
             let now = monotonic();
             if now - self.last_unresolved_log >= self.config.log_unresolved_interval_s {
                 self.last_unresolved_log = now;
@@ -326,8 +343,8 @@ impl Node for LifxSinkNode {
         // count the input had
         let rows = matrix.data().nrows();
         let keep = if rows == self.targets { rows } else { 1 };
-        outbox.put(|slot| slot.fill_rows(matrix, keep));
-        self.stats.handed();
+        let replaced = outbox.put(|slot| slot.fill_rows(matrix, keep));
+        self.stats.handed(replaced);
         Ok(())
     }
 
@@ -380,6 +397,7 @@ impl LifxOutlet {
         let hsbk = match to_hsbk(&payload) {
             Ok(hsbk) => hsbk,
             Err(e) => {
+                self.stats.met("lifx_hsbk_convert_failed");
                 tracing::error!(parent: &self.span, event = "lifx_hsbk_convert_failed",
                     source_model = ?rasl_color::payloads::model_of(&payload), payload_shape = ?payload.data().dim(), error = %e);
                 self.events.note("lifx_hsbk_convert_failed", &e);
@@ -387,6 +405,7 @@ impl LifxOutlet {
             }
         };
         if hsbk.data().ncols() != 4 {
+            self.stats.met("lifx_channel_mismatch");
             tracing::error!(parent: &self.span, event = "lifx_channel_mismatch", shape = ?hsbk.data().dim());
             return None;
         }
@@ -413,6 +432,7 @@ impl Outlet for LifxOutlet {
         let fits = rows == count || rows == 1 || count == 1;
         if rows == 0 || !fits {
             if rows != 0 {
+                self.stats.met("lifx_payload_light_mismatch");
                 tracing::warn!(parent: &self.span, event = "lifx_payload_light_mismatch", rows, targets = count);
                 self.events
                     .note("lifx_payload_light_mismatch", format!("{rows} {count}"));
@@ -427,6 +447,7 @@ impl Outlet for LifxOutlet {
             log_interval_s,
             span,
             events,
+            stats,
             ..
         } = self;
         for (target, client) in clients.iter_mut().enumerate() {
@@ -455,6 +476,7 @@ impl Outlet for LifxOutlet {
             });
             if let Err(e) = result {
                 client.errors_since_log += 1;
+                stats.met("lifx_send_failed");
                 let now = monotonic();
                 let due = client
                     .last_error_log

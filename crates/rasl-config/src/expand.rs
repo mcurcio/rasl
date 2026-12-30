@@ -101,6 +101,8 @@ pub struct ExpandedClock<'t> {
     /// A nested graph's node line, by its id in the graph it is written in (local); `None`
     /// for the outermost graph's clock.
     pub node: Option<String>,
+    /// The graph type its graph is made from; `None` for the running graph.
+    pub graph_type: Option<String>,
 }
 
 /// Where a graph's clock rate is written, by the precedence the build reads it with.
@@ -141,6 +143,7 @@ impl<'t> ExpandedClock<'t> {
             rate_home,
             written_in: of_type.map(str::to_owned),
             node: None,
+            graph_type: of_type.map(str::to_owned),
         }
     }
 }
@@ -629,6 +632,7 @@ impl<'l, 't> Expander<'l, 't> {
             rate_home,
             written_in: written_in.map(str::to_owned),
             node: Some(line.id.clone()),
+            graph_type: Some(graph_type.name.clone()),
         });
     }
 

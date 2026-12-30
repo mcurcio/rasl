@@ -1,7 +1,7 @@
 # Web API
 
 This page describes the HTTP server that `rasl` can run beside a graph: how to turn it on, the dashboard at
-`GET /`, the health check at `GET /health`, and the read-only GraphQL API at `/graphql`, with every query,
+`GET /`, the health check at `GET /health`, the Prometheus metrics at `GET /metrics`, and the read-only GraphQL API at `/graphql`, with every query,
 subscription and type it has. The requests and responses below are real, run against `virtual.conf` from the
 repository root unless an example says otherwise. The [README](../README.md#web-ui-and-api) has a short summary of the same server.
 
@@ -63,6 +63,7 @@ a proxy that checks who is signing in. [SECURITY.md](../SECURITY.md) says more.
 |---|---|
 | `GET /` | The web UI: the graph editor. |
 | `GET /health` | The health report as JSON. |
+| `GET /metrics` | What every node costs and how it fails, for Prometheus: [metrics.md](metrics.md). |
 | `/graphql` | GraphQL: `POST` or `GET` for queries and mutations, WebSocket (`graphql-transport-ws`) for subscriptions. |
 
 ## The dashboard: `GET /`

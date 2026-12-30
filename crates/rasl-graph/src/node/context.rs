@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use rasl_signal::Frame;
 
+use super::count::{Counter, NodeCount};
 use super::tick::TickContext;
 use super::wiring::Wiring;
 use crate::mailbox::Bell;
@@ -105,6 +106,8 @@ pub struct JitterSpec {
 pub struct Pusher {
     sink: Arc<dyn PushSink>,
     slot: usize,
+    /// Counts every frame pushed.
+    pushed: Counter,
 }
 
 /// Why [`Pusher::push_all`] refused a batch.
@@ -131,11 +134,23 @@ pub struct PushBatchError {
 impl Pusher {
     /// A pusher writing to `slot` of `sink`. The runtime builds these.
     pub fn new(sink: Arc<dyn PushSink>, slot: usize) -> Self {
-        Self { sink, slot }
+        Self {
+            sink,
+            slot,
+            pushed: Counter::default(),
+        }
+    }
+
+    /// This pusher counting each frame it pushes on `counter`; clones share it.
+    #[must_use]
+    pub fn counted(mut self, counter: Counter) -> Self {
+        self.pushed = counter;
+        self
     }
 
     /// Push a frame.
     pub fn push(&self, frame: Frame) {
+        self.pushed.inc();
         self.sink.push(self.slot, frame);
     }
 
@@ -160,6 +175,7 @@ impl Pusher {
         }
         let pushers: Vec<Pusher> = frames.iter().map(|(p, _)| p.clone()).collect();
         sink.push_all(frames.into_iter().map(|(p, f)| (p.slot, f)).collect())
+            .map(|()| pushers.iter().for_each(|p| p.pushed.inc()))
             .map_err(|refused| PushBatchError {
                 reason: PushRefusal::Full,
                 frames: pushers
@@ -196,6 +212,7 @@ impl Pusher {
             frames.into_iter().map(|(p, f)| (p.slot, f)).collect(),
             stamp,
         )
+        .map(|()| pushers.iter().for_each(|p| p.pushed.inc()))
         .map_err(|refused| PushBatchError {
             reason: PushRefusal::Full,
             frames: pushers
@@ -346,6 +363,8 @@ impl fmt::Debug for Lease {
 type SpawnFn = Arc<dyn Fn(BackgroundTask) + Send + Sync>;
 /// Finds the pusher of a pushed output.
 type PushersFn = Arc<dyn Fn(&str) -> Option<Pusher> + Send + Sync>;
+/// Takes a counter the node reports.
+type ReportFn = Arc<dyn Fn(NodeCount, Counter) + Send + Sync>;
 /// The runtime's clock, seconds.
 pub type ClockFn = Arc<dyn Fn() -> f64 + Send + Sync>;
 
@@ -363,6 +382,7 @@ pub struct NodeContext {
     pushers: PushersFn,
     clock: ClockFn,
     bell: Bell,
+    report: ReportFn,
 }
 
 impl NodeContext {
@@ -385,7 +405,26 @@ impl NodeContext {
             pushers: Arc::new(pushers),
             clock: Arc::new(rasl_signal::monotonic),
             bell: Bell::immediate(),
+            report: Arc::new(|_, _| {}),
         }
+    }
+
+    /// This context with `report` taking the counters the node reports (by default they are
+    /// dropped, which tests use).
+    #[must_use]
+    pub fn with_report(
+        mut self,
+        report: impl Fn(NodeCount, Counter) + Send + Sync + 'static,
+    ) -> Self {
+        self.report = Arc::new(report);
+        self
+    }
+
+    /// Let the runtime's metrics read `counter` as this node's `count`, from now until the
+    /// node is gone. Call it in `start`, with a counter the node keeps and adds to; reporting
+    /// a kind again (a start that is retried) replaces the counter.
+    pub fn report(&self, count: NodeCount, counter: &Counter) {
+        (self.report)(count, counter.clone());
     }
 
     /// This context with the runtime's bell, the one the show thread rings once per tick

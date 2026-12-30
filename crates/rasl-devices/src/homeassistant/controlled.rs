@@ -14,7 +14,7 @@ use ndarray::Array2;
 use rasl_graph::mailbox::{mailbox, Mailbox};
 use rasl_graph::{
     BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError, NodeContext,
-    NodeError, OutputPortSpec, PortIo, PortSpecs, Pusher, TickContext, Wiring,
+    NodeError, OutputPortSpec, PortIo, PortSpecs, Problems, Pusher, TickContext, Wiring,
 };
 use rasl_signal::{Frame, Metadata, Payload};
 use rasl_units::Frequency;
@@ -163,6 +163,7 @@ struct Core<M: Controlled> {
     /// is logged once.
     command_refused: AtomicBool,
     span: tracing::Span,
+    problems: Problems,
 }
 
 impl<M: Controlled> Core<M> {
@@ -233,6 +234,7 @@ impl<M: Controlled> Core<M> {
             Ok(commanded) => {
                 self.command_refused.store(false, Ordering::SeqCst);
                 if let Some(note) = &commanded.adjusted {
+                    self.problems.count("hass_command_adjusted");
                     tracing::warn!(parent: &self.span, event = "hass_command_adjusted",
                         entity = %self.id, note = %note);
                 }
@@ -240,6 +242,7 @@ impl<M: Controlled> Core<M> {
                 *guard = (commanded.state, true);
             }
             Err(e) => {
+                self.problems.count("hass_command_refused");
                 if !self.command_refused.swap(true, Ordering::SeqCst) {
                     tracing::warn!(parent: &self.span, event = "hass_command_refused",
                         error = %e, entity = %self.id);
@@ -279,6 +282,7 @@ impl<M: Controlled> Core<M> {
                 *guard = (state, true);
             }
             Err(e) => {
+                self.problems.count("hass_restore_refused");
                 tracing::warn!(parent: &self.span, event = "hass_restore_refused",
                     source, error = %e, entity = %self.id);
                 return false;
@@ -302,6 +306,7 @@ impl<M: Controlled> Core<M> {
                 self.take(state, publisher);
             }
             Err(e) => {
+                self.problems.count("hass_current_refused");
                 if !self.current_refused.swap(true, Ordering::SeqCst) {
                     tracing::warn!(parent: &self.span, event = "hass_current_refused",
                         error = %e, entity = %self.id);
@@ -511,7 +516,14 @@ impl<M: Controlled> Node for ControlledNode<M> {
             current_refused: AtomicBool::new(false),
             command_refused: AtomicBool::new(false),
             span: ctx.span.clone(),
+            problems: Problems::new(&[
+                "hass_command_adjusted",
+                "hass_command_refused",
+                "hass_restore_refused",
+                "hass_current_refused",
+            ]),
         });
+        core.problems.report(ctx);
         self.core = Some(Arc::clone(&core));
         let publisher = match self.open(ctx, &core).await {
             Ok(publisher) => publisher,

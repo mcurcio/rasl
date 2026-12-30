@@ -432,6 +432,22 @@ async fn test_health_and_graphql_are_served() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_metrics_are_served_as_prometheus_text() {
+    let served = Served::start("prometheus").await;
+    served.ticked(2).await;
+    let (code, body) = served.http("GET", "/metrics", None).await;
+    assert_eq!(code, 200);
+    assert!(
+        body.contains(
+            "rasl_node_pull_seconds_count{node=\"out\",type=\"ConsoleSinkNode\",graph=\"\",graph_type=\"\"} "
+        ),
+        "{body}"
+    );
+    assert!(body.contains("rasl_health{status=\"ok\"} 1\n"), "{body}");
+    served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_health_reports_the_ticks_run() {
     let served = Served::start("ticks").await;
     served.ticked(3).await;

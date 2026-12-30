@@ -25,6 +25,7 @@ use crate::executor::{panicked, Executor};
 use crate::fade::Fades;
 use crate::ledger::{Ledger, NodeEvent, NodeEventKind};
 use crate::lifecycle::{bind_ports, start_node, stop_all, stop_node, NodeMap, NodeRuntime};
+use crate::measure::NodeMeasures;
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
 use crate::plan::{NodeObjectsError, PlanUpdate, RunPlan};
@@ -353,6 +354,14 @@ impl RuntimeHandle {
         self.ledger.snapshot()
     }
 
+    /// What each node of the running plan has cost and how it has failed ([`NodeMeasures`]),
+    /// by id, as of now: read where it is measured, so nothing is copied until this is
+    /// called. Every node is listed from the moment it is in the plan, at 0 if it was never
+    /// pulled, and one whose start failed too.
+    pub fn node_measures(&self) -> BTreeMap<Arc<str>, NodeMeasures> {
+        self.ledger.measures()
+    }
+
     /// The runtime's clock now: the clock [`RuntimeHandle::run_started_at`] and the
     /// statistics' times ([`TimingStats::sink_last_pull`]) are on.
     pub fn now(&self) -> f64 {
@@ -498,6 +507,7 @@ impl Runtime {
             let mut runtime = NodeRuntime::new(&id, node, &hub, &ledger);
             // Its clock's slot in the show's table, resolved once
             runtime.show_clock = plan.clock_of(&id);
+            runtime.cell.set_in_show(true);
             map.insert(id, runtime);
         }
         let empty = NodeMap::new();

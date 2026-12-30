@@ -65,6 +65,7 @@ pub use node::{
         PushBatchError, PushRefusal, PushSink, PushStamp, Pusher, ResourceError, ResourceKey,
         Resources,
     },
+    count::{Counter, NodeCount, Problems},
     error::NodeError,
     io::{Acquired, FrameHeader, PortIo},
     registry::{

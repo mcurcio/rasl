@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use ndarray::Array2;
 use rasl_graph::mailbox::{mailbox, Mailbox};
 use rasl_graph::{
-    BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError, NodeContext,
-    NodeError, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
+    BaseNodeConfig, ConfigValue, Counter, InputPortSpec, Node, NodeBase, NodeConfigError,
+    NodeContext, NodeCount, NodeError, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
 };
 use rasl_units::Frequency;
 use serde::de::DeserializeOwned;
@@ -113,6 +113,10 @@ pub struct ReportedNode<R: Reported> {
     changes: Option<Mailbox<Option<R::Value>>>,
     /// The value last put in the mailbox.
     last_put: Option<R::Value>,
+    /// Changed values handed to the task, published by it, and replaced before it took them.
+    offered: Counter,
+    sent: Counter,
+    skipped: Counter,
     /// Where `pull` reads a frame's value, kept so its buffer is reused.
     read: R::Value,
 }
@@ -129,6 +133,9 @@ impl<R: Reported> ReportedNode<R> {
             model: Arc::new(model),
             changes: None,
             last_put: None,
+            offered: Counter::default(),
+            sent: Counter::default(),
+            skipped: Counter::default(),
             read: R::Value::default(),
         }
     }
@@ -217,6 +224,10 @@ impl<R: Reported> Node for ReportedNode<R> {
         let (changes, mut reader) = mailbox(None, ctx.bell());
         self.changes = Some(changes);
         self.last_put = None;
+        ctx.report(NodeCount::FramesOffered, &self.offered);
+        ctx.report(NodeCount::FramesSent, &self.sent);
+        ctx.report(NodeCount::FramesSkipped, &self.skipped);
+        let sent = self.sent.clone();
         let model = Arc::clone(&self.model);
         ctx.start_background(async move {
             loop {
@@ -225,6 +236,9 @@ impl<R: Reported> Node for ReportedNode<R> {
                 values.value = value;
                 if values.value != values.published && publisher.connected() {
                     values.publish(&*model, &publisher);
+                    if values.value == values.published {
+                        sent.inc();
+                    }
                 }
             }
         });
@@ -245,10 +259,14 @@ impl<R: Reported> Node for ReportedNode<R> {
         if self.last_put.as_ref() != Some(&self.read) {
             if let Some(changes) = &mut self.changes {
                 let read = &self.read;
-                changes.put(|slot| match slot {
+                let replaced = changes.put(|slot| match slot {
                     Some(value) => value.clone_from(read),
                     None => *slot = Some(read.clone()),
                 });
+                self.offered.inc();
+                if replaced {
+                    self.skipped.inc();
+                }
                 match &mut self.last_put {
                     Some(last) => last.clone_from(read),
                     None => self.last_put = Some(read.clone()),

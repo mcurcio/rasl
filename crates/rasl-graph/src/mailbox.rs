@@ -273,11 +273,13 @@ pub fn mailbox<T: Clone + Send>(initial: T, bell: &Bell) -> (Mailbox<T>, Mailbox
 
 impl<T: Send> Mailbox<T> {
     /// Fill a free slot in place with `fill` (it holds an older value: overwrite all of it)
-    /// and publish it, marking the reader for the bell. Wait-free.
-    pub fn put(&mut self, fill: impl FnOnce(&mut T)) {
+    /// and publish it, marking the reader for the bell. Returns whether it replaced a value
+    /// the reader never took (it is behind). Wait-free.
+    pub fn put(&mut self, fill: impl FnOnce(&mut T)) -> bool {
         fill(self.input.input_buffer_mut());
-        self.input.publish();
+        let replaced = self.input.publish();
         self.bell.mark(&self.signal);
+        replaced
     }
 }
 
@@ -405,6 +407,15 @@ mod tests {
         fn wake(self: Arc<Self>) {
             self.0.fetch_add(1, Ordering::SeqCst);
         }
+    }
+
+    #[test]
+    fn put_says_whether_it_replaced_a_value_the_reader_never_took() {
+        let (mut mailbox, mut reader) = mailbox(0_u32, &Bell::immediate());
+        assert!(!mailbox.put(|n| *n = 1));
+        assert!(mailbox.put(|n| *n = 2), "1 was never read");
+        assert_eq!(reader.latest(), (&2, true));
+        assert!(!mailbox.put(|n| *n = 3));
     }
 
     #[test]

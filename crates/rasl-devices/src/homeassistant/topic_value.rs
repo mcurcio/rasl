@@ -9,7 +9,7 @@
 use std::any::Any;
 use std::sync::{Arc, Mutex};
 
-use rasl_graph::{Lease, NodeContext, ResourceError, ResourceKey};
+use rasl_graph::{Counter, Lease, NodeContext, ResourceError, ResourceKey};
 
 use crate::mqtt::{
     acquire_session, BrokerConfig, MessageHandler, MqttMessage, SessionLease, Subscription,
@@ -33,6 +33,8 @@ pub struct TopicSource<T> {
     pub initial: fn() -> T,
     /// What each message does.
     pub fold: Fold<T>,
+    /// Counts the messages `fold` refuses ([`TopicValue::refused`]).
+    pub refused: Counter,
 }
 
 impl<T> TopicSource<T> {
@@ -60,6 +62,7 @@ struct Watched<T> {
 pub struct TopicValue<T> {
     watched: Mutex<Watched<T>>,
     session: Mutex<Option<(SessionLease, Subscription)>>,
+    refused: Counter,
 }
 
 impl<T: Copy + Send + Sync + 'static> TopicValue<T> {
@@ -114,6 +117,7 @@ impl<T: Copy + Send + Sync + 'static> TopicValue<T> {
             topic,
             initial,
             fold,
+            refused,
         } = source;
         let session = acquire_session(ctx, &broker).await?;
         let value = Arc::new(Self {
@@ -123,6 +127,7 @@ impl<T: Copy + Send + Sync + 'static> TopicValue<T> {
                 next_id: 0,
             }),
             session: Mutex::new(None),
+            refused,
         });
         // The handler holds the value weakly: the resource, not its subscription, keeps it
         let weak = Arc::downgrade(&value);
@@ -152,6 +157,12 @@ impl<T: Copy + Send + Sync + 'static> TopicValue<T> {
                 watcher(value);
             }
         }
+    }
+
+    /// Counts the messages that could not be read, since it opened: every holder's, since
+    /// they are the same entity.
+    pub fn refused(&self) -> &Counter {
+        &self.refused
     }
 
     /// The value now.

@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ndarray::ArrayView2;
 use rasl_graph::{Acquired, Edge, FrameHeader, NodeError, PortIo, ShowTime, TickContext};
@@ -14,6 +14,7 @@ use crate::diagnostics::{push_sample, TickTrace, TimingStats};
 use crate::fade::FadeSet;
 use crate::ledger::NodeEventKind;
 use crate::lifecycle::{NodeMap, NodePorts, OutSlot};
+use crate::measure::FailureCause;
 use crate::monitor::NodeMonitor;
 use crate::panic::catch;
 use crate::plan::{InputProgram, PortKey, RunPlan};
@@ -24,6 +25,21 @@ use crate::trash::Trash;
 /// The error a node's panic counts as.
 pub(crate) fn panicked(message: &str) -> NodeError {
     NodeError::new(format!("panicked: {message}"))
+}
+
+/// How long one pull of a node took.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PullTime {
+    /// Filling its inputs and running it.
+    whole: Duration,
+    /// Filling its inputs.
+    inputs: Duration,
+}
+
+impl PullTime {
+    fn whole_ms(self) -> f64 {
+        self.whole.as_secs_f64() * 1000.0
+    }
 }
 
 /// A node's pull failed. Already recorded against that node; it only ends the pull of the
@@ -538,12 +554,13 @@ impl Executor {
         nodes: &NodeMap,
         id: &Arc<str>,
         error: &NodeError,
-        elapsed_ms: f64,
+        cause: FailureCause,
+        time: PullTime,
     ) {
         if let Some(observer) = self.observer.as_deref_mut() {
             observer.failed(id, error);
         }
-        let consecutive = self.monitor.record_failure(id, error, elapsed_ms);
+        let consecutive = self.monitor.record_failure(id, error, time.whole_ms());
         if consecutive == 1 {
             tracing::error!(node_id = %id, error = %error, "pull_failed");
         }
@@ -557,6 +574,8 @@ impl Executor {
             } else {
                 NodeEventKind::Failed
             };
+            runtime.cell.meters.pulled(time.whole, time.inputs);
+            runtime.cell.pull_failed(cause);
             runtime.record(kind, consecutive);
         }
         if disabled {
@@ -592,10 +611,17 @@ impl Executor {
                 continue;
             }
             let source = Arc::clone(&edge.source);
-            self.pull_node(nodes, &source, tick)?;
+            let pulled = self.pull_node(nodes, &source, tick);
+            if pulled.is_err() {
+                if let Some(runtime) = nodes.get(id) {
+                    runtime.cell.meters.abandoned();
+                }
+            }
+            pulled?;
         }
 
         let started = Instant::now();
+        let mut inputs = Duration::ZERO;
         // Fill each input port; a frame the port cannot take fails the node
         if let Some(mut programs) = self.routing.programs.remove(id) {
             let mut failure = None;
@@ -604,7 +630,8 @@ impl Executor {
                 for (port, program) in programs.iter_mut() {
                     let populated =
                         catch(|| program.populate(&|n, p, b| self.resolve(id, n, p, b)))
-                            .unwrap_or_else(|m| Err(panicked(&m)));
+                            .map_err(|m| (FailureCause::Panic, panicked(&m)))
+                            .and_then(|r| r.map_err(|e| (FailureCause::Input, e)));
                     match populated {
                         Ok(mut frame) => {
                             // A sink input fading after a plan update takes the mix instead
@@ -634,9 +661,13 @@ impl Executor {
                 }
             }
             self.routing.programs.insert(Arc::clone(id), programs);
-            if let Some(error) = failure {
-                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-                self.node_failed(nodes, id, &error, elapsed);
+            inputs = started.elapsed();
+            if let Some((cause, error)) = failure {
+                let time = PullTime {
+                    whole: inputs,
+                    inputs,
+                };
+                self.node_failed(nodes, id, &error, cause, time);
                 return Err(NodeFailed(Arc::clone(id)));
             }
         }
@@ -680,8 +711,9 @@ impl Executor {
             };
             // A panic is the node failing, as an exception is in Python
             let result = catch(|| runtime.node.pull(&node_tick, &mut io))
-                .unwrap_or_else(|m| Err(panicked(&m)));
-            if let Err(error) = result {
+                .map_err(|m| (FailureCause::Panic, panicked(&m)))
+                .and_then(|r| r.map_err(|e| (FailureCause::Pull, e)));
+            if let Err((cause, error)) = result {
                 // What the failed pull produced is never published (rasl-v1e)
                 Self::settle_outputs(
                     &mut runtime.ports,
@@ -690,13 +722,21 @@ impl Executor {
                     false,
                     None,
                 );
-                let elapsed = started.elapsed().as_secs_f64() * 1000.0;
-                self.node_failed(nodes, id, &error, elapsed);
+                let time = PullTime {
+                    whole: started.elapsed(),
+                    inputs,
+                };
+                self.node_failed(nodes, id, &error, cause, time);
                 return Err(NodeFailed(Arc::clone(id)));
             }
         }
 
-        let pull_ms = started.elapsed().as_secs_f64() * 1000.0;
+        let time = PullTime {
+            whole: started.elapsed(),
+            inputs,
+        };
+        let pull_ms = time.whole_ms();
+        runtime.cell.meters.pulled(time.whole, time.inputs);
         let ended = self.monitor.record_success(id, pull_ms);
         if ended > 0 {
             if let Some(runtime) = nodes.get(id) {

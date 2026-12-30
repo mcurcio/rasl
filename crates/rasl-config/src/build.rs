@@ -204,6 +204,12 @@ fn set_clocks(
             rate: clock.rate,
         });
         ids.insert(&clock.path_id, ClockId::from_index(plan.clocks.len()));
+        if let Some(graph_type) = &clock.graph_type {
+            plan.graph_types.insert(
+                Arc::from(clock.path_id.as_str()),
+                Arc::from(graph_type.as_str()),
+            );
+        }
     }
     for clock in &expansion.clocks {
         let Some((node, port, line)) = &clock.input else {

@@ -20,9 +20,9 @@ use std::sync::Arc;
 
 use rasl_graph::node::config::{node_config_schema, parse_node_config};
 use rasl_graph::{
-    get_node_type, register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase,
-    NodeConfigError, NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PlanView,
-    PlanWarning, PortSpecs, Wiring,
+    get_node_type, register_node, BaseNodeConfig, ConfigValue, Counter, InputPortSpec, Node,
+    NodeBase, NodeConfigError, NodeContext, NodeCount, NodeError, NodeKind, NodeType,
+    OutputPortSpec, PlanView, PlanWarning, PortSpecs, Wiring,
 };
 use rasl_signal::Frame;
 use serde::Deserialize;
@@ -95,7 +95,7 @@ pub fn read_on_off(payload: &[u8]) -> Result<Option<bool>, String> {
 
 /// Keeps the last on or off; a message that is neither changes nothing, and a run of
 /// unreadable ones is logged once.
-fn follow(entity_id: String) -> Fold<bool> {
+fn follow(entity_id: String, refusals: Counter) -> Fold<bool> {
     let refused = AtomicBool::new(false);
     Box::new(move |on, message| match read_on_off(&message.payload) {
         Ok(state) => {
@@ -103,6 +103,7 @@ fn follow(entity_id: String) -> Fold<bool> {
             state.filter(|new| *new != on)
         }
         Err(e) => {
+            refusals.inc();
             if !refused.swap(true, Ordering::SeqCst) {
                 tracing::warn!(event = "hass_state_refused", entity = %entity_id, error = %e);
             }
@@ -215,15 +216,21 @@ impl Node for HassStateNode {
     /// broker.
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.release().await;
+        let refused = Counter::default();
         let source = TopicSource {
             broker: self.broker.clone(),
             topic: self.topic.clone(),
             initial: || false,
-            fold: follow(self.entity_id.clone()),
+            fold: follow(self.entity_id.clone(), refused.clone()),
+            refused,
         };
         let mut held = TopicValue::hold(ctx, STATE_KIND, source)
             .await
             .map_err(|e| NodeError::new(e.0))?;
+        ctx.report(
+            NodeCount::Problem("hass_state_refused"),
+            held.value().refused(),
+        );
         if let Some(pusher) = ctx.pusher(ON) {
             let topic: Arc<str> = format!("homeassistant.state.{}", self.base.id()).into();
             let metadata = Arc::clone(self.base.metadata_arc());

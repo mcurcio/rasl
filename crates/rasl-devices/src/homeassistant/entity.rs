@@ -22,7 +22,7 @@ use std::sync::Arc;
 use rasl_graph::node::config::{node_config_schema, parse_config, parse_node_config};
 use rasl_graph::{
     get_node_type, BaseNodeConfig, ConfigValue, NodeConfigError, NodeContext, NodeError, PlanView,
-    PlanWarning,
+    PlanWarning, Problems,
 };
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
@@ -638,6 +638,7 @@ pub struct HassEntity {
     /// Its discovery topic and config (JSON); `None` for one Home Assistant does not discover.
     discovery: Option<(String, Arc<[u8]>)>,
     open: Option<Open>,
+    problems: Problems,
 }
 
 impl HassEntity {
@@ -670,6 +671,7 @@ impl HassEntity {
             config,
             discovery,
             open: None,
+            problems: Problems::new(&["hass_entity_offline", "hass_discovery_refused"]),
         }
     }
 
@@ -718,17 +720,21 @@ impl HassEntity {
         let unique_id = self.config.identity.unique_id();
         let broker = self.config.broker.describe().to_string();
         let span = ctx.span.clone();
+        self.problems.report(ctx);
+        let problems = self.problems.clone();
         let watch = session.watch(Arc::new(move |connected| {
             if connected {
                 was_connected.store(true, Ordering::SeqCst);
                 let session = &listener_publisher.session;
                 if let Some((topic, config)) = &discovery {
                     if let Err(e) = session.publish(topic, config, true) {
+                        problems.count("hass_discovery_refused");
                         tracing::error!(parent: &span, event = "hass_discovery_refused", error = %e);
                     }
                 }
                 on_connected(&listener_publisher);
             } else if was_connected.swap(false, Ordering::SeqCst) {
+                problems.count("hass_entity_offline");
                 tracing::warn!(parent: &span, event = "hass_entity_offline",
                     entity = %unique_id, broker = %broker);
             }

@@ -3,6 +3,7 @@
 pub mod base;
 pub mod config;
 pub mod context;
+pub mod count;
 pub mod error;
 pub mod io;
 pub mod registry;

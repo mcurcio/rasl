@@ -82,7 +82,11 @@ fn its_input_takes_exactly_one_colour() {
 
 #[test]
 fn test_a_frame_of_more_than_one_row_is_dropped_and_logged_once_per_count() {
-    let mut node = super::RgbRow::new(tracing::Span::none(), std::sync::Arc::default());
+    let mut node = super::RgbRow::new(
+        tracing::Span::none(),
+        super::SinkStats::new(&super::PROBLEMS),
+        std::sync::Arc::default(),
+    );
     let two = rows(&[[0.0; 3]; 2]);
     let three = rows(&[[0.0; 3]; 3]);
     let one = rows(&[[1.0; 3]]);
@@ -111,7 +115,7 @@ fn test_a_frame_of_more_than_one_row_is_dropped_and_logged_once_per_count() {
 async fn test_an_unreachable_device_logs_once_never_raises_and_recovers() {
     let port = closed_port();
     let mut node = lamp("127.0.0.1", port);
-    let ctx = crate::testutil::io_context("lamp");
+    let (ctx, counts) = crate::testutil::counting(crate::testutil::io_context("lamp"));
     node.start(&ctx).await.unwrap();
     for _ in 0..10 {
         pull_once(&mut node, rows(&[[1.0, 0.0, 0.0]])).await;
@@ -129,6 +133,9 @@ async fn test_an_unreachable_device_logs_once_never_raises_and_recovers() {
         datagrams.push(buf[..n].to_vec());
     }
     node.stop(&ctx).await.unwrap();
+    // Logged once, counted every time
+    let failed = counts.get(rasl_graph::NodeCount::Problem("govee_send_failed"));
+    assert!(failed > 1, "{failed}");
     assert_eq!(
         node.events.count("govee_send_failed"),
         1,

@@ -32,6 +32,7 @@ struct Started {
     lease: SessionLease,
     pushes: Arc<Pushes>,
     ctx: NodeContext,
+    counts: crate::testutil::Counts,
 }
 
 async fn started(registry: &Arc<ResourceRegistry>) -> Started {
@@ -43,7 +44,7 @@ async fn started_wired(registry: &Arc<ResourceRegistry>, inputs: &[&str]) -> Sta
     let mut node = HassSwitchNode::new(HassSwitchNode::parse(&settings()).unwrap());
     let (fake, lease) = share_fake(registry, node.entity()).await;
     let pushes = Pushes::new();
-    let ctx = wired_context(registry, "fan", &pushes, inputs);
+    let (ctx, counts) = crate::testutil::counting(wired_context(registry, "fan", &pushes, inputs));
     node.start(&ctx).await.unwrap();
     Started {
         node,
@@ -51,6 +52,7 @@ async fn started_wired(registry: &Arc<ResourceRegistry>, inputs: &[&str]) -> Sta
         lease,
         pushes,
         ctx,
+        counts,
     }
 }
 
@@ -108,6 +110,8 @@ async fn test_a_command_sets_the_output_and_is_echoed_retained() {
     let batches = s.pushes.batches().len();
     s.fake.peer_publish(COMMAND, b"maybe", false);
     assert_eq!(s.pushes.batches().len(), batches);
+    let refused = rasl_graph::NodeCount::Problem("hass_command_refused");
+    assert_eq!(s.counts.get(refused), 1);
     s.stop().await;
 }
 

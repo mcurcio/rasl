@@ -34,7 +34,8 @@ use std::sync::{Arc, Mutex, Weak};
 
 use rasl_graph::mailbox::{mailbox, Bell, Mailbox, MailboxReader};
 use rasl_graph::{
-    EndOfTick, Lease, NodeContext, PushRefusal, Pusher, ResourceError, ResourceKey, TickContext,
+    Counter, EndOfTick, Lease, NodeContext, NodeCount, Problems, PushRefusal, Pusher,
+    ResourceError, ResourceKey, TickContext,
 };
 use rasl_signal::{Frame, RollingCounter};
 use rasl_units::py_repr_str;
@@ -1015,15 +1016,36 @@ pub enum SendError {
     Protocol(#[from] protocol::ProtocolError),
 }
 
-/// The first send failure of an output since its node last looked, written by the
-/// sender's task and taken by the node's next pull.
-#[derive(Default)]
-struct Failure(Mutex<Option<String>>);
+/// What the sender's task tells of one output's sends: the first failure since its node last
+/// looked, taken by the node's next pull, and the counts the node reports.
+struct Outcome {
+    failure: Mutex<Option<String>>,
+    sent: Counter,
+    skipped: Counter,
+    problems: Problems,
+}
 
-impl Failure {
-    /// Record `error` unless one is already waiting.
-    fn set(&self, error: &SendError) {
-        let mut slot = self.0.lock().expect("lock");
+/// A packet the socket's full buffer dropped, as an output counts it.
+const BUFFER_FULL: &str = "sacn_buffer_full";
+/// A packet that failed to send, as an output counts it.
+const SEND_FAILED: &str = "sacn_send_failed";
+
+impl Default for Outcome {
+    fn default() -> Self {
+        Self {
+            failure: Mutex::default(),
+            sent: Counter::default(),
+            skipped: Counter::default(),
+            problems: Problems::new(&[BUFFER_FULL, SEND_FAILED]),
+        }
+    }
+}
+
+impl Outcome {
+    /// Record `error`, and keep it for the node unless one is already waiting.
+    fn failed(&self, error: &SendError) {
+        self.problems.count(SEND_FAILED);
+        let mut slot = self.failure.lock().expect("lock");
         if slot.is_none() {
             *slot = Some(error.to_string());
         }
@@ -1031,8 +1053,11 @@ impl Failure {
 
     /// The waiting failure. Never waits for the lock: if the sender's task holds it, the
     /// failure is taken by a later pull.
-    fn take(&self) -> Option<String> {
-        self.0.try_lock().ok().and_then(|mut slot| slot.take())
+    fn take_failure(&self) -> Option<String> {
+        self.failure
+            .try_lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
     }
 }
 
@@ -1056,6 +1081,8 @@ struct DataSend {
     sync: u16,
     /// The tick it was staged in.
     staged: u64,
+    /// Which of its output's packets it is, from 1.
+    number: u64,
 }
 
 impl DataSend {
@@ -1123,8 +1150,8 @@ enum Command {
     Terminate(u64),
     /// Replace the socket (tests).
     SetSocket(Box<dyn SendSocket>),
-    /// Where an output's send failures are reported.
-    Register(u64, Arc<Failure>),
+    /// Where an output's sends are reported.
+    Register(u64, Arc<Outcome>),
     /// Set an output's next sequence number (tests).
     SetSequence(u64, u8),
     /// Answer once everything published before it is sent (tests).
@@ -1362,11 +1389,15 @@ impl EndOfTick for SacnSender {
                 *pending = batch.sends;
                 pending.clear();
             }
-            None => mailbox.put(|slot| {
-                slot.number = number;
-                slot.sends.clear();
-                slot.sends.extend_from_slice(pending);
-            }),
+            // What a replaced tick held and this one does not is counted by the task, per
+            // output, from the packets' numbers
+            None => {
+                mailbox.put(|slot| {
+                    slot.number = number;
+                    slot.sends.clear();
+                    slot.sends.extend_from_slice(pending);
+                });
+            }
         }
         self.published.store(number, Ordering::Release);
         Ok(())
@@ -1403,6 +1434,9 @@ struct OutputIo {
     sequence: u8,
     /// The tick its newest sent packet was staged in: an older one is never sent after it.
     staged: u64,
+    /// The number of its newest packet read ([`DataSend::number`]): a gap is packets newer
+    /// ones replaced before the task read them.
+    number: u64,
     /// The last data packet it sent, for its stream-terminated packets.
     last: Option<DataSend>,
 }
@@ -1426,8 +1460,8 @@ struct SenderCore {
     /// Outputs terminated, and the tick they were terminated in: data they staged after
     /// closing is not sent. Forgotten a few ticks later.
     closed: HashMap<u64, u64>,
-    /// Where each open output's failures are reported.
-    failures: HashMap<u64, Arc<Failure>>,
+    /// Where each open output's sends are reported.
+    outcomes: HashMap<u64, Arc<Outcome>>,
     last_tick: u64,
     dropped: Arc<AtomicU64>,
     /// The newest tick read, for the show side.
@@ -1449,7 +1483,7 @@ impl SenderCore {
             sync_sequence: HashMap::new(),
             outputs: HashMap::new(),
             closed: HashMap::new(),
-            failures: HashMap::new(),
+            outcomes: HashMap::new(),
             last_tick: 0,
             dropped,
             read,
@@ -1458,14 +1492,14 @@ impl SenderCore {
     }
 
     /// Send one packet to `destination` or else `universe`'s multicast group. A full
-    /// buffer drops it (counted).
+    /// buffer drops it (counted); returns whether it went.
     fn send_to(
         &mut self,
         packet: &[u8],
         universe: u16,
         destination: Option<IpAddr>,
         ttl: u32,
-    ) -> Result<(), SendError> {
+    ) -> Result<bool, SendError> {
         let Some(socket) = self.socket.as_ref() else {
             return Err(
                 io::Error::new(io::ErrorKind::NotConnected, "sACN sender is closed").into(),
@@ -1483,10 +1517,10 @@ impl SenderCore {
             }
         };
         match socket.send_to(packet, SocketAddr::new(ip, protocol::E131_PORT)) {
-            Ok(_) => Ok(()),
+            Ok(_) => Ok(true),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
-                Ok(())
+                Ok(false)
             }
             Err(e) => Err(e.into()),
         }
@@ -1520,6 +1554,8 @@ impl SenderCore {
                 continue;
             }
             io.staged = send.staged;
+            let skipped = send.number.saturating_sub(io.number + 1);
+            io.number = send.number;
             let sequence = io.next_sequence();
             let options = protocol::DataOptions {
                 sync_address: send.sync,
@@ -1536,10 +1572,15 @@ impl SenderCore {
             )
             .map_err(SendError::from)
             .and_then(|packet| self.send_to(&packet, send.universe, send.address, send.ttl));
-            if let Err(e) = result {
-                if let Some(failure) = self.failures.get(&send.output) {
-                    failure.set(&e);
+            if let Some(outcome) = self.outcomes.get(&send.output) {
+                outcome.skipped.add(skipped);
+                match &result {
+                    Ok(true) => outcome.sent.inc(),
+                    Ok(false) => outcome.problems.count(BUFFER_FULL),
+                    Err(e) => outcome.failed(e),
                 }
+            }
+            if let Err(e) = result {
                 self.log.failed(send.universe, &e);
             }
             self.outputs.entry(send.output).or_default().last = Some(*send);
@@ -1577,7 +1618,7 @@ impl SenderCore {
     /// Send an output's three stream-terminated packets if it ever sent data, and forget it.
     fn terminate(&mut self, output: u64) {
         self.closed.insert(output, self.last_tick);
-        self.failures.remove(&output);
+        self.outcomes.remove(&output);
         let Some(mut io) = self.outputs.remove(&output) else {
             return;
         };
@@ -1619,8 +1660,8 @@ impl SenderCore {
             Command::SetSequence(output, sequence) => {
                 self.outputs.entry(output).or_default().sequence = sequence;
             }
-            Command::Register(output, failure) => {
-                self.failures.insert(output, failure);
+            Command::Register(output, outcome) => {
+                self.outcomes.insert(output, outcome);
             }
             Command::Flush(ack) => {
                 let _ = ack.send(());
@@ -1744,7 +1785,9 @@ pub struct SacnOutput {
     /// The destination as configured (`None`: the multicast group).
     pub destination: Option<String>,
     address: Option<IpAddr>,
-    failure: Arc<Failure>,
+    outcome: Arc<Outcome>,
+    /// Packets staged.
+    offered: Counter,
 }
 
 impl std::fmt::Debug for SacnOutput {
@@ -1791,11 +1834,12 @@ impl SacnOutput {
                     universe,
                     destination: dest,
                     address,
-                    failure: Arc::default(),
+                    outcome: Arc::default(),
+                    offered: Counter::default(),
                 };
                 output
                     .sender
-                    .command(Command::Register(output.id, Arc::clone(&output.failure)));
+                    .command(Command::Register(output.id, Arc::clone(&output.outcome)));
                 Ok(Arc::new(output))
             },
             |output: Arc<SacnOutput>| async move { output.terminate() },
@@ -1811,6 +1855,16 @@ impl SacnOutput {
     /// The destination resolved once when the output opened (`None`: multicast).
     pub fn address(&self) -> Option<IpAddr> {
         self.address
+    }
+
+    /// Report what this output staged, sent and skipped, and its problems, as `ctx`'s
+    /// node's. The counts are the output's: nodes that send to one universe and destination
+    /// share it, and each reports all of them.
+    pub fn report(&self, ctx: &NodeContext) {
+        ctx.report(NodeCount::FramesOffered, &self.offered);
+        ctx.report(NodeCount::FramesSent, &self.outcome.sent);
+        ctx.report(NodeCount::FramesSkipped, &self.outcome.skipped);
+        self.outcome.problems.report(ctx);
     }
 
     /// Set the next sequence number (tests).
@@ -1865,12 +1919,16 @@ impl SacnOutput {
             ttl,
             sync: sync_universe,
             staged: 0,
+            number: 0,
         };
         send.slots[..slots.len()].copy_from_slice(slots);
         send.source_name[..source_name.len()].copy_from_slice(source_name.as_bytes());
+        self.offered.inc();
+        // Only the show thread sends on an output, so no other packet takes this number
+        send.number = self.offered.get();
         self.sender.stage(send);
         // Staged first: an earlier packet's failure never costs this one
-        if let Some(error) = self.failure.take() {
+        if let Some(error) = self.outcome.take_failure() {
             return Err(io::Error::other(error).into());
         }
         Ok(())

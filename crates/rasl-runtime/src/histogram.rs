@@ -11,6 +11,7 @@ const BUCKETS: usize = 61 * 16;
 pub struct LatencyHistogram {
     counts: [u64; BUCKETS],
     count: u64,
+    sum_ns: u64,
     max_ns: u64,
     /// Values that were negative (early), counted as 0.
     early: u64,
@@ -21,6 +22,7 @@ impl Default for LatencyHistogram {
         Self {
             counts: [0; BUCKETS],
             count: 0,
+            sum_ns: 0,
             max_ns: 0,
             early: 0,
         }
@@ -70,6 +72,7 @@ impl LatencyHistogram {
         };
         self.counts[index(ns)] += 1;
         self.count += 1;
+        self.sum_ns = self.sum_ns.saturating_add(ns);
         self.max_ns = self.max_ns.max(ns);
     }
 
@@ -86,6 +89,27 @@ impl LatencyHistogram {
     /// The exact largest value, milliseconds.
     pub fn max_ms(&self) -> f64 {
         self.max_ns as f64 / 1e6
+    }
+
+    /// The values at most each of `bounds` (seconds, rising), and their sum. A bound inside
+    /// one of this histogram's own buckets leaves that whole bucket to the next bound, so a
+    /// value up to 1/16 below a bound may be counted only in the next.
+    pub fn durations(&self, bounds: &[f64]) -> crate::Durations {
+        let mut buckets = Vec::with_capacity(bounds.len());
+        let (mut i, mut seen) = (0, 0);
+        for bound in bounds {
+            let bound_ns = (bound * 1e9).round() as u64;
+            while i < BUCKETS && upper(i) <= bound_ns {
+                seen += self.counts[i];
+                i += 1;
+            }
+            buckets.push((*bound, seen));
+        }
+        crate::Durations {
+            buckets,
+            count: self.count,
+            sum_seconds: self.sum_ns as f64 / 1e9,
+        }
     }
 
     /// The value at quantile `q` (0 to 1), milliseconds: the top of its bucket (at most
@@ -114,6 +138,18 @@ impl LatencyHistogram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_durations_count_the_values_at_most_each_bound() {
+        let mut histogram = LatencyHistogram::default();
+        for ms in [-1.0, 0.05, 0.9, 3.0, 400.0] {
+            histogram.record_ms(ms);
+        }
+        let read = histogram.durations(&[1e-4, 1e-3, 5e-3]);
+        assert_eq!(read.buckets, [(1e-4, 2), (1e-3, 3), (5e-3, 4)]);
+        assert_eq!(read.count, 5);
+        assert!((read.sum_seconds - 0.403_95).abs() < 1e-9);
+    }
 
     #[test]
     fn test_every_value_lands_in_a_bucket_that_holds_it() {

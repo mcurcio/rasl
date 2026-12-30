@@ -2,9 +2,13 @@
 //! ports how the plan connects them. A port of `runtime/lifecycle.py`.
 
 use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Instant;
 
-use rasl_graph::{Node, NodeContext, NodeError, OutputBuffers, Pusher};
+use rasl_graph::{Node, NodeContext, NodeCount, NodeError, OutputBuffers, Pusher};
 use rasl_signal::{Frame, PayloadType};
 use tokio::task::AbortHandle;
 
@@ -291,6 +295,23 @@ pub(crate) fn bind_ports(plan: &RunPlan, nodes: &mut NodeMap) {
     }
 }
 
+/// A node's background task, with every poll of it timed into the node's account.
+struct Metered<'a> {
+    task: rasl_graph::BackgroundTask,
+    cell: &'a NodeCell,
+}
+
+impl Future for Metered<'_> {
+    type Output = ();
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let started = Instant::now();
+        let polled = self.task.as_mut().poll(cx);
+        self.cell.meters.polled(started.elapsed());
+        polled
+    }
+}
+
 /// Give a node its context and start it. The node counts as started before its `start`
 /// runs, so one whose start fails is still stopped.
 pub(crate) async fn start_node(
@@ -308,12 +329,21 @@ pub(crate) async fn start_node(
     let background = Arc::clone(&runtime.background);
     let cell = Arc::clone(&runtime.cell);
     let node_id = Arc::clone(id);
+    let reported = Arc::clone(&cell);
     let pushers: HashMap<Arc<str>, Pusher> = runtime
         .ports
         .outputs
         .iter()
-        .filter_map(|o| Some((Arc::clone(&o.name), hub.pusher(o.push_slot?))))
+        .filter_map(|o| {
+            let pusher = hub.pusher(o.push_slot?);
+            let pushed = cell.meters.pushed.clone();
+            Some((Arc::clone(&o.name), pusher.counted(pushed)))
+        })
         .collect();
+    if !pushers.is_empty() {
+        cell.meters
+            .report(NodeCount::FramesPushed, cell.meters.pushed.clone());
+    }
     let ctx_clock = Arc::clone(clock);
     let ctx = NodeContext::new(
         Arc::clone(id),
@@ -324,9 +354,15 @@ pub(crate) async fn start_node(
             // counted until its future is dropped (finished, or aborted at stop)
             let node_id = Arc::clone(&node_id);
             let counted = cell.task_started();
+            let metered = Arc::clone(&cell);
             let task = async move {
                 let _counted = counted;
+                let task = Metered {
+                    task,
+                    cell: &metered,
+                };
                 if let Err(message) = crate::panic::catch_async(task).await {
+                    metered.meters.task_panicked();
                     tracing::error!(node_id = %node_id, error = %message, "node_task_panicked");
                 }
             };
@@ -336,7 +372,8 @@ pub(crate) async fn start_node(
         move |port| pushers.get(port).cloned(),
     )
     .with_clock(Arc::new(move || ctx_clock.now()))
-    .with_bell(bell.clone());
+    .with_bell(bell.clone())
+    .with_report(move |count, counter| reported.meters.report(count, counter));
     runtime.ctx = Some(ctx.clone());
     runtime.stopped = false;
     runtime.last_invoke_time = clock.now();

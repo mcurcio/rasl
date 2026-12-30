@@ -99,6 +99,9 @@ pub struct TimingStats {
     /// How late every tick ran (its wake-up after its due time), for the tail: p99.99 and
     /// the maximum, which `latency_samples` (the last 100) cannot show.
     pub lateness: crate::histogram::LatencyHistogram,
+    /// How long every tick's work took: its pulls and everything the runtime does around
+    /// them, wall time.
+    pub tick_duration: crate::histogram::LatencyHistogram,
     /// Due times each rate driver skipped because it had fallen behind.
     pub dropped_ticks: BTreeMap<String, u64>,
     /// Dropped since the last log line, by sink (0 for a sink with none since then).
@@ -126,6 +129,7 @@ impl Default for TimingStats {
             late_ticks: 0,
             max_latency_ms: 0.0,
             lateness: crate::histogram::LatencyHistogram::default(),
+            tick_duration: crate::histogram::LatencyHistogram::default(),
             dropped_ticks: BTreeMap::new(),
             dropped_since_report: BTreeMap::new(),
             last_drop_log_time: 0.0,
@@ -195,6 +199,7 @@ impl TimingStats {
         self.late_ticks = other.late_ticks;
         self.max_latency_ms = other.max_latency_ms;
         self.lateness.clone_from(&other.lateness);
+        self.tick_duration.clone_from(&other.tick_duration);
         copy_map(&mut self.dropped_ticks, &other.dropped_ticks, count);
         copy_map(
             &mut self.dropped_since_report,
@@ -311,6 +316,7 @@ impl TimingStats {
             let id = id.as_ref();
             self.sink_target_interval.remove(id);
             self.pull_duration_samples.remove(id);
+            self.node_duration_samples.remove(id);
             self.sink_last_pull.remove(id);
             self.sink_last_target_time.remove(id);
         }

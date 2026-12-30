@@ -419,8 +419,16 @@ to release what it acquired, and tries again later, waiting longer after each fa
 
 `NodeContext` has `node_id`, `span` (a `tracing` span carrying the node's id: log with
 `tracing::info!(parent: &ctx.span, ...)`), `wiring` (which of the node's ports the running plan connects),
-`start_background`, `pusher`, `bell`, `now` and `acquire`. Background tasks are cancelled when the node stops,
+`start_background`, `pusher`, `bell`, `now`, `report` and `acquire`. Background tasks are cancelled when the node stops,
 whether or not `stop` ends them.
+
+Say in `start` what the node counts about itself, and [the metrics](metrics.md) carry it: `ctx.report(count, &counter)`
+hands the runtime a `Counter` the node keeps and adds to (one relaxed atomic add, fine on the show thread). A
+`NodeCount` is `FramesOffered`, `FramesSent` and `FramesSkipped` for a sink, or `Problem(code)` for trouble it
+carries on through, `code` being the event name of the log line that reports it; `Problems` keeps one counter
+for each code a node declares. The runtime itself measures every pull, failure and background task, and counts
+what a `Pusher` pushes. A mailbox's `put` returns whether it replaced a value nobody had read, which for a sink
+is a skipped frame.
 
 `ctx.acquire(key, open, close)` shares things such as sockets between nodes. It returns a `Lease` on the
 resource that `key` (a `ResourceKey { kind, params }`) names: the first node to ask opens it, later ones share

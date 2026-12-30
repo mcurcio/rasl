@@ -29,6 +29,7 @@ pub mod histogram;
 pub mod jitter;
 mod ledger;
 pub mod lifecycle;
+pub mod measure;
 pub mod monitor;
 pub mod panic;
 pub mod plan;
@@ -56,6 +57,7 @@ pub use executor::{Executor, TickObserver};
 pub use histogram::LatencyHistogram;
 pub use ledger::{NodeCounts, NodeEvent, NodeEventKind, NodeState};
 pub use lifecycle::NodeRuntime;
+pub use measure::{Durations, FailureCause, NodeMeasures};
 pub use monitor::{NodeMonitor, NodeStats};
 pub use plan::{
     edge_key, EdgeKey, GraphInput, InputProgram, NamedNode, NewSettings, NodeObjectsError,

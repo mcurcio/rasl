@@ -10,8 +10,9 @@ use std::any::Any;
 use std::sync::Arc;
 
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError,
-    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortSpecs, ResourceError, Wiring,
+    register_node, BaseNodeConfig, ConfigValue, Counter, InputPortSpec, Node, NodeBase,
+    NodeConfigError, NodeContext, NodeCount, NodeError, NodeKind, NodeType, OutputPortSpec,
+    PortSpecs, ResourceError, Wiring,
 };
 use rasl_signal::{Frame, RollingCounter, COUNTER};
 use serde::de::DeserializeOwned;
@@ -82,7 +83,10 @@ fn press_source(
         .clone()
         .ok_or_else(|| ResourceError("a pressable entity has a command topic".into()))?;
     let entity = config.identity.unique_id();
+    let refused = Counter::default();
+    let refusals = refused.clone();
     Ok(TopicSource {
+        refused,
         broker: config.broker.clone(),
         topic,
         initial: RollingCounter::start,
@@ -91,6 +95,7 @@ fn press_source(
                 return Some(count.advanced(1));
             }
             if !m.retained {
+                refusals.inc();
                 tracing::warn!(event = "hass_command_refused", entity = %entity,
                     error = %format!("{:?} is not {:?}", String::from_utf8_lossy(&m.payload),
                         String::from_utf8_lossy(payload)));
@@ -226,6 +231,10 @@ impl<P: Pressable> Node for PressNode<P> {
                 return Err(NodeError::new(e.0));
             }
         };
+        ctx.report(
+            NodeCount::Problem("hass_command_refused"),
+            held.value().refused(),
+        );
         if let Some(pusher) = ctx.pusher(P::OUTPUT) {
             let topic: Arc<str> = P::COMPONENT.frame_topic(self.base.id()).into();
             let metadata = Arc::clone(self.base.metadata_arc());
