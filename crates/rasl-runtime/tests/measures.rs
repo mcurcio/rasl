@@ -35,7 +35,7 @@ async fn a_failing_node_and_the_pulls_it_costs_downstream_are_counted_apart() {
     let source_panics = source.pull_panics.clone();
     // Real time inside the pull, so a duration has to be seen
     *source.during.lock().unwrap() = Some(Box::new(|| {
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(100));
     }));
     let (mut rt, _u) = sim_runtime(
         plan(
@@ -61,7 +61,7 @@ async fn a_failing_node_and_the_pulls_it_costs_downstream_are_counted_apart() {
 
     let source = measures(&rt, "source");
     assert_eq!(source.pulls.count, 3, "failed pulls are timed too");
-    assert!(source.pulls.sum_seconds >= 0.06, "{source:?}");
+    assert!(source.pulls.sum_seconds >= 0.3, "{source:?}");
     assert_eq!(failures(&source), [0, 1, 1], "input, pull, panic");
     assert_eq!(source.abandoned, 0);
     assert!((source.last_failure_at.unwrap() - 0.2).abs() < 1e-9);
@@ -69,8 +69,8 @@ async fn a_failing_node_and_the_pulls_it_costs_downstream_are_counted_apart() {
         let node = measures(&rt, id);
         assert_eq!((node.pulls.count, node.abandoned), (1, 2), "{id}");
         assert_eq!((failures(&node), node.last_failure_at), ([0; 3], None));
-        // Its own time only, not the 20 ms its source took
-        assert!(node.pulls.sum_seconds < 0.02, "{id}: {node:?}");
+        // Its own time only, not the 100 ms its source took
+        assert!(node.pulls.sum_seconds < 0.1, "{id}: {node:?}");
     }
 }
 

@@ -134,7 +134,7 @@ pub struct LifxSinkNode {
 }
 
 /// The problems the sink counts, by their log events' names.
-const PROBLEMS: [&str; 10] = [
+const PROBLEMS: [&str; 11] = [
     "lifx_client_start_failed",
     "lifx_target_unresolved",
     "lifx_invalid_payload",
@@ -145,6 +145,7 @@ const PROBLEMS: [&str; 10] = [
     check::UNKNOWN,
     check::NO_ANSWER,
     check::FAILED,
+    check::REFUSED,
 ];
 
 impl LifxSinkNode {
@@ -343,8 +344,8 @@ impl Node for LifxSinkNode {
         // count the input had
         let rows = matrix.data().nrows();
         let keep = if rows == self.targets { rows } else { 1 };
-        let replaced = outbox.put(|slot| slot.fill_rows(matrix, keep));
-        self.stats.handed(replaced);
+        self.stats
+            .hand_over(|| outbox.put(|slot| slot.fill_rows(matrix, keep)));
         Ok(())
     }
 
@@ -393,7 +394,10 @@ pub(crate) fn to_hsbk(payload: &MatrixPayload) -> Result<MatrixPayload, rasl_col
 impl LifxOutlet {
     /// The input as HSBK, or `None` (logged) when it does not convert to 4 channels.
     fn hsbk_of(&self, raw: &RawMatrix) -> Option<MatrixPayload> {
-        let payload = raw.payload()?;
+        let Some(payload) = raw.payload() else {
+            self.stats.met("lifx_invalid_payload");
+            return None;
+        };
         let hsbk = match to_hsbk(&payload) {
             Ok(hsbk) => hsbk,
             Err(e) => {
@@ -418,9 +422,8 @@ impl Outlet for LifxOutlet {
     type Item = RawMatrix;
 
     /// Convert to HSBK and send each target its row: one row per target, one row to all,
-    /// or the first row to a single target. A send error counts the frame as sent (Python's
-    /// datagram transport hands it to `error_received`, a no-op) and is logged at most once
-    /// per `log_unresolved_interval_s` per target, with the count since the last log: a
+    /// or the first row to a single target. The frame counts as sent if every target that is
+    /// not refused took its row. A send error is counted, and logged at most once per `log_unresolved_interval_s` per target, with the count since the last log: a
     /// connected socket to a closed port fails every other send, so a streak flag flaps.
     async fn send(&mut self, raw: &RawMatrix) {
         let Some(hsbk) = self.hsbk_of(raw) else {
@@ -431,15 +434,16 @@ impl Outlet for LifxOutlet {
         let count = self.clients.len();
         let fits = rows == count || rows == 1 || count == 1;
         if rows == 0 || !fits {
+            self.stats.met("lifx_payload_light_mismatch");
             if rows != 0 {
-                self.stats.met("lifx_payload_light_mismatch");
                 tracing::warn!(parent: &self.span, event = "lifx_payload_light_mismatch", rows, targets = count);
                 self.events
                     .note("lifx_payload_light_mismatch", format!("{rows} {count}"));
             }
             return;
         }
-        let mut sent_any = false;
+        let mut tried = false;
+        let mut failed = false;
         let Self {
             clients,
             gates,
@@ -464,9 +468,11 @@ impl Outlet for LifxOutlet {
             let row: Vec<f32> = data.row(row_index).to_vec();
             let Some([hue, saturation, brightness, kelvin]) = LifxSinkNode::row_to_lifx_color(&row)
             else {
+                failed = true;
+                stats.met("lifx_channel_mismatch");
                 continue;
             };
-            sent_any = true;
+            tried = true;
             let result = client.send_set_color(SetColor {
                 hue,
                 saturation,
@@ -475,6 +481,7 @@ impl Outlet for LifxOutlet {
                 duration_ms: *duration_ms,
             });
             if let Err(e) = result {
+                failed = true;
                 client.errors_since_log += 1;
                 stats.met("lifx_send_failed");
                 let now = monotonic();
@@ -490,7 +497,10 @@ impl Outlet for LifxOutlet {
                 }
             }
         }
-        if sent_any {
+        if !tried && !failed {
+            // Every target is refused
+            self.stats.met(check::REFUSED);
+        } else if !failed {
             self.stats.sent_one();
         }
     }

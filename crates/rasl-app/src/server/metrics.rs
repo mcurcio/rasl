@@ -106,9 +106,10 @@ impl Scrape {
             .filter_map(|node| Some((labels(node), self.nodes.get(node.id.as_str())?)))
     }
 
-    /// `at` on the runtime's clock as Unix seconds.
+    /// `at` on the runtime's clock as Unix seconds, to 0.1 s: the two clocks are read one
+    /// after the other, and the same moment must not move from scrape to scrape.
     fn unix(&self, at: f64) -> f64 {
-        self.unix_now - (self.now - at)
+        ((self.unix_now - (self.now - at)) * 10.0).round() / 10.0
     }
 
     fn encode_nodes(&self, out: &mut Out<'_>) -> fmt::Result {

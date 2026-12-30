@@ -227,3 +227,29 @@ async fn frames_a_busy_sink_never_tried_to_send_are_counted_as_skipped() {
     assert_eq!(counts.get(NodeCount::Problem("ddp_send_error")), 0);
     node.stop(&ctx).await.unwrap();
 }
+
+#[tokio::test]
+async fn a_frame_with_nowhere_to_go_says_why_every_time() {
+    use rasl_graph::NodeCount;
+    let mut node = DdpSinkNode::new(
+        DdpSinkConfig::parse(&json!({"id": "leds", "target": "no-such-host.invalid"})).unwrap(),
+    );
+    let (ctx, counts) = crate::testutil::counting(crate::testutil::io_context("leds"));
+    node.start(&ctx).await.unwrap();
+    let mut io = TestIo::for_node(&node);
+    let port = node.inputs().names().next().unwrap().to_string();
+    for n in 1..=3 {
+        io.set(&port, frame(1, 3, &[0.5; 3]));
+        rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while counts.get(NodeCount::Problem("ddp_no_address")) < n {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("counted");
+    }
+    assert_eq!(counts.get(NodeCount::FramesSent), 0);
+    assert_eq!(counts.get(NodeCount::FramesSkipped), 0);
+    node.stop(&ctx).await.unwrap();
+}

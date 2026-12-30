@@ -126,6 +126,11 @@ async fn test_the_current_input_drives_the_state_so_home_assistant_shows_the_gra
     rasl_graph::testing::pull(&mut s.node, &TICK, &mut io).unwrap();
     // The initial state at connect, then the graph's
     until(|| s.fake.on(STATE) == [b"OFF".to_vec(), b"ON".to_vec()]).await;
+    use rasl_graph::NodeCount::{FramesOffered, FramesSent};
+    assert_eq!(
+        (s.counts.get(FramesOffered), s.counts.get(FramesSent)),
+        (1, 1)
+    );
     assert_eq!(pushed(&s.pushes), values(&[("on", 1.0)]));
 
     // The same value again publishes nothing more

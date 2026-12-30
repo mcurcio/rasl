@@ -163,7 +163,7 @@ async fn a_target_port_out_of_range_fails_only_that_target_at_start() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn send_errors_are_logged_at_most_once_per_interval_and_the_frame_counts_as_sent() {
+async fn send_errors_are_logged_at_most_once_per_interval_and_the_frame_does_not_count_as_sent() {
     let mut node = LifxSinkNode::new(
         LifxSinkConfig::parse(
             &json!({"id": "l", "target": format!("127.0.0.1:{}", closed_port()), "check": "off"}),
@@ -171,7 +171,7 @@ async fn send_errors_are_logged_at_most_once_per_interval_and_the_frame_counts_a
         .unwrap(),
     )
     .unwrap();
-    let ctx = crate::testutil::io_context("l");
+    let (ctx, counts) = crate::testutil::counting(crate::testutil::io_context("l"));
     node.start(&ctx).await.unwrap();
     // Pulls further apart than the task's poll, so none is merged into the next
     for _ in 0..5 {
@@ -180,7 +180,37 @@ async fn send_errors_are_logged_at_most_once_per_interval_and_the_frame_counts_a
     }
     // Linux reports the port unreachable on a later send of the connected socket
     assert_eq!(node.events.count("lifx_send_failed"), 1);
-    assert_eq!(node.stats(), (5, 0));
+    let failed = counts.get(rasl_graph::NodeCount::Problem("lifx_send_failed"));
+    assert!(failed > 0);
+    assert_eq!(node.stats(), (5 - failed, failed));
+    node.stop(&ctx).await.unwrap();
+}
+
+/// One target of two takes the frame and the other's socket reports an error: not sent whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_one_of_its_targets_did_not_take_does_not_count_as_sent() {
+    use rasl_graph::NodeCount;
+    let bulb = Device::new();
+    let target = format!(
+        "127.0.0.1:{},127.0.0.1:{}",
+        bulb.addr().port(),
+        closed_port()
+    );
+    let mut node = LifxSinkNode::new(
+        LifxSinkConfig::parse(&json!({"id": "l", "target": target, "check": "off"})).unwrap(),
+    )
+    .unwrap();
+    let (ctx, counts) = crate::testutil::counting(crate::testutil::io_context("l"));
+    node.start(&ctx).await.unwrap();
+    for _ in 0..4 {
+        pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(bulb.arrived(Duration::from_millis(30)).len(), 4);
+    let failed = counts.get(NodeCount::Problem("lifx_send_failed"));
+    assert!(failed > 0);
+    assert_eq!(counts.get(NodeCount::FramesOffered), 4);
+    assert_eq!(counts.get(NodeCount::FramesSent), 4 - failed);
     node.stop(&ctx).await.unwrap();
 }
 
@@ -210,7 +240,7 @@ async fn under_refuse_a_multizone_target_is_dropped_and_the_others_go_on() {
         LifxSinkConfig::parse(&json!({"id": "l", "target": target, "check": "refuse"})).unwrap(),
     )
     .unwrap();
-    let ctx = crate::testutil::io_context("l");
+    let (ctx, counts) = crate::testutil::counting(crate::testutil::io_context("l"));
     node.start(&ctx).await.unwrap();
     // 31 is LIFX Z (multizone), 1 the Original (one colour)
     answer_version(&strip, 31);
@@ -219,6 +249,8 @@ async fn under_refuse_a_multizone_target_is_dropped_and_the_others_go_on() {
     pull(&mut node, hsbk(&[[0.5, 0.5, 0.5, 0.5]])).await;
     assert!(strip.drain(Duration::from_millis(30)).is_empty(), "refused");
     assert_eq!(bulb.arrived(Duration::from_millis(30)).len(), 1);
+    // Every target that is not refused took it
+    assert_eq!(counts.get(rasl_graph::NodeCount::FramesSent), 1);
     node.stop(&ctx).await.unwrap();
 }
 

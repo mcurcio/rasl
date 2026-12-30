@@ -307,3 +307,56 @@ async fn test_device_class_expire_after_and_off_delay_reach_discovery() {
         assert_eq!(e.field.as_deref(), Some(key), "{key} {value}: {e}");
     }
 }
+
+#[tokio::test]
+async fn every_value_is_counted_sent_skipped_or_never_published() {
+    use rasl_graph::NodeCount::{FramesOffered, FramesSent, FramesSkipped, Problem};
+    let registry = Arc::new(ResourceRegistry::new());
+    let mut node =
+        HassBinarySensorNode::new(HassBinarySensorNode::parse(&sensor_settings()).unwrap());
+    let (fake, lease) = share_fake(&registry, node.entity()).await;
+    let (ctx, counts) = crate::testutil::counting(context(&registry, "tv", &Pushes::new()));
+    node.start(&ctx).await.unwrap();
+    let mut io = TestIo::for_node(&node);
+    // The publishing task runs only while the test sleeps
+    let settle = || tokio::time::sleep(Duration::from_millis(20));
+    let read = || {
+        [
+            FramesOffered,
+            FramesSent,
+            FramesSkipped,
+            Problem("mqtt_state_not_published"),
+        ]
+        .map(|c| counts.get(c))
+    };
+    let mut show = |value| {
+        io.set("state", bool_frame(value));
+        rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+    };
+
+    // A value read before the broker connects is sent on the connect, once
+    show(true);
+    settle().await;
+    assert_eq!(read(), [1, 0, 0, 0]);
+    fake.connect();
+    assert_eq!(read(), [1, 1, 0, 0]);
+    fake.disconnect();
+    fake.connect();
+    assert_eq!(read(), [1, 1, 0, 0], "published again, not another frame");
+
+    // Off and on again before the task looks: it skips the off, and the broker has the on
+    show(false);
+    show(true);
+    settle().await;
+    assert_eq!(read(), [3, 2, 1, 0]);
+
+    // Off, then on, with no broker: the off never gets there
+    fake.disconnect();
+    show(false);
+    settle().await;
+    show(true);
+    settle().await;
+    assert_eq!(read(), [5, 3, 1, 1]);
+    node.stop(&ctx).await.unwrap();
+    lease.release().await;
+}

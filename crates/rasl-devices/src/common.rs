@@ -479,10 +479,11 @@ impl SinkStats {
         self.task_ended.load(Ordering::Acquire)
     }
 
-    /// The pull handed a frame over; `replaced` one the sending task never saw.
-    pub(crate) fn handed(&self, replaced: bool) {
+    /// Hand a frame over with `put`, which returns whether it replaced one the sending task
+    /// never saw. Counted as offered first, so the task never counts one sent before it.
+    pub(crate) fn hand_over(&self, put: impl FnOnce() -> bool) {
         self.offered.inc();
-        if replaced {
+        if put() {
             self.skipped.inc();
         }
     }

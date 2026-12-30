@@ -75,6 +75,8 @@ pub(crate) const UNKNOWN: &str = "device_check_unknown";
 pub(crate) const NO_ANSWER: &str = "device_check_no_answer";
 /// The device does not fit the sink.
 pub(crate) const FAILED: &str = "device_check_failed";
+/// A frame that went nowhere because the check refused every target it was for.
+pub(crate) const REFUSED: &str = "device_check_refused";
 
 /// Count (on `stats`) and log `verdict` for target `what` of `node` and, under [`CheckMode::Refuse`], refuse a
 /// failing target `i` in `gates`.

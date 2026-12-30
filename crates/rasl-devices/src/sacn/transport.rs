@@ -1029,6 +1029,9 @@ struct Outcome {
 const BUFFER_FULL: &str = "sacn_buffer_full";
 /// A packet that failed to send, as an output counts it.
 const SEND_FAILED: &str = "sacn_send_failed";
+/// A packet another node's replaced in the same tick, both sending to one output, as the
+/// output counts it.
+const OUTPUT_SHARED: &str = "sacn_output_shared";
 
 impl Default for Outcome {
     fn default() -> Self {
@@ -1036,7 +1039,7 @@ impl Default for Outcome {
             failure: Mutex::default(),
             sent: Counter::default(),
             skipped: Counter::default(),
-            problems: Problems::new(&[BUFFER_FULL, SEND_FAILED]),
+            problems: Problems::new(&[BUFFER_FULL, SEND_FAILED, OUTPUT_SHARED]),
         }
     }
 }
@@ -1081,7 +1084,8 @@ struct DataSend {
     sync: u16,
     /// The tick it was staged in.
     staged: u64,
-    /// Which of its output's packets it is, from 1.
+    /// Which of the packets its output published it is, from 1: one a second node replaced
+    /// in the same tick gave its number to that one.
     number: u64,
 }
 
@@ -1343,14 +1347,24 @@ impl SacnSender {
     }
 
     /// Stage `send` for the end of this tick, replacing any packet of its output the task
-    /// has not read yet.
-    fn stage(&self, mut send: DataSend) {
+    /// has not read yet. Returns whether that was one of this same tick, from another node.
+    fn stage(&self, mut send: DataSend) -> bool {
         send.staged = self.published.load(Ordering::Relaxed) + 1;
         let mut staging = self.staging.lock().expect("lock");
         staging.staged = true;
         match staging.pending.iter_mut().find(|p| p.output == send.output) {
-            Some(slot) => *slot = send,
-            None => staging.pending.push(send),
+            Some(slot) => {
+                let same_tick = slot.staged == send.staged;
+                if same_tick {
+                    send.number = slot.number;
+                }
+                *slot = send;
+                same_tick
+            }
+            None => {
+                staging.pending.push(send);
+                false
+            }
         }
     }
 
@@ -1788,6 +1802,8 @@ pub struct SacnOutput {
     outcome: Arc<Outcome>,
     /// Packets staged.
     offered: Counter,
+    /// The number of the packet staged last ([`DataSend::number`]).
+    number: AtomicU64,
 }
 
 impl std::fmt::Debug for SacnOutput {
@@ -1836,6 +1852,7 @@ impl SacnOutput {
                     address,
                     outcome: Arc::default(),
                     offered: Counter::default(),
+                    number: AtomicU64::new(0),
                 };
                 output
                     .sender
@@ -1925,8 +1942,12 @@ impl SacnOutput {
         send.source_name[..source_name.len()].copy_from_slice(source_name.as_bytes());
         self.offered.inc();
         // Only the show thread sends on an output, so no other packet takes this number
-        send.number = self.offered.get();
-        self.sender.stage(send);
+        send.number = self.number.load(Ordering::Relaxed) + 1;
+        if self.sender.stage(send) {
+            self.outcome.problems.count(OUTPUT_SHARED);
+        } else {
+            self.number.store(send.number, Ordering::Relaxed);
+        }
         // Staged first: an earlier packet's failure never costs this one
         if let Some(error) = self.outcome.take_failure() {
             return Err(io::Error::other(error).into());

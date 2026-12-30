@@ -41,14 +41,18 @@ it; select those by the path (`graph=~"left(/.*)?"`).
 | `rasl_node_state` | gauge | `state` | 1 for the state it is in, 0 for the others: `created`, `running`, `failing`, `disabled`, `start_failed`, `stopped`. |
 | `rasl_node_problems_total` | counter | `problem` | Trouble it carried on through ([Problems](#problems)). |
 | `rasl_node_frames_offered_total` | counter | | Frames a sink's pull had to send ([Frames a sink does not send](#frames-a-sink-does-not-send)). |
-| `rasl_node_frames_sent_total` | counter | | Of those, the ones it handed whole to the network, or to the device's client. |
+| `rasl_node_frames_sent_total` | counter | | Of those, the ones it handed whole to the network, for every device they were for. |
 | `rasl_node_frames_skipped_total` | counter | | Of those, the ones it never tried to send: it was still busy with an earlier frame when a newer one replaced them. |
 | `rasl_node_frames_pushed_total` | counter | | Frames a source pushed to its outputs (received sACN, a Home Assistant command). |
 | `rasl_node_rate_hertz` | gauge | | The rate it is pulled at. Only for nodes that drive the graph: sinks with an `fps`. |
 | `rasl_node_ticks_dropped_total` | counter | | Times it was due and was not pulled, because the show had fallen more than one of its periods behind. Only for nodes that drive the graph. |
 
-A node's counters start again from 0 when a config reload rebuilds it, as Prometheus's `rate` and `increase`
-expect of a restart. A node that a reload is just adding or removing is left out until the reload has ended.
+What rasl measures about a node starts again from 0 when a config reload rebuilds it, as Prometheus's `rate` and
+`increase` expect of a restart. Counts kept by something the node shares and the reload keeps go on: those
+of an sACN output, of a `HassState`'s topic, and `rasl_node_ticks_dropped_total`.
+
+While a reload is applied, a node it adds or removes is left out, and one whose type it changes shows
+under the old type for a moment. A node is also left out while a failed start of it is tried again.
 
 ### Frames a sink does not send
 
@@ -60,28 +64,43 @@ A frame can be lost in two places, each with its own count:
   place: `rasl_node_frames_skipped_total`. The device shows a lower frame rate than the graph makes.
 
 `rasl_node_frames_offered_total` minus `rasl_node_frames_sent_total` is every frame that did not get out, for
-whatever reason: skipped, refused, cut short, failed, or waiting right now. The ones that are not skips
-are in `rasl_node_problems_total`. A `LifxSink`'s frame counts as sent when its client takes it: the client sends at a rate
-of its own, and what it leaves out is not counted. Sinks that share an sACN output (the same universe and
-destination) each report that output's whole counts, so do not add them up.
+whatever reason: skipped, refused, cut short, failed, or waiting right now. The ones that are neither skips nor
+waiting are in `rasl_node_problems_total`, which can count one frame more than once (a lookup that failed, and
+the frame that had no address). A sent frame left rasl; the protocols do not say whether the device
+got it.
 
-Nodes that publish to MQTT offer a frame only when their value changes.
+What a frame is depends on the sink:
+
+- A `LifxSink`'s frame is for all its targets, and counts as sent only when each took its part. Targets the
+  device check refused are left out.
+- Sinks that share an sACN output (the same universe and destination) each report that output's whole
+  counts, so do not add them up. One's packet replaces the other's every tick, a `sacn_output_shared` problem.
+- A Home Assistant entity or `MqttOut` that reports a value offers one only when it changes, and it is sent once
+  the broker has it: right away, or on the next connect. `HassEvent` offers each event.
+- An entity that Home Assistant and the graph both set offers each change of its `current` input, sent once it is the
+  entity's state. Without `current` connected it has no frame counts.
 
 ### Problems
 
 `problem` is the name of the log event that reports it, so the log says more: rasl logs most of them once
-per outage and counts them every time.
+per outage and counts them every time. These have no log line,
+only the count: `ddp_no_address`, `govee_no_address`, `device_check_refused`, `sacn_output_shared`,
+`mqtt_state_not_published` and `hass_event_dropped`.
 
 | Node type | `problem` |
 |---|---|
-| `DDPSink` | `ddp_resolve_failed`, `ddp_socket_error`, `ddp_frame_cut`, `ddp_send_error`, `ddp_send_slow` |
-| `GoveeLight` | `govee_invalid_payload`, `govee_convert_failed`, `govee_channel_mismatch`, `govee_row_count`, `govee_resolve_failed`, `govee_socket_error`, `govee_send_failed`, and the device check's |
+| `DDPSink` | `ddp_no_address`, `ddp_resolve_failed`, `ddp_socket_error`, `ddp_frame_cut`, `ddp_send_error`, `ddp_send_slow` |
+| `GoveeLight` | `govee_no_address`, `govee_invalid_payload`, `govee_convert_failed`, `govee_channel_mismatch`, `govee_row_count`, `govee_resolve_failed`, `govee_socket_error`, `govee_send_failed`, and the device check's |
 | `LifxSink` | `lifx_client_start_failed`, `lifx_target_unresolved`, `lifx_invalid_payload`, `lifx_hsbk_convert_failed`, `lifx_channel_mismatch`, `lifx_payload_light_mismatch`, `lifx_send_failed`, and the device check's |
-| sACN outputs | `sacn_buffer_full`, `sacn_send_failed` (which also fails the node's next pull) |
-| Home Assistant entities | `hass_entity_offline`, `hass_discovery_refused`, `hass_command_adjusted`, `hass_command_refused`, `hass_restore_refused`, `hass_current_refused` |
+| sACN outputs | `sacn_buffer_full`, `sacn_send_failed` (which also fails the node's next pull), `sacn_output_shared` |
+| Every Home Assistant entity | `hass_entity_offline`, `hass_discovery_refused` |
+| Those Home Assistant sets | `hass_command_adjusted`, `hass_command_refused`, `hass_restore_refused`, `hass_current_refused` |
+| Those that report a value, `MqttOut` | `mqtt_state_not_published` (a newer value came before the broker could be reached) |
+| `HassEvent` | `hass_event_dropped` |
 | `HassState` | `hass_state_refused` |
 
-The device check's are `device_check_unknown`, `device_check_no_answer` and `device_check_failed`.
+The device check's are `device_check_unknown`, `device_check_no_answer`, `device_check_failed` and
+`device_check_refused` (a frame that went nowhere because every target it was for is refused).
 
 ## The show
 

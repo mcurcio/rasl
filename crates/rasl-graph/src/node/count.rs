@@ -15,7 +15,7 @@ pub enum NodeCount {
     /// Frames a sink's pull had to send, whatever became of them. One that was not sent was
     /// skipped, met a problem, or is on its way.
     FramesOffered,
-    /// Frames a sink's I/O task handed whole to the network or the device's client.
+    /// Frames a sink's I/O task handed whole to the network, for every device they were for.
     FramesSent,
     /// Frames a sink never tried to send because its I/O task was still busy with an earlier
     /// one when a newer one replaced them (or its queue was full): the sink is slower than

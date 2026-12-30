@@ -1096,3 +1096,25 @@ async fn test_a_sender_whose_socket_cannot_bind_releases_the_cid() {
         .is_err());
     assert_eq!(registry.open_count(), 0);
 }
+
+/// Two nodes on one universe: the second's packet replaces the first's in the same tick,
+/// which is a configuration problem and not a slow sender.
+#[tokio::test]
+async fn two_nodes_on_one_output_are_a_problem_and_not_a_skip() {
+    use rasl_graph::NodeCount;
+    let registry = Registry::new();
+    let (output, sock) = fake_output(&registry, 1).await;
+    let (counted, counts) = crate::testutil::counting(ctx(&registry));
+    output.report(&counted);
+    for v in 1..=3 {
+        output.send(&[v], 100, &name("x"), 8, 0).unwrap();
+        output.send(&[v + 10], 100, &name("x"), 8, 0).unwrap();
+        tick(&registry, &output).await;
+    }
+    assert_eq!(sock.sent().len(), 3);
+    assert_eq!(counts.get(NodeCount::FramesOffered), 6);
+    assert_eq!(counts.get(NodeCount::FramesSent), 3);
+    assert_eq!(counts.get(NodeCount::FramesSkipped), 0);
+    assert_eq!(counts.get(NodeCount::Problem("sacn_output_shared")), 3);
+    registry.close_all().await;
+}

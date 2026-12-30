@@ -100,7 +100,8 @@ pub struct DdpSinkNode {
 }
 
 /// The problems the sink counts, by their log events' names.
-const PROBLEMS: [&str; 5] = [
+const PROBLEMS: [&str; 6] = [
+    "ddp_no_address",
     "ddp_resolve_failed",
     "ddp_socket_error",
     "ddp_frame_cut",
@@ -268,13 +269,14 @@ impl Node for DdpSinkNode {
         if len == 0 {
             return Ok(());
         }
-        let replaced = outbox.put(|slot| {
-            slot.channels = channels;
-            slot.bytes.clear();
-            slot.bytes
-                .extend(matrix.data().iter().take(len).map(|&v| level_byte(v)));
+        self.stats.hand_over(|| {
+            outbox.put(|slot| {
+                slot.channels = channels;
+                slot.bytes.clear();
+                slot.bytes
+                    .extend(matrix.data().iter().take(len).map(|&v| level_byte(v)));
+            })
         });
-        self.stats.handed(replaced);
         Ok(())
     }
 
@@ -327,6 +329,7 @@ impl Outlet for DdpOutlet {
                 failed_lookups = failures);
         }
         let Some(addr) = lookup.addr else {
+            self.stats.met("ddp_no_address");
             return;
         };
         if lookup.changed || self.client.is_none() {

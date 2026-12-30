@@ -13,8 +13,9 @@ use std::sync::{Arc, Mutex};
 use ndarray::Array2;
 use rasl_graph::mailbox::{mailbox, Mailbox};
 use rasl_graph::{
-    BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError, NodeContext,
-    NodeError, OutputPortSpec, PortIo, PortSpecs, Problems, Pusher, TickContext, Wiring,
+    BaseNodeConfig, ConfigValue, Counter, InputPortSpec, Node, NodeBase, NodeConfigError,
+    NodeContext, NodeCount, NodeError, OutputPortSpec, PortIo, PortSpecs, Problems, Pusher,
+    TickContext, Wiring,
 };
 use rasl_signal::{Frame, Metadata, Payload};
 use rasl_units::Frequency;
@@ -295,15 +296,16 @@ impl<M: Controlled> Core<M> {
     }
 
     /// Take a changed `current` value as the state; a refused one is logged once per run of
-    /// refused values.
-    fn on_current(&self, value: f32, publisher: &StatePublisher) {
+    /// refused values. Returns whether it took it.
+    fn on_current(&self, value: f32, publisher: &StatePublisher) -> bool {
         if !self.active.load(Ordering::SeqCst) {
-            return;
+            return false;
         }
         match self.model.state_of_current(value) {
             Ok(state) => {
                 self.current_refused.store(false, Ordering::SeqCst);
                 self.take(state, publisher);
+                true
             }
             Err(e) => {
                 self.problems.count("hass_current_refused");
@@ -311,17 +313,22 @@ impl<M: Controlled> Core<M> {
                     tracing::warn!(parent: &self.span, event = "hass_current_refused",
                         error = %e, entity = %self.id);
                 }
+                false
             }
         }
     }
 }
 
 /// What `pull` keeps to hand a changed `current` value to the node's task.
+#[derive(Default)]
 struct CurrentReader {
     /// Where `pull` puts a changed value, while started.
     changes: Option<Mailbox<f32>>,
     /// The bits of the value last put (bits, so a NaN equals itself).
     last_put: Option<u32>,
+    /// Changed values handed to the task, and replaced before it took them.
+    offered: Counter,
+    skipped: Counter,
 }
 
 /// A Home Assistant entity (MQTT discovery) whose state Home Assistant sets, as one of
@@ -379,10 +386,7 @@ impl<M: Controlled> ControlledNode<M> {
             fps: current.map(|c| c.fps),
             model: Arc::new(model),
             core: None,
-            current: CurrentReader {
-                changes: None,
-                last_put: None,
-            },
+            current: CurrentReader::default(),
         }
     }
 
@@ -537,11 +541,20 @@ impl<M: Controlled> Node for ControlledNode<M> {
             self.current = CurrentReader {
                 changes: Some(changes),
                 last_put: None,
+                ..CurrentReader::default()
             };
+            let sent = Counter::default();
+            if core.graph_owns {
+                ctx.report(NodeCount::FramesOffered, &self.current.offered);
+                ctx.report(NodeCount::FramesSent, &sent);
+                ctx.report(NodeCount::FramesSkipped, &self.current.skipped);
+            }
             ctx.start_background(async move {
                 loop {
                     let value = *reader.next().await;
-                    core.on_current(value, &publisher);
+                    if core.on_current(value, &publisher) {
+                        sent.inc();
+                    }
                 }
             });
         }
@@ -564,7 +577,10 @@ impl<M: Controlled> Node for ControlledNode<M> {
         let bits = Some(value.to_bits());
         if bits != self.current.last_put {
             if let Some(changes) = &mut self.current.changes {
-                changes.put(|slot| *slot = value);
+                self.current.offered.inc();
+                if changes.put(|slot| *slot = value) {
+                    self.current.skipped.inc();
+                }
                 self.current.last_put = bits;
             }
         }

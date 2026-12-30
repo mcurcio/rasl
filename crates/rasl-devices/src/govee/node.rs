@@ -130,7 +130,8 @@ pub struct GoveeLightNode {
 }
 
 /// The problems the sink counts, by their log events' names.
-const PROBLEMS: [&str; 10] = [
+const PROBLEMS: [&str; 12] = [
+    "govee_no_address",
     "govee_invalid_payload",
     "govee_convert_failed",
     "govee_channel_mismatch",
@@ -141,6 +142,7 @@ const PROBLEMS: [&str; 10] = [
     check::UNKNOWN,
     check::NO_ANSWER,
     check::FAILED,
+    check::REFUSED,
 ];
 
 impl GoveeLightNode {
@@ -425,8 +427,8 @@ impl Node for GoveeLightNode {
         // One row is all a Govee light sends, unless it streams segments; the outlet checks
         // the count it had
         let rows = self.config.segments.map_or(1, |n| n as usize);
-        let replaced = outbox.put(|slot| slot.fill_rows(matrix, rows));
-        self.stats.handed(replaced);
+        self.stats
+            .hand_over(|| outbox.put(|slot| slot.fill_rows(matrix, rows)));
         Ok(())
     }
 
@@ -501,6 +503,7 @@ impl Outlet for GoveeOutlet {
     /// after it.
     async fn send(&mut self, raw: &RawMatrix) {
         if self.gates.refused(0) {
+            self.stats.met(check::REFUSED);
             return;
         }
         let Some(payload) = raw.payload() else {
@@ -523,6 +526,7 @@ impl Outlet for GoveeOutlet {
                 port = self.port, failed_lookups = failures);
         }
         let Some(addr) = lookup.addr else {
+            self.stats.met("govee_no_address");
             return;
         };
         if lookup.changed || !self.client.is_started() {

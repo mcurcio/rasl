@@ -6,9 +6,9 @@ use std::any::Any;
 use rasl_graph::mailbox::{queue, Queue};
 use rasl_graph::{
     ports::names::{labeled_names_of_block, LabeledName},
-    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeBase, NodeConfigError,
-    NodeContext, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext,
-    Wiring,
+    register_node, BaseNodeConfig, ConfigValue, Counter, InputPortSpec, Node, NodeBase,
+    NodeConfigError, NodeContext, NodeCount, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo,
+    PortSpecs, Problems, TickContext, Wiring,
 };
 use rasl_signal::rose;
 use rasl_units::Frequency;
@@ -20,6 +20,9 @@ use super::entity::{
 };
 use super::ports::Choices;
 use crate::common::{flag_input, is_true};
+
+/// An event the broker never got: it was unreachable, or its session's queue full.
+const DROPPED: &str = "hass_event_dropped";
 
 /// How many edges the publishing task may fall behind by before the pull holds them back
 /// (they are then published type by type, never lost).
@@ -113,6 +116,10 @@ pub struct HassEventNode {
     held: Vec<u64>,
     /// Where `pull` puts each edge (the type's index), while started.
     edges: Option<Queue<u16>>,
+    /// Edges seen, and the events of them handed to the session.
+    offered: Counter,
+    sent: Counter,
+    problems: Problems,
 }
 
 impl HassEventNode {
@@ -141,6 +148,9 @@ impl HassEventNode {
             last: vec![None; n],
             held: vec![0; n],
             edges: None,
+            offered: Counter::default(),
+            sent: Counter::default(),
+            problems: Problems::new(&[DROPPED]),
         }
     }
 
@@ -226,6 +236,10 @@ impl Node for HassEventNode {
         self.held = vec![0; n];
         let (edges, mut reader) = queue(QUEUED_EDGES, ctx.bell());
         self.edges = Some(edges);
+        ctx.report(NodeCount::FramesOffered, &self.offered);
+        ctx.report(NodeCount::FramesSent, &self.sent);
+        self.problems.report(ctx);
+        let (sent, problems) = (self.sent.clone(), self.problems.clone());
         let messages: Vec<Vec<u8>> = self
             .event_types
             .labels()
@@ -234,7 +248,11 @@ impl Node for HassEventNode {
             .collect();
         ctx.start_background(async move {
             while let Some(i) = reader.next().await {
-                publisher.publish_event(&messages[usize::from(i)]);
+                if publisher.publish_event(&messages[usize::from(i)]) {
+                    sent.inc();
+                } else {
+                    problems.count(DROPPED);
+                }
             }
         });
         Ok(())
@@ -263,6 +281,7 @@ impl Node for HassEventNode {
             };
             let now = is_true(matrix.data());
             if rose(self.last[i], now) {
+                self.offered.inc();
                 // Behind edges held back, an edge waits too, so none overtakes them
                 if holding || edges.put(i as u16).is_err() {
                     self.held[i] += 1;

@@ -15,7 +15,7 @@ config that show the problem.
 ## What is in scope
 
 - The `rasl` command (the crates in `crates/`): the config loader, the nodes and device drivers, and the
-  web server (the dashboard, `/graphql` and `GET /health`).
+  web server (the dashboard, `/graphql`, `GET /health` and `GET /metrics`).
 - The container image `ghcr.io/mcurcio/rasl`, built from the `Dockerfile` and `docker/`.
 
 The web UI (`web/`) is in scope as the server serves it.
@@ -30,7 +30,7 @@ then `beta` and the next stable release (`ghcr.io/mcurcio/rasl:latest`). Older r
 These are how rasl works today, not vulnerabilities:
 
 - The web server has no authentication. Anyone who can reach its port can read the graph (node names, types, ports and
-  connections), its metrics and the last config error through the web UI, `/graphql` and `/health`. When the
+  connections), its metrics and the last config error through the web UI, `/graphql`, `/health` and `/metrics`. When the
   config is watched, they can also **change the config files** through the graph editor (the `applyEdits`
   mutation); the running graph then reloads them. Put the server behind a sign-in before exposing it.
 - Outside the container, the web server listens on `127.0.0.1` unless `--api-host` (with `--api-port`) or the
