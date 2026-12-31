@@ -15,7 +15,7 @@ struct Recorder(Seen);
 impl rasl_runtime::TickObserver for Recorder {
     fn published(&mut self, _: &str, _: &str, _: &rasl_signal::Frame) {}
     fn input(&mut self, node: &str, _: &str, frame: &rasl_signal::Frame) {
-        if node == "out" {
+        if node == "out" || node == "show/out" {
             let m = frame.payload().as_matrix().unwrap();
             self.0.lock().unwrap().push(m.data()[[0, 0]]);
         }
@@ -126,10 +126,9 @@ fn a_reload_keeps_the_inputs_of_a_graph_types_node() {
     let update = plan_update(&old.plan, tinted("tint-set", "a", "3").next_plan()).unwrap();
     assert_eq!(update.changes, ["changed settings of node \"tint/scaled\""]);
     assert!(update.nodes.is_empty());
-    // Another node feeds it: its input is rerouted, not restarted
+    // Another node feeds it: its input restarts, dropping the old feed's last frame
     let update = plan_update(&old.plan, tinted("tint-fed", "b", "2").next_plan()).unwrap();
-    assert_eq!(update.changes, ["rerouted node \"tint/x\""]);
-    assert!(update.nodes.is_empty());
+    assert_eq!(update.changes, ["restarted node \"tint/x\""]);
     // A plain node in its place: its input goes with it
     let plain = |name: &str, node: &str| {
         let body = format!("    {node}\n    node ConsoleSink out {{ fps 10; connect a; }}");
@@ -141,8 +140,18 @@ fn a_reload_keeps_the_inputs_of_a_graph_types_node() {
 }
 
 #[tokio::test]
-async fn a_kept_graph_input_passes_on_what_newly_feeds_it() {
-    let old = tinted("feed-old", "a", "0.25");
+async fn a_rewired_graph_input_drops_its_old_feeds_last_frame() {
+    // The sink sits inside the graph type; a universe that hears nothing has no frame
+    let show = |name: &str, source: &str| {
+        let body = format!(
+            "    node SacnUniverse silent {{ universe 999; channels 1; bind 127.0.0.1; port 15968; }}\n    \
+             node Show show {{ connect {source} x; }}"
+        );
+        let graph =
+            "graph Show {\n    input x;\n    node ConsoleSink out { fps 10; connect x; }\n}\n";
+        load(name, &format!("{graph}{}", config(&body, "0s")))
+    };
+    let old = show("silent-old", "a");
     let running = old.plan.clone();
     let clock = SimClock::new();
     let (mut runtime, mut updater) = old
@@ -156,13 +165,17 @@ async fn a_kept_graph_input_passes_on_what_newly_feeds_it() {
         clock.set(t);
         rasl_graph::TickContext::new(u64::from(n), t, 0.1, t)
     };
-    runtime.tick(&tick(0), &["out"]).await;
-    let update = plan_update(&running, tinted("feed-new", "b", "0.25").next_plan()).unwrap();
+    runtime.tick(&tick(0), &["show/out"]).await;
+    assert_eq!(*seen.lock().unwrap(), [1.0]);
+    let update = plan_update(&running, show("silent-new", "silent").next_plan()).unwrap();
     updater.update_now(&mut runtime, update).await.unwrap();
-    runtime.tick(&tick(1), &["out"]).await;
+    runtime.tick(&tick(1), &["show/out"]).await;
     runtime.stop_nodes().await;
-    // A quarter of a's 1, then of b's 3
-    assert_eq!(*seen.lock().unwrap(), [0.25, 0.75]);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [1.0],
+        "the old feed's frame came again"
+    );
 }
 
 #[tokio::test]

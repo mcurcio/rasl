@@ -10,8 +10,9 @@
 //!   `connect` line changed them (as Python);
 //! - a node whose settings changed is **updated**: the runtime gives them to the running
 //!   node in place where its type can take them, else builds and starts a new one;
-//! - a node whose incoming connections alone changed is **rerouted**; an input of a node of
-//!   a graph type (`tint/a`, the one plan node without settings) can only be this;
+//! - a node whose incoming connections alone changed is **rerouted**, but an input of a node
+//!   of a graph type (`tint/a`, the one plan node without settings) is **restarted**: it
+//!   only passes frames on, and must not go on passing its old feed's last one;
 //! - every other node keeps running untouched.
 //!
 //! A node's clock is its graph's, named by the graph's path, so a node keeps its clock for
@@ -81,8 +82,9 @@ pub fn plan_update(running: &RunPlan, next: NextPlan) -> Option<PlanUpdate> {
             (Some(old_s), Some(new_s)) if std::ptr::eq(old_s.node_type, new_s.node_type) => {
                 (old_s.config != new_s.config).then_some(new_s)
             }
-            // A graph input in both plans: the one plan node without settings, all alike
-            (None, None) => None,
+            // A graph input in both plans: the one plan node without settings, all alike. Fed
+            // by something else it restarts, so its old feed's last frame goes with it
+            (None, None) if old_edges.incoming(id) == new_edges.incoming(id) => None,
             _ => {
                 restarted.push(Arc::clone(id));
                 continue;
