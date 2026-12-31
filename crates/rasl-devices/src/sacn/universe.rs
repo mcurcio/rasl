@@ -499,6 +499,7 @@ impl SacnUniverseNode {
             let output = open_output(ctx, &c.bind, c.send_port, c.universe, c.target.as_deref())
                 .await
                 .map_err(error)?;
+            output.get().report(ctx);
             self.output = Some(output);
         }
         if receives {

@@ -546,6 +546,8 @@ async fn test_sequence_numbers_count_per_output_and_wrap() {
 async fn test_a_full_buffer_drops_the_packet_and_other_errors_raise() {
     let registry = Registry::new();
     let (output, sock) = fake_output(&registry, 1).await;
+    let (counted, counts) = crate::testutil::counting(ctx(&registry));
+    output.report(&counted);
     *sock.fail.lock().unwrap() = Some(io::ErrorKind::WouldBlock);
     output.send(&[0], 100, &name("x"), 8, 0).unwrap();
     tick(&registry, &output).await;
@@ -558,6 +560,12 @@ async fn test_a_full_buffer_drops_the_packet_and_other_errors_raise() {
         output.send(&[0], 100, &name("x"), 8, 0).is_ok(),
         "reported once"
     );
+    // Four offered: a full buffer, a failure, and two the task has not sent yet
+    use rasl_graph::NodeCount;
+    assert_eq!(counts.get(NodeCount::FramesOffered), 4);
+    assert_eq!(counts.get(NodeCount::FramesSent), 0);
+    assert_eq!(counts.get(NodeCount::Problem("sacn_buffer_full")), 1);
+    assert_eq!(counts.get(NodeCount::Problem("sacn_send_failed")), 1);
     *sock.fail.lock().unwrap() = None;
     registry.close_all().await;
 }
@@ -590,6 +598,8 @@ async fn a_reported_failure_does_not_cost_the_next_tick_its_packet_or_sync() {
 async fn a_sender_that_falls_behind_merges_ticks_and_counts_them() {
     let registry = Registry::new();
     let (output, sock) = fake_output(&registry, 1).await;
+    let (counted, counts) = crate::testutil::counting(ctx(&registry));
+    output.report(&counted);
     // Three ticks published while the current-thread runtime runs no task
     for v in 1..=3 {
         output.send(&[v], 100, &name("x"), 8, 0).unwrap();
@@ -618,6 +628,11 @@ async fn a_sender_that_falls_behind_merges_ticks_and_counts_them() {
     }
     output.sender().flush().await;
     assert_eq!(output.sender().dropped(), 2);
+    // Of 7 frames: 4 and 7 were sent, the rest replaced before the task saw them
+    use rasl_graph::NodeCount;
+    assert_eq!(counts.get(NodeCount::FramesOffered), 7);
+    assert_eq!(counts.get(NodeCount::FramesSent), 2);
+    assert_eq!(counts.get(NodeCount::FramesSkipped), 5);
     registry.close_all().await;
 }
 
@@ -1080,4 +1095,26 @@ async fn test_a_sender_whose_socket_cannot_bind_releases_the_cid() {
         .await
         .is_err());
     assert_eq!(registry.open_count(), 0);
+}
+
+/// Two nodes on one universe: the second's packet replaces the first's in the same tick,
+/// which is a configuration problem and not a slow sender.
+#[tokio::test]
+async fn two_nodes_on_one_output_are_a_problem_and_not_a_skip() {
+    use rasl_graph::NodeCount;
+    let registry = Registry::new();
+    let (output, sock) = fake_output(&registry, 1).await;
+    let (counted, counts) = crate::testutil::counting(ctx(&registry));
+    output.report(&counted);
+    for v in 1..=3 {
+        output.send(&[v], 100, &name("x"), 8, 0).unwrap();
+        output.send(&[v + 10], 100, &name("x"), 8, 0).unwrap();
+        tick(&registry, &output).await;
+    }
+    assert_eq!(sock.sent().len(), 3);
+    assert_eq!(counts.get(NodeCount::FramesOffered), 6);
+    assert_eq!(counts.get(NodeCount::FramesSent), 3);
+    assert_eq!(counts.get(NodeCount::FramesSkipped), 0);
+    assert_eq!(counts.get(NodeCount::Problem("sacn_output_shared")), 3);
+    registry.close_all().await;
 }

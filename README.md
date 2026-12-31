@@ -37,7 +37,8 @@ the container image. rasl is written in Rust (a Cargo workspace under `crates/`)
   terminal for testing.
 - **Live reload.** Save the config and only the nodes you changed restart. A broken edit is never applied.
 - **Web UI and API.** A graph editor at `/`: wire ports and add or remove nodes, and the changes are written
-  to the config file (comments kept) when you save. A GraphQL API at `/graphql`, and `GET /health` for monitors.
+  to the config file (comments kept) when you save. A GraphQL API at `/graphql`, `GET /health` for
+  monitors, and Prometheus metrics of every node at `GET /metrics`.
 - **Container image.** `ghcr.io/mcurcio/rasl`, with a health check, a seeded starter config and
   `PUID`/`PGID` support.
 - **Your own nodes.** A node type is a Rust type that registers itself; a crate the binary links can add
@@ -423,6 +424,8 @@ When the web server runs, it serves:
 - **`/graphql`**: a GraphQL API. It reads the running graph, its
   metrics and health, and the config as written; its mutations are the editor's edits to the config files
   ([docs/web-api.md](docs/web-api.md)). Subscriptions run over the graphql-transport-ws protocol.
+- **`GET /metrics`**: Prometheus metrics: what every node costs and how it fails, the frames each sink sent and
+  skipped, and the state of the show and the config ([docs/metrics.md](docs/metrics.md)).
 - **`GET /health`**: JSON with `status`, uptime, tick count, time since the last tick, disabled nodes and the
   result of the last reload. `status` is one of:
 

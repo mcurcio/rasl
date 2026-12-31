@@ -404,6 +404,7 @@ impl Show {
     /// The tick due at `target` for `sinks`: record how late it is, run it, and move the
     /// due times on.
     pub(crate) fn tick_due(&mut self, target: f64, sinks: &[String], due: &mut DueTimes) {
+        let started = std::time::Instant::now();
         let now = self.clock.now();
         let latency_ms = (now - target) * 1000.0;
         {
@@ -434,6 +435,9 @@ impl Show {
         let now = self.clock.now();
         self.scheduler.last_tick_at = Some(now);
         let timing = &mut self.executor.timing;
+        timing
+            .tick_duration
+            .record_ms(started.elapsed().as_secs_f64() * 1000.0);
         if due.move_on(sinks, now) {
             timing.record_dropped(due.dropped(), now);
         }
@@ -622,6 +626,7 @@ impl Show {
                         .iter()
                         .map(|slot| slot.buffers.fallbacks())
                         .sum::<u64>();
+                    runtime.cell.set_in_show(false);
                     retired.push((Arc::clone(id), runtime));
                 }
             }
@@ -637,6 +642,9 @@ impl Show {
         self.executor.forget(ids.clone());
         self.executor.timing.forget(ids.clone());
         self.executor.monitor.forget(ids);
+        for runtime in started.values() {
+            runtime.cell.set_in_show(true);
+        }
         self.nodes.extend(started);
         // Clock ids are positions in the plan's list, so an update can renumber them: every
         // node reads its clock's new slot from here on (`bind_ports` below); none changes
@@ -706,6 +714,7 @@ impl Show {
     ) -> Option<(Arc<str>, NodeRuntime)> {
         if self.plan.contains(&id) {
             self.executor.unstarted.remove(&*id);
+            runtime.cell.set_in_show(true);
             self.nodes.insert(id, runtime);
             None
         } else {

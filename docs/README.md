@@ -23,6 +23,7 @@ Most of the user documentation is in the repository's [README](../README.md):
 | Testing a node, a payload type and a graph type | [writing-nodes.md: Testing a node and a graph type](writing-nodes.md#testing-a-node-and-a-graph-type) |
 | The `rasl` command and its flags | [README: Command line](../README.md#command-line) |
 | The dashboard, GraphQL at `/graphql` and `GET /health` | [README: Web UI and API](../README.md#web-ui-and-api), and the full reference in [web-api.md](web-api.md) |
+| What each node costs, its errors, and the frames a sink skips: the Prometheus metrics at `GET /metrics` | [metrics.md](metrics.md) |
 | What a config change does to a running graph | [README: Live reload](../README.md#live-reload) |
 | The repository layout, the checks, building the image, branches and releases | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | The crates and the contracts between them | [architecture.md](architecture.md) |

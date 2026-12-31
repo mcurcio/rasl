@@ -91,6 +91,34 @@ pub(crate) fn io_context(node_id: &str) -> rasl_graph::NodeContext {
     )
 }
 
+/// The counters a node reported to the context [`counting`] gave it.
+#[derive(Clone, Default)]
+pub(crate) struct Counts(
+    std::sync::Arc<std::sync::Mutex<Vec<(rasl_graph::NodeCount, rasl_graph::Counter)>>>,
+);
+
+impl Counts {
+    /// `count` now. Panics if the node never reported it.
+    pub fn get(&self, count: rasl_graph::NodeCount) -> u64 {
+        let reported = self.0.lock().unwrap();
+        let (_, counter) = reported
+            .iter()
+            .rfind(|(kind, _)| *kind == count)
+            .unwrap_or_else(|| panic!("{count:?} is not reported"));
+        counter.get()
+    }
+}
+
+/// `ctx`, and what the node started with it counts.
+pub(crate) fn counting(ctx: rasl_graph::NodeContext) -> (rasl_graph::NodeContext, Counts) {
+    let counts = Counts::default();
+    let reported = counts.clone();
+    let ctx = ctx.with_report(move |kind, counter| {
+        reported.0.lock().unwrap().push((kind, counter));
+    });
+    (ctx, counts)
+}
+
 /// A UDP port on 127.0.0.1 that nothing listens on.
 pub(crate) fn closed_port() -> u16 {
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind");

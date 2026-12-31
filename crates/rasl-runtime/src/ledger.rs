@@ -24,12 +24,14 @@
 //! outlives its node while anything still holds the node's context or one of its background
 //! tasks runs, and every node object ever made is listed until it is freed.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 
 use crate::clock::Clock;
+use crate::measure::{FailureCause, Meters, NodeMeasures};
 
 /// What happened to a node: the transition a [`NodeEvent`] reports last.
 #[non_exhaustive]
@@ -120,7 +122,8 @@ pub enum NodeState {
 }
 
 impl NodeState {
-    const ALL: [Self; 6] = [
+    /// Every state.
+    pub const ALL: [Self; 6] = [
         Self::Created,
         Self::Running,
         Self::Failing,
@@ -262,6 +265,11 @@ pub(crate) struct NodeCell {
     sent_seq: AtomicU64,
     /// Background tasks started through the node's context and not yet dropped.
     tasks: AtomicUsize,
+    /// Whether the node is one the show runs: set when it joins the running plan, cleared
+    /// when a swap takes it out.
+    in_show: AtomicBool,
+    /// What the runtime measures about it.
+    pub(crate) meters: Meters,
     shared: Arc<Shared>,
 }
 
@@ -286,6 +294,29 @@ impl NodeCell {
             self.at.store(clock.now().to_bits(), Ordering::Relaxed);
         }
         self.write(kind, consecutive_failures);
+    }
+
+    /// Record a pull that failed for `cause`. As [`NodeCell::record`] otherwise, which says
+    /// what state it left the node in.
+    pub(crate) fn pull_failed(&self, cause: FailureCause) {
+        let at = self.shared.clock.as_ref().map_or(0.0, |c| c.now());
+        self.meters.failed(cause, at);
+    }
+
+    /// The node joined the plan the show runs, or left it.
+    pub(crate) fn set_in_show(&self, in_show: bool) {
+        self.in_show.store(in_show, Ordering::Release);
+    }
+
+    fn measures(&self) -> NodeMeasures {
+        let word = self.word.load(Ordering::Acquire);
+        NodeMeasures {
+            disabled: self.disabled.load(Ordering::Relaxed),
+            start_failures: self.start_failures.load(Ordering::Relaxed),
+            ..self
+                .meters
+                .read(&self.node, NodeState::from_code((word >> 28) & 0xf))
+        }
     }
 
     /// Say again that `kind` holds, without counting it as a new transition: a node still
@@ -470,6 +501,8 @@ impl Ledger {
             writes: AtomicU64::new(0),
             sent_seq: AtomicU64::new(0),
             tasks: AtomicUsize::new(0),
+            in_show: AtomicBool::new(false),
+            meters: Meters::default(),
             shared: Arc::clone(&self.shared),
         });
         self.cells().push(Arc::clone(&cell));
@@ -509,6 +542,32 @@ impl Ledger {
             .iter()
             .filter(|cell| Arc::strong_count(cell) > 1)
             .filter_map(|cell| cell.read(cell.word.load(Ordering::Acquire), 0))
+            .collect()
+    }
+
+    /// What each node of the running plan has measured, by id: the object the show runs, or,
+    /// for a node a plan update could not start, the one being retried. An object made for
+    /// an update not yet swapped in, or taken out by one, is left out.
+    pub(crate) fn measures(&self) -> BTreeMap<Arc<str>, NodeMeasures> {
+        let mut chosen: BTreeMap<Arc<str>, (bool, &Arc<NodeCell>)> = BTreeMap::new();
+        let cells = self.cells();
+        for cell in cells.iter().filter(|cell| Arc::strong_count(cell) > 1) {
+            let in_show = cell.in_show.load(Ordering::Acquire);
+            let state = NodeState::from_code((cell.word.load(Ordering::Acquire) >> 28) & 0xf);
+            if !in_show && state != NodeState::StartFailed {
+                continue;
+            }
+            // The cells are in the order they were made, so a later one of equal rank wins
+            match chosen.get(&cell.node) {
+                Some((true, _)) if !in_show => {}
+                _ => {
+                    chosen.insert(Arc::clone(&cell.node), (in_show, cell));
+                }
+            }
+        }
+        chosen
+            .into_iter()
+            .map(|(id, (_, cell))| (id, cell.measures()))
             .collect()
     }
 
@@ -658,6 +717,44 @@ mod tests {
         );
         assert_eq!(ledger.drain(), 1);
         assert_eq!(received(&mut rx)[0].kind, K::Started);
+    }
+
+    #[test]
+    fn test_measures_are_of_the_object_the_show_runs_or_the_one_being_retried() {
+        let ledger = Ledger::new();
+        let instances = |ledger: &Ledger| -> Vec<(String, u64)> {
+            // The abandoned count stands in for the instance
+            ledger
+                .measures()
+                .into_iter()
+                .map(|(id, m)| (id.to_string(), m.abandoned))
+                .collect()
+        };
+        let enter = |id: &str, mark: u64| {
+            let cell = ledger.enter(&id.into());
+            (0..mark).for_each(|_| cell.meters.abandoned());
+            cell
+        };
+        let old = enter("a", 1);
+        old.set_in_show(true);
+        old.record(K::Started, 0);
+        // Made for an update, started, not swapped in yet
+        let new = enter("a", 2);
+        new.record(K::Started, 0);
+        assert_eq!(instances(&ledger), [("a".to_owned(), 1)]);
+        // Swapped; the old one is still being stopped
+        old.set_in_show(false);
+        new.set_in_show(true);
+        assert_eq!(instances(&ledger), [("a".to_owned(), 2)]);
+        // One that did not start is listed too, but never over one that runs
+        let failed = enter("b", 3);
+        failed.record(K::StartFailed, 0);
+        let refused = enter("a", 4);
+        refused.record(K::StartFailed, 0);
+        assert_eq!(
+            instances(&ledger),
+            [("a".to_owned(), 2), ("b".to_owned(), 3)]
+        );
     }
 
     #[test]

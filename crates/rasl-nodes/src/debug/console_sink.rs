@@ -2,8 +2,9 @@
 
 use rasl_graph::mailbox::{queue, Queue};
 use rasl_graph::{
-    register_node, BaseNodeConfig, ConfigValue, InputPortSpec, Node, NodeConfigError, NodeContext,
-    NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, Wiring,
+    register_node, BaseNodeConfig, ConfigValue, Counter, InputPortSpec, Node, NodeConfigError,
+    NodeContext, NodeCount, NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs,
+    TickContext, Wiring,
 };
 use rasl_signal::{Frame, Payload, MATRIX};
 use rasl_units::Frequency;
@@ -86,8 +87,9 @@ pub struct ConsoleSinkNode {
     fps: f64,
     include_metadata: bool,
     label: String,
-    counter: u64,
-    dropped: u64,
+    offered: Counter,
+    sent: Counter,
+    skipped: Counter,
     log: Option<Queue<Logged>>,
 }
 
@@ -96,8 +98,8 @@ impl std::fmt::Debug for ConsoleSinkNode {
         f.debug_struct("ConsoleSinkNode")
             .field("id", &self.base.id())
             .field("label", &self.label)
-            .field("frames", &self.counter)
-            .field("dropped", &self.dropped)
+            .field("frames", &self.offered.get())
+            .field("dropped", &self.skipped.get())
             .finish_non_exhaustive()
     }
 }
@@ -132,15 +134,16 @@ impl ConsoleSinkNode {
                 .label
                 .clone()
                 .unwrap_or_else(|| config.base.id.clone()),
-            counter: 0,
-            dropped: 0,
+            offered: Counter::default(),
+            sent: Counter::default(),
+            skipped: Counter::default(),
             log: None,
         })
     }
 
     /// Frames logged since start.
     pub fn frame_count(&self) -> u64 {
-        self.counter
+        self.offered.get()
     }
 
     fn build(config: &ConfigValue) -> Result<Box<dyn Node>, NodeConfigError> {
@@ -182,6 +185,10 @@ impl Node for ConsoleSinkNode {
             max_channels = self.max_channels,
             fps = self.fps,
         );
+        ctx.report(NodeCount::FramesOffered, &self.offered);
+        ctx.report(NodeCount::FramesSent, &self.sent);
+        ctx.report(NodeCount::FramesSkipped, &self.skipped);
+        let sent = self.sent.clone();
         let (log, mut reader) = queue::<Logged>(LOG_QUEUE, ctx.bell());
         let label = self.label.clone();
         let include_metadata = self.include_metadata;
@@ -201,6 +208,7 @@ impl Node for ConsoleSinkNode {
                     data = %shown(frame.payload()),
                     metadata = metadata.as_deref(),
                 );
+                sent.inc();
             }
         });
         self.log = Some(log);
@@ -217,15 +225,15 @@ impl Node for ConsoleSinkNode {
         let Some(frame) = io.read(&self.input_port)? else {
             return Ok(());
         };
-        self.counter += 1;
+        self.offered.inc();
         let logged = Logged {
             frame: frame.clone(),
-            frame_count: self.counter,
+            frame_count: self.offered.get(),
             tick: tick.tick,
             t: tick.t,
         };
         if log.put(logged).is_err() {
-            self.dropped += 1;
+            self.skipped.inc();
         }
         Ok(())
     }
@@ -235,8 +243,8 @@ impl Node for ConsoleSinkNode {
             parent: &ctx.span,
             event = "console_sink_stopped",
             label = %self.label,
-            total_frames = self.counter,
-            dropped_frames = self.dropped,
+            total_frames = self.offered.get(),
+            dropped_frames = self.skipped.get(),
         );
         self.log = None;
         Ok(())
@@ -294,7 +302,7 @@ mod tests {
             node.pull(&tick, &mut io).unwrap();
         }
         assert_eq!(node.frame_count(), pulls as u64);
-        assert_eq!(node.dropped, 3);
+        assert_eq!(node.skipped.get(), 3);
         node.stop(&ctx).await.unwrap();
         let background = task
             .lock()

@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use serde::Deserialize;
 
+use crate::common::SinkStats;
+
 /// How long a target has to answer.
 pub const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -67,29 +69,42 @@ impl Gates {
     }
 }
 
-/// Log `verdict` for target `what` of `node` and, under [`CheckMode::Refuse`], refuse a
+/// A check's problems, by their log events' names, for the sinks that count them.
+pub(crate) const UNKNOWN: &str = "device_check_unknown";
+/// The device did not answer.
+pub(crate) const NO_ANSWER: &str = "device_check_no_answer";
+/// The device does not fit the sink.
+pub(crate) const FAILED: &str = "device_check_failed";
+/// A frame that went nowhere because the check refused every target it was for.
+pub(crate) const REFUSED: &str = "device_check_refused";
+
+/// Count (on `stats`) and log `verdict` for target `what` of `node` and, under [`CheckMode::Refuse`], refuse a
 /// failing target `i` in `gates`.
-pub fn apply(
+pub(crate) fn apply(
     mode: CheckMode,
     span: &tracing::Span,
     what: &str,
     i: usize,
     verdict: &Verdict,
     gates: &Gates,
+    stats: &SinkStats,
 ) {
     match verdict {
         Verdict::Fits(device) => {
             tracing::info!(parent: span, event = "device_check_passed", target = %what, device = %device);
         }
         Verdict::Unknown(device) => {
+            stats.met(UNKNOWN);
             tracing::warn!(parent: span, event = "device_check_unknown", target = %what, device = %device,
                 note = "not in the table; not refused");
         }
         Verdict::Silent => {
+            stats.met(NO_ANSWER);
             tracing::warn!(parent: span, event = "device_check_no_answer", target = %what,
                 timeout_s = CHECK_TIMEOUT.as_secs_f64());
         }
         Verdict::Fails(why) => {
+            stats.met(FAILED);
             let refused = mode == CheckMode::Refuse;
             tracing::warn!(parent: span, event = "device_check_failed", target = %what, reason = %why, refused);
             if refused {

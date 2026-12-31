@@ -129,6 +129,22 @@ pub struct GoveeLightNode {
     pub(crate) events: Arc<Events>,
 }
 
+/// The problems the sink counts, by their log events' names.
+const PROBLEMS: [&str; 12] = [
+    "govee_no_address",
+    "govee_invalid_payload",
+    "govee_convert_failed",
+    "govee_channel_mismatch",
+    "govee_row_count",
+    "govee_resolve_failed",
+    "govee_socket_error",
+    "govee_send_failed",
+    check::UNKNOWN,
+    check::NO_ANSWER,
+    check::FAILED,
+    check::REFUSED,
+];
+
 impl GoveeLightNode {
     /// A node from its base and own settings (as [`GoveeLightConfig::parse`] gives them).
     pub fn new((base, config): (BaseNodeConfig, GoveeLightConfig)) -> Self {
@@ -150,7 +166,7 @@ impl GoveeLightNode {
             config,
             outbox: None,
             span: tracing::Span::none(),
-            stats: Arc::default(),
+            stats: SinkStats::new(&PROBLEMS),
             events: Arc::default(),
         }
     }
@@ -178,14 +194,16 @@ impl GoveeLightNode {
 pub(crate) struct RgbRow {
     span: tracing::Span,
     bad_row_count: Option<usize>,
+    stats: Arc<SinkStats>,
     pub(crate) events: Arc<Events>,
 }
 
 impl RgbRow {
-    pub(crate) fn new(span: tracing::Span, events: Arc<Events>) -> Self {
+    pub(crate) fn new(span: tracing::Span, stats: Arc<SinkStats>, events: Arc<Events>) -> Self {
         Self {
             span,
             bad_row_count: None,
+            stats,
             events,
         }
     }
@@ -198,6 +216,7 @@ impl RgbRow {
         {
             Ok(rgb) => rgb,
             Err(e) => {
+                self.stats.met("govee_convert_failed");
                 tracing::error!(parent: &self.span, event = "govee_convert_failed", error = %e,
                     source_model = ?rasl_color::payloads::model_of(payload));
                 self.events.note("govee_convert_failed", &e);
@@ -206,11 +225,13 @@ impl RgbRow {
         };
         let data = rgb.data();
         if data.ncols() != 3 {
+            self.stats.met("govee_channel_mismatch");
             tracing::error!(parent: &self.span, event = "govee_channel_mismatch", observed_shape = ?data.dim());
             self.events.note("govee_channel_mismatch", data.ncols());
             return None;
         }
         if rows != 1 {
+            self.stats.met("govee_row_count");
             if Some(rows) != self.bad_row_count {
                 tracing::warn!(parent: &self.span, event = "govee_row_count", expected = 1, received = rows);
                 self.events.note("govee_row_count", rows);
@@ -239,6 +260,7 @@ impl RgbRow {
         {
             Ok(rgb) => rgb,
             Err(e) => {
+                self.stats.met("govee_convert_failed");
                 tracing::error!(parent: &self.span, event = "govee_convert_failed", error = %e,
                     source_model = ?rasl_color::payloads::model_of(payload));
                 self.events.note("govee_convert_failed", &e);
@@ -247,6 +269,7 @@ impl RgbRow {
         };
         let data = rgb.data();
         if data.ncols() != 3 || data.nrows() != rows || rows == 0 {
+            self.stats.met("govee_row_count");
             if Some(rows) != self.bad_row_count {
                 tracing::warn!(parent: &self.span, event = "govee_row_count", received = rows,
                     copied = data.nrows());
@@ -318,6 +341,7 @@ impl Node for GoveeLightNode {
     /// so one dark light never stops the show (Python logged a failed discovery and went on).
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.span = ctx.span.clone();
+        self.stats.report(ctx);
         let client = GoveeLightClient::new(&self.config.host, self.config.port as u16);
         let gates = Gates::new(1);
         // Never offline: a parity run sends nothing but what Python sent
@@ -336,10 +360,19 @@ impl Node for GoveeLightNode {
             let (mode, span, gates) = (self.config.check, self.span.clone(), gates.clone());
             let (host, port) = (self.config.host.clone(), self.config.port as u16);
             let segments = self.config.segments.map(|n| n as usize);
+            let stats = Arc::clone(&self.stats);
             ctx.start_background(async move {
                 if let Ok(addr) = crate::common::resolve(&host, port).await {
                     let verdict = scan::check(addr, segments).await;
-                    check::apply(mode, &span, &format!("{host}:{port}"), 0, &verdict, &gates);
+                    check::apply(
+                        mode,
+                        &span,
+                        &format!("{host}:{port}"),
+                        0,
+                        &verdict,
+                        &gates,
+                        &stats,
+                    );
                 }
             });
         }
@@ -361,7 +394,11 @@ impl Node for GoveeLightNode {
                 host: self.config.host.clone(),
                 port: self.config.port,
                 failing: false,
-                rgb: RgbRow::new(self.span.clone(), Arc::clone(&self.events)),
+                rgb: RgbRow::new(
+                    self.span.clone(),
+                    Arc::clone(&self.stats),
+                    Arc::clone(&self.events),
+                ),
                 stats: Arc::clone(&self.stats),
                 span: self.span.clone(),
                 events: Arc::clone(&self.events),
@@ -384,14 +421,14 @@ impl Node for GoveeLightNode {
             return Ok(());
         };
         let Some(matrix) = frame.payload().as_matrix() else {
-            self.stats.reject();
+            self.stats.reject("govee_invalid_payload");
             return Ok(());
         };
         // One row is all a Govee light sends, unless it streams segments; the outlet checks
         // the count it had
         let rows = self.config.segments.map_or(1, |n| n as usize);
-        outbox.put(|slot| slot.fill_rows(matrix, rows));
-        self.stats.handed();
+        self.stats
+            .hand_over(|| outbox.put(|slot| slot.fill_rows(matrix, rows)));
         Ok(())
     }
 
@@ -466,13 +503,18 @@ impl Outlet for GoveeOutlet {
     /// after it.
     async fn send(&mut self, raw: &RawMatrix) {
         if self.gates.refused(0) {
+            self.stats.met(check::REFUSED);
             return;
         }
         let Some(payload) = raw.payload() else {
+            self.stats.met("govee_invalid_payload");
             tracing::error!(parent: &self.span, event = "govee_invalid_payload", reason = "unsupported_type");
             return;
         };
         let lookup = self.resolver.lookup().await;
+        if lookup.failed {
+            self.stats.met("govee_resolve_failed");
+        }
         if let Some(e) = &lookup.error {
             // once per outage; the retries after it are quiet until it resolves again
             tracing::warn!(parent: &self.span, event = "govee_resolve_failed", host = %self.host,
@@ -484,12 +526,14 @@ impl Outlet for GoveeOutlet {
                 port = self.port, failed_lookups = failures);
         }
         let Some(addr) = lookup.addr else {
+            self.stats.met("govee_no_address");
             return;
         };
         if lookup.changed || !self.client.is_started() {
             if let Err(e) = self.client.start_at(addr) {
                 // drop the old socket too, so the next send reopens to the new address
                 self.client.close();
+                self.stats.met("govee_socket_error");
                 tracing::error!(parent: &self.span, event = "govee_socket_error", host = %self.host,
                     port = self.port, error = %e);
                 return;
@@ -530,6 +574,7 @@ impl Outlet for GoveeOutlet {
         let sent = match sent {
             Ok(sent) => sent,
             Err(e) => {
+                self.stats.met("govee_send_failed");
                 tracing::error!(parent: &self.span, event = "govee_send_failed", host = %self.host,
                     port = self.port, error = %e);
                 return;
@@ -537,6 +582,7 @@ impl Outlet for GoveeOutlet {
         };
         let error = self.client.take_error();
         if error.is_some() || !sent {
+            self.stats.met("govee_send_failed");
             if error.is_some() {
                 self.resolver.send_failed();
             }

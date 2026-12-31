@@ -1,10 +1,12 @@
 //! Helpers the device nodes share: pydantic-shaped config errors, and
 //! the float-to-byte rules Python's numpy code applies.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use ndarray::Array2;
-use rasl_graph::{CountSpec, InputPortSpec, NodeConfigError};
+use rasl_graph::{
+    CountSpec, Counter, InputPortSpec, NodeConfigError, NodeContext, NodeCount, Problems,
+};
 use rasl_signal::BOOL;
 
 /// pydantic's message for a number below a `ge` bound, on `field`.
@@ -199,6 +201,8 @@ pub(crate) struct Lookup {
     /// The lookup that failed, once per outage: set on the first failure after a success (or
     /// at start), not on the retries after it, so the caller logs an outage once.
     pub error: Option<std::io::Error>,
+    /// Whether a lookup failed, on every failure of an outage (the caller counts it).
+    pub failed: bool,
     /// A lookup succeeded after this many failed ones (the caller logs the recovery).
     pub recovered_after: Option<u32>,
 }
@@ -251,6 +255,7 @@ impl Resolver {
             addr: self.addr,
             changed: false,
             error: None,
+            failed: false,
             recovered_after: None,
         };
         if self.literal {
@@ -308,6 +313,7 @@ impl Resolver {
                 self.failures = 0;
             }
             Err(error) => {
+                out.failed = true;
                 if self.failures == 0 {
                     out.error = Some(error);
                 }
@@ -405,37 +411,67 @@ pub(crate) trait Outlet: Send + 'static {
     async fn send(&mut self, item: &Self::Item);
 }
 
-/// A device sink's counters, shared by its pull and its sending task and readable while
-/// the node runs (an observability seam: each is one atomic).
+/// A device sink's counters, shared by its pull and its sending task, readable while the
+/// node runs and reported as the node's metrics ([`rasl_graph::NodeCount`]). Each count is
+/// one atomic operation.
 #[derive(Debug, Default)]
 pub struct SinkStats {
-    handed_over: AtomicU64,
-    sent: AtomicU64,
-    rejected: AtomicU64,
-    task_ended: std::sync::atomic::AtomicBool,
+    offered: Counter,
+    sent: Counter,
+    skipped: Counter,
+    rejected: Counter,
+    problems: Problems,
+    task_ended: AtomicBool,
 }
 
 impl SinkStats {
+    /// Counters for a sink that meets the problems `codes`.
+    pub(crate) fn new(codes: &[&'static str]) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            problems: Problems::new(codes),
+            ..Self::default()
+        })
+    }
+
+    /// Report the counters as `ctx`'s node's; for its `start`.
+    pub(crate) fn report(&self, ctx: &NodeContext) {
+        ctx.report(NodeCount::FramesOffered, &self.offered);
+        ctx.report(NodeCount::FramesSent, &self.sent);
+        ctx.report(NodeCount::FramesSkipped, &self.skipped);
+        self.problems.report(ctx);
+    }
+
     /// Frames the pull handed to the sending task.
     pub fn handed_over(&self) -> u64 {
-        self.handed_over.load(Ordering::Relaxed)
+        self.offered.get().saturating_sub(self.rejected.get())
     }
 
     /// Frames the sending task sent whole.
     pub fn sent(&self) -> u64 {
-        self.sent.load(Ordering::Relaxed)
+        self.sent.get()
     }
 
-    /// Frames the pull refused (not a matrix), never handed over.
+    /// Frames handed over that the sending task never saw: it was still busy with an earlier
+    /// one when a newer one replaced them.
+    pub fn skipped(&self) -> u64 {
+        self.skipped.get()
+    }
+
+    /// Frames the pull refused (not a matrix, or no target to send to), never handed over.
     pub fn rejected(&self) -> u64 {
-        self.rejected.load(Ordering::Relaxed)
+        self.rejected.get()
     }
 
     /// Frames not sent whole: refused by the pull, or handed over and then refused by the
-    /// sending task's checks, superseded in the mailbox before the task got to them, cut
-    /// short, failed, or still waiting.
+    /// sending task's checks, skipped ([`SinkStats::skipped`]), cut short, failed, or still
+    /// waiting.
     pub fn dropped(&self) -> u64 {
-        self.handed_over().saturating_sub(self.sent()) + self.rejected()
+        self.offered.get().saturating_sub(self.sent.get())
+    }
+
+    /// How many times the sink met the problem `code`.
+    pub fn problem(&self, code: &str) -> u64 {
+        self.problems.get(code)
     }
 
     /// Whether the sending task has ended.
@@ -443,16 +479,29 @@ impl SinkStats {
         self.task_ended.load(Ordering::Acquire)
     }
 
-    pub(crate) fn handed(&self) {
-        self.handed_over.fetch_add(1, Ordering::Relaxed);
+    /// Hand a frame over with `put`, which returns whether it replaced one the sending task
+    /// never saw. Counted as offered first, so the task never counts one sent before it.
+    pub(crate) fn hand_over(&self, put: impl FnOnce() -> bool) {
+        self.offered.inc();
+        if put() {
+            self.skipped.inc();
+        }
     }
 
     pub(crate) fn sent_one(&self) {
-        self.sent.fetch_add(1, Ordering::Relaxed);
+        self.sent.inc();
     }
 
-    pub(crate) fn reject(&self) {
-        self.rejected.fetch_add(1, Ordering::Relaxed);
+    /// The pull refused a frame, for the problem `code`.
+    pub(crate) fn reject(&self, code: &'static str) {
+        self.offered.inc();
+        self.rejected.inc();
+        self.problems.count(code);
+    }
+
+    /// The sink met the problem `code`: at every occurrence, whether or not it is logged.
+    pub(crate) fn met(&self, code: &'static str) {
+        self.problems.count(code);
     }
 
     /// For the pull: fail if the sending task ended while the node runs.
@@ -528,14 +577,16 @@ pub(crate) enum Outbox<O: Outlet> {
 }
 
 impl<O: Outlet> Outbox<O> {
-    /// Fill the next value in place and hand it over.
-    pub fn put(&mut self, fill: impl FnOnce(&mut O::Item)) {
+    /// Fill the next value in place and hand it over. Returns whether it replaced one the
+    /// sending task never saw.
+    pub fn put(&mut self, fill: impl FnOnce(&mut O::Item)) -> bool {
         match self {
             Self::Task(mailbox) => mailbox.put(fill),
             Self::Inline { item, outlet } => {
                 fill(item);
                 // The sending task's work, done here only offline: not the show's to count
                 rasl_graph::testing::alloc::uncounted(|| send_now(outlet, item));
+                false
             }
         }
     }
@@ -680,6 +731,7 @@ mod tests {
             addr: second.addr,
             changed: first.changed || second.changed,
             error: first.error.or(second.error),
+            failed: first.failed || second.failed,
             recovered_after: first.recovered_after.or(second.recovered_after),
         }
     }

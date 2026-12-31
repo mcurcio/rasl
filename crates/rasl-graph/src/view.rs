@@ -10,6 +10,11 @@ pub struct GraphNode {
     pub id: String,
     /// The name of the type that implements it (Python's `type(node).__name__`).
     pub type_name: String,
+    /// The path of the graph it is in: `""` for the show, a nested graph's path id (`left`,
+    /// `left/inner`) otherwise.
+    pub graph: String,
+    /// The graph type that graph is made from; `None` in the show.
+    pub graph_type: Option<String>,
     /// Its input ports' names.
     pub inputs: Vec<String>,
     /// Its output ports' names.
@@ -40,6 +45,15 @@ pub struct GraphView {
     pub topological_order: Vec<String>,
 }
 
+/// The path of the graph node `id` is in. Every graph owns one clock, named by its path, and
+/// a node runs on its own graph's.
+fn graph_of<'a>(plan: &'a ExecutionPlan, id: &str) -> &'a str {
+    plan.node_clocks
+        .get(id)
+        .and_then(|clock| plan.clocks.get(clock.index().checked_sub(1)?))
+        .map_or("", |clock| &clock.name)
+}
+
 impl GraphView {
     /// The structure of `plan`. Reads only the shapes kept at build, so it works after the
     /// nodes are taken.
@@ -48,11 +62,16 @@ impl GraphView {
             .topological_order
             .iter()
             .filter_map(|id| plan.shape(id).map(|shape| (id, shape)))
-            .map(|(id, shape)| GraphNode {
-                id: id.to_string(),
-                type_name: shape.class_name.to_owned(),
-                inputs: shape.inputs.names().map(str::to_owned).collect(),
-                outputs: shape.outputs.names().map(str::to_owned).collect(),
+            .map(|(id, shape)| {
+                let graph = graph_of(plan, id);
+                GraphNode {
+                    id: id.to_string(),
+                    type_name: shape.class_name.to_owned(),
+                    graph: graph.to_owned(),
+                    graph_type: plan.graph_types.get(graph).map(ToString::to_string),
+                    inputs: shape.inputs.names().map(str::to_owned).collect(),
+                    outputs: shape.outputs.names().map(str::to_owned).collect(),
+                }
             })
             .collect();
         let edges = plan

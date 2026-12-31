@@ -99,6 +99,16 @@ pub struct DdpSinkNode {
     stats: Arc<SinkStats>,
 }
 
+/// The problems the sink counts, by their log events' names.
+const PROBLEMS: [&str; 6] = [
+    "ddp_no_address",
+    "ddp_resolve_failed",
+    "ddp_socket_error",
+    "ddp_frame_cut",
+    "ddp_send_error",
+    "ddp_send_slow",
+];
+
 /// How long the sending task waits for socket buffer space before giving up on the rest
 /// of a frame. Python sent without waiting and dropped the frame at once.
 pub const SEND_WAIT: Duration = Duration::from_millis(50);
@@ -142,7 +152,7 @@ impl DdpSinkNode {
             outbox: None,
             port: DDP_PORT,
             span: tracing::Span::none(),
-            stats: Arc::default(),
+            stats: SinkStats::new(&PROBLEMS),
         }
     }
 
@@ -201,6 +211,7 @@ impl Node for DdpSinkNode {
     /// strip never stops the show (Python resolved on every packet).
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         self.span = ctx.span.clone();
+        self.stats.report(ctx);
         let capacity = self.config.max_count.map_or(DEFAULT_FRAME_BYTES, |n| {
             usize::try_from(n)
                 .unwrap_or(usize::MAX)
@@ -258,13 +269,14 @@ impl Node for DdpSinkNode {
         if len == 0 {
             return Ok(());
         }
-        outbox.put(|slot| {
-            slot.channels = channels;
-            slot.bytes.clear();
-            slot.bytes
-                .extend(matrix.data().iter().take(len).map(|&v| level_byte(v)));
+        self.stats.hand_over(|| {
+            outbox.put(|slot| {
+                slot.channels = channels;
+                slot.bytes.clear();
+                slot.bytes
+                    .extend(matrix.data().iter().take(len).map(|&v| level_byte(v)));
+            })
         });
-        self.stats.handed();
         Ok(())
     }
 
@@ -304,6 +316,9 @@ impl Outlet for DdpOutlet {
     /// the last packet only, so a device never shows a part).
     async fn send(&mut self, frame: &DdpFrame) {
         let lookup = self.resolver.lookup().await;
+        if lookup.failed {
+            self.stats.met("ddp_resolve_failed");
+        }
         if let Some(e) = &lookup.error {
             // once per outage; the retries after it are quiet until it resolves again
             tracing::warn!(parent: &self.span, event = "ddp_resolve_failed", target = %self.target,
@@ -314,6 +329,7 @@ impl Outlet for DdpOutlet {
                 failed_lookups = failures);
         }
         let Some(addr) = lookup.addr else {
+            self.stats.met("ddp_no_address");
             return;
         };
         if lookup.changed || self.client.is_none() {
@@ -321,6 +337,7 @@ impl Outlet for DdpOutlet {
             if let Err(e) = client.connect(false) {
                 // drop the old socket too, so the next send reopens to the new address
                 self.client = None;
+                self.stats.met("ddp_socket_error");
                 tracing::error!(parent: &self.span, event = "ddp_socket_error", target = %self.target,
                     error = %e);
                 return;
@@ -352,18 +369,21 @@ impl Outlet for DdpOutlet {
         match outcome {
             Ok(true) => self.stats.sent_one(),
             Ok(false) => {
+                self.stats.met("ddp_frame_cut");
                 tracing::warn!(parent: &self.span, event = "ddp_frame_cut", target = %self.target,
                     payload_bytes = frame.bytes.len(), sent_bytes = offset,
                     waited_ms = started.elapsed().as_secs_f64() * 1000.0);
             }
             Err(e) => {
                 self.resolver.send_failed();
+                self.stats.met("ddp_send_error");
                 tracing::error!(parent: &self.span, event = "ddp_send_error", target = %self.target,
                     error = %e);
             }
         }
         let send_ms = sending.as_secs_f64() * 1000.0;
         if send_ms > 10.0 {
+            self.stats.met("ddp_send_slow");
             tracing::warn!(parent: &self.span, event = "ddp_send_slow", target = %self.target,
                 send_ms, payload_bytes = frame.bytes.len(), next_offset = offset);
         }

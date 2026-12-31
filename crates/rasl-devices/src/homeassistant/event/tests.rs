@@ -193,3 +193,33 @@ async fn test_event_types_may_carry_the_label_home_assistant_sees() {
     node.stop(&ctx).await.unwrap();
     lease.release().await;
 }
+
+#[tokio::test]
+async fn an_event_the_broker_never_got_is_counted() {
+    use rasl_graph::NodeCount;
+    let registry = Arc::new(ResourceRegistry::new());
+    let mut node = HassEventNode::new(HassEventNode::parse(&settings()).unwrap());
+    let (fake, lease) = share_fake(&registry, node.entity()).await;
+    let (ctx, counts) = crate::testutil::counting(context(&registry, "show", &Pushes::new()));
+    node.start(&ctx).await.unwrap();
+    let mut io = TestIo::for_node(&node);
+    let dropped = NodeCount::Problem("hass_event_dropped");
+    for connected in [false, true] {
+        if connected {
+            fake.connect();
+        }
+        for value in [false, true] {
+            io.set("night", bool_frame(value));
+            rasl_graph::testing::pull(&mut node, &TICK, &mut io).unwrap();
+        }
+        let done = counts.get(NodeCount::FramesOffered);
+        until(|| counts.get(NodeCount::FramesSent) + counts.get(dropped) == done).await;
+    }
+    assert_eq!(counts.get(NodeCount::FramesOffered), 2);
+    assert_eq!(
+        (counts.get(NodeCount::FramesSent), counts.get(dropped)),
+        (1, 1)
+    );
+    node.stop(&ctx).await.unwrap();
+    lease.release().await;
+}

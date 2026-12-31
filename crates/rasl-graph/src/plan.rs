@@ -63,6 +63,9 @@ pub struct ExecutionPlan {
     pub node_clocks: BTreeMap<Arc<str>, crate::ClockId>,
     /// The clocks whose rate follows a node's output live.
     pub clock_inputs: Vec<crate::ClockInput>,
+    /// The graph type each nested graph is made from, by the graph's path (its clock's name).
+    /// The show's graph (`""`) and a plan built without a config have none.
+    pub graph_types: BTreeMap<Arc<str>, Arc<str>>,
     node_info: BTreeMap<Arc<str>, (String, ConfigValue)>,
     shapes: BTreeMap<Arc<str>, NodeShape>,
     seekability: BTreeMap<PortKey, Seekability>,
@@ -133,6 +136,7 @@ impl ExecutionPlan {
             clocks: vec![crate::ClockSpec::show(crate::ClockSpec::DEFAULT_RATE)],
             node_clocks: BTreeMap::new(),
             clock_inputs: Vec::new(),
+            graph_types: BTreeMap::new(),
             node_info: BTreeMap::new(),
         }
     }
