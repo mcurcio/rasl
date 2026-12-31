@@ -10,7 +10,8 @@
 //!   `connect` line changed them (as Python);
 //! - a node whose settings changed is **updated**: the runtime gives them to the running
 //!   node in place where its type can take them, else builds and starts a new one;
-//! - a node whose incoming connections alone changed is **rerouted**;
+//! - a node whose incoming connections alone changed is **rerouted**; an input of a node of
+//!   a graph type (`tint/a`, the one plan node without settings) can only be this;
 //! - every other node keeps running untouched.
 //!
 //! A node's clock is its graph's, named by the graph's path, so a node keeps its clock for
@@ -76,18 +77,21 @@ pub fn plan_update(running: &RunPlan, next: NextPlan) -> Option<PlanUpdate> {
             continue;
         }
         let (old_settings, new_settings) = (running.settings.get(id), new.settings.get(id));
-        let (Some(old_s), Some(new_s)) = (old_settings, new_settings) else {
-            restarted.push(Arc::clone(id));
-            continue;
+        let new_config = match (old_settings, new_settings) {
+            (Some(old_s), Some(new_s)) if std::ptr::eq(old_s.node_type, new_s.node_type) => {
+                (old_s.config != new_s.config).then_some(new_s)
+            }
+            // A graph input in both plans: the one plan node without settings, all alike
+            (None, None) => None,
+            _ => {
+                restarted.push(Arc::clone(id));
+                continue;
+            }
         };
-        if !std::ptr::eq(old_s.node_type, new_s.node_type) {
-            restarted.push(Arc::clone(id));
-            continue;
-        }
         // Its inputs or outputs, whoever's connect line changed them (Python's reload)
         if restarts_on_wiring.contains(&**id) && old_edges.wiring(id) != new_edges.wiring(id) {
             restarted.push(Arc::clone(id));
-        } else if old_s.config != new_s.config {
+        } else if let Some(new_s) = new_config {
             updated.push(NewSettings {
                 id: Arc::clone(id),
                 node_type: new_s.node_type,
