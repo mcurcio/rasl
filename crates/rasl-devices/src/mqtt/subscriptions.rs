@@ -3,8 +3,8 @@
 //! Pure bookkeeping for [`super::RumqttcSession`]: no I/O, and the time is passed in. A
 //! request goes *asked* (queued on the client), *sent* (rumqttc gave it a packet id) and
 //! *answered* (the broker's SUBACK). A filter the broker refuses, or that could not be
-//! queued, is due to be asked for again after [`reconnect_delay`]`(refusals)`, until it is
-//! granted or closed. MQTT 3.1.1 has one failure code for "not now" and "not allowed", and
+//! queued, is due to be asked for again after [`retry_delay`]`(failures)`, until it is
+//! granted or closed. One the broker never answers stays asked until the next connection. MQTT 3.1.1 has one failure code for "not now" and "not allowed", and
 //! sends nothing when that changes, so asking again is the only way to find out.
 //!
 //! Matching an answer to its filter: rumqttc sends requests in the order they were queued, one
@@ -13,10 +13,11 @@
 //! its id.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::Duration;
 
 use tokio::time::Instant;
 
-use super::rumqttc_session::reconnect_delay;
+use super::backoff::retry_delay;
 
 /// Where a filter's subscription stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,15 +26,16 @@ enum State {
     Asked(u64),
     /// The broker granted it.
     Granted,
-    /// Refused, or never queued: to be asked for again then.
+    /// Refused, or not queued: to be asked for again then.
     Due(Instant),
 }
 
 #[derive(Debug)]
 struct Entry {
     state: State,
-    /// Refusals in a row.
-    refusals: u32,
+    /// Failures in a row, and why the last one failed.
+    failures: u32,
+    reason: Option<Reason>,
 }
 
 /// One SUBSCRIBE. It keeps its place in line when its filter is closed, or asked for again.
@@ -43,22 +45,44 @@ struct Request {
     filter: String,
 }
 
-/// An answer (or a failure to ask) that changed how a filter stands.
+/// Why a filter is not subscribed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reason {
+    /// The broker refused it (SUBACK return code 0x80).
+    Refused,
+    /// The client's send queue was full.
+    QueueFull,
+}
+
+impl Reason {
+    /// The reason as logged.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Refused => "refused_by_broker",
+            Self::QueueFull => "queue_full",
+        }
+    }
+}
+
+/// News about a filter, worth a log line: a failure for the same reason as the last one is
+/// not, nor is a filter granted at the first request.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Change {
-    /// Not subscribed; `refusals` in a row now.
-    Refused {
+    /// It is not subscribed, for a reason the last failure did not have.
+    Failed {
         /// The filter.
         filter: String,
-        /// Refusals in a row, this one included.
-        refusals: u32,
+        /// Why.
+        reason: Reason,
+        /// The wait before it is asked for again.
+        retry: Duration,
     },
-    /// Granted, after `refusals` refusals in a row (0: at the first request).
-    Granted {
+    /// Granted, after `failures` failures in a row.
+    Recovered {
         /// The filter.
         filter: String,
-        /// Refusals in a row before it.
-        refusals: u32,
+        /// Failures in a row before it.
+        failures: u32,
     },
 }
 
@@ -94,9 +118,9 @@ impl Subscriptions {
     }
 
     /// A request for `filter` could not be queued: like a refusal, it is due again later.
-    pub fn not_queued(&mut self, filter: &str, now: Instant) -> Change {
+    pub fn not_queued(&mut self, filter: &str, now: Instant) -> Option<Change> {
         self.set(filter, State::Due(now));
-        self.refuse(filter.to_string(), now)
+        self.fail(filter.to_string(), Reason::QueueFull, now)
     }
 
     /// The client sent the oldest queued request, with packet id `pkid`.
@@ -106,8 +130,8 @@ impl Subscriptions {
         }
     }
 
-    /// The broker answered the request sent with `pkid`. `None` if that changes nothing: the
-    /// filter was closed since, or a newer request for it is on its way.
+    /// The broker answered the request sent with `pkid`. An answer for a filter closed since, or
+    /// with a newer request on its way, changes nothing.
     pub fn answered(&mut self, pkid: u16, granted: bool, now: Instant) -> Option<Change> {
         let index = self.sent.iter().position(|(id, _)| *id == pkid)?;
         let (_, Request { number, filter }) = self.sent.remove(index)?;
@@ -116,11 +140,12 @@ impl Subscriptions {
             return None;
         }
         if !granted {
-            return Some(self.refuse(filter, now));
+            return self.fail(filter, Reason::Refused, now);
         }
         entry.state = State::Granted;
-        let refusals = std::mem::take(&mut entry.refusals);
-        Some(Change::Granted { filter, refusals })
+        entry.reason = None;
+        let failures = std::mem::take(&mut entry.failures);
+        (failures > 0).then_some(Change::Recovered { filter, failures })
     }
 
     /// Nothing wants `filter` any more. Returns whether the broker may hold a subscription to
@@ -156,50 +181,60 @@ impl Subscriptions {
             .min()
     }
 
-    /// Set how `filter` stands, keeping its count of refusals.
+    /// Set how `filter` stands, keeping its run of failures.
     fn set(&mut self, filter: &str, state: State) {
         self.filters
             .entry(filter.to_string())
             .and_modify(|entry| entry.state = state)
-            .or_insert(Entry { state, refusals: 0 });
+            .or_insert(Entry {
+                state,
+                failures: 0,
+                reason: None,
+            });
     }
 
-    /// Count a refusal of `filter`, which is tracked, and say when to ask again.
-    fn refuse(&mut self, filter: String, now: Instant) -> Change {
-        let mut refusals = 0;
-        if let Some(entry) = self.filters.get_mut(&filter) {
-            entry.refusals = entry.refusals.saturating_add(1);
-            entry.state = State::Due(now + reconnect_delay(entry.refusals));
-            refusals = entry.refusals;
-        }
-        Change::Refused { filter, refusals }
+    /// Count a failure of `filter` and set when to ask again.
+    fn fail(&mut self, filter: String, reason: Reason, now: Instant) -> Option<Change> {
+        let entry = self.filters.get_mut(&filter)?;
+        entry.failures = entry.failures.saturating_add(1);
+        let retry = retry_delay(entry.failures);
+        entry.state = State::Due(now + retry);
+        let news = entry.reason.replace(reason) != Some(reason);
+        news.then_some(Change::Failed {
+            filter,
+            reason,
+            retry,
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
-    fn refused(filter: &str, refusals: u32) -> Option<Change> {
-        let filter = filter.to_string();
-        Some(Change::Refused { filter, refusals })
+    fn failed(filter: &str, reason: Reason, seconds: u64) -> Option<Change> {
+        Some(Change::Failed {
+            filter: filter.to_string(),
+            reason,
+            retry: Duration::from_secs(seconds),
+        })
     }
 
-    fn granted(filter: &str, refusals: u32) -> Option<Change> {
+    fn recovered(filter: &str, failures: u32) -> Option<Change> {
         let filter = filter.to_string();
-        Some(Change::Granted { filter, refusals })
+        Some(Change::Recovered { filter, failures })
     }
 
     #[test]
     fn a_refused_filter_is_due_after_a_growing_delay_until_it_is_granted() {
         let (mut subs, now) = (Subscriptions::default(), Instant::now());
-        for (refusals, seconds) in [(1, 1), (2, 2), (3, 4)] {
+        let news = [failed("a", Reason::Refused, 1), None, None];
+        for (news, seconds) in news.into_iter().zip([1, 2, 4]) {
             subs.asked("a");
             assert!(!subs.needs_asking("a"));
             assert_eq!(subs.next_due(), None);
             subs.sent(7);
-            assert_eq!(subs.answered(7, false, now), refused("a", refusals));
+            assert_eq!(subs.answered(7, false, now), news);
             let at = now + Duration::from_secs(seconds);
             assert_eq!(subs.next_due(), Some(at));
             assert!(subs.due(at - Duration::from_millis(1)).is_empty());
@@ -207,7 +242,7 @@ mod tests {
         }
         subs.asked("a");
         subs.sent(8);
-        assert_eq!(subs.answered(8, true, now), granted("a", 3));
+        assert_eq!(subs.answered(8, true, now), recovered("a", 3));
         assert_eq!(subs.next_due(), None);
         assert!(!subs.needs_asking("a"));
     }
@@ -215,12 +250,17 @@ mod tests {
     #[test]
     fn a_request_that_could_not_be_queued_is_due_and_takes_no_place_in_line() {
         let (mut subs, now) = (Subscriptions::default(), Instant::now());
-        assert_eq!(Some(subs.not_queued("a", now)), refused("a", 1));
+        let queue_full = failed("a", Reason::QueueFull, 1);
+        assert_eq!(subs.not_queued("a", now), queue_full);
         assert!(subs.needs_asking("a"));
-        assert!(!subs.closed("a"), "the broker never heard of it");
         subs.asked("b");
+        subs.asked("a");
         subs.sent(1);
-        assert_eq!(subs.answered(1, true, now), granted("b", 0));
+        subs.sent(2);
+        assert_eq!(subs.answered(1, true, now), None);
+        // Another reason is news, in the same run
+        let refused = failed("a", Reason::Refused, 2);
+        assert_eq!(subs.answered(2, false, now), refused);
     }
 
     #[test]
@@ -234,12 +274,9 @@ mod tests {
         }
         for i in 0..250_u16 {
             let filter = i.to_string();
-            let (grant, want) = if i == 142 {
-                (false, refused(&filter, 1))
-            } else {
-                (true, granted(&filter, 0))
-            };
-            assert_eq!(subs.answered(i % 100 + 1, grant, now), want);
+            let want = (i == 142).then(|| failed(&filter, Reason::Refused, 1));
+            let change = subs.answered(i % 100 + 1, i != 142, now);
+            assert_eq!(change, want.flatten());
         }
     }
 
@@ -255,10 +292,13 @@ mod tests {
         subs.sent(3);
         assert_eq!(subs.answered(1, false, now), None);
         assert!(!subs.needs_asking("a"), "the second request is on its way");
-        assert_eq!(subs.answered(2, true, now), granted("a", 0));
+        assert_eq!(
+            subs.answered(2, false, now),
+            failed("a", Reason::Refused, 1)
+        );
         assert!(subs.closed("b"));
         assert_eq!(subs.answered(3, false, now), None);
-        assert_eq!(subs.next_due(), None);
+        assert_eq!(subs.filters().len(), 1, "only a is tracked");
         assert_eq!(subs.answered(9, true, now), None, "never sent");
     }
 

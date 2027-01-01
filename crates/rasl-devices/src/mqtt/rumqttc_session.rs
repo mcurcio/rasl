@@ -10,7 +10,7 @@
 //! listeners; it then hands out what arrives. A filter the broker refuses counts as
 //! acknowledged, so one it does not allow keeps no entity offline; the session asks for it
 //! again on the same connection, ever more slowly (`subscriptions`). When the connection fails or drops it tells its listeners, waits
-//! [`reconnect_delay`]`(failures)` and tries again, for as long as it is open. `failures`
+//! [`retry_delay`]`(failures)` and tries again, for as long as it is open. `failures`
 //! counts attempts in a row that did not stay up [`STABLE`], so a broker that accepts and
 //! then drops at once is retried ever more slowly, like one that refuses.
 //!
@@ -28,6 +28,7 @@ use rumqttc::{
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use super::backoff::retry_delay;
 use super::callbacks::{lock, Callbacks};
 use super::retained::RetainedCache;
 use super::session::{
@@ -37,12 +38,6 @@ use super::session::{
 };
 use super::settings::{BrokerConfig, MqttConfigError};
 use super::subscriptions::{Change, Subscriptions};
-
-/// The wait before the first reconnect attempt; it doubles after each failed one.
-pub const RECONNECT_FIRST: Duration = Duration::from_secs(1);
-
-/// The longest wait between reconnect attempts.
-pub const RECONNECT_MAX: Duration = Duration::from_secs(60);
 
 /// The longest a new connection waits for the broker to acknowledge the status topic and
 /// the subscriptions; past it the attempt counts as failed, and is made again after the
@@ -69,15 +64,6 @@ pub const MAX_PACKET_BYTES: usize = 1024 * 1024;
 
 /// QoS of every message sent and subscription made.
 const QOS: QoS = QoS::AtLeastOnce;
-
-/// The wait after `failures` failed connection attempts in a row (1 or more): 1, 2, 4 ...
-/// seconds, capped at [`RECONNECT_MAX`].
-pub fn reconnect_delay(failures: u32) -> Duration {
-    let exponent = failures.max(1).saturating_sub(1).min(32);
-    RECONNECT_FIRST
-        .saturating_mul(1u32 << exponent.min(31))
-        .min(RECONNECT_MAX)
-}
 
 /// The connection now, as the session's task and its callers share it. Its lock is taken
 /// before the callbacks' registry lock, never while that one is held.
@@ -124,32 +110,27 @@ fn subscribe_on(
             subscriptions.asked(filter);
             true
         }
-        Err(e) => {
-            log_change(
-                &subscriptions.not_queued(filter, Instant::now()),
-                &e.to_string(),
-                config,
-            );
+        Err(_) => {
+            log_change(subscriptions.not_queued(filter, Instant::now()), config);
             false
         }
     }
 }
 
-/// Log what became of a subscription: the first refusal in a row (`why`), and the grant that
-/// ends one. The count starts again with each connection.
-fn log_change(change: &Change, why: &str, config: &BrokerConfig) {
+/// Log a subscription that started to fail, fails for another reason, or works again.
+fn log_change(change: Option<Change>, config: &BrokerConfig) {
     match change {
-        Change::Refused {
+        Some(Change::Failed {
             filter,
-            refusals: 1,
-        } => tracing::warn!(event = "mqtt_subscribe_failed", filter, error = why,
-            retry_in_s = reconnect_delay(1).as_secs_f64(), broker = %config.describe()),
-        Change::Granted {
-            filter,
-            refusals: refusals @ 1..,
-        } => tracing::info!(event = "mqtt_subscribe_recovered", filter, refusals,
-            broker = %config.describe()),
-        Change::Refused { .. } | Change::Granted { .. } => {}
+            reason,
+            retry,
+        }) => tracing::warn!(event = "mqtt_subscribe_failed", filter, reason = reason.as_str(),
+            retry_in_s = retry.as_secs_f64(), broker = %config.describe()),
+        Some(Change::Recovered { filter, failures }) => {
+            tracing::info!(event = "mqtt_subscribe_recovered", filter, failures,
+                broker = %config.describe());
+        }
+        None => {}
     }
 }
 
@@ -419,7 +400,7 @@ impl Inner {
                         failures = 0;
                     }
                     failures = failures.saturating_add(1);
-                    let retry = reconnect_delay(failures);
+                    let retry = retry_delay(failures);
                     tracing::warn!(
                         event = if was_connected { "mqtt_connection_lost" } else { "mqtt_connect_failed" },
                         error = %error,
@@ -620,9 +601,7 @@ impl Inner {
                     lock(&self.link)
                         .subscriptions
                         .answered(ack.pkid, granted, Instant::now());
-                if let Some(change) = change {
-                    log_change(&change, "refused by the broker", &self.config);
-                }
+                log_change(change, &self.config);
             }
             _ => {}
         }
@@ -662,15 +641,6 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_the_reconnect_delay_doubles_up_to_a_cap() {
-        let delays: Vec<u64> = [0, 1, 2, 3, 4, 6, 7, 8, 100, u32::MAX]
-            .into_iter()
-            .map(|n| reconnect_delay(n).as_secs())
-            .collect();
-        assert_eq!(delays, [1, 1, 2, 4, 8, 32, 60, 60, 60, 60]);
-    }
 
     #[test]
     fn test_an_unreadable_ca_file_refuses_to_set_up_tls() {

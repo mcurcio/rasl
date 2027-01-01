@@ -348,8 +348,8 @@ struct CurrentReader {
 /// retained setting); it subscribes to its state topic first, so the broker sends any
 /// retained state before it takes the initial one, and the retained state then replaces it
 /// (Home Assistant shows the initial state for that moment). If the broker refuses that
-/// subscription, the initial state replaces the retained one (bead rasl-akgt). A broker outage leaves the
-/// outputs as they are.
+/// subscription, the initial state replaces the retained one (bead rasl-akgt). A broker
+/// outage leaves the outputs as they are.
 ///
 /// When `M` has a `current` input and the plan connects it, the graph is the source of
 /// truth: the node restores nothing (neither the broker's retained state nor the session's

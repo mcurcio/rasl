@@ -23,9 +23,10 @@
 //!   outage). Nodes republish what matters when told the connection is back; there is no
 //!   offline queue that could send stale messages.
 //! - Every message is sent and every subscription made at QoS 1 (at least once).
-//! - A subscription the broker refuses is logged and asked for again with a growing delay,
-//!   on the same connection, for as long as it has a handler; it disturbs no other. (Only
-//!   the adapter can be refused: the fake grants everything.)
+//! - A subscription the broker refuses, or that the full send queue does not take, is
+//!   logged and asked for again with a growing delay, on the same connection, for as long
+//!   as it has a handler; it disturbs no other. (Only the adapter can be refused: the fake
+//!   grants everything.)
 //! - A received message larger than [`MAX_PAYLOAD_BYTES`] is dropped and logged, never
 //!   handed to a handler.
 //! - A topic or filter MQTT cannot carry is refused by `publish` or `subscribe` with
@@ -148,10 +149,11 @@ pub trait MqttSession: Send + Sync {
     /// The session subscribes when it first has a handler on the filter (at once when
     /// connected) and again after every reconnect, so the broker sends the filter's retained
     /// messages ([`MqttMessage::retained`]) each time. While the broker refuses the filter,
-    /// its handlers hear nothing; once granted, they get the retained messages then. Several handlers may share one
-    /// filter; each gets every message. A handler added to a filter already subscribed gets
-    /// what arrives from then on, and no retained message: the session does not subscribe
-    /// again (a node that needs a topic's last retained message reads
+    /// its handlers hear nothing; once granted, they get the retained messages then.
+    ///
+    /// Several handlers may share one filter; each gets every message. A handler added to a
+    /// filter already subscribed gets what arrives from then on, and no retained message:
+    /// the session does not subscribe again (a node that needs a topic's last retained message reads
     /// [`MqttSession::last_retained`]).
     ///
     /// # Errors
@@ -167,8 +169,8 @@ pub trait MqttSession: Send + Sync {
 
     /// Call `listener` with the connection state: once at once, from inside this call, then
     /// at every change. On a connect, listeners are called after the status topic reads
-    /// `online` and every subscription is asked for again, so what a listener publishes
-    /// follows them. One the broker refused is not in place yet (see the module).
+    /// `online` and the subscriptions are asked for again, so what a listener publishes
+    /// follows them, except one that failed and is still to be made (see the module).
     fn watch(&self, listener: ConnectionListener) -> Subscription;
 }
 

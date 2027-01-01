@@ -11,6 +11,7 @@
 //! - [`testing`]: a fake session for tests, which keeps the same contract.
 
 pub mod acquire;
+mod backoff;
 mod callbacks;
 mod retained;
 pub mod rumqttc_session;

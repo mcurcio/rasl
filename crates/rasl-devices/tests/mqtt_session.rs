@@ -625,7 +625,7 @@ async fn a_subscription_always_refused_disturbs_no_other() {
     let (received, handler) = recorder();
     let _denied = session.subscribe(&denied, ignored).unwrap();
     let _allowed = session.subscribe(&allowed, handler).unwrap();
-    eventually(|| session.connected() && broker.asked(&denied) >= 1).await;
+    eventually(|| session.connected() && broker.asked(&denied) >= 2).await;
     broker.send(&allowed, b"heard");
     eventually(|| has(&received, b"heard", false) || has(&received, b"heard", true)).await;
     assert!(session.connected());
@@ -662,23 +662,49 @@ async fn a_handler_added_as_the_last_one_closes_is_subscribed() {
         .await
         .unwrap();
     eventually(|| session.connected()).await;
-    for round in 0..200 {
-        let topic = format!("{client_id}/{round}");
-        let old = session.subscribe(&topic, recorder().1).unwrap();
-        let barrier = std::sync::Barrier::new(2);
-        let _new = std::thread::scope(|scope| {
-            scope.spawn(|| {
+    // In batches, each well within the session's send queue
+    for batch in 0..20 {
+        let topics: Vec<String> = (0..100)
+            .map(|i| format!("{client_id}/{batch}/{i}"))
+            .collect();
+        let mut open = Vec::new();
+        for topic in &topics {
+            let old = session.subscribe(topic, recorder().1).unwrap();
+            let barrier = std::sync::Barrier::new(2);
+            open.push(std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    old.close();
+                });
                 barrier.wait();
-                old.close();
-            });
-            barrier.wait();
-            session.subscribe(&topic, recorder().1).unwrap()
-        });
-        // Sent after all the above, and taken by the broker in order
-        let last = format!("{topic}/last");
+                session.subscribe(topic, recorder().1).unwrap()
+            }));
+        }
+        // Asked for after all the above, and the broker takes requests in order
+        let last = format!("{client_id}/{batch}/last");
         let _last = session.subscribe(&last, recorder().1).unwrap();
         eventually(|| broker.holds(&last)).await;
-        assert!(broker.holds(&topic), "round {round}");
+        for topic in &topics {
+            assert!(broker.holds(topic), "{topic}");
+        }
     }
+    session.close().await;
+}
+
+/// More filters than the send queue holds: those it does not take are asked for later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn filters_the_full_send_queue_does_not_take_are_subscribed_later() {
+    let broker = ScriptedBroker::new().await;
+    let client_id = unique("many");
+    let session = RumqttcSession::open(&config(&client_id, broker.port))
+        .await
+        .unwrap();
+    let topics: Vec<String> = (0..1500).map(|i| format!("{client_id}/{i}")).collect();
+    let _open: Vec<Subscription> = topics
+        .iter()
+        .map(|topic| session.subscribe(topic, recorder().1).unwrap())
+        .collect();
+    eventually(|| topics.iter().all(|topic| broker.holds(topic))).await;
+    assert_eq!(broker.connections(), 1);
     session.close().await;
 }
