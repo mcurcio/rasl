@@ -1,6 +1,6 @@
 ---
 name: color-theory
-description: The theory behind turning a picture (a TV or screen sent as cells) into a palette and showing it on lights in rasl - what a good match is, the named rules with the value and setting of each and how sure it is, what was tried and rejected, a table for finding why lights look wrong, and the loop that changes the theory. This is the source of truth, and configs are made from it. Use before choosing or changing palette settings, when lights look grey, orange, off in hue, too red, too plain or unlike the picture, when comparing sample palettes, or when writing a config that takes its colors from a picture.
+description: The theory behind turning a picture (a TV or screen sent as cells) into a palette and showing it on lights in rasl - what a good match is, the two ways (match the picture on many lights, main colors on a few), the named rules with the value and setting of each and how sure it is, what was tried and rejected, a table for finding why lights look wrong, and the loop that changes the theory. This is the source of truth, and configs are made from it. Use before choosing or changing palette settings, when lights look grey, orange, off in hue, too red, too plain or unlike the picture, when comparing sample palettes, or when writing a config that takes its colors from a picture.
 ---
 
 # From a picture to a palette on lights
@@ -8,9 +8,6 @@ description: The theory behind turning a picture (a TV or screen sent as cells) 
 This page owns the **theory**: what the lights should show for a given picture, and why. A config carries it out.
 When the two disagree, either the config is out of date or the theory is wrong. Find out which, and fix this page
 if it is the theory. A config may run ahead of this page only while it says so in writing.
-
-[examples/picture_palette.conf](../../../examples/picture_palette.conf) is the whole theory as a config that loads,
-with each rule's name beside the nodes that carry it. Start a new config from it, and change it with this page.
 
 Three things live elsewhere:
 
@@ -21,64 +18,88 @@ Three things live elsewhere:
 - **How pictures are captured.** This page starts at the cells: full-range sRGB, black borders left out. Stretch
   limited-range video (16 to 235) first, or its blacks count as lit and its colors as paler than they are.
 
-**The strategy is open.** The rules below reduce a picture to a few main colors at one brightness. On real lights
-that was judged too uniform and too bright beside a richly textured screen. The goals now say so, but the rules have not been
-replaced yet: see [the first open question](#open-questions). Until then, treat the rules marked
-**in question** as what was last tried, not as what to build.
+**There are two ways**, and the number of lights decides which:
+
+- **Match the picture**, for many lights (a string of hundreds). Every light gets its own color and brightness, so
+  that together they have the picture's mix.
+- **Main colors**, for a few lights (a handful of bulbs). Eight lights can't carry a whole mix, so they show the few
+  colors the eye goes to.
+
+Where the line between them lies is not known: 530 lights and 8 lights have been tried, nothing in between.
 
 ## What a good match is
 
-Someone looks from the screen to the lights and sees the same palette. In order, when two of these pull apart:
+Someone looks from the screen to the lights and sees the same palette:
 
 1. **Same hues.** Each light shows a hue the picture has.
 2. **Color over grey.** The colors the eye goes to are on the lights, even when most of the picture is grey.
 3. **As varied as the picture.** The lights differ from each other as much as the colors on the screen do, in
    brightness as well as in hue. A richly textured picture gives richly varied lights, and a plain one gives plain
    lights. Red beside gold is red and gold, not orange. There are two exceptions: black is not a color to show, and
-   grey does not become white lights.
+   grey does not become white lights. A few lights can only go some way toward this goal.
 4. **Natural amounts.** A color gets lights roughly by how much of the picture it is. Small ones may be helped, but
    never until they rival the main one.
 
 Matching places is not a goal: a light does not stand for a spot on the screen.
 
-*How sure:* each of the four comes from a look that was rejected by eye for breaking it. Their order is inferred:
-looks that moved hues were turned down twice, although they showed more color. Where variety ranks against the
-others is not known.
+*How sure:* each of the four comes from a look that was rejected by eye for breaking it. That hues come first is
+inferred: looks that moved them were turned down twice, although they showed more color. How the other three rank is
+not known.
 
 ## The rules
 
-A picture goes through these in order. Cite a rule by its name, in a config comment or a pull request.
+Cite a rule by its name, in a config comment or a pull request.
 
 **How sure** says what stands behind a rule:
+
 - **judged**: a look was picked or rejected by eye because of this rule alone
 - **bundled**: it came with other changes in a look that was picked, so the pick does not single it out
 - **measured**: replayed from recorded pictures, never judged
 - **assumed**: this value was never tried against another
-- **in question**: judged on real lights as part of a look that fell short of goal 3
 
 The evidence so far is one viewer, a few games and some film clips. Every pick was made on samples drawn from
-replays. Nothing in this version has been judged on corrected lights.
+replays. **Matching the picture has only been simulated**: it has not been on real lights yet. Nothing has been judged
+on corrected lights.
+
+**Both ways**
 
 | Rule | Value | Setting | How sure |
 |---|---|---|---|
-| `whole-picture` | every cell | `cells` into `Palette` | bundled |
+| `whole-picture` | every cell | all cells, no regions | bundled |
 | `fine-cells` | about 48 x 27 | the sender's grid | bundled, and measured |
+| `grey-counts-little` | 0.05 of its area | a weight on grey | that grey counts less: judged; 0.05: assumed |
+| `black-counts-nothing` | 0 | left out of the weights, and no off row | judged |
+| `keep-the-hue` | no change to any hue | nothing between the colors and the light | judged in part, see below |
+| `never-blend` | one color per light | no averaging of looks or regions | bundled, and measured |
+| `dark-dims` | by up to 0.3, to black at the end | one factor on every light | assumed |
+| `follow-the-picture` | by installation | a smoothing period | assumed |
+
+**Match the picture** (many lights). The node that does this is being built: until it is released, no config can
+follow these rules.
+
+| Rule | Value | How sure |
+|---|---|---|
+| `match-the-mix` | the lights' colors are spread as the picture's are | judged, in samples |
+| `own-brightness` | each light as bright as its color is on the screen | judged, in samples, with `match-the-mix` |
+| `count-by-area` | area alone, no help for small colors | measured |
+| `move-the-least` | each light keeps its place among the colors | measured |
+
+**Main colors** (a few lights). [examples/picture_palette.conf](../../../examples/picture_palette.conf) has each rule's
+name beside the nodes that carry it.
+
+| Rule | Value | Setting | How sure |
+|---|---|---|---|
 | `grey-is-not-a-color` | 0.04 | `Palette` `min_saturation` | measured |
-| `group-by-hue` | 0.08 turn | `Palette` `slice_width` | in question; was bundled, and measured |
-| `rank-by-color` | 4 colors, by color alone | `Palette` `count 4`, `vividness 100000` | color over area: judged; so few colors: in question |
+| `group-by-hue` | 0.08 turn | `Palette` `slice_width` | bundled, and measured |
+| `rank-by-color` | 4 colors, by color alone | `Palette` `count 4`, `vividness 100000` | color over area: judged; 4: bundled |
 | `worth-showing` | 0.015 of the picture | `Palette` `min_coverage` | assumed |
 | `hold-the-choice` | 1.5 | `Palette` `stickiness` | assumed |
-| `keep-the-hue` | no change to any hue | nothing between `Palette`'s `colors` and the light | judged in part, see below |
-| `grey-counts-little` | 0.05 of its share | a weight on the neutral slot's share | that grey counts less: judged; 0.05: assumed |
-| `natural-amounts` | at most 0.4 of the picture | `Math` `min` on the shares | judged, for a few colors |
-| `one-color-per-light` | no mixing | `Lift`, then `Allocate` | not mixing: bundled, and measured; drawing from so few: in question |
-| `one-level` | every color equally bright | one `level` into `Lift` | in question |
-| `dark-dims` | by up to 0.3 | that `level`, and no off row | assumed |
-| `follow-the-picture` | by installation | `Palette` `smoothing`, or a `Smooth` on the cells | assumed |
+| `natural-amounts` | at most 0.4 of the picture | `Math` `min` on the shares | judged |
+| `one-level` | every color equally bright | one `level` into `Lift` | assumed |
 
 Several values differ from `Palette`'s defaults on purpose. The defaults rank partly by area.
 
-### Reading the picture
+### Both ways
 
 **`whole-picture`.** Take colors from the whole screen, not from a few regions. A few big regions are averages, and
 an average of a varied region is grey.
@@ -86,18 +107,83 @@ an average of a varied region is grey.
 **`fine-cells`.** A cell is already an average, so what is smaller than a cell loses its color before any rule sees
 it. Finer cells keep small vivid things: a red figure, a strip of sea. Measured on 24 stills, as how far the palette
 is from the one picked from single pixels (OKLab x 100, where about 2 is visible): 2.4 at 16 x 9, 1.2 at 48 x 27,
-0.6 at 160 x 90. (Mostly film frames, 6 colors, an earlier choice of settings.) Past 48 x 27 the gain is hard to see
-and the traffic grows fast.
+0.6 at 160 x 90. (Mostly film frames, 6 main colors, an earlier choice of settings.) Past 48 x 27 the gain is hard to
+see and the traffic grows fast.
+
+**`grey-counts-little`.** Grey and white count for a twentieth of their area, and the colors get the rest. Most
+pictures are largely grey, and grey on a light is a white light. Keep it above 0, so that an all-grey picture still
+lights the lights. The cost: on a grey picture, a tiny color is lifted far above its area. In simulation, 1% red on
+grey took about 16% of the lights.
+
+**`black-counts-nothing`.** A dark cell gives no light its color, and turns no single light off. It only dims them all
+(`dark-dims`).
+
+**`keep-the-hue`.** Show the hue the picture has. Don't lean it toward what the eye "would call it".
+The tempting case is foliage: dark yellow-green reads as green on a screen and as yellow once it is lit up.
+Shifting it toward green moved grass and leaves 11 to 22 degrees. A strong version was rejected in samples as
+plainly manipulated. A mild one was live in a look whose hues were judged "off", though averaging and uncorrected
+lights had a part in that.
+
+**`never-blend`.** A light shows one color from the picture, never a mix of several looks or regions: blending is what
+turned lights grey. Scatter the colors over the lights, because light from scattered lights mixes in the room anyway.
+Easing between two colors over time is fine, if it is short.
+
+**`dark-dims`.** The more of the picture is dark, the lower every light goes:
+
+    factor = 1 - 0.3 x dark, going to 0 over the last 5% of the picture that is lit
+
+`dark` is the dark part of the picture (`HueStats` gives it). 0.3 suits many small lights; a few room lights may
+take 1. Scale in linear light, because scaling encoded values changes the color.
+
+**`follow-the-picture`.** Something must average over time, or capture noise and cuts flicker. But the longer it is,
+the more a short event is lost, and a cut passes through colors that are in neither picture. Smoothing the cells does
+this too. For main colors, smoothing the hue table (`Palette` `smoothing`, `response`) averages counts and mixes no
+color. Nobody has compared the two by eye.
+
+### Matching the picture
+
+**`match-the-mix`.** Think of the picture's cells as a cloud of points in OKLab, each weighing what it counts for, and
+of the lights as a second cloud. The lights should be spread as the picture is: where the picture has many shades of
+red, the lights have as many, in the same proportions. Nothing is grouped and nothing is picked, so variety inside a
+color survives. That was what main colors lost on a string: giving each of four colors its own brightness barely helped.
+
+The established method is **sliced optimal transport**. Take a direction through color space, sort both clouds along it,
+and move each light toward the cell of the same rank. Repeat with new directions. It gets close to the picture's mix
+and not exactly to it, so a light can sit at a color between two that the picture has.
+
+**`own-brightness`.** A point in OKLab has its lightness, so each light is as bright as its color is on the screen,
+times `dark-dims`. Don't lift the colors to one level.
+
+**`count-by-area`.** A cell weighs its area, times 0 if it is black and 0.05 if it is grey. Weighing vivid cells more
+was tried, and exaggerated small colors. Let black and grey fade in over a range and not at a hard limit, or a light
+jumps when a cell crosses it. In the simulation: OKLab lightness 0.12 to 0.30 for black, and chroma over lightness
+0.03 to 0.08 for grey.
+
+**`move-the-least`.** Each light keeps its place in the cloud, and moves only as far as the picture's mix moved. So a
+light drifts from a red to a nearby red and does not jump to any color with room for it. Set the speed per second and
+not per picture, or it changes with the frame rate. How much the lights move in a second, on 7 scenes (OKLab):
+
+| Way | Movement |
+|---|---|
+| four main colors | 0.084 |
+| twelve main colors | 0.10 |
+| **match the picture** | 0.09 |
+| each light follows a cell picked at random | 0.23 |
+| main colors, with texture added inside each | 0.33 |
+
+### Main colors
+
+Use only `Palette`'s first `count` rows of `colors` and `shares`. The last row is its off row, which would turn lights
+off for the dark part. Lit colors that won no place are left out, and the others share their lights (`uncounted
+spread`).
 
 **`grey-is-not-a-color`.** Cells are dark (largest sRGB channel under 0.11), neutral or colored. A lit cell whose
 OKLCH chroma is under `min_saturation` times its lightness is neutral. All neutral cells are one candidate, so greys
 can't crowd out colors as many near-grey hues. Too high a limit loses real pale colors: 0.07 took a slate-blue sea
 for grey. Too low, and capture noise gets a hue (0.02 is the floor).
 
-### Choosing the colors
-
-**`group-by-hue`.** Colors are grouped by hue only, whatever their lightness, because a light shows a hue and its
-brightness is set later. Hues closer than `slice_width` become one color, so this width decides what gets averaged:
+**`group-by-hue`.** Colors are grouped by hue only, whatever their lightness. Hues closer than `slice_width` become
+one color, so this width decides what gets averaged:
 
 - Too wide blends neighbors. At 0.16 turn (58 degrees), red beside gold came out orange. In replays this was the
   largest part of a hue error that had been seen on real lights.
@@ -105,36 +191,19 @@ brightness is set later. Hues closer than `slice_width` become one color, so thi
 
 **`rank-by-color`.** Rank hues by how much color they hold (the sum of chroma over their cells), not by area. A small
 vivid patch beats a large dull one, which is how the eye picks. A large `vividness` makes area drop out of the
-score. Narrower groups need more places, so count and width are chosen together.
-**In question:** four colors were too few for a richly textured picture, and the hue gap below does not show it, because
-it never asks how varied the lights are.
-Mean hue gap on 8 game scenes, in degrees (smaller is closer; more colors lower it by themselves):
+score. Narrower groups need more places, so count and width are chosen together. Mean hue gap on 8 game scenes, in
+degrees (smaller is closer; more colors lower it by themselves):
 
 | Cells | 3 at 0.16 | 4 at 0.08 | 5 at 0.06 |
 |---|---|---|---|
 | 16 x 9 | 11.3 (with a lean to green) | 8.0 | not tried |
-| 48 x 27 | 9.8 | **7.3, picked in samples** | 7.0, not shown to anyone yet |
+| 48 x 27 | 9.8 | **7.3, in use** | 7.0, not shown to anyone |
 
 **`worth-showing`.** A color must cover 1.5% of the picture. Below that it is a highlight or noise, and it would
 come and go.
 
 **`hold-the-choice`.** A shown color keeps its place until another one clearly beats it. Otherwise two near-equal
 hues trade places on every frame.
-
-**`keep-the-hue`.** Show the hue the picture has. Don't lean it toward what the eye "would call it".
-The tempting case is foliage: dark yellow-green reads as green on a screen and as yellow once it is lit up.
-Shifting it toward green moved grass and leaves 11 to 22 degrees. A strong version was rejected in samples as
-plainly manipulated. A mild one was live in a look whose hues were judged "off", though averaging and uncorrected
-lights had a part in that. This rule has a cost: see `one-level`.
-
-### Giving the colors to lights
-
-Use only `Palette`'s first `count` rows of `colors` and `shares`. The last row is its off row, which would turn lights
-off for the dark part. Lit colors that won no place are left out, and the others share their lights (`uncounted
-spread`).
-
-**`grey-counts-little`.** Grey and white keep a twentieth of their share, and the colors get the rest. Keep it above
-0, so that an all-grey picture still lights the lights.
 
 **`natural-amounts`.** Shares follow area, with one help for small colors: none counts for more than 0.4 of the
 picture before the shares are divided up. The cap is a trade between two failures:
@@ -144,27 +213,10 @@ picture before the shares are divided up. The cap is a trade between two failure
 - With no cap, one big color takes nearly everything, and a blue sea beside it all but disappears. That sample
   was shown and not picked.
 
-**`one-color-per-light`.** Each light shows one of the colors, as many lights per color as its share, scattered.
-Never blend colors to fill a light: blending is what turned lights grey. Light from scattered lights mixes in the
-room anyway. Easing between two colors over time is fine, if it is short.
-
-**`one-level`.** Every color is lit to the same level (its largest sRGB channel), so a small dark color shows as
-clearly as a bright one. Hue and saturation stay, but lightness is lost, and some colors are named by it: **brown
-lights up as orange, and olive as yellow**. So orange lights on a brown scene follow the theory, and are not a hue
-error. **In question:** it also takes away every difference in brightness between one color and the next, which goal 3
-asks for.
-
-**`dark-dims`.** That level is the brightness of the picture's lit part, lowered as more of the picture is dark:
-
-    level = brightness x (1 - 0.3 x dark), going to 0 over the last 5% of the picture that is lit
-
-`brightness` and `dark` are `HueStats`' (`Palette` gives `brightness` too). 0.3 suits many small lights; a few room
-lights may take 1. Scale in linear light (`Lift`), because scaling encoded values changes the color.
-
-**`follow-the-picture`.** Something must average over time, or capture noise and cuts flicker. But the longer it is,
-the more a short event is lost, and averaging cells mixes their colors as they change. Smoothing the hue table
-(`Palette` `smoothing`, `response`) averages counts and mixes no color; smoothing the cells does mix. Nobody has
-compared the two by eye.
+**`one-level`.** Every color is lit to the brightness of the picture's lit part (`Palette` `brightness`, the largest
+sRGB channel), times `dark-dims`, so a small dark color shows as clearly as a bright one. Hue and saturation stay, but
+lightness is lost, and some colors are named by it: **brown lights up as orange, and olive as yellow**. So orange
+lights on a brown scene follow the theory, and are not a hue error.
 
 ### Where the theory stops
 
@@ -181,41 +233,50 @@ is judged against a known color, not against a film. Three consequences:
 
 | Tried | What was seen | Rule it led to |
 |---|---|---|
-| Averaging each region of the screen | muted, mostly white and grey | `whole-picture`, `rank-by-color` |
-| Mixing several looks on each light | pale lights: it halves what color is left | `one-color-per-light` |
+| Averaging each region of the screen | muted, mostly white and grey | `whole-picture` |
+| Mixing several looks on each light | pale lights: it halves what color is left | `never-blend` |
 | Ranking partly by area | oranges and browns beside the main color took the places of the red, green and blue the eye goes to | `rank-by-color` |
 | A cap of 0.12, so that small colors show | an unnatural amount of red | `natural-amounts` |
 | Leaning dark yellow to green, and a stronger saturation in the palette | hues plainly manipulated | `keep-the-hue` |
-| A few main colors (four), all at one brightness | too homogenous and too bright beside a richly textured screen, on real lights. The same look had been liked in samples | goal 3 |
 | Three colors, 0.16 turn apart | hues off from the screen; reds next to gold turned orange | `group-by-hue` |
+| Four main colors on hundreds of lights | too homogenous and too bright beside a richly textured screen, on real lights. The same look had been liked in samples | `match-the-mix` |
+| Those four, each at its own brightness | almost no change, measured | `match-the-mix` |
+| Twelve main colors, each at its own brightness | more varied, but not picked: 8 distinct colors where the picture has about 43 | `match-the-mix` |
+| Lights that each follow one cell, or texture added to main colors | too restless, measured: see `move-the-least` | `move-the-least` |
 
 ## Open questions
 
-- **How to simplify a rich picture.** What is the general strategy for taking a rich composition of colors down to what
-  the lights show? It is being worked out with samples, and this page records the one that is picked. Any candidate has
-  to answer to every goal at once, and these findings still stand:
-  - Averaging a region or blending looks gives grey.
-  - Greys and browns, left to their area, crowd out the colors the eye goes to.
-  - Small colors raised to equal the main one look unnatural.
-  - Hues that are moved get noticed.
-- **Pale but striking colors.** A mint-green explosion filling the middle of the screen shows as a few olive lights,
-  and the earlier look with the lean to green caught it better. Probably it is pale, so it scores low by amount of
-  color, and its hue is averaged with the foliage's. Smoothing may lose some of it too.
-- **Five colors at 0.06.** It measured best on hue and fixes the sports scene below (3 degrees against 10). Nobody
-  has seen it, its flicker is not checked, and one more color may not be variety enough.
-- **Lit foliage.** With `keep-the-hue`, leaves look yellower on lights than on the screen. Is there a fix that keeps
-  the hue?
-- **Finer is not better everywhere.** In one sports scene the finer grid's hues were further off than the coarse
-  one's. Probably small blue and orange areas win places, and all the grass is left with one averaged yellow.
-- **Brown and olive.** If colors keep their own brightness, do they keep their names on a light?
-- **Little evidence outside the scenes tried.** Faces, dark films and films with borders have not been judged.
+Matching the picture:
+
+- **On real lights.** Does it still look like the picture there, and is it calm enough?
+- **Small colors on grey.** Is 16% of the lights for 1% of red too much? It is the price of `grey-counts-little`.
+- **A small color beside a big one.** With no cap, does a strip of blue sea get enough lights?
+- **Cuts.** The lights pass through in-between colors for about 0.4 seconds. Should a cut be told apart and jumped?
+- **How many lights it needs.** Between 8 and 530, where does it start to work?
+
+Main colors:
+
+- **Pale but striking colors.** A mint-green explosion filling the middle of the screen shows as a few olive lights.
+  Probably it is pale, so it scores low by amount of color, and its hue is averaged with the foliage's. Matching the
+  picture does catch it, in samples.
 - **The cap in dark pictures.** Shares are of the whole picture, so a mostly dark one never reaches the cap. Should
   they be of its lit part?
+- **Finer is not better everywhere.** In one sports scene the finer grid's hues were further off than the coarse
+  one's. Probably small blue and orange areas win places, and all the grass is left with one averaged yellow. Five
+  colors at 0.06 fixed it in a replay (3 degrees against 10).
+
+Both:
+
+- **Foliage, brown and olive.** They are named by being darker than what is around them. Does a light at their own
+  brightness keep the name, or does it still read as yellow and orange?
+- **Little evidence outside the scenes tried.** Dark films and films with borders have not been judged.
 
 ## When the lights look wrong
 
 Work from the picture to the light and stop at the first stage that is wrong. Each stage is a node's output, which
 the web UI previews and a `ConsoleSink` prints. For a scene that has passed, replay a recording of its cells.
+
+Main colors:
 
 | Seen | Look at | Likely rule |
 |---|---|---|
@@ -223,12 +284,23 @@ the web UI previews and a `ConsoleSink` prints. For a scene that has passed, rep
 | | the slot's `HueSlice` color: a dark brown | `one-level`, as designed |
 | | the color is right there, and the light's levels are not | correction of the lights |
 | Grey or white | `HueStats` `neutral` is high, and no slot holds a color | the picture is grey, or `grey-is-not-a-color` |
-| | the slots hold colors | `grey-counts-little`, `one-color-per-light`, then correction |
+| | the slots hold colors | `grey-counts-little`, `never-blend`, then correction |
 | A color the eye goes to is missing | the hue table has it, and no slot does | `rank-by-color`, `group-by-hue` |
 | | the hue table does not | `fine-cells`, `follow-the-picture` |
 | Too much of one color | its share beside its part of the picture | `natural-amounts` |
-| All alike, or flatter than the screen | how many slots hold a color, and the one `level` they share | `rank-by-color`, `one-level`: in question |
+| All alike, or flatter than the screen | how many lights there are | too many for main colors: match the picture |
 | Colors jump about | `slots` from one picture to the next | `hold-the-choice`, `follow-the-picture` |
+
+Matching the picture (reasoned from the rules, not yet met on real lights):
+
+| Seen | Look at | Likely rule |
+|---|---|---|
+| Grey or white | how much of the picture is grey, and the weight it got | `grey-counts-little`, then correction |
+| A tiny color on too many lights | whether the rest of the picture is grey | `grey-counts-little` |
+| A color is missing | whether the cells have it | `fine-cells`, `count-by-area` |
+| Flatter than the screen | the lights' spread beside the cells' | `match-the-mix`: the lights have not caught up, or smoothing |
+| Restless on a still picture | how far the lights move in a second | `move-the-least`, `follow-the-picture` |
+| Colors that are in no picture, at a cut | the lights in the half second after it | `follow-the-picture` |
 
 ## Changing the theory
 
@@ -246,7 +318,7 @@ the web UI previews and a `ConsoleSink` prints. For a scene that has passed, rep
 6. **Change this page and its example config**, in one pull request: the value, why, how sure, and the loser under
    "Tried and rejected".
 7. **Then change the config**, in a pull request that names the rules and links that one. The config brings no value
-   of its own for a setting in the table above.
+   of its own for a setting in the tables above.
 8. **Look at the real lights.** Update "How sure", or start again at step 1.
 
 Settings tried for samples are experiments. They become theory at step 6 and not before.
@@ -255,6 +327,6 @@ Settings tried for samples are experiments. They become theory at step 6 and not
 |---|---|
 | Mean hue gap, from the picture's colored cells to the nearest light, weighted by chroma | goal 1 |
 | Share of lit lights that are near white, and the mean chroma of lit lights | goal 2 |
-| None yet: how varied the lights are beside the picture's cells, in hue and in brightness | goal 3 |
+| Number of distinct colors, and the spread of lightness and of hue and chroma, each beside the picture's. Above the picture's is no better: a saturation boost raises it | goal 3 |
 | Each color's share of lights beside its share of the picture | goal 4 |
-| Lights that change and change back within a second | flicker |
+| How far the lights move in a second; lights that change and change back within one | calm |
