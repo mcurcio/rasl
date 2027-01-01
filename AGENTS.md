@@ -20,6 +20,8 @@ on 2026-12-20; do not add another implementation of the engine or the server.
 - `docs/`: reference documentation; `docs/architecture.md` is the crates and their contracts.
 - `.claude/skills/`: load `generic-nodes/SKILL.md` before adding, splitting or generalising a node or a graph
   type, and `payload-types/SKILL.md` before adding a payload type, a column layout or a coercion.
+  `color-theory/SKILL.md` is the source of truth for how a picture becomes a palette on lights: change it before
+  any config that follows it.
 
 ## Build and test
 
