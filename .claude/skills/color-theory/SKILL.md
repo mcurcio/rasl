@@ -72,7 +72,7 @@ been judged on lights corrected against a known color.
 | `whole-picture` | every cell | all cells, no regions | bundled |
 | `fine-cells` | about 48 x 27 | the sender's grid | bundled, and measured |
 | `grey-counts-little` | 0.05 of its area | a weight on grey | that grey counts less: judged; 0.05: assumed |
-| `black-counts-nothing` | 0 | left out of the weights, and no off row | judged |
+| `black-counts-nothing` | 0 | left out of the weights, and no off row | 0: judged; the ramp when matching: assumed, added after the pick |
 | `keep-the-hue` | no change to any hue | nothing that turns a hue | judged in part, see below |
 | `never-blend` | no averaging of looks or regions | one color per light | bundled, and measured |
 | `dark-dims` | many lights: by up to 0.3, to black at the end; a few: all the way | one factor on every light, see below for its scale | assumed |
@@ -129,17 +129,22 @@ can get a light: a red over 28% of a grey picture gave 7 red lights and a white 
 (`dark-dims`).
 
 Both ways, and `dark-dims`, share one limit for black. Matching adds a ramp above it, and on grey, so that no light
-jumps when a cell crosses a limit:
+changes color at once when a cell crosses a limit (`dark-dims` still counts cells by the hard limit):
 
 | | Black | Grey |
 |---|---|---|
 | Main colors | largest sRGB channel under 0.11 | OKLCH chroma under 0.04 of the lightness |
 | Match the picture | the same, and a cell counts in full from 0.2 | a ramp on chroma, from 0.01 under to 0.01 over 0.055 of the lightness |
 
-The samples for matching had another ramp for black, from OKLab lightness 0.12 to 0.30. It let near-black tinted cells
-take lights and leave them almost off, although those cells dim every light already. In a made-up picture, 80%
-near-black and 20% bright, that was about half of the lights, and with the ramp above it was none. On recorded scenes
-the number of colors and the movement barely change. Nobody has compared the two by eye.
+The samples for matching had other ramps, both smoothsteps: black from OKLab lightness 0.12 to 0.30, and grey from 0.03
+to 0.08 of chroma over lightness. Their black ramp let near-black tinted cells take lights and leave them almost off,
+although those cells dim every light already. In made-up pictures, 80% near-black and 20% bright, that was up to about
+60% of the lights, by tint, and with the ramp above it was none. On recorded scenes the distinct colors went from 65
+to 61 on average, and in one scene from 96 to 76. Nobody has compared the two by eye.
+
+**The cost is brighter lights in dark scenes.** All the lights take their colors from the lit part, and `dark-dims` takes
+away at most 0.3 until the last 5%. With 95% near-black and one lamp, every light shows the lamp: in simulation about
+12 times the light of the picture, and 5 times the sampled look. See "Open questions".
 
 **`keep-the-hue`.** Show the hue the picture has. Don't lean it toward what the eye "would call it". The tempting case
 is foliage: dark yellow-green reads as green on a screen and as yellow once it is lit up. Shifting it toward green
@@ -251,7 +256,8 @@ measured for two at 0.11:
 ranked like the hues, and could take one of the two places from a real color.
 
 **`worth-showing`.** A color must cover 1.5% of the picture. Below that it is a highlight or noise, and it would
-come and go.
+come and go. Two exceptions: a color that is already shown stays down to 1% (`hold-the-choice`), and when nothing
+reaches 1.5%, the best there is gets a place.
 
 **`hold-the-choice`.** A shown color keeps its place until another one clearly beats it. Otherwise two near-equal
 hues trade places on every frame.
@@ -315,6 +321,8 @@ is judged against a known color, not against a film. Three consequences:
 Matching the picture:
 
 - **On real lights.** Does it still look like the picture there, and is it calm enough?
+- **Night scenes.** Are the lights too bright when most of the picture is black? Should `dark-dims` take away more when
+  matching the picture?
 - **Small colors on grey.** Is 16% of the lights for 1% of red too much? It is the price of `grey-counts-little`.
 - **A small color beside a big one.** With no cap, does a strip of blue sea get enough lights?
 - **Cuts.** The lights pass through in-between colors for 0.35 to 0.5 seconds, on cuts between made-up pictures. Most
@@ -367,6 +375,7 @@ Matching the picture (reasoned from the rules, not yet met on real lights):
 | Seen | Look at | Likely rule |
 |---|---|---|
 | Grey or white | how much of the picture is grey, and the weight it got | `grey-counts-little`, then correction |
+| Too bright on a dark scene | how much of the picture is dark | `dark-dims`, `black-counts-nothing` |
 | A tiny color on too many lights | whether the rest of the picture is grey | `grey-counts-little` |
 | A color is missing | whether the cells have it | `fine-cells`, `count-by-area` |
 | Flatter than the screen | the lights' spread beside the cells' | `match-the-mix`: the lights have not caught up, or smoothing |
