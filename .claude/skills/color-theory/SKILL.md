@@ -45,9 +45,9 @@ Someone looks from the screen to the lights and sees the same palette:
 Matching places is not a goal: a light does not stand for a spot on the screen.
 
 *How sure:* each of the first four comes from a look that was rejected by eye for breaking it. The fifth was asked for
-in words, and no look made for it has been judged: how to reach it is open (see "Open questions"). That hues come first is
-inferred: looks that moved them were turned down twice, although they showed more color. How the other three rank is
-not known.
+in words, and no look made for it has been judged: how to reach it is open (see "Open questions"). That hues come
+first is inferred: looks that moved them were turned down twice, although they showed more color. How the other three
+rank is not known.
 
 ## The rules
 
@@ -89,8 +89,9 @@ follow these rules.
 | `move-the-least` | each light keeps its place among the colors; speed per second | keeping its place: measured; the speed: assumed |
 
 **Main colors** (a few lights). The rules marked **open** are the ones goal 5 may change: how many colors, how the
-lights are shared among them, and how strong they are. Their values are from before that goal. [examples/picture_palette.conf](../../../examples/picture_palette.conf) has each rule's
-name beside the nodes that carry it.
+lights are shared among them, and how strong they are. Their values are from before that goal.
+[examples/picture_palette.conf](../../../examples/picture_palette.conf) has each rule's name beside the nodes that
+carry it.
 
 | Rule | Value | Setting | How sure |
 |---|---|---|---|
