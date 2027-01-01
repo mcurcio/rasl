@@ -10,6 +10,7 @@ pub mod crossfade;
 pub mod cue_stack;
 pub mod cycle;
 pub mod energy;
+pub mod match_distribution;
 pub mod math;
 pub mod matrix_multiply;
 pub mod pad_rows;
@@ -40,12 +41,13 @@ mod unknown_settings {
     use crate::support::testing::{reload, Reloaded};
     use serde_json::json;
 
-    const TYPES: [&str; 23] = [
+    const TYPES: [&str; 24] = [
         "AllocateNode",
         "BandsNode",
         "ComparatorNode",
         "CrossfadeNode",
         "EnergyNode",
+        "MatchDistributionNode",
         "MathNode",
         "MatrixMultiplyNode",
         "PadRowsNode",
@@ -69,7 +71,9 @@ mod unknown_settings {
     /// The fewest settings each type needs to build.
     fn needs(name: &str) -> serde_json::Value {
         match name {
-            "AllocateNode" | "BandsNode" | "SlotPickerNode" => json!({"id": "n", "count": 2}),
+            "AllocateNode" | "BandsNode" | "MatchDistributionNode" | "SlotPickerNode" => {
+                json!({"id": "n", "count": 2})
+            }
             "cron" => json!({"id": "n", "schedule": "* * * * *"}),
             "MatrixMultiplyNode" => json!({"id": "n", "matrix": [[1.0]]}),
             "ReshapeNode" => json!({"id": "n", "components": 3}),

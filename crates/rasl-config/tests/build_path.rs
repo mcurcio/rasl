@@ -131,7 +131,7 @@ fn test_doc_examples_load() {
         .filter(|path| path.extension().is_some_and(|e| e == "conf"))
         .collect();
     files.sort();
-    assert_eq!(files.len(), 28, "the recorded examples");
+    assert_eq!(files.len(), 29, "the recorded examples");
     for path in files {
         let example = std::fs::read_to_string(&path).expect("an example file");
         let plan =
