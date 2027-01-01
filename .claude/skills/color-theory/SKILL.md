@@ -73,7 +73,7 @@ been judged on lights corrected against a known color.
 | `fine-cells` | about 48 x 27 | the sender's grid | bundled, and measured |
 | `grey-counts-little` | 0.05 of its area | a weight on grey | that grey counts less: judged; 0.05: assumed |
 | `black-counts-nothing` | 0 | left out of the weights, and no off row | judged |
-| `keep-the-hue` | no change to any hue, except what `strong-color` cuts off | nothing that turns a hue | judged in part, see below |
+| `keep-the-hue` | no change to any hue | nothing that turns a hue | judged in part, see below |
 | `never-blend` | no averaging of looks or regions | one color per light | bundled, and measured |
 | `dark-dims` | many lights: by up to 0.3, to black at the end; a few: all the way | one factor on every light, see below for its scale | assumed |
 | `follow-the-picture` | by installation | a smoothing period | assumed |
@@ -95,15 +95,17 @@ carry it.
 | Rule | Value | Setting | How sure |
 |---|---|---|---|
 | `grey-is-not-a-color` | 0.04 | `Palette` `min_saturation` | measured |
-| `group-by-hue` | 0.11 turn | `Palette` `slice_width` | bundled, in samples |
-| `rank-by-color` | 2 colors, by color alone | `Palette` `count 2`, `vividness 100000` | color over area: judged; 2: bundled, in samples |
-| `worth-showing` | 0.015 of the picture | `Palette` `min_coverage` | assumed |
-| `hold-the-choice` | 1.5 | `Palette` `stickiness` | assumed |
+| `group-by-hue` | 0.11 turn | `SlotPicker` `width` | bundled, in samples |
+| `rank-by-color` | 2 colors, by color alone | `SlotPicker` `count 2`, scored by the table's chroma | color over area: judged; 2: bundled, in samples |
+| `grey-comes-last` | a place only when fewer than 2 hues win one | a score near 0 for the neutral row | assumed, added after the pick |
+| `worth-showing` | 0.015 of the picture | `SlotPicker` `min_coverage` | assumed |
+| `hold-the-choice` | 1.5 | `SlotPicker` `stickiness` | assumed |
 | `share-by-area` | area alone, no cap | the shares, after the weight on grey | bundled, in samples |
-| `strong-color` | 1.7 times the picture's chroma | `Math` on OKLab's two color columns | bundled, in samples |
+| `strong-color` | 1.7 times the picture's saturation, at most full | `Math` on OKHSV's saturation column | bundled, in samples made in OKLab |
 | `one-level` | every color as bright as the picture's lit part | one `level` into `Lift` | bundled, in samples |
 
-Several values differ from `Palette`'s defaults on purpose. The defaults rank partly by area.
+Several values differ from `Palette`'s defaults on purpose, and its own pick of colors is not used: it ranks partly by
+area, and it ranks grey like any color.
 
 ### Both ways
 
@@ -120,8 +122,8 @@ see and the traffic grows fast.
 pictures are largely grey, and grey on a light is a white light. Keep it above 0, so that an all-grey picture still
 lights the lights. The cost, when matching the picture: on a grey picture, a tiny color is lifted far above its area.
 In simulation, 1% red on grey took about 16% of the lights, and 3% took 38%. Main colors drop the 1%
-(`worth-showing`), but with only one color in a grey picture, grey takes the second place and can get a light: a red
-over 28% of a grey picture gave 7 red lights and a white one.
+(`worth-showing`), but with only one hue in a grey picture, grey still takes the second place (`grey-comes-last`) and
+can get a light: a red over 28% of a grey picture gave 7 red lights and a white one.
 
 **`black-counts-nothing`.** A black cell gives no light its color, and turns no single light off. It only dims them all
 (`dark-dims`).
@@ -136,11 +138,10 @@ both:
 
 So when matching, a dim cell counts for part of its area and can still color a light.
 
-**`keep-the-hue`.** Show the hue the picture has. One exception is known: `strong-color` turns some vivid hues. Don't
-lean it toward what the eye "would call it". The tempting case is foliage: dark yellow-green reads as green on a
-screen and as yellow once it is lit up. Shifting it toward green moved grass and leaves 11 to 22 degrees. A strong
-version was rejected in samples as plainly manipulated. A mild one was live in a look whose hues were judged "off",
-though averaging and uncorrected lights had a part in that.
+**`keep-the-hue`.** Show the hue the picture has. Don't lean it toward what the eye "would call it". The tempting case
+is foliage: dark yellow-green reads as green on a screen and as yellow once it is lit up. Shifting it toward green
+moved grass and leaves 11 to 22 degrees. A strong version was rejected in samples as plainly manipulated. A mild one
+was live in a look whose hues were judged "off", though averaging and uncorrected lights had a part in that.
 
 **`never-blend`.** Never average several looks or regions into the color of a light: that is what turned lights grey.
 Scatter the colors over the lights, because light from scattered lights mixes in the room anyway. Two things are not
@@ -211,8 +212,9 @@ others in a simulation):
 
 ### Main colors
 
-Use only `Palette`'s first `count` rows of `colors` and `shares`. The last row is its off row, which would turn lights
-off for the dark part. Lit colors that won no place are left out, and the others share their lights (`uncounted
+`Palette` gives the picture sorted by hue (`table`) and its brightness. The colors are picked from that table. Use
+only the first `count` rows of `HueSlice`'s `colors` and `shares`: the last row is the off row, which would turn
+lights off for the dark part. Lit colors that won no place are left out, and the others share their lights (`uncounted
 spread`).
 
 **`grey-is-not-a-color`.** Cells are dark (largest sRGB channel under 0.11), neutral or colored. A lit cell whose
@@ -229,8 +231,8 @@ one color, so this width decides what gets averaged:
   could go to one surface.
 
 **`rank-by-color`.** Rank hues by how much color they hold (the sum of chroma over their cells), not by area. A small
-vivid patch beats a large dull one, which is how the eye picks. A large `vividness` makes area drop out of the score.
-This decides which colors are dominant, and `share-by-area` then decides how many lights each gets.
+vivid patch beats a large dull one, which is how the eye picks. This decides which colors are dominant, and
+`share-by-area` then decides how many lights each gets.
 
 Two colors wash the room in the scene. One was not picked, and neither were four. Count and width are chosen together:
 with fewer colors, each can cover a wider range of hues. How far that moves hues was measured for more colors, on 8
@@ -241,6 +243,9 @@ measured for two at 0.11:
 |---|---|---|---|
 | 16 x 9 | 11.3 (with a lean to green) | 8.0 | not tried |
 | 48 x 27 | 9.8 | 7.3 | 7.0 |
+
+**`grey-comes-last`.** Grey takes a place only when the picture does not have two hues to show. In the samples it was
+ranked like the hues, and could take one of the two places from a real color.
 
 **`worth-showing`.** A color must cover 1.5% of the picture. Below that it is a highlight or noise, and it would
 come and go.
@@ -257,18 +262,13 @@ There was once a cap on shares, to help small colors, and it works against goal 
 0.12 of the picture every color reached it, so they all came out equal, and skin and browns, 10% of a green scene, got
 46% of the lights.
 
-**`strong-color`.** A few lights have a whole room to color. So multiply the chroma by 1.7 and keep the OKLab hue.
+**`strong-color`.** A few lights have a whole room to color. So multiply the saturation by 1.7, and stop at full.
 This belongs to the look and does not correct the lights. Many lights that match the picture do not get it.
 
-A color that is already vivid leaves what a light can show. The part outside is cut off, so it gains less than 1.7,
-and its hue moves. Run through rasl:
-
-| Color (sRGB) | Hue moves by |
-|---|---|
-| orange 200, 120, 40 | 17 degrees, toward red |
-| yellow 210, 190, 50 | 8 degrees |
-| cyan 40, 180, 190 | 5 degrees |
-| a red and a green | 3 degrees or less |
+Do it in OKHSV, where full saturation is the most a light can show at that hue. The samples multiplied OKLab's chroma
+instead. That pushes vivid colors past what a light can show, and the cut turns their hue: an orange (sRGB 200, 120,
+40) went 17 degrees toward red, a yellow (210, 190, 50) 8. OKHSV holds the hue, and on the recorded scenes the lights
+are as saturated as in the samples (0.66 against 0.67, mean). Blues and purples come out a little deeper.
 
 **`one-level`.** Every color is lit to the brightness of the picture's lit part (`Palette` `brightness`, the largest
 sRGB channel), times `dark-dims`, so a small dark color shows as clearly as a bright one. Room lights are not turned
@@ -321,12 +321,9 @@ Matching the picture:
 Main colors:
 
 - **On real lights.** Do two strong colors wash the room there, or are they too much?
-- **Vivid colors at 1.7.** Should the strength stop where the light can show no more, so that the hue holds? OKHSV's
-  saturation does that by its design. Nobody has tried it here.
 - **Two places.** When the second color changes, anything from no light to most of the room changes with it. Is
   `hold-the-choice` enough?
-- **A small vivid second color.** Should it always get at least one light (`share-by-area`)? Should grey never take the
-  second place?
+- **A small vivid second color.** Should it always get at least one light (`share-by-area`)?
 - **Grass.** In a sports scene all the grass is averaged to one yellow, and a wider group does not help that.
 - **Pale but striking colors.** A mint-green explosion filling the middle of the screen shows as brown and olive
   lights, with four colors and with two. Probably it is pale, so it scores low by amount of color, and its hue is
@@ -347,17 +344,17 @@ Main colors:
 
 | Seen | Look at | Likely rule |
 |---|---|---|
-| Too orange | `Palette` `slots`: one slot over both red and gold | `group-by-hue` |
+| Too orange | the slots: one slot over both red and gold | `group-by-hue` |
 | | the slot's `HueSlice` color: a dark brown | `one-level`, as designed |
 | | the color is right there, and the light's levels are not | correction of the lights |
 | Grey or white | `HueStats` `neutral` is high, and no slot holds a color | the picture is grey, or `grey-is-not-a-color` |
 | | the slots hold colors | `grey-counts-little`, `never-blend`, then correction |
-| | one light is white, and the picture has one color and grey | grey took a place: `grey-counts-little` |
+| | one light is white, and the picture has one hue and grey | `grey-comes-last`, as designed |
 | A color the eye goes to is missing | a slot has it, and its share is too small for a light | `share-by-area` |
 | | the hue table has it, and no slot does | `rank-by-color`, `group-by-hue` |
 | | the hue table does not | `fine-cells`, `follow-the-picture` |
 | Too much of one color | its share beside its part of the picture | `share-by-area`, as designed |
-| A vivid color has the wrong hue | its color before and after `strong-color` | `strong-color`: cut off at what the light can show |
+| A vivid color has the wrong hue | its color before and after `strong-color` | `strong-color`: done in OKLab, or no stop at full |
 | All alike, or flatter than the screen | how many lights there are | too many for main colors: match the picture |
 | The room does not take on the scene's color | how many lights the biggest color got, and how strong it is | `share-by-area`, `strong-color`, `dark-dims` |
 | Colors jump about | `slots` from one picture to the next | `hold-the-choice`, `follow-the-picture` |
