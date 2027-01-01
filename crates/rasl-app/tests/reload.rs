@@ -15,7 +15,7 @@ struct Recorder(Seen);
 impl rasl_runtime::TickObserver for Recorder {
     fn published(&mut self, _: &str, _: &str, _: &rasl_signal::Frame) {}
     fn input(&mut self, node: &str, _: &str, frame: &rasl_signal::Frame) {
-        if node == "out" {
+        if node == "out" || node == "show/out" {
             let m = frame.payload().as_matrix().unwrap();
             self.0.lock().unwrap().push(m.data()[[0, 0]]);
         }
@@ -101,6 +101,81 @@ fn an_edit_is_sorted_into_added_removed_restarted_updated_and_rerouted() {
     let update = plan_update(&old.plan, fewer.next_plan()).unwrap();
     assert_eq!(ids(&update.removed), ["d"]);
     drop(old);
+}
+
+/// A node of a graph type, its input fed by `source`, in a config of its own.
+fn tinted(name: &str, source: &str, scale: &str) -> Engine {
+    let body = format!(
+        "    node Tint tint {{ connect {source} x; }}\n    \
+         node ConsoleSink out {{ fps 10; connect tint; }}"
+    );
+    let tint = format!(
+        "graph Tint {{\n    input x;\n    \
+         node Math scaled {{ operation multiply; constant_b {scale}; connect x a; }}\n    \
+         output out scaled;\n}}\n"
+    );
+    load(name, &format!("{tint}{}", config(&body, "0s")))
+}
+
+#[test]
+fn a_reload_keeps_the_inputs_of_a_graph_types_node() {
+    let old = tinted("tint-old", "a", "2");
+    // Nothing changed: no update at all
+    assert!(plan_update(&old.plan, tinted("tint-same", "a", "2").next_plan()).is_none());
+    // A setting inside it changed: that node alone
+    let update = plan_update(&old.plan, tinted("tint-set", "a", "3").next_plan()).unwrap();
+    assert_eq!(update.changes, ["changed settings of node \"tint/scaled\""]);
+    assert!(update.nodes.is_empty());
+    // Another node feeds it: its input restarts, dropping the old feed's last frame
+    let update = plan_update(&old.plan, tinted("tint-fed", "b", "2").next_plan()).unwrap();
+    assert_eq!(update.changes, ["restarted node \"tint/x\""]);
+    // A plain node in its place: its input goes with it
+    let plain = |name: &str, node: &str| {
+        let body = format!("    {node}\n    node ConsoleSink out {{ fps 10; connect a; }}");
+        load(name, &config(&body, "0s"))
+    };
+    let mut gone = plain("tint-gone", "node literal tint matrix [[1.0]];");
+    let update = plan_update(&old.plan, gone.next_plan()).unwrap();
+    assert_eq!(ids(&update.removed), ["tint/x", "tint/scaled"]);
+}
+
+#[tokio::test]
+async fn a_rewired_graph_input_drops_its_old_feeds_last_frame() {
+    // The sink sits inside the graph type; a universe that hears nothing has no frame
+    let show = |name: &str, source: &str| {
+        let body = format!(
+            "    node SacnUniverse silent {{ universe 999; channels 1; bind 127.0.0.1; port 15968; }}\n    \
+             node Show show {{ connect {source} x; }}"
+        );
+        let graph =
+            "graph Show {\n    input x;\n    node ConsoleSink out { fps 10; connect x; }\n}\n";
+        load(name, &format!("{graph}{}", config(&body, "0s")))
+    };
+    let old = show("silent-old", "a");
+    let running = old.plan.clone();
+    let clock = SimClock::new();
+    let (mut runtime, mut updater) = old
+        .into_runtime(Some(Arc::new(clock.clone())), ShowMode::Inline)
+        .unwrap();
+    let seen: Seen = Arc::default();
+    runtime.executor_mut().observer = Some(Box::new(Recorder(seen.clone())));
+    runtime.start_nodes().await.unwrap();
+    let tick = |n: u32| {
+        let t = f64::from(n) * 0.1;
+        clock.set(t);
+        rasl_graph::TickContext::new(u64::from(n), t, 0.1, t)
+    };
+    runtime.tick(&tick(0), &["show/out"]).await;
+    assert_eq!(*seen.lock().unwrap(), [1.0]);
+    let update = plan_update(&running, show("silent-new", "silent").next_plan()).unwrap();
+    updater.update_now(&mut runtime, update).await.unwrap();
+    runtime.tick(&tick(1), &["show/out"]).await;
+    runtime.stop_nodes().await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [1.0],
+        "the old feed's frame came again"
+    );
 }
 
 #[tokio::test]
