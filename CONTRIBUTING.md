@@ -29,7 +29,7 @@ rasl is a Cargo workspace. Its web UI is a separate TypeScript package.
 | `web/` | The web UI (React, TypeScript, Vite), which the server serves at `/` |
 | `docker/`, `Dockerfile` | The container image: entrypoint, smoke test, and the starter config it seeds |
 | `docs/` | Reference documentation ([docs/README.md](docs/README.md)) |
-| `examples/` | Example configs from real setups. `virtual.conf` is the one the image smoke test uses. Tests keep all three loading |
+| `examples/` | Example configs. `virtual.conf` is the one the image smoke test uses; `picture_palette.conf` carries out the main colors of the `color-theory` skill. Tests keep them all loading |
 | `parity/` | Golden traces recorded from the retired Python runtime, which the engine is held to ([parity/README.md](parity/README.md)) |
 | `.beads/` | The issue tracker the maintainers' agents use (`bd`); `issues.jsonl` is its shared copy |
 
