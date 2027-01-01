@@ -73,6 +73,7 @@ pub use scheduler::Scheduler;
 pub use show::{Counters, ShowMode, ShowThreadOptions, Stats};
 pub use ticking::{TickOrderError, Ticker};
 pub use timing::{
-    find_rate_drivers, find_undriven, pull_rate_of, DueSinks, DueTimes, NodeSet, RateError, Rates,
+    find_rate_drivers, find_undriven, find_unheard, pull_rate_of, DueSinks, DueTimes, NodeSet,
+    RateError, Rates, Unheard,
 };
 pub use update::{Generation, UpdateError, UpdateReport, UpdateSummary, Updater};

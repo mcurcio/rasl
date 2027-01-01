@@ -12,8 +12,8 @@ use rasl_config::settings::{RuntimeSettings, UiSettings};
 use rasl_config::{FilesVersion, Load, LoadError};
 use rasl_graph::GraphView;
 use rasl_runtime::{
-    find_rate_drivers, find_undriven, Clock, NamedNode, RateError, Rates, RunPlan, Runtime,
-    RuntimeError, RuntimeOptions, ShowMode, Updater,
+    find_rate_drivers, find_undriven, find_unheard, Clock, NamedNode, RateError, Rates, RunPlan,
+    Runtime, RuntimeError, RuntimeOptions, ShowMode, Unheard, Updater,
 };
 
 // The node crates register their types through `inventory`, which only links a crate that is
@@ -106,6 +106,12 @@ impl Engine {
     pub fn undriven(&self) -> Result<Vec<String>, RateError> {
         let drivers = find_rate_drivers(&self.plan, &self.nodes)?;
         Ok(find_undriven(&self.plan, &self.nodes, &drivers))
+    }
+
+    /// The connections into listeners whose source is one of `undriven`'s nodes
+    /// ([`Engine::undriven`]): those inputs will never hold a frame.
+    pub fn unheard(&self, undriven: &[String]) -> Vec<Unheard> {
+        find_unheard(&self.plan, undriven)
     }
 
     /// The nodes that drive ticks and each one's rate in Hz, in plan order, as the runtime

@@ -40,7 +40,9 @@ and crates joined by `|` never depend on each other. Cargo refuses a cycle;
   first reading or a new source), and a bool's rising edge is `rasl_signal::rose`.
 - **Nodes** (`rasl-graph`): the `Node` trait: async `start` and `stop`, a synchronous
   `pull(tick, io)`, and hooks with defaults (`pull_rate`, `output_counts`,
-  `validate_connections`, `apply_update`); [writing-nodes.md](writing-nodes.md) is the guide.
+  `validate_connections`, `apply_update`, `listens`); [writing-nodes.md](writing-nodes.md) is the guide.
+  A node that `listens` is pulled at the end of every tick and pulls none of its sources, so it
+  observes the show without driving it.
   Every node embeds a `NodeBase` (id, metadata, error limit) built from its `BaseNodeConfig`.
   A node type registers with `register_node!` under its config name; `parse_node_config`
   reads the base settings and the node's own serde struct (`deny_unknown_fields`) apart. Reloads are two-phase: `prepare_update` runs the node

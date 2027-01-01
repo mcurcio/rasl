@@ -92,6 +92,8 @@ pub(crate) struct Step {
     fails: bool,
     /// Fails on five ticks, then succeeds on five, in turn.
     flaky: bool,
+    /// Listens (`Node::listens`): reads its inputs and writes nothing.
+    listens: bool,
     /// Says it is easing (`Node::fading`) whenever asked.
     eases: bool,
     header: FrameHeader,
@@ -112,6 +114,7 @@ impl Step {
             names: vec!["in"],
             fails: false,
             flaky: false,
+            listens: false,
             eases: false,
             header: FrameHeader {
                 topic: "x".into(),
@@ -144,6 +147,9 @@ impl Node for Step {
     fn pull_rate(&self, _: &Wiring) -> Option<f64> {
         self.hz
     }
+    fn listens(&self) -> bool {
+        self.listens
+    }
     fn fading(&self) -> bool {
         self.eases
     }
@@ -158,6 +164,9 @@ impl Node for Step {
             if let Some(m) = io.read(name)?.and_then(|f| f.payload().as_matrix()) {
                 sum += m.data().sum();
             }
+        }
+        if self.listens {
+            return Ok(());
         }
         let acquired = io.acquire("out", ROWS)?;
         let mut buf = acquired.buf;
@@ -343,6 +352,18 @@ fn test_a_builder_made_plan_with_back_edges_rates_failures_and_late_ticks_alloca
             bad.fails = true;
             bad
         }),
+        // Listens to a pushed output, a pulled one and two merged into one input
+        Box::new({
+            let inputs = [
+                ("net", ROWS, false),
+                ("one", ROWS, false),
+                ("two", 2 * ROWS, false),
+            ];
+            let mut ear = Step::shaped("ear", None, &inputs);
+            ear.outputs = PortSpecs::empty();
+            ear.listens = true;
+            ear
+        }),
     ];
     for node in nodes {
         builder.add_node(node).unwrap();
@@ -364,7 +385,12 @@ fn test_a_builder_made_plan_with_back_edges_rates_failures_and_late_ticks_alloca
     connect(&mut builder, "b", "bad", "in", None);
     connect(&mut builder, "red", "lamp", "in", Some(half(0)));
     connect(&mut builder, "green", "lamp", "in", Some(half(ROWS)));
+    connect(&mut builder, "pushed", "ear", "net", None);
+    connect(&mut builder, "c", "ear", "one", None);
+    connect(&mut builder, "a", "ear", "two", Some(half(0)));
+    connect(&mut builder, "b", "ear", "two", Some(half(ROWS)));
     let (plan, nodes) = RunPlan::from_execution_plan(builder.build(true).unwrap());
+    assert_eq!(plan.listeners.len(), 1);
     assert!(!plan.back_edges.is_empty(), "c -> a is a back edge");
 
     let options = RuntimeOptions {
@@ -418,6 +444,8 @@ fn test_a_builder_made_plan_with_back_edges_rates_failures_and_late_ticks_alloca
     );
     let bad = rt.show_mut().executor.monitor.get_stats("bad").unwrap();
     assert!(bad.failure_count > 100, "bad failed every pull");
+    let ear = rt.show_mut().executor.monitor.get_stats("ear").unwrap();
+    assert!(ear.success_count >= 650, "the listener ran in every tick");
     tokio.block_on(rt.stop_nodes());
 }
 

@@ -65,6 +65,17 @@ pub trait PortIo {
     /// If the node has no input of that name.
     fn read(&self, port: &str) -> Result<Option<&Frame>, NodeError>;
 
+    /// For a listener ([`crate::Node::listens`]): whether a source of this input published in
+    /// this tick, even a frame equal to the last one. `false` when the frame the port holds is
+    /// from an earlier tick. For any other node the runtime does not tell the two apart, and
+    /// this is whether the port holds a frame (the default).
+    ///
+    /// # Errors
+    /// If the node has no input of that name.
+    fn updated(&self, port: &str) -> Result<bool, NodeError> {
+        Ok(self.read(port)?.is_some())
+    }
+
     /// Set a frame the node built to publish on an output, replacing any commit. The frame's
     /// type is not checked here (as in Python); the plan's types and the readers' coercion
     /// decide what it may be. After its publish the output has no [`PortIo::previous`].

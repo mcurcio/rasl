@@ -23,11 +23,13 @@
 
 use std::ffi::OsString;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rasl_config::edit::Authoring;
 use rasl_config::reload::{applying, watch_files, Applying, Changes, Status, Watching};
+
+use rasl_nodes::recorder::folder::{recordings_dir, RECORDINGS_DIR};
 
 use crate::engine::Engine;
 
@@ -210,6 +212,15 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
         return 1;
     }
 
+    if let Some(folder) = recordings_dir().filter(|folder| is_within(folder, &config)) {
+        eprintln!(
+            "Error: {RECORDINGS_DIR} is {}, in the config file's own folder: recordings would be \
+             kept, watched and copied with the config. Name a folder outside it",
+            folder.display()
+        );
+        return 1;
+    }
+
     tracing::info!(path = %config.display(), "loading_config");
     // The one decision point for --no-watch: a watched config starts from its watch's first
     // load, so a save made after it is seen however soon it comes
@@ -249,6 +260,13 @@ pub fn main(args: impl IntoIterator<Item = OsString>) -> i32 {
                 "Warning: nothing pulls these nodes, so they will never run (no node that drives \
                  the graph at a rate is downstream of them): {}",
                 undriven.join(", ")
+            );
+        }
+        for input in engine.unheard(&undriven) {
+            eprintln!(
+                "Warning: '{}' only listens, so its input '{}' will stay empty: nothing runs '{}', \
+                 which feeds it",
+                input.listener, input.port, input.source
             );
         }
         return 0;
@@ -383,6 +401,15 @@ fn started_preview(
 /// How long exit waits for the runtime's blocking threads (a hung host lookup) after every
 /// node has stopped.
 const SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Whether `folder` is the folder the file `config` is in, or is inside it. One that does not
+/// exist yet is in neither.
+fn is_within(folder: &Path, config: &Path) -> bool {
+    match (folder.canonicalize(), config.canonicalize()) {
+        (Ok(folder), Ok(config)) => config.parent().is_some_and(|dir| folder.starts_with(dir)),
+        _ => false,
+    }
+}
 
 /// The reload task of a watched config ([`Applying`]'s `reload`).
 type Reload = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>>;

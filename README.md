@@ -97,6 +97,7 @@ bridge network does not forward it; where the join fails, rasl logs a warning an
 | `MQTT_TLS_CA` | unset | A CA certificate file (PEM) to check the broker against instead, for a private CA. Needs `MQTT_TLS=true`. |
 | `MQTT_USERNAME`, `MQTT_PASSWORD` | unset | The broker login: both or neither. |
 | `MQTT_CLIENT_ID` | `rasl` | The MQTT client id and the first level of rasl's topics; one per rasl on a broker. |
+| `RASL_RECORDINGS_DIR` | unset | The folder [`Recorder`](docs/nodes.md#recorder) nodes save under. It must exist, be writable by rasl, and be outside the config's folder. Unset, they record nothing. |
 
 Started as another user instead (`docker run --user`, Kubernetes `runAsUser`), it runs as that user,
 ignores `PUID`/`PGID` and changes no owners; the volume must then be writable by that user. Started
@@ -376,6 +377,7 @@ defaults, and has a working example for each sink.
 | `DdpSink` | Sends pixels over DDP; converts colors to rgb on input, sends a plain matrix as it is | `input` | |
 | `LifxSink` | Sets LIFX bulbs, while `enabled` is true when it is connected | `color`, `enabled` | |
 | `GoveeLight` | Sets a Govee light over its LAN API | `light` | |
+| `Recorder` | Saves what any outputs publish to disk, without changing the show, while `on` is true when it is connected | one per name in `ports`, `on` | |
 | `HassBinarySensor` | Rust only: shows a bool in Home Assistant as a binary sensor | `state` | |
 | `HassSensor` | Rust only: shows a number in Home Assistant as a sensor | `value` | |
 | `HassEvent` | Rust only: each rising edge of an input is that event type in Home Assistant | one per event type | |

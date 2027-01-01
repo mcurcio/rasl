@@ -73,6 +73,15 @@ impl PortIo for NodeIo<'_> {
             .ok_or_else(|| NodeError::new(format!("no input port {port:?}")))
     }
 
+    fn updated(&self, port: &str) -> Result<bool, NodeError> {
+        self.ports
+            .inputs
+            .iter()
+            .find(|s| &*s.name == port)
+            .map(|s| s.updated)
+            .ok_or_else(|| NodeError::new(format!("no input port {port:?}")))
+    }
+
     fn write(&mut self, port: &str, frame: Frame) -> Result<(), NodeError> {
         self.output(port)?.buffers.write(frame);
         Ok(())
@@ -137,6 +146,40 @@ pub(crate) struct Routing {
     back_edges: usize,
     programs: HashMap<Arc<str>, Programs>,
     pushed_nodes: Vec<Arc<str>>,
+    listeners: Vec<Listener>,
+    heard: Heard,
+}
+
+/// A node that listens ([`rasl_graph::Node::listens`]) and, for each of its connected input
+/// ports, the outputs that feed it.
+struct Listener {
+    id: Arc<str>,
+    inputs: Vec<(Arc<str>, Vec<PortKey>)>,
+}
+
+/// The outputs some listener reads, each with whether it has published in this tick. Its keys
+/// are fixed when the routing is built, so marking one allocates nothing, and with no listener
+/// it costs one check per publication.
+#[derive(Default)]
+struct Heard(HashMap<PortKey, bool>);
+
+impl Heard {
+    fn published(&mut self, key: &PortKey) {
+        if self.0.is_empty() {
+            return;
+        }
+        if let Some(heard) = self.0.get_mut(key) {
+            *heard = true;
+        }
+    }
+
+    fn has(&self, key: &PortKey) -> bool {
+        self.0.get(key).copied().unwrap_or(false)
+    }
+
+    fn clear(&mut self) {
+        self.0.values_mut().for_each(|heard| *heard = false);
+    }
 }
 
 impl Routing {
@@ -191,7 +234,37 @@ impl Routing {
             })
             .cloned()
             .collect();
+        let mut listeners = Vec::new();
+        for id in plan.node_order() {
+            if !plan.listeners.contains(id) {
+                continue;
+            }
+            let mut inputs: Vec<(Arc<str>, Vec<PortKey>)> = Vec::new();
+            for (edge, _, _) in incoming.get(id).into_iter().flatten() {
+                let key = (Arc::clone(&edge.source), Arc::clone(&edge.source_port));
+                match inputs
+                    .iter_mut()
+                    .find(|(port, _)| *port == edge.target_port)
+                {
+                    Some((_, sources)) => sources.push(key),
+                    None => inputs.push((Arc::clone(&edge.target_port), vec![key])),
+                }
+            }
+            listeners.push(Listener {
+                id: Arc::clone(id),
+                inputs,
+            });
+        }
+        let heard = Heard(
+            listeners
+                .iter()
+                .flat_map(|l| l.inputs.iter().flat_map(|(_, sources)| sources))
+                .map(|key| (key.clone(), false))
+                .collect(),
+        );
         Self {
+            listeners,
+            heard,
             incoming,
             back_sources,
             back_ports: ports.into_iter().collect(),
@@ -238,6 +311,9 @@ pub trait TickObserver: Send {
 /// Frames become visible when the executor publishes them: a pulled output at the end of its
 /// node's pull, a pushed output at the start of each tick, so every reader in a tick sees the
 /// same pushed frame.
+///
+/// A listener ([`rasl_graph::Node::listens`]) is no part of that: no sink reaches it, and it
+/// pulls nothing. It runs once at the end of every tick with the frames published by then.
 pub struct Executor {
     /// Per-node pull counts and errors.
     pub monitor: NodeMonitor,
@@ -348,12 +424,18 @@ impl Executor {
         // Outputs published at this tick start, for the observer (only kept when one is set)
         let mut published: Vec<PortKey> = Vec::new();
         // Frames pushed outputs were given in a pull, then those pushed since: later wins
-        for id in &self.routing.pushed_nodes {
+        let Routing {
+            pushed_nodes,
+            heard,
+            ..
+        } = &mut self.routing;
+        for id in pushed_nodes.iter() {
             let Some(runtime) = nodes.get_mut(id) else {
                 continue;
             };
             for slot in runtime.ports.outputs.iter_mut().filter(|o| o.pushed) {
                 if let Some(frame) = slot.buffers.publish() {
+                    heard.published(&slot.key);
                     if self.observer.is_some() {
                         published.push(slot.key.clone());
                     }
@@ -370,6 +452,7 @@ impl Executor {
         self.pushes.take(
             now,
             |key, frame| {
+                heard.published(key);
                 if observing {
                     published.push(key.clone());
                 }
@@ -410,6 +493,7 @@ impl Executor {
         self.pulled_this_tick.clear();
         self.late.clear();
         self.ran_this_tick.clear();
+        self.routing.heard.clear();
     }
 
     /// After a plan update stopped these nodes: nothing computed for the old plan may leak
@@ -466,6 +550,26 @@ impl Executor {
                 .and_then(|m| m.data().iter().next().copied())
                 .map(f64::from);
             self.clocks.feed(clock, value);
+        }
+    }
+
+    /// At the very end of a tick: run each listener with the newest frame each of its sources
+    /// has published. Runs no other node, whatever a listener reads. Allocates nothing.
+    pub(crate) fn run_listeners(&mut self, nodes: &mut NodeMap, tick: &TickContext) {
+        for i in 0..self.routing.listeners.len() {
+            let id = Arc::clone(&self.routing.listeners[i].id);
+            if self.disabled.contains(&*id) || self.unstarted.contains(&*id) {
+                continue;
+            }
+            if let Some(runtime) = nodes.get_mut(&id) {
+                for (port, sources) in &self.routing.listeners[i].inputs {
+                    if let Some(slot) = runtime.ports.input_mut(port) {
+                        slot.updated = sources.iter().any(|key| self.routing.heard.has(key));
+                    }
+                }
+                // A failure is the listener's own, recorded like any pull's
+                let _ = self.run_node(nodes, &id, tick, true);
+            }
         }
     }
 
@@ -619,7 +723,19 @@ impl Executor {
             }
             pulled?;
         }
+        self.run_node(nodes, id, tick, false)
+    }
 
+    /// Fill a node's inputs from what its sources have published, run its pull and publish
+    /// what it wrote. `listening`: a listener's inputs are recorded as published, so no fade
+    /// touches them, and which of them are new is already set.
+    fn run_node(
+        &mut self,
+        nodes: &mut NodeMap,
+        id: &Arc<str>,
+        tick: &TickContext,
+        listening: bool,
+    ) -> Result<(), NodeFailed> {
         let started = Instant::now();
         let mut inputs = Duration::ZERO;
         // Fill each input port; a frame the port cannot take fails the node
@@ -635,7 +751,10 @@ impl Executor {
                     match populated {
                         Ok(mut frame) => {
                             // A sink input fading after a plan update takes the mix instead
-                            if let Some(f) = frame.as_ref().filter(|_| self.fades.running > 0) {
+                            if let Some(f) = frame
+                                .as_ref()
+                                .filter(|_| !listening && self.fades.running > 0)
+                            {
                                 if let Some(blended) = self.fades.apply(id, port, f, tick.t) {
                                     if let Some(raw) = frame.replace(blended) {
                                         self.trash.discard(raw);
@@ -648,6 +767,9 @@ impl Executor {
                                 observer.input(id, port, f);
                             }
                             if let Some(slot) = runtime.ports.input_mut(port) {
+                                if !listening {
+                                    slot.updated = frame.is_some();
+                                }
                                 if let Some(old) = std::mem::replace(&mut slot.frame, frame) {
                                     self.trash.discard(old);
                                 }
@@ -718,6 +840,7 @@ impl Executor {
                 Self::settle_outputs(
                     &mut runtime.ports,
                     &mut self.latest,
+                    &mut self.routing.heard,
                     &mut self.trash,
                     false,
                     None,
@@ -756,6 +879,7 @@ impl Executor {
         Self::settle_outputs(
             &mut runtime.ports,
             &mut self.latest,
+            &mut self.routing.heard,
             &mut self.trash,
             true,
             self.observer.as_deref_mut(),
@@ -774,6 +898,7 @@ impl Executor {
     fn settle_outputs(
         ports: &mut NodePorts,
         latest: &mut HashMap<PortKey, Frame>,
+        heard: &mut Heard,
         trash: &mut Trash,
         publish: bool,
         mut observer: Option<&mut (dyn TickObserver + 'static)>,
@@ -783,6 +908,7 @@ impl Executor {
                 slot.buffers.clear();
             } else if !slot.pushed {
                 if let Some(frame) = slot.buffers.publish() {
+                    heard.published(&slot.key);
                     if let Some(observer) = observer.as_deref_mut() {
                         observer.published(&slot.key.0, &slot.key.1, &frame);
                     }

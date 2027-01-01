@@ -151,6 +151,11 @@ impl RunPlan {
             clocks: std::mem::take(&mut plan.clocks),
             node_clocks: std::mem::take(&mut plan.node_clocks),
             clock_inputs: std::mem::take(&mut plan.clock_inputs),
+            listeners: nodes
+                .iter()
+                .filter(|(_, node)| node.listens())
+                .map(|(id, _)| Arc::clone(id))
+                .collect(),
         };
         (run, nodes)
     }
@@ -192,6 +197,8 @@ pub struct RunPlan {
     pub node_clocks: BTreeMap<Arc<str>, rasl_graph::ClockId>,
     /// The clocks whose rate follows a node's output live (time model T7).
     pub clock_inputs: Vec<rasl_graph::ClockInput>,
+    /// The nodes that listen ([`Node::listens`]), as they said when the plan was built.
+    pub listeners: BTreeSet<Arc<str>>,
 }
 
 impl Default for RunPlan {
@@ -209,6 +216,7 @@ impl Default for RunPlan {
             )],
             node_clocks: BTreeMap::new(),
             clock_inputs: Vec::new(),
+            listeners: BTreeSet::new(),
         }
     }
 }
@@ -254,6 +262,12 @@ impl RunPlan {
         });
         let id = rasl_graph::ClockId::from_index(self.clocks.len());
         (self, id)
+    }
+
+    /// Mark `node` as a listener ([`Node::listens`]), for a plan built by hand.
+    pub fn listening(mut self, node: &str) -> Self {
+        self.listeners.insert(Arc::from(node));
+        self
     }
 
     /// Put `node` on `clock`.

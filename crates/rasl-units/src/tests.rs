@@ -294,3 +294,30 @@ fn minus_zero_is_zero_for_eq_hash_and_ord() {
     assert_eq!(hash(minus), hash(zero));
     assert_eq!(Duration::from_seconds(-0.0).unwrap(), zero);
 }
+
+#[test]
+fn a_size_takes_decimal_and_binary_units_and_nothing_else() {
+    let bytes = |text: &str| DataSize::parse(text).unwrap().bytes();
+    assert_eq!(bytes("500MB"), 500_000_000);
+    assert_eq!(bytes("1.5 gb"), 1_500_000_000);
+    assert_eq!(bytes("2GiB"), 2 << 30);
+    for (bad, says) in [
+        ("10", "a size is a number with a unit"),
+        ("10s", "a size is a number with a unit"),
+        ("0GB", "a size must be positive"),
+        ("-1GB", "a size must be positive"),
+        ("1e30TB", "a size must be positive"),
+    ] {
+        let error = DataSize::parse(bad).unwrap_err().0;
+        assert!(error.starts_with(says), "{bad}: {error}");
+    }
+    assert!(DataSize::parse(10.0)
+        .unwrap_err()
+        .0
+        .contains("needs a unit"));
+    assert_eq!(DataSize::parse("1.5GB").unwrap().to_string(), "1.5GB");
+    assert_eq!(
+        DataSize::parse("2GiB").unwrap().to_string(),
+        "2.147483648GB"
+    );
+}
