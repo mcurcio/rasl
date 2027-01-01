@@ -143,7 +143,7 @@ although those cells dim every light already. In made-up pictures, 80% near-blac
 to 61 on average, and in one scene from 96 to 76. Nobody has compared the two by eye.
 
 All the lights now take their colors from the lit part, so a dark scene would leave them too bright. `dark-dims` makes
-up for that.
+up for most of that.
 
 **`keep-the-hue`.** Show the hue the picture has. Don't lean it toward what the eye "would call it". The tempting case
 is foliage: dark yellow-green reads as green on a screen and as yellow once it is lit up. Shifting it toward green
@@ -180,7 +180,7 @@ lights, run through rasl with that string's own saturation boost:
 | night 1, recorded | 0.032 | 0.027 | 0.041 | 0.030 |
 | night 2, recorded | 0.030 | 0.053 | 0.062 | 0.051 |
 | made up, 80% near-black blue | not noted | 0.171 | 0.325 | 0.194 |
-| made up, 95% dark with a small lit part | 0.018 | 0.307 | 0.307 | 0.097 |
+| made up, 95% plain black with a small lit part | 0.018 | 0.307 | 0.307 | 0.097 |
 
 With up to about 13% dark, the light stays within 5% of the samples'. In the first night scene about 20% of the lights
 are still very dim, against 44% in the samples.
@@ -204,7 +204,8 @@ gets close to the picture's mix and not exactly to it, so a light can sit slight
 The samples that were picked were made like this. None of these values was compared with another by eye.
 Their ramps for black and grey differed a little (see `black-counts-nothing`):
 
-- Cells smoothed over 250 ms, as encoded RGB; the lights' colors eased over 100 ms, in OKLab, after `dark-dims`.
+- Cells smoothed over 250 ms, as encoded RGB; the lights' colors eased over 100 ms, in OKLab, after
+  `dark-dims` (then 1 - 0.3 x dark).
 - 20 steps a second. Each step takes 3 random directions at right angles to each other, adds up the three moves, and
   goes half of the way. The gap halves every 50 ms, a time constant of about 72 ms.
 - At the start, the lights are dealt out over the weighted cells in a shuffled order, so that neighbors differ.
