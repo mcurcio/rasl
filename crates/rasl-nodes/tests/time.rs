@@ -134,7 +134,7 @@ const MODELS: &[(&str, TimeModel, &str, &str)] = &[
     (
         "RecorderNode",
         External,
-        r#"{"ports": ["a"], "max_size": "1MB"}"#,
+        r#"{"ports": ["a"], "max_size": "1GB"}"#,
         "writes to the disk",
     ),
     (

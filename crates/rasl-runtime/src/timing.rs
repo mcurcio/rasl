@@ -112,7 +112,8 @@ pub fn is_pushed(nodes: &dyn NodeSet, edge: &rasl_graph::Edge) -> bool {
     })
 }
 
-/// The nodes nothing pulls: not a rate driver and not upstream of one, in plan order. A
+/// The nodes nothing pulls: not a rate driver, not read as a clock's live rate, and not
+/// upstream of either, in plan order. A
 /// node a driver reads only through a pushed output delivers without being pulled, so it
 /// counts as driven, but what feeds it is not reached through it.
 ///
@@ -135,6 +136,8 @@ pub fn find_undriven(
     let mut delivers: BTreeSet<&str> = BTreeSet::new();
     let mut pending: Vec<&str> = drivers.iter().map(|(d, _)| d.as_str()).collect();
     if !drivers.is_empty() {
+        // A clock's live rate is read in every tick, which runs its source
+        pending.extend(plan.clock_inputs.iter().map(|input| &*input.node));
         for listener in &plan.listeners {
             driven.insert(listener);
             let sources = upstream.get(&**listener).into_iter().flatten();

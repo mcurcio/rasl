@@ -45,11 +45,12 @@ fn files(node: &str) -> Vec<Vec<Saved>> {
         .iter()
         .map(|path| {
             let bytes = std::fs::read(path).unwrap();
-            assert!(
-                mcap::Summary::read(&bytes).unwrap().is_some(),
-                "{} was finished",
-                path.display()
-            );
+            let summary = mcap::Summary::read(&bytes).unwrap();
+            let summary = summary.unwrap_or_else(|| panic!("{} was finished", path.display()));
+            let clock = mcap::read::metadata(&bytes, &summary.metadata_indexes[0]).unwrap();
+            let clock = |name: &str| clock.metadata[name].parse::<f64>().unwrap();
+            let unix = |t: f64| clock("unix_ns") / 1e9 + t - clock("rasl_seconds");
+            let near = |ns: u64, t: f64| (ns as f64 / 1e9 - unix(t)).abs() < 1e-5;
             let mut last = 0;
             mcap::MessageStream::new(&bytes)
                 .unwrap()
@@ -58,6 +59,8 @@ fn files(node: &str) -> Vec<Vec<Saved>> {
                     assert!(message.log_time >= last, "in tick order");
                     last = message.log_time;
                     let saved = Recorded::decode(&*message.data).unwrap();
+                    assert!(near(message.log_time, saved.tick_time));
+                    assert!(near(message.publish_time, saved.timestamp));
                     (message.channel.topic.clone(), saved)
                 })
                 .collect()
@@ -365,6 +368,13 @@ fn recording_a_receiver_in_use_restarts_nothing_and_an_unused_one_starts_receivi
     let (unused, heard) = (graph(idle), graph(&format!("{idle}\n{rec}")));
     assert_eq!(restarts(&unused, &heard), ["net"]);
     assert_eq!(restarts(&heard, &unused), ["net"]);
+    // One that sends and was not receiving is no different: it has to start to
+    let sends = graph("node SacnUniverse out { universe 2; channels 3; connect s; }");
+    let both = sends.replace(
+        "connect s; }",
+        &format!("connect s; }}\n{}", rec.replace("net", "out")),
+    );
+    assert_eq!(restarts(&sends, &both), ["out"]);
 }
 
 #[test]
@@ -375,4 +385,24 @@ fn the_docs_example_loads() {
     let example = section.split("```nginx\n").nth(1).unwrap();
     let example = example.split("```").next().unwrap();
     parse_config(example).unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// A node that runs only because a clock reads its rate is heard.
+#[test]
+fn a_clocks_live_rate_can_be_recorded() {
+    let config = "graph Live {
+    node Waveform w { output_channels 1; }
+    node ConsoleSink k { fps 10; connect w; }
+}
+graph {
+    node Waveform speed { output_channels 1; }
+    node Live live { clock { connect speed; } }
+    node Recorder r { max_size 1GB; ports { a; } connect speed a; }
+}";
+    let plan = parse_config(config).unwrap_or_else(|e| panic!("{e}"));
+    let (plan, nodes) = RunPlan::from_execution_plan(plan);
+    let drivers = rasl_runtime::find_rate_drivers(&plan, &nodes).unwrap();
+    let undriven = rasl_runtime::find_undriven(&plan, &nodes, &drivers);
+    assert_eq!(rasl_runtime::find_unheard(&plan, &undriven), []);
+    assert!(undriven.is_empty(), "{undriven:?}");
 }

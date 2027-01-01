@@ -303,7 +303,7 @@ nothing about when other nodes run, or what they compute.
 
 It has no outputs and no pull rate (the runtime refuses it otherwise), its failures stop nobody, and an input whose source nothing else runs stays empty, which
 `rasl --validate` and the log warn about. A read by a listener does not count towards a source's wiring for
-`restart_on_wiring_change`, unless only listeners read it.
+`restart_on_wiring_change`, unless only listeners read that source.
 
 ### What `pull` does
 

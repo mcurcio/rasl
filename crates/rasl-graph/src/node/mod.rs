@@ -278,8 +278,9 @@ pub trait Node: Send + 'static {
 
     /// Whether a change in which ports the plan connects needs a restart. A listener
     /// ([`Node::listens`]) reading an output counts only while no other node reads any of this
-    /// node's outputs: a recorder connected to a node already in use never restarts it, and
-    /// one connected to an unused receiver does, so that it starts receiving.
+    /// node's outputs. So a recorder connected to outputs in use never restarts their node, and
+    /// one connected to a receiver whose outputs nobody read does, so that it starts
+    /// receiving; also when that node is at work in another way, such as by sending.
     fn restart_on_wiring_change(&self) -> bool {
         false
     }

@@ -1979,7 +1979,9 @@ connected to it, of any type, and is saved as it was published, unconverted: col
 [counts](#counts), with their topic, metadata and times. For looking at later, in another program.
 
 It is a tap. It has no `fps` and runs nothing: it saves each frame that a source publishes because some other
-node reads it, and nothing in the show changes by adding, removing or changing one. So a node that only a
+node reads it, and adding, removing or changing one changes nothing about when other nodes run or what they compute. The one
+exception is a device node whose outputs nothing read before, such as a `SacnUniverse` that only sent: recording them makes it
+receive, and for that it restarts. A node that only a
 Recorder reads never runs, and `rasl --validate` and the log warn about it; a device's input that arrives by
 itself, such as a `SacnUniverse`'s, is saved whenever the graph ticks. A source that publishes faster than the
 graph ticks is saved once per tick, its latest.
@@ -1987,7 +1989,7 @@ graph ticks is saved once per tick, its latest.
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `ports` | block of names | required | Its inputs, by name: `ports { picture; palette; }`. Each is saved under its name. Each must be a port name (a letter or `_`, then letters, digits and `_`), not `on`, and not named twice. |
-| `max_size` | size | required | The most disk space its recordings may take together; the oldest are deleted to stay within it. Set it to many minutes' worth: a single file that reaches it is ended, and the rest of its minute is not saved. |
+| `max_size` | size | required | The most disk space its recordings may take together; the oldest are deleted to stay within it. At least `64MB`. |
 | `keep` | duration | as long as they fit | Delete a recording this long after it was made. |
 
 | Port | Type | Meaning |
@@ -2018,8 +2020,8 @@ rasl does not make the folder itself, since a missing one usually is a disk that
 refuses to start when it is the config file's folder or inside it. Recordings of a picture show what was on the screen:
 choose a place only the people who may see that can read.
 
-**The files** are [MCAP](https://mcap.dev), one per minute and one per stretch that `on` is true, named by the
-UTC time they were started (`20270101T201500.000Z.mcap`). Each one opens with the latest frame of every input, so it
+**The files** are [MCAP](https://mcap.dev). A new one starts every minute, sooner when one reaches an eighth of `max_size`, and each time
+`on` turns true. They are named by the UTC time they were started (`20270101T201500.000Z.mcap`). Each one opens with the latest frame of every input, so it
 can be read by itself. A message is a `rasl.recording.Frame` in Protocol Buffers, whose description is
 in the file, so any MCAP reader with protobuf support reads it, such as Foxglove or Python's
 `mcap-protobuf-support`:
@@ -2042,8 +2044,14 @@ with open("20270101T201500.000Z.mcap", "rb") as f:
 - `carried_over` marks the frames a file opens with that were published before it was started.
 
 **When the disk is slow or full** the show goes on. Frames wait in 4 MiB of memory; those that do not fit
-are not saved, and count as skipped (`rasl_node_frames_skipped_total`, [metrics](metrics.md)). A crash or a power
-cut loses about the last two seconds.
+are not saved, and count as skipped (`rasl_node_frames_skipped_total`, [metrics](metrics.md)). A frame of more than
+1,048,576 values never fits. After an error the disk is left alone for two seconds, and then a new file is started;
+what came in between counts as skipped too.
+
+A crash or a power cut loses about the last two seconds, and leaves a file without its end, which most readers
+refuse: `mcap recover <file> -o <new file>` (the [MCAP command line tool](https://mcap.dev/guides/cli)) makes it whole.
+
+Recordings of a Recorder that is removed or renamed stay until you delete them: each Recorder only deletes its own.
 
 ### Home Assistant over MQTT
 

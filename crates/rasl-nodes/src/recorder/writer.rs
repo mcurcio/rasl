@@ -2,9 +2,11 @@
 //! show thread copied out and writes it, on the blocking pool, so that a slow disk holds up
 //! neither the show nor the other background tasks.
 
-use std::collections::BTreeMap;
-use std::io::BufWriter;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{BufWriter, Write as _};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,12 +23,15 @@ use super::message::{descriptor_set, details, Count, Recorded, SCHEMA_NAME};
 
 /// The disk refused something: a missing or full disk, a folder rasl may not write to.
 pub(super) const DISK_FAILED: &str = "recorder_disk_failed";
-/// One file reached `max_size` by itself: the rest of it is not written.
-pub(super) const FILE_FULL: &str = "recorder_file_full";
 
-/// How long a written frame may wait in memory before it is on the disk: about what a crash
-/// loses.
+/// How long a written frame may wait in memory before it is on the disk: about what a crash or
+/// a power cut loses. Also how long a disk that failed is left alone before it is tried again.
 const FLUSH_AFTER: Duration = Duration::from_secs(2);
+
+/// What is asked of the disk, as the log names it.
+const OPEN: &str = "open";
+const WRITE: &str = "write";
+const TIDY: &str = "tidy";
 
 /// What the show thread hands over, in order.
 pub(super) enum Entry {
@@ -64,7 +69,9 @@ pub(super) enum Data {
 /// The file being written.
 struct Open {
     path: PathBuf,
-    writer: mcap::Writer<BufWriter<std::fs::File>>,
+    writer: mcap::Writer<BufWriter<File>>,
+    /// The same file, to wait for the disk with.
+    file: File,
     /// Each input's channel.
     channels: Vec<u16>,
     /// What to add to a time on rasl's clock, in nanoseconds, to get Unix time. Read once per
@@ -73,9 +80,27 @@ struct Open {
     sequence: u32,
     /// Since when something has been waiting to be flushed.
     unflushed: Option<Instant>,
+    /// How many frames wait to be flushed, those carried over left out: saved once they are on
+    /// the disk, and not before.
+    waiting: u64,
+    /// Whether the next file has been asked for, this one being large enough.
+    asked: bool,
 }
 
 impl Open {
+    /// Put everything written so far on the disk.
+    fn flush(&mut self) -> mcap::McapResult<()> {
+        self.writer.flush()?;
+        Ok(self.file.sync_data()?)
+    }
+
+    /// Complete the file and put it on the disk.
+    fn finish(mut self) -> mcap::McapResult<()> {
+        self.writer.finish()?;
+        self.writer.into_inner().flush()?;
+        Ok(self.file.sync_data()?)
+    }
+
     fn unix_ns(&self, seconds: f64) -> u64 {
         #[allow(clippy::cast_possible_truncation)]
         let ns = (seconds * 1e9) as i128 + self.to_unix_ns;
@@ -96,6 +121,8 @@ pub(super) struct Writer {
     pub(super) written: Counter,
     pub(super) skipped: Counter,
     pub(super) problems: Problems,
+    /// Set to have the show thread start a new file.
+    pub(super) wanted: Arc<AtomicBool>,
     pub(super) state: State,
 }
 
@@ -104,8 +131,10 @@ pub(super) struct Writer {
 pub(super) struct State {
     open: Option<Open>,
     encoded: Vec<u8>,
-    /// Whether the last thing asked of the disk failed: logged once, until something works.
-    failing: bool,
+    /// What the disk last refused: each is logged once, until it works again.
+    failing: BTreeSet<&'static str>,
+    /// When to ask for a new file, after a failure.
+    retry: Option<Instant>,
 }
 
 impl Writer {
@@ -132,6 +161,7 @@ impl Writer {
                     next = writer.entries.try_next();
                 }
                 writer.flush_if_due();
+                writer.retry_if_due();
             })
             .await;
         }
@@ -143,7 +173,8 @@ impl Writer {
         let _ = done.send(());
     }
 
-    /// How long until something is due without a new entry: a flush, or a recording's age.
+    /// How long until something is due without a new entry: a flush, another try after a
+    /// failure, or a recording's age.
     fn wake_after(&self) -> Option<Duration> {
         let flush = self
             .state
@@ -156,10 +187,11 @@ impl Writer {
             // A file that cannot be deleted is tried again, not in a loop without a pause
             left.max(FLUSH_AFTER)
         });
-        match (flush, expiry) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let retry = self
+            .state
+            .retry
+            .map(|at| at.saturating_duration_since(Instant::now()));
+        [flush, expiry, retry].into_iter().flatten().min()
     }
 
     fn take(&mut self, entry: Entry) {
@@ -170,9 +202,13 @@ impl Writer {
                 match self.open() {
                     Ok(open) => {
                         self.state.open = Some(open);
-                        self.works();
+                        self.state.retry = None;
+                        self.works(OPEN);
                     }
-                    Err(e) => self.failed("open", &e),
+                    Err(e) => {
+                        self.failed(OPEN, &e);
+                        self.retry_later();
+                    }
                 }
             }
             Entry::Close => {
@@ -187,6 +223,7 @@ impl Writer {
         let now = SystemTime::now();
         let clock = (self.clock)();
         let (path, file) = self.folder.create(now)?;
+        let handle = file.try_clone()?;
         let mut writer = WriteOptions::new()
             .compression(Some(Compression::Zstd))
             // Compress here: one thread is plenty, and the default starts one per core
@@ -215,10 +252,13 @@ impl Writer {
         Ok(Open {
             path,
             writer,
+            file: handle,
             channels,
             to_unix_ns,
             sequence: 0,
             unflushed: None,
+            waiting: 0,
+            asked: false,
         })
     }
 
@@ -259,38 +299,31 @@ impl Writer {
                 });
             }
         }
-        let saved = match &mut self.state.open {
-            Some(open) => {
-                self.state.encoded.clear();
-                message
-                    .encode(&mut self.state.encoded)
-                    .expect("a Vec grows as needed");
-                let header = MessageHeader {
-                    channel_id: open.channels[frame.input],
-                    sequence: open.sequence,
-                    log_time: open.unix_ns(frame.tick_time),
-                    publish_time: open.unix_ns(frame.timestamp),
-                };
-                open.sequence = open.sequence.wrapping_add(1);
-                open.unflushed.get_or_insert_with(Instant::now);
-                open.writer
-                    .write_to_known_channel(&header, &self.state.encoded)
-                    .map(|()| true)
-            }
-            // Its file could not be made, or failed: the next one may work
-            None => Ok(false),
-        };
         // A frame carried over was counted when it was new
-        let counter = match saved {
-            Ok(true) => &self.written,
-            _ => &self.skipped,
+        let counted = u64::from(!frame.carried_over);
+        let Some(open) = &mut self.state.open else {
+            // Its file could not be made, or failed: a new one was or will be asked for
+            self.skipped.add(counted);
+            return;
         };
-        if !frame.carried_over {
-            counter.inc();
-        }
-        if let Err(e) = saved {
-            self.state.open = None;
-            self.failed("write", &e);
+        self.state.encoded.clear();
+        message
+            .encode(&mut self.state.encoded)
+            .expect("a Vec grows as needed");
+        let header = MessageHeader {
+            channel_id: open.channels[frame.input],
+            sequence: open.sequence,
+            log_time: open.unix_ns(frame.tick_time),
+            publish_time: open.unix_ns(frame.timestamp),
+        };
+        open.sequence = open.sequence.wrapping_add(1);
+        open.unflushed.get_or_insert_with(Instant::now);
+        open.waiting += counted;
+        let written = open
+            .writer
+            .write_to_known_channel(&header, &self.state.encoded);
+        if let Err(e) = written {
+            self.broke(&e);
         }
     }
 
@@ -306,29 +339,61 @@ impl Writer {
             return;
         }
         open.unflushed = None;
-        match open.writer.flush() {
+        match open.flush() {
             Ok(()) => {
-                self.works();
+                self.written.add(std::mem::take(&mut open.waiting));
+                let size = std::fs::metadata(&open.path).map_or(0, |about| about.len());
+                if size >= self.folder.file_size() && !std::mem::replace(&mut open.asked, true) {
+                    self.wanted.store(true, Ordering::Relaxed);
+                }
+                self.works(WRITE);
                 self.tidy(false);
             }
-            Err(e) => {
-                self.state.open = None;
-                self.failed("write", &e);
-            }
+            Err(e) => self.broke(&e),
+        }
+    }
+
+    /// The file being written failed: give it up, and ask for a new one in a while.
+    fn broke(&mut self, error: &mcap::McapError) {
+        if let Some(open) = self.state.open.take() {
+            self.lost(open.path, open.waiting, error);
+        }
+    }
+
+    /// The recording at `path` ends here, without the `waiting` frames that had not reached the
+    /// disk.
+    fn lost(&mut self, path: PathBuf, waiting: u64, error: &mcap::McapError) {
+        self.skipped.add(waiting);
+        self.folder.add(path);
+        self.failed(WRITE, error);
+        self.retry_later();
+    }
+
+    fn retry_later(&mut self) {
+        self.state.retry = Some(Instant::now() + FLUSH_AFTER);
+    }
+
+    /// Ask for a new file if it is time to, after a failure.
+    fn retry_if_due(&mut self) {
+        if self.state.retry.is_some_and(|at| at <= Instant::now()) {
+            self.state.retry = None;
+            self.wanted.store(true, Ordering::Relaxed);
         }
     }
 
     /// Finish the file being written, if any.
     fn finish(&mut self) {
-        let Some(mut open) = self.state.open.take() else {
+        let Some(open) = self.state.open.take() else {
             return;
         };
-        let finished = open.writer.finish().and_then(|_| {
-            std::io::Write::flush(&mut open.writer.into_inner()).map_err(mcap::McapError::Io)
-        });
-        self.folder.add(open.path);
-        if let Err(e) = finished {
-            self.failed("finish", &e);
+        let (path, waiting) = (open.path.clone(), open.waiting);
+        match open.finish() {
+            Ok(()) => {
+                self.written.add(waiting);
+                self.folder.add(path);
+                self.works(WRITE);
+            }
+            Err(e) => self.lost(path, waiting, &e),
         }
     }
 
@@ -342,26 +407,21 @@ impl Writer {
             .map_or(0, |about| about.len());
         let scanned = if scan { self.folder.scan() } else { Ok(()) };
         match scanned.and_then(|()| self.folder.trim(open, SystemTime::now())) {
-            Ok(true) => {}
-            Ok(false) => {
-                self.problems.count(FILE_FULL);
-                tracing::warn!(parent: &self.span, bytes = open, "{FILE_FULL}");
-                self.finish();
-            }
-            Err(e) => self.failed("tidy", &e.into()),
+            Ok(()) => self.works(TIDY),
+            Err(e) => self.failed(TIDY, &e.into()),
         }
     }
 
-    fn works(&mut self) {
-        if std::mem::take(&mut self.state.failing) {
-            tracing::info!(parent: &self.span, "recorder_disk_recovered");
+    fn works(&mut self, doing: &'static str) {
+        if self.state.failing.remove(doing) {
+            tracing::info!(parent: &self.span, doing, "recorder_disk_recovered");
         }
     }
 
-    /// Count a failure, and log it unless the one before was logged and nothing worked since.
-    fn failed(&mut self, doing: &str, error: &mcap::McapError) {
+    /// Count a failure, and log it unless the one before was logged and it has not worked since.
+    fn failed(&mut self, doing: &'static str, error: &mcap::McapError) {
         self.problems.count(DISK_FAILED);
-        if !std::mem::replace(&mut self.state.failing, true) {
+        if self.state.failing.insert(doing) {
             tracing::warn!(parent: &self.span, doing, error = %error, "{DISK_FAILED}");
         }
     }
@@ -386,3 +446,6 @@ async fn sleep(duration: Option<Duration>) {
         None => std::future::pending().await,
     }
 }
+
+#[cfg(test)]
+mod tests;

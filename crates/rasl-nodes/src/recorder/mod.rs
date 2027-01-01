@@ -21,6 +21,7 @@ mod writer;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
 
@@ -38,7 +39,7 @@ use tokio::sync::oneshot;
 
 use crate::support::{check, node_accessors, parse, schema, NodeBase};
 use folder::{recordings_dir, Folder, RECORDINGS_DIR};
-use writer::{Data, Entry, FrameEntry, Writer, DISK_FAILED, FILE_FULL};
+use writer::{Data, Entry, FrameEntry, Writer, DISK_FAILED};
 
 /// The input that switches the recording.
 const ON: &str = "on";
@@ -47,6 +48,13 @@ const ON: &str = "on";
 const NO_FOLDER: &str = "recorder_no_folder";
 /// A frame was not saved because `on` has never had a value.
 const SWITCH_UNSET: &str = "recorder_switch_unset";
+
+/// A frame was not saved because it has more values than may wait for the disk at all.
+const FRAME_TOO_LARGE: &str = "recorder_frame_too_large";
+
+/// The smallest `max_size`, 16 times what may wait for the disk, so that a file (an eighth of
+/// it at most) is always larger than that.
+const MIN_SIZE: u64 = 64_000_000;
 
 /// How long one file covers, in seconds of the show's clock.
 const FILE_SECONDS: f64 = 60.0;
@@ -95,7 +103,7 @@ impl RecorderConfig {
     ///
     /// # Errors
     /// [`NodeConfigError`] for a value that does not fit, no ports, a name that is no port name,
-    /// is `on`, or is given twice, or a `keep` of zero.
+    /// is `on`, or is given twice, a `max_size` under 64MB, or a `keep` of zero.
     pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
         let config: Self = parse(value)?;
         check::min_length("ports", config.ports.len(), 1)?;
@@ -111,6 +119,12 @@ impl RecorderConfig {
                 continue;
             };
             return Err(NodeConfigError::field("ports", format!("'{name}' {wrong}")));
+        }
+        if config.max_size.bytes() < MIN_SIZE {
+            return Err(NodeConfigError::field(
+                "max_size",
+                format!("max_size must be at least 64MB (got {})", config.max_size),
+            ));
         }
         if config.keep.is_some_and(|keep| !keep.is_nonzero()) {
             return Err(NodeConfigError::field(
@@ -152,6 +166,9 @@ struct Tape {
     started: Option<f64>,
     /// The inputs whose current frame the file being recorded still has to open with.
     carry: Vec<bool>,
+    /// Set by the writing task when it needs a new file: the one it was writing is large
+    /// enough, or failed. Only this side can open one, with every input's current frame.
+    wanted: Arc<AtomicBool>,
 }
 
 impl Tape {
@@ -191,8 +208,10 @@ impl Tape {
     /// Be recording at `now`: start a file if there is none or this one has run its time.
     /// Whether a file is being recorded; the next tick tries again.
     fn roll(&mut self, now: f64) -> bool {
-        let over = self.started.is_none_or(|at| now - at >= FILE_SECONDS);
+        let over = self.started.is_none_or(|at| now - at >= FILE_SECONDS)
+            || self.wanted.load(Ordering::Relaxed);
         if over && self.entries.put(Entry::Open).is_ok() {
+            self.wanted.store(false, Ordering::Relaxed);
             self.started = Some(now);
             self.carry.fill(true);
         }
@@ -238,7 +257,7 @@ impl RecorderNode {
             offered: Counter::default(),
             written: Counter::default(),
             skipped: Counter::default(),
-            problems: Problems::new(&[NO_FOLDER, SWITCH_UNSET, DISK_FAILED, FILE_FULL]),
+            problems: Problems::new(&[NO_FOLDER, SWITCH_UNSET, DISK_FAILED, FRAME_TOO_LARGE]),
         }
     }
 
@@ -294,6 +313,7 @@ impl Node for RecorderNode {
             all.commit_all();
         }
         let clock = ctx.clone();
+        let wanted = Arc::new(AtomicBool::new(false));
         let writer = Writer {
             entries: taken,
             values: read,
@@ -304,6 +324,7 @@ impl Node for RecorderNode {
             written: self.written.clone(),
             skipped: self.skipped.clone(),
             problems: self.problems.clone(),
+            wanted: Arc::clone(&wanted),
             state: writer::State::default(),
         };
         let (done, finished) = oneshot::channel();
@@ -314,6 +335,7 @@ impl Node for RecorderNode {
             values,
             started: None,
             carry: vec![false; self.ports.len()],
+            wanted,
         });
         Ok(())
     }
@@ -354,6 +376,10 @@ impl Node for RecorderNode {
                 tape.carry[i] = false;
             } else if updated {
                 self.skipped.inc();
+                let values = frame.payload().as_matrix().map_or(0, |m| m.data().len());
+                if values > VALUES {
+                    self.problems.count(FRAME_TOO_LARGE);
+                }
             }
         }
         Ok(())
