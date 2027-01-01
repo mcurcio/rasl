@@ -41,7 +41,7 @@ it; select those by the path (`graph=~"left(/.*)?"`).
 | `rasl_node_state` | gauge | `state` | 1 for the state it is in, 0 for the others: `created`, `running`, `failing`, `disabled`, `start_failed`, `stopped`. |
 | `rasl_node_problems_total` | counter | `problem` | Trouble it carried on through ([Problems](#problems)). |
 | `rasl_node_frames_offered_total` | counter | | Frames a sink's pull had to send ([Frames a sink does not send](#frames-a-sink-does-not-send)). |
-| `rasl_node_frames_sent_total` | counter | | Of those, the ones it handed whole to the network, for every device they were for. |
+| `rasl_node_frames_sent_total` | counter | | Of those, the ones it handed whole to the network, for every device they were for; a `Recorder`'s, to its file. |
 | `rasl_node_frames_skipped_total` | counter | | Of those, the ones it never tried to send: it was still busy with an earlier frame when a newer one replaced them. |
 | `rasl_node_frames_pushed_total` | counter | | Frames a source pushed to its outputs (received sACN, a Home Assistant command). |
 | `rasl_node_rate_hertz` | gauge | | The rate it is pulled at. Only for nodes that drive the graph: sinks with an `fps`. |
@@ -85,7 +85,7 @@ What a frame is depends on the sink:
 `problem` is the name of the log event that reports it, so the log says more: rasl logs most of them once
 per outage and counts them every time. These have no log line,
 only the count: `ddp_no_address`, `govee_no_address`, `device_check_refused`, `sacn_output_shared`,
-`mqtt_state_not_published` and `hass_event_dropped`.
+`mqtt_state_not_published`, `hass_event_dropped` and `recorder_switch_unset`.
 
 | Node type | `problem` |
 |---|---|
@@ -98,6 +98,7 @@ only the count: `ddp_no_address`, `govee_no_address`, `device_check_refused`, `s
 | Those that report a value, `MqttOut` | `mqtt_state_not_published` (a newer value came before the broker could be reached) |
 | `HassEvent` | `hass_event_dropped` |
 | `HassState` | `hass_state_refused` |
+| `Recorder` | `recorder_no_folder` (`RASL_RECORDINGS_DIR` is unset), `recorder_switch_unset` (a frame came before `on` had a value), `recorder_disk_failed`, `recorder_file_full` (one file reached `max_size`) |
 
 The device check's are `device_check_unknown`, `device_check_no_answer`, `device_check_failed` and
 `device_check_refused` (a frame that went nowhere because every target it was for is refused).

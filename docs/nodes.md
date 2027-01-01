@@ -35,6 +35,7 @@ Value types used below:
 
 - **frequency**: a number (hertz), or a number with `hz` or `fps`, such as `20hz` or `30fps`.
 - **duration**: a number with a unit, such as `50ms`, `2s` or `1.5min`.
+- **size**: a number with a unit, such as `500MB` or `10GB` (powers of 1000), or `2GiB` (powers of 1024).
 - **float**, **int**, **bool**, **string**: plain values. A setting whose name ends in `_ms` or `_s`, and
   `Crossfade`'s `seconds`, takes a plain number in that unit.
 
@@ -73,7 +74,7 @@ the port.
 (`cover`, `score`, `part`), `SlotSum` (`table`,
 `slots`), `HueColor` (`sums`, `slots`), `Shares` (`parts`, `off`), `Comparator` (`input`, `reference`), `Allocate` (`colors`, `shares`), `Crossfade`
 and `Compose` have more than one, so name the port:
-`connect m input;`. `HassEvent` has one input per event type: name it too. Without it the config fails with `No default port`. A node of a graph type reads its first
+`connect m input;`. `HassEvent` has one input per event type and `Recorder` one per name in `ports`: name it too. Without it the config fails with `No default port`. A node of a graph type reads its first
 input by default (`cells` on `Palette`); `HueSlice` has two (`table`, `slots`), so name the port there too.
 
 ### What a port takes, and what a node writes
@@ -1698,7 +1699,7 @@ colors: to turn the string off with the TV, crossfade `ease` to black on a `Thre
 ## Sinks
 
 Each sink declares a pull rate, `fps`. rasl runs a sink, and the nodes it reads from, at that rate. A node
-that no sink reads from never runs. A `SacnUniverse` with its `dmx` input connected is a sink too: see
+that no sink reads from never runs. The exception is the [Recorder](#recorder), which only listens. A `SacnUniverse` with its `dmx` input connected is a sink too: see
 [SacnUniverse](#sacnuniverse) under Sources.
 
 ### ConsoleSink
@@ -1970,6 +1971,79 @@ graph {
     node MqttOut levels_out { object_id levels; connect levels; }
 }
 ```
+
+### Recorder
+
+Saves what other nodes publish to disk, beside the connections that drive the show. Any output can be
+connected to it, of any type, and is saved as it was published, unconverted: colors, plain matrices, bools and
+[counts](#counts), with their topic, metadata and times. For looking at later, in another program.
+
+It is a tap. It has no `fps` and runs nothing: it saves each frame that a source publishes because some other
+node reads it, and nothing in the show changes by adding, removing or changing one. So a node that only a
+Recorder reads never runs, and `rasl --validate` and the log warn about it; a device's input that arrives by
+itself, such as a `SacnUniverse`'s, is saved whenever the graph ticks. A source that publishes faster than the
+graph ticks is saved once per tick, its latest.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `ports` | block of names | required | Its inputs, by name: `ports { picture; palette; }`. Each is saved under its name. Each must be a port name (a letter or `_`, then letters, digits and `_`), not `on`, and not named twice. |
+| `max_size` | size | required | The most disk space its recordings may take together; the oldest are deleted to stay within it. Set it to many minutes' worth: a single file that reaches it is ended, and the rest of its minute is not saved. |
+| `keep` | duration | as long as they fit | Delete a recording this long after it was made. |
+
+| Port | Type | Meaning |
+|---|---|---|
+| one per name in `ports` | anything | Saved under that name. |
+| `on` | bool, 1 element | Record while it is true. Not connected, it always records. Connected but without a value yet, it does not. Something else must read or drive its source too. |
+
+```nginx
+graph {
+    node Waveform hue { shape sawtooth; frequency_hz 0.1; output_channels 48; }
+    node Smooth calm { smooth_period 300ms; connect hue input; }
+    node ConsoleSink look { fps 20; connect calm; }
+
+    # What went into the smoothing and what came out, side by side
+    node Recorder takes {
+        ports { before; after; }
+        max_size 2GB;
+        keep 7d;
+        connect hue before;
+        connect calm after;
+    }
+}
+```
+
+**Where they go.** The environment variable `RASL_RECORDINGS_DIR` names the folder; while it is unset nothing
+is recorded, and the log says so once. Each Recorder keeps its files in a folder of its own there, named after its id.
+rasl does not make the folder itself, since a missing one usually is a disk that is not mounted, and it
+refuses to start when it is the config file's folder or inside it. Recordings of a picture show what was on the screen:
+choose a place only the people who may see that can read.
+
+**The files** are [MCAP](https://mcap.dev), one per minute and one per stretch that `on` is true, named by the
+UTC time they were started (`20270101T201500.000Z.mcap`). Each one opens with the latest frame of every input, so it
+can be read by itself. A message is a `rasl.recording.Frame` in Protocol Buffers, whose description is
+in the file, so any MCAP reader with protobuf support reads it, such as Foxglove or Python's
+`mcap-protobuf-support`:
+
+```python
+from mcap.reader import make_reader
+from mcap_protobuf.decoder import DecoderFactory
+
+with open("20270101T201500.000Z.mcap", "rb") as f:
+    reader = make_reader(f, decoder_factories=[DecoderFactory()])
+    for schema, channel, message, frame in reader.iter_decoded_messages():
+        print(channel.topic, frame.tick_time, frame.rows, frame.columns, frame.values[:3])
+```
+
+- The channel is the input's name. `values` holds `rows` x `columns` numbers, row by row; `payload_type`,
+  `color_model` and `color_encoding` say what they are. A count has `count` instead.
+- `tick_time` is when the tick ran and `timestamp` the frame's own time, both in seconds on rasl's clock.
+  The message's log time and publish time are the same two as Unix time. The frame's own time shows
+  how far apart two inputs of one tick really were.
+- `carried_over` marks the frames a file opens with that were published before it was started.
+
+**When the disk is slow or full** the show goes on. Frames wait in 4 MiB of memory; those that do not fit
+are not saved, and count as skipped (`rasl_node_frames_skipped_total`, [metrics](metrics.md)). A crash or a power
+cut loses about the last two seconds.
 
 ### Home Assistant over MQTT
 

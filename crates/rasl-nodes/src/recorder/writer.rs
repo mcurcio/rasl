@@ -1,0 +1,388 @@
+//! The disk side of a [`Recorder`](super::RecorderNode): a background task that takes what the
+//! show thread copied out and writes it, on the blocking pool, so that a slow disk holds up
+//! neither the show nor the other background tasks.
+
+use std::collections::BTreeMap;
+use std::io::BufWriter;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use mcap::records::{MessageHeader, Metadata as FileMetadata};
+use mcap::{Compression, WriteOptions};
+use prost::Message;
+use rasl_graph::mailbox::QueueReader;
+use rasl_graph::{Counter, Problems};
+use rasl_signal::{Metadata, PayloadType, RollingCounter, Tags, COUNTER};
+use tokio::sync::oneshot;
+
+use super::folder::Folder;
+use super::message::{descriptor_set, details, Count, Recorded, SCHEMA_NAME};
+
+/// The disk refused something: a missing or full disk, a folder rasl may not write to.
+pub(super) const DISK_FAILED: &str = "recorder_disk_failed";
+/// One file reached `max_size` by itself: the rest of it is not written.
+pub(super) const FILE_FULL: &str = "recorder_file_full";
+
+/// How long a written frame may wait in memory before it is on the disk: about what a crash
+/// loses.
+const FLUSH_AFTER: Duration = Duration::from_secs(2);
+
+/// What the show thread hands over, in order.
+pub(super) enum Entry {
+    /// Finish the file being written and start the next one.
+    Open,
+    /// Save one frame. A matrix's values are in the value ring.
+    Frame(FrameEntry),
+    /// Finish the file being written.
+    Close,
+}
+
+/// One frame, without a matrix's values.
+pub(super) struct FrameEntry {
+    /// The index of the input it came from.
+    pub(super) input: usize,
+    pub(super) tick_time: f64,
+    pub(super) timestamp: f64,
+    pub(super) carried_over: bool,
+    pub(super) topic: Arc<str>,
+    pub(super) metadata: Arc<Metadata>,
+    pub(super) data: Data,
+}
+
+/// A frame's payload, without a matrix's values.
+pub(super) enum Data {
+    Matrix {
+        ty: &'static PayloadType,
+        tags: Tags,
+        rows: usize,
+        columns: usize,
+    },
+    Count(RollingCounter),
+}
+
+/// The file being written.
+struct Open {
+    path: PathBuf,
+    writer: mcap::Writer<BufWriter<std::fs::File>>,
+    /// Each input's channel.
+    channels: Vec<u16>,
+    /// What to add to a time on rasl's clock, in nanoseconds, to get Unix time. Read once per
+    /// file, so a correction of the computer's clock never reorders a file.
+    to_unix_ns: i128,
+    sequence: u32,
+    /// Since when something has been waiting to be flushed.
+    unflushed: Option<Instant>,
+}
+
+impl Open {
+    fn unix_ns(&self, seconds: f64) -> u64 {
+        #[allow(clippy::cast_possible_truncation)]
+        let ns = (seconds * 1e9) as i128 + self.to_unix_ns;
+        u64::try_from(ns).unwrap_or(0)
+    }
+}
+
+/// Writes one recorder's files.
+pub(super) struct Writer {
+    pub(super) entries: QueueReader<Entry>,
+    pub(super) values: rtrb::Consumer<f32>,
+    pub(super) folder: Folder,
+    /// The names of the inputs, in order.
+    pub(super) inputs: Vec<String>,
+    /// rasl's clock, the one frames and ticks are timed on.
+    pub(super) clock: Box<dyn Fn() -> f64 + Send>,
+    pub(super) span: tracing::Span,
+    pub(super) written: Counter,
+    pub(super) skipped: Counter,
+    pub(super) problems: Problems,
+    pub(super) state: State,
+}
+
+/// What a [`Writer`] has under way.
+#[derive(Default)]
+pub(super) struct State {
+    open: Option<Open>,
+    encoded: Vec<u8>,
+    /// Whether the last thing asked of the disk failed: logged once, until something works.
+    failing: bool,
+}
+
+impl Writer {
+    /// Write until the recorder drops its ends, then finish the file and say so on `done`.
+    pub(super) async fn run(mut self, done: oneshot::Sender<()>) {
+        // Recordings may have passed their age while rasl was not running
+        self = blocking(self, |writer| writer.tidy(true)).await;
+        loop {
+            let wake = self.wake_after();
+            let first = tokio::select! {
+                entry = self.entries.next() => match entry {
+                    Some(entry) => Some(entry),
+                    None => break,
+                },
+                () = sleep(wake) => None,
+            };
+            self = blocking(self, |writer| {
+                if first.is_none() {
+                    writer.tidy(false);
+                }
+                let mut next = first;
+                while let Some(entry) = next {
+                    writer.take(entry);
+                    next = writer.entries.try_next();
+                }
+                writer.flush_if_due();
+            })
+            .await;
+        }
+        blocking(self, |writer| {
+            writer.finish();
+            writer.tidy(false);
+        })
+        .await;
+        let _ = done.send(());
+    }
+
+    /// How long until something is due without a new entry: a flush, or a recording's age.
+    fn wake_after(&self) -> Option<Duration> {
+        let flush = self
+            .state
+            .open
+            .as_ref()
+            .and_then(|open| open.unflushed)
+            .map(|since| FLUSH_AFTER.saturating_sub(since.elapsed()));
+        let expiry = self.folder.next_expiry().map(|at| {
+            let left = at.duration_since(SystemTime::now()).unwrap_or_default();
+            // A file that cannot be deleted is tried again, not in a loop without a pause
+            left.max(FLUSH_AFTER)
+        });
+        match (flush, expiry) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    fn take(&mut self, entry: Entry) {
+        match entry {
+            Entry::Open => {
+                self.finish();
+                self.tidy(true);
+                match self.open() {
+                    Ok(open) => {
+                        self.state.open = Some(open);
+                        self.works();
+                    }
+                    Err(e) => self.failed("open", &e),
+                }
+            }
+            Entry::Close => {
+                self.finish();
+                self.tidy(false);
+            }
+            Entry::Frame(frame) => self.save(&frame),
+        }
+    }
+
+    fn open(&mut self) -> mcap::McapResult<Open> {
+        let now = SystemTime::now();
+        let clock = (self.clock)();
+        let (path, file) = self.folder.create(now)?;
+        let mut writer = WriteOptions::new()
+            .compression(Some(Compression::Zstd))
+            // Compress here: one thread is plenty, and the default starts one per core
+            .compression_threads(0)
+            .library("rasl")
+            .create(BufWriter::new(file))?;
+        let schema = writer.add_schema(SCHEMA_NAME, "protobuf", &descriptor_set())?;
+        let channels = self
+            .inputs
+            .iter()
+            .map(|name| writer.add_channel(schema, name, "protobuf", &BTreeMap::new()))
+            .collect::<Result<_, _>>()?;
+        let since_epoch = now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap_or_default();
+        writer.write_metadata(&FileMetadata {
+            name: "clock".into(),
+            metadata: BTreeMap::from([
+                ("rasl_seconds".into(), clock.to_string()),
+                ("unix_ns".into(), since_epoch.as_nanos().to_string()),
+            ]),
+        })?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
+        let to_unix_ns = since_epoch.as_nanos() as i128 - (clock * 1e9) as i128;
+        tracing::info!(parent: &self.span, path = %path.display(), "recording_started");
+        Ok(Open {
+            path,
+            writer,
+            channels,
+            to_unix_ns,
+            sequence: 0,
+            unflushed: None,
+        })
+    }
+
+    /// Write one frame, taking its values out of the ring whatever becomes of it.
+    fn save(&mut self, frame: &FrameEntry) {
+        let mut message = Recorded {
+            tick_time: frame.tick_time,
+            timestamp: frame.timestamp,
+            carried_over: frame.carried_over,
+            topic: frame.topic.to_string(),
+            metadata: details(&frame.metadata),
+            ..Recorded::default()
+        };
+        match &frame.data {
+            Data::Matrix {
+                ty,
+                tags,
+                rows,
+                columns,
+            } => {
+                let label = |tag: &Option<Arc<str>>| tag.as_deref().unwrap_or("").to_owned();
+                message.payload_type = ty.class_name.into();
+                message.color_model = label(&tags.model);
+                message.color_encoding = label(&tags.encoding);
+                message.rows = u32::try_from(*rows).unwrap_or(u32::MAX);
+                message.columns = u32::try_from(*columns).unwrap_or(u32::MAX);
+                let chunk = self
+                    .values
+                    .read_chunk(rows * columns)
+                    .expect("a frame's values are in the ring before its entry");
+                message.values = chunk.into_iter().collect();
+            }
+            Data::Count(count) => {
+                message.payload_type = COUNTER.class_name.into();
+                message.count = Some(Count {
+                    value: count.value(),
+                    modulus: count.modulus(),
+                });
+            }
+        }
+        let saved = match &mut self.state.open {
+            Some(open) => {
+                self.state.encoded.clear();
+                message
+                    .encode(&mut self.state.encoded)
+                    .expect("a Vec grows as needed");
+                let header = MessageHeader {
+                    channel_id: open.channels[frame.input],
+                    sequence: open.sequence,
+                    log_time: open.unix_ns(frame.tick_time),
+                    publish_time: open.unix_ns(frame.timestamp),
+                };
+                open.sequence = open.sequence.wrapping_add(1);
+                open.unflushed.get_or_insert_with(Instant::now);
+                open.writer
+                    .write_to_known_channel(&header, &self.state.encoded)
+                    .map(|()| true)
+            }
+            // Its file could not be made, or failed: the next one may work
+            None => Ok(false),
+        };
+        // A frame carried over was counted when it was new
+        let counter = match saved {
+            Ok(true) => &self.written,
+            _ => &self.skipped,
+        };
+        if !frame.carried_over {
+            counter.inc();
+        }
+        if let Err(e) = saved {
+            self.state.open = None;
+            self.failed("write", &e);
+        }
+    }
+
+    /// Put what has waited [`FLUSH_AFTER`] on the disk, and hold the folder to its limits.
+    fn flush_if_due(&mut self) {
+        let Some(open) = &mut self.state.open else {
+            return;
+        };
+        if open
+            .unflushed
+            .is_none_or(|since| since.elapsed() < FLUSH_AFTER)
+        {
+            return;
+        }
+        open.unflushed = None;
+        match open.writer.flush() {
+            Ok(()) => {
+                self.works();
+                self.tidy(false);
+            }
+            Err(e) => {
+                self.state.open = None;
+                self.failed("write", &e);
+            }
+        }
+    }
+
+    /// Finish the file being written, if any.
+    fn finish(&mut self) {
+        let Some(mut open) = self.state.open.take() else {
+            return;
+        };
+        let finished = open.writer.finish().and_then(|_| {
+            std::io::Write::flush(&mut open.writer.into_inner()).map_err(mcap::McapError::Io)
+        });
+        self.folder.add(open.path);
+        if let Err(e) = finished {
+            self.failed("finish", &e);
+        }
+    }
+
+    /// Hold the folder to its limits, after listing it afresh if `scan`.
+    fn tidy(&mut self, scan: bool) {
+        let open = self
+            .state
+            .open
+            .as_ref()
+            .and_then(|open| std::fs::metadata(&open.path).ok())
+            .map_or(0, |about| about.len());
+        let scanned = if scan { self.folder.scan() } else { Ok(()) };
+        match scanned.and_then(|()| self.folder.trim(open, SystemTime::now())) {
+            Ok(true) => {}
+            Ok(false) => {
+                self.problems.count(FILE_FULL);
+                tracing::warn!(parent: &self.span, bytes = open, "{FILE_FULL}");
+                self.finish();
+            }
+            Err(e) => self.failed("tidy", &e.into()),
+        }
+    }
+
+    fn works(&mut self) {
+        if std::mem::take(&mut self.state.failing) {
+            tracing::info!(parent: &self.span, "recorder_disk_recovered");
+        }
+    }
+
+    /// Count a failure, and log it unless the one before was logged and nothing worked since.
+    fn failed(&mut self, doing: &str, error: &mcap::McapError) {
+        self.problems.count(DISK_FAILED);
+        if !std::mem::replace(&mut self.state.failing, true) {
+            tracing::warn!(parent: &self.span, doing, error = %error, "{DISK_FAILED}");
+        }
+    }
+}
+
+/// Do `work` on the blocking pool. A panic there is this task's own.
+async fn blocking(mut writer: Writer, work: impl FnOnce(&mut Writer) + Send + 'static) -> Writer {
+    let worked = tokio::task::spawn_blocking(move || {
+        work(&mut writer);
+        writer
+    });
+    match worked.await {
+        Ok(writer) => writer,
+        Err(e) => std::panic::resume_unwind(e.into_panic()),
+    }
+}
+
+/// Wait for `duration`; for ever when there is none.
+async fn sleep(duration: Option<Duration>) {
+    match duration {
+        Some(duration) => tokio::time::sleep(duration).await,
+        None => std::future::pending().await,
+    }
+}

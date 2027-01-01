@@ -132,6 +132,12 @@ const MODELS: &[(&str, TimeModel, &str, &str)] = &[
         "keeps its cue, its triggers' last counts and its fade timers",
     ),
     (
+        "RecorderNode",
+        External,
+        r#"{"ports": ["a"], "max_size": "1MB"}"#,
+        "writes to the disk",
+    ),
+    (
         "cron",
         External,
         r#"{"schedule": "* * * * *"}"#,

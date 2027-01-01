@@ -6,7 +6,8 @@ use ndarray::Array2;
 use rasl_graph::testing::alloc::{allocations, uncounted, CountingAllocator};
 use rasl_graph::testing::{TestIo, UnsharedResources};
 use rasl_graph::{get_node_type, Node, NodeContext, TickContext};
-use rasl_signal::{Frame, MatrixPayload, RollingCounter};
+use rasl_nodes::recorder::{RecorderConfig, RecorderNode};
+use rasl_signal::{CountSource, Frame, MatrixPayload, RollingCounter};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -329,4 +330,45 @@ fn a_crossfade_pull_allocates_nothing_whichever_input_it_converts() {
             );
         }
     }
+}
+
+/// Every payload kind, switched on by an input, with the task that writes running beside it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_recorder_pull_allocates_nothing() {
+    let root = std::env::temp_dir().join(format!("rasl-recorder-alloc-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let config = RecorderConfig::parse(
+        &json!({"id": "r", "ports": ["picture", "count"], "max_size": "1GB"}),
+    )
+    .unwrap();
+    let mut node = RecorderNode::new(&config, Some(root.clone()));
+    let ctx = running_context();
+    node.start(&ctx).await.unwrap();
+    let mut io = TestIo::for_node(&node);
+    let matrix = |rows, value| {
+        let data = Array2::from_elem((rows, 3), value);
+        Frame::new("t", 0.0, MatrixPayload::new(data))
+    };
+    io.set("picture", matrix(1296, 0.5));
+    io.set(
+        "count",
+        Frame::new(
+            "c",
+            0.0,
+            RollingCounter::new(3, 65536, CountSource::issue()).unwrap(),
+        ),
+    );
+    io.set(
+        "on",
+        Frame::new("on", 0.0, MatrixPayload::new(Array2::ones((1, 1)))),
+    );
+    let calls = allocations(|| {
+        for k in 0..50 {
+            node.pull(&tick(k), &mut io).unwrap();
+        }
+    });
+    node.stop(&ctx).await.unwrap();
+    let saved = std::fs::read_dir(root.join("r")).unwrap().count();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert_eq!((calls, saved), (0, 1));
 }
