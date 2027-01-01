@@ -163,3 +163,38 @@ fn a_new_file_makes_room_among_those_already_there() {
     assert!(dir.join("2.mcap").exists() && dir.join("3.mcap").exists());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The bytes of every file in `dir`.
+fn taken(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|file| file.unwrap().metadata().unwrap().len())
+        .sum()
+}
+
+/// What is written reaches the disk before the next look at the limit: room for it is kept
+/// free, from the first file on, and after each switch off and on.
+#[test]
+fn the_limit_holds_at_every_moment_on_a_full_disk() {
+    let (mut w, mut values, root) = writer("free", 80_000);
+    let dir = root.join("r");
+    std::fs::create_dir(&dir).unwrap();
+    for name in 0..8 {
+        std::fs::write(dir.join(format!("{name}.mcap")), [0; 10_000]).unwrap();
+    }
+    for burst in 0..30 {
+        w.take(Entry::Open);
+        for _ in 0..40 {
+            give(&mut w, &mut values, 1.0);
+        }
+        // As a flush does, before it looks at the limit
+        w.state.open.as_mut().unwrap().flush().unwrap();
+        let size = taken(&dir);
+        assert!((50_000..=80_000).contains(&size), "{burst}: {size}");
+        w.finish();
+        let size = taken(&dir);
+        assert!(size <= 80_000, "{burst}, finished: {size}");
+        w.tidy(false);
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}
