@@ -64,6 +64,12 @@ const MODELS: &[(&str, TimeModel, &str, &str)] = &[
         r#"{"payload_kind": "matrix", "literal_value": "1"}"#,
         "",
     ),
+    (
+        "MatchDistributionNode",
+        Stateful,
+        r#"{"count": 3}"#,
+        "moves its rows from where they were, by dt",
+    ),
     ("MathNode", Pure, "{}", ""),
     (
         "MatrixMultiplyNode",

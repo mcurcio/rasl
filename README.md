@@ -364,6 +364,7 @@ defaults, and has a working example for each sink.
 | `Accent` | A picture's most colorful colored cell, as OKLab; black when none is colored | `input` | `out` |
 | `Bands` | Lays a few colors along a string as bands sized by their shares, blended in OKLab | `colors`, `shares` | `out` |
 | `Allocate` | Shares a string's lights out among a few rows (colors, or rows of any type and width) by their shares, at random places drawn once; each light keeps its row and only as many lights change as the shares require | `colors`, `shares` | `out` |
+| `MatchDistribution` | Rows spread as a weighted set of rows is: a string that holds a picture's own mix of colors, each light moving as little as it can | `rows`, `shares` | `out` |
 | `Energy` | How fast the input picture is changing (0 to 1), and a flag for a hard scene cut | `input` | `energy`, `cut` |
 | `Propagate` | Delays each row more than the one before, so a change travels along the rows as a wave | `input` | `out` |
 | `TwinkleEffect` | Per-pixel twinkle over a color input (writes rgb, or OkHSL in `whiteness` mode) | `input` | `out` |

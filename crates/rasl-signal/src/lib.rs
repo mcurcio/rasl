@@ -17,6 +17,7 @@
 pub mod bins;
 pub mod clock;
 pub mod counter;
+pub mod distribution;
 pub mod frame;
 pub mod matrix;
 pub mod payload;
