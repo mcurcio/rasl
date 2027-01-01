@@ -2043,9 +2043,11 @@ with open("20270101T201500.000Z.mcap", "rb") as f:
   how far apart two inputs of one tick really were.
 - `carried_over` marks the frames a file opens with that were published before it was started.
 
-**When the disk is slow or full** the show goes on. Frames wait in memory, 4 MiB of them or a sixteenth of
+**When the disk is slow or full** the show goes on. Frames wait in memory, 4 MiB of them or half of
 `max_size` if that is less; those that do not fit are not saved, and count as skipped
-(`rasl_node_frames_skipped_total`, [metrics](metrics.md)). A frame larger than that (4 bytes a value) never fits. After an error the disk is left alone for two seconds, and then a new file is started;
+(`rasl_node_frames_skipped_total`, [metrics](metrics.md)). A frame of more than a sixteenth of `max_size`
+(4 bytes a value), or of more than 1,048,576 values, is never saved. Choose a `max_size` of which the frames of
+all the inputs together are a small part: each file opens with them. After an error the disk is left alone for two seconds, and then a new file is started;
 what came in between counts as skipped too.
 
 A crash or a power cut loses about the last two seconds, and leaves a file without its end, which most readers

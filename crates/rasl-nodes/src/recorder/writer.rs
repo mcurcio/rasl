@@ -430,18 +430,21 @@ impl Writer {
         }
     }
 
-    /// Hold the folder to its limits, after listing it afresh if `scan`. Room is kept for what
-    /// the file being written may grow by before the next look: half a file waits at most
-    /// before it is flushed, and the frame that reaches that is at most another half.
+    /// Hold the folder to its limits, after listing it afresh if `scan`. An eighth, one file, is
+    /// kept free for what is written before the next look: half a file waits at most before it
+    /// is flushed, and the frame that reaches that is at most another half.
     fn tidy(&mut self, scan: bool) {
         let open = self
             .state
             .open
             .as_ref()
             .and_then(|open| std::fs::metadata(&open.path).ok())
-            .map_or(0, |about| about.len() + self.folder.file_size());
+            .map_or(0, |about| about.len());
         let scanned = if scan { self.folder.scan() } else { Ok(()) };
-        match scanned.and_then(|()| self.folder.trim(open, SystemTime::now())) {
+        match scanned.and_then(|()| {
+            self.folder
+                .trim(open + self.folder.file_size(), SystemTime::now())
+        }) {
             Ok(()) => self.works(TIDY),
             Err(e) => self.failed(TIDY, &e.into()),
         }

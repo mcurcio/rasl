@@ -49,7 +49,7 @@ const NO_FOLDER: &str = "recorder_no_folder";
 /// A frame was not saved because `on` has never had a value.
 const SWITCH_UNSET: &str = "recorder_switch_unset";
 
-/// A frame was not saved because it has more values than may wait for the disk at all.
+/// A frame was not saved because it has more values than a file has room for.
 const FRAME_TOO_LARGE: &str = "recorder_frame_too_large";
 
 /// The smallest `max_size`: an eighth of it, one file, still takes a picture of some size.
@@ -62,17 +62,27 @@ const FILE_SECONDS: f64 = 60.0;
 const ENTRIES: usize = 4096;
 
 /// The most values that may wait for the disk: 4 MiB of them. Seven seconds of a 48 x 27 RGB
-/// picture at 37 a second. A small `max_size` lowers it ([`values_that_may_wait`]).
+/// picture at 37 a second. A small `max_size` lowers it ([`most_waiting`]).
 const VALUES: usize = 1 << 20;
 
 /// How long a stop waits for the disk before it gives up on finishing the file.
 const STOP_PATIENCE: StdDuration = StdDuration::from_secs(5);
 
-/// How many values may wait for the disk when `folder`'s files may take `max_size`: no more
-/// than half a file, so that the disk catching up cannot pass the limit.
-fn values_that_may_wait(folder: &Folder) -> usize {
-    let values = folder.file_size() / 2 / size_of::<f32>() as u64;
-    usize::try_from(values).map_or(VALUES, |values| values.min(VALUES))
+/// How many values may wait for the disk: [`VALUES`], or half of a small `max_size`. A disk that
+/// catches up puts all of them in one file, and that file and the next must be within the limit.
+fn most_waiting(max_size: u64) -> usize {
+    values_in(max_size / 2)
+}
+
+/// The most values one frame may have: half a file's, as the room kept free allows for
+/// (`Writer::tidy`).
+fn largest_frame(folder: &Folder) -> usize {
+    values_in(folder.file_size() / 2)
+}
+
+/// How many values take `bytes`, [`VALUES`] at most.
+fn values_in(bytes: u64) -> usize {
+    usize::try_from(bytes / size_of::<f32>() as u64).map_or(VALUES, |values| values.min(VALUES))
 }
 
 /// A `Recorder` node's settings.
@@ -168,6 +178,8 @@ pub struct RecorderNode {
 struct Tape {
     entries: Queue<Entry>,
     values: rtrb::Producer<f32>,
+    /// The most values a frame may have to be saved.
+    largest: usize,
     /// When the file being recorded was started, on the runtime's clock; `None` while off.
     started: Option<f64>,
     /// The inputs whose current frame the file being recorded still has to open with.
@@ -186,6 +198,9 @@ impl Tape {
         }
         let data = match frame.payload() {
             Payload::Matrix(m) => {
+                if m.data().len() > self.largest {
+                    return false;
+                }
                 let Ok(chunk) = self.values.write_chunk_uninit(m.data().len()) else {
                     return false;
                 };
@@ -314,7 +329,8 @@ impl Node for RecorderNode {
             return Ok(());
         };
         let folder = Folder::new(root, self.base.id(), self.max_size, self.keep);
-        let waiting = values_that_may_wait(&folder);
+        let waiting = most_waiting(self.max_size);
+        let largest = largest_frame(&folder);
         let (entries, taken) = queue(ENTRIES, ctx.bell());
         let (mut values, mut read) = rtrb::RingBuffer::new(waiting);
         // Touch every page here, so the show thread never waits for the system to give one
@@ -345,6 +361,7 @@ impl Node for RecorderNode {
         self.tape = Some(Tape {
             entries,
             values,
+            largest,
             started: None,
             carry: vec![false; self.ports.len()],
             wanted,
@@ -389,7 +406,7 @@ impl Node for RecorderNode {
             } else if updated {
                 self.skipped.inc();
                 let values = frame.payload().as_matrix().map_or(0, |m| m.data().len());
-                if values > tape.values.buffer().capacity() {
+                if values > tape.largest {
                     self.problems.count(FRAME_TOO_LARGE);
                 }
             }
