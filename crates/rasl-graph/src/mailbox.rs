@@ -341,6 +341,12 @@ pub fn queue<T>(capacity: usize, bell: &Bell) -> (Queue<T>, QueueReader<T>) {
 }
 
 impl<T> Queue<T> {
+    /// Whether [`Queue::put`] would refuse a value now. Room seen here stays: only this end
+    /// adds values. Wait-free.
+    pub fn is_full(&self) -> bool {
+        self.producer.is_full()
+    }
+
     /// Add `value`, marking the reader for the bell. Wait-free.
     ///
     /// # Errors

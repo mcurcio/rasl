@@ -293,6 +293,18 @@ fn pull_rate(&self, wiring: &Wiring) -> Option<f64> {
 }
 ```
 
+### Listeners
+
+A node that returns `true` from `listens` takes what others publish without taking part in the show
+(`Recorder`, `crates/rasl-nodes/src/recorder/mod.rs`, is the one there is). It runs once at the end of every
+tick, after every sink, and runs none of its sources: each input holds its source's latest frame, whoever
+made it run, and `io.updated(port)` says whether that was published in this tick. So adding one changes
+nothing about when other nodes run, or what they compute.
+
+It has no outputs and no pull rate (the runtime refuses it otherwise), its failures stop nobody, and an input whose source nothing else runs stays empty, which
+`rasl --validate` and the log warn about. A read by a listener does not count towards a source's wiring for
+`restart_on_wiring_change`, unless only listeners read that source.
+
 ### What `pull` does
 
 `pull(&mut self, tick, io)` reads its input ports, computes, and writes its output ports. It is synchronous:

@@ -140,6 +140,24 @@ pub trait Node: Send + 'static {
         true
     }
 
+    /// Whether this node listens: it observes what other nodes publish and has no say in
+    /// what runs (a recorder). `false` by default; the same for the node's whole life, since
+    /// the plan reads it once, when it is built.
+    ///
+    /// The runtime pulls a listener once in every tick, whichever sinks are due, after every
+    /// other node of the tick has run. It fills the inputs with the newest frame each source
+    /// has published and runs no source for it, so connecting a listener changes nothing
+    /// about when a node runs or what it computes. An input whose source nothing else runs
+    /// stays empty (the runtime names it in a warning).
+    /// [`PortIo::updated`] says which inputs are new in this tick. Copy what must last past the
+    /// pull: a frame kept longer makes its producer allocate another buffer.
+    ///
+    /// A listener has no outputs and no [`Node::pull_rate`]; the runtime refuses one that
+    /// has. It needs something else to drive the ticks.
+    fn listens(&self) -> bool {
+        false
+    }
+
     /// Set up: open connections, acquire resources, start background tasks.
     async fn start(&mut self, ctx: &NodeContext) -> Result<(), NodeError> {
         let _ = ctx;
@@ -258,7 +276,11 @@ pub trait Node: Send + 'static {
         None
     }
 
-    /// Whether a change in which ports the plan connects needs a restart.
+    /// Whether a change in which ports the plan connects needs a restart. A listener
+    /// ([`Node::listens`]) reading an output counts only while no other node reads any of this
+    /// node's outputs. So a recorder connected to outputs in use never restarts their node, and
+    /// one connected to a receiver whose outputs nobody read does, so that it starts
+    /// receiving; also when that node is at work in another way, such as by sending.
     fn restart_on_wiring_change(&self) -> bool {
         false
     }

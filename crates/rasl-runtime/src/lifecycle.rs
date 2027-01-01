@@ -66,6 +66,9 @@ impl OutSlot {
 pub(crate) struct InSlot {
     pub(crate) name: Arc<str>,
     pub(crate) frame: Option<Frame>,
+    /// Whether a source published this tick, for a listener; whether it was filled, for any
+    /// other node ([`rasl_graph::PortIo::updated`]).
+    pub(crate) updated: bool,
     pub(crate) connected: bool,
 }
 
@@ -98,6 +101,7 @@ impl NodePorts {
                 .map(|name| InSlot {
                     name: name.into(),
                     frame: None,
+                    updated: false,
                     connected: false,
                 })
                 .collect(),

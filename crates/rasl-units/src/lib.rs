@@ -1,4 +1,4 @@
-//! Typed quantities for node settings: [`Duration`] and [`Frequency`].
+//! Typed quantities for node settings: [`Duration`], [`Frequency`] and [`DataSize`].
 //!
 //! A node declares a setting with one of these types and
 //! reads a typed value; config text is parsed and checked once, when the config loads.
@@ -8,6 +8,7 @@
 //! - [`Duration`]: a number with a time unit (`50ms`, `2s`, `1.5min`). A bare number is
 //!   refused: it does not say what it counts.
 //! - [`Frequency`]: a number of hertz, bare or with `hz` or `fps` (`30`, `20hz`, `30fps`).
+//! - [`DataSize`]: a number with a size unit (`500MB`, `10GB`, `2GiB`).
 //!
 //! Python reads units through pint, which also takes arithmetic (`2*s`) and every unit pint
 //! knows. This port takes a number, optional spaces, and one unit from [`TIME_UNITS`] or
@@ -289,6 +290,85 @@ impl fmt::Display for Duration {
     }
 }
 
+/// The units a [`DataSize`] is written in, lower case, with their length in bytes: the decimal
+/// ones disks are sold in, and the binary ones.
+pub const SIZE_UNITS: &[(&str, u64)] = &[
+    ("kb", 1_000),
+    ("mb", 1_000_000),
+    ("gb", 1_000_000_000),
+    ("tb", 1_000_000_000_000),
+    ("kib", 1 << 10),
+    ("mib", 1 << 20),
+    ("gib", 1 << 30),
+    ("tib", 1 << 40),
+];
+
+/// An amount of data, in bytes; positive.
+///
+/// Written as a number with a size unit ([`SIZE_UNITS`]), in any case: `500MB`, `1.5GB`, `2GiB`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DataSize(u64);
+
+impl DataSize {
+    /// Parse a written size, rounded to whole bytes.
+    ///
+    /// # Errors
+    /// [`UnitError`] if the value is a bare number, is not a number with a size unit, or is less
+    /// than one byte.
+    pub fn parse<'a>(written: impl Into<Written<'a>>) -> Result<Self, UnitError> {
+        let text = match written.into() {
+            Written::Number(n) => {
+                let shown = fmt_g(n);
+                return Err(UnitError(format!(
+                    "a size needs a unit, such as {shown}MB or {shown}GB (got {shown})"
+                )));
+            }
+            Written::Text(text) => text,
+        };
+        let cleaned = text.trim().to_lowercase();
+        let bytes = split_number(&cleaned)
+            .and_then(|(number, unit)| {
+                let (_, scale) = SIZE_UNITS.iter().find(|(name, _)| *name == unit)?;
+                #[allow(clippy::cast_precision_loss)]
+                Some(number * *scale as f64)
+            })
+            .ok_or_else(|| {
+                UnitError(format!(
+                    "a size is a number with a unit, such as 500MB or 10GB (got {})",
+                    py_repr_str(text)
+                ))
+            })?;
+        #[allow(clippy::cast_precision_loss)]
+        if !(1.0..=i64::MAX as f64).contains(&bytes) {
+            return Err(UnitError(format!(
+                "a size must be positive and below 8 EiB (got {})",
+                py_repr_str(text)
+            )));
+        }
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        Ok(Self(bytes.round() as u64))
+    }
+
+    /// The size in bytes.
+    pub fn bytes(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for DataSize {
+    /// In the largest decimal unit it is at least one of (`1.5GB`); bytes below that.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let unit = SIZE_UNITS[..4].iter().rev().find(|(_, n)| self.0 >= *n);
+        match unit {
+            #[allow(clippy::cast_precision_loss)]
+            Some((name, n)) => {
+                write!(f, "{}{}", self.0 as f64 / *n as f64, name.to_uppercase())
+            }
+            None => write!(f, "{} bytes", self.0),
+        }
+    }
+}
+
 /// How often something happens, in hertz; positive.
 ///
 /// Written as a number of hertz, bare or with `hz` or `fps`: `30`, `20hz`, `30fps`.
@@ -439,7 +519,7 @@ fn py_number_repr(value: f64) -> String {
 
 /// Config values arrive as text or a bare number; both types write back out as text.
 mod serde_impls {
-    use super::{Duration, Frequency, Written};
+    use super::{DataSize, Duration, Frequency, Written};
     use serde::de::{self, Deserializer, Visitor};
     use serde::{Deserialize, Serialize, Serializer};
     use std::fmt;
@@ -506,6 +586,18 @@ mod serde_impls {
         }
     }
 
+    impl<'de> Deserialize<'de> for DataSize {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            d.deserialize_any(WrittenVisitor(
+                |w: Written<'_>| DataSize::parse(w),
+                "a number with a size unit",
+                |repr| {
+                    format!("a size is a number with a unit, such as 500MB or 10GB (got {repr})")
+                },
+            ))
+        }
+    }
+
     impl Serialize for Duration {
         fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
             s.serialize_str(&self.to_string())
@@ -521,7 +613,7 @@ mod serde_impls {
 
 /// JSON schemas as Python's pydantic writes them for these types.
 mod schema_impls {
-    use super::{Duration, Frequency};
+    use super::{DataSize, Duration, Frequency};
     use schemars::gen::SchemaGenerator;
     use schemars::schema::Schema;
     use schemars::JsonSchema;
@@ -543,6 +635,23 @@ mod schema_impls {
                 "format": "rasl-duration",
                 "description": "A number with a time unit",
                 "examples": ["50ms", "2s", "1.5min"]
+            }))
+        }
+    }
+
+    impl JsonSchema for DataSize {
+        fn schema_name() -> String {
+            "DataSize".into()
+        }
+        fn is_referenceable() -> bool {
+            false
+        }
+        fn json_schema(_: &mut SchemaGenerator) -> Schema {
+            from_json(serde_json::json!({
+                "type": "string",
+                "format": "rasl-data-size",
+                "description": "A number with a size unit",
+                "examples": ["500MB", "10GB", "2GiB"]
             }))
         }
     }

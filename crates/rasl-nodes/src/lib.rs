@@ -8,4 +8,5 @@ pub mod color;
 pub mod debug;
 pub mod effects;
 pub mod literal;
+pub mod recorder;
 pub mod support;

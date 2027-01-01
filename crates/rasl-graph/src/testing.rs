@@ -27,6 +27,7 @@ use crate::ports::spec::{InputPortSpec, OutputPortSpec};
 pub struct TestIo {
     inputs: BTreeMap<String, Option<Frame>>,
     disconnected: BTreeSet<String>,
+    earlier: BTreeSet<String>,
     outputs: BTreeMap<String, Vec<Frame>>,
     specs: BTreeMap<String, OutputPortSpec>,
     widths: BTreeMap<String, usize>,
@@ -49,6 +50,7 @@ impl TestIo {
         Self {
             inputs: inputs.names().map(|n| (n.to_string(), None)).collect(),
             disconnected: BTreeSet::new(),
+            earlier: BTreeSet::new(),
             outputs: BTreeMap::new(),
             specs: outputs
                 .iter()
@@ -72,7 +74,15 @@ impl TestIo {
     /// Give an input a frame for the next pull.
     pub fn set(&mut self, port: &str, frame: Frame) -> &mut Self {
         self.disconnected.remove(port);
+        self.earlier.remove(port);
         self.inputs.insert(port.to_string(), Some(frame));
+        self
+    }
+
+    /// Make the frame an input holds one published in an earlier tick, as a listener sees it
+    /// ([`PortIo::updated`]), until the next [`TestIo::set`].
+    pub fn set_earlier(&mut self, port: &str) -> &mut Self {
+        self.earlier.insert(port.to_string());
         self
     }
 
@@ -188,6 +198,10 @@ impl PortIo for TestIo {
             Some(frame) => Ok(frame.as_ref()),
             None => Err(NodeError::new(format!("no input port {port:?}"))),
         }
+    }
+
+    fn updated(&self, port: &str) -> Result<bool, NodeError> {
+        Ok(self.read(port)?.is_some() && !self.earlier.contains(port))
     }
 
     fn write(&mut self, port: &str, frame: Frame) -> Result<(), NodeError> {

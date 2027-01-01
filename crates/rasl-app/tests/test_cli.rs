@@ -79,6 +79,39 @@ fn test_nodes_that_nothing_pulls_are_named_in_a_warning() {
 }
 
 #[test]
+fn an_input_that_only_a_listener_reads_is_named_in_a_warning() {
+    let path = config(
+        "unheard.conf",
+        "graph {\n    node Waveform wave;\n    node Waveform other;\n    node ConsoleSink sink { fps 1; connect other; }\n    \
+         node Recorder rec { ports { a; } max_size 1GB; connect wave a; }\n}\n",
+    );
+    let out = rasl(&["--validate", path.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    let says = "'rec' only listens, so its input 'a' will stay empty: nothing runs 'wave'";
+    assert!(text(&out.stderr).contains(says), "{}", text(&out.stderr));
+}
+
+#[test]
+fn recordings_are_refused_in_the_config_folder() {
+    let path = config("rec.conf", "graph { }\n");
+    let inside = path.parent().unwrap().join("recordings");
+    std::fs::create_dir_all(&inside).unwrap();
+    let run = |folder: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_rasl"))
+            .args(["--validate", path.to_str().unwrap()])
+            .env("RASL_RECORDINGS_DIR", folder)
+            .output()
+            .expect("rasl runs")
+    };
+    for folder in [inside.as_path(), path.parent().unwrap()] {
+        let out = run(folder);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(text(&out.stderr).contains("RASL_RECORDINGS_DIR"));
+    }
+    assert_eq!(run(&std::env::temp_dir()).status.code(), Some(0));
+}
+
+#[test]
 fn test_an_unknown_node_type_is_an_error() {
     let path = config("unknown.conf", "graph {\n    node NoSuchNode x;\n}\n");
     let out = rasl(&["--validate", path.to_str().unwrap()]);
