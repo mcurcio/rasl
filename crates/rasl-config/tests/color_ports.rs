@@ -607,3 +607,22 @@ async fn test_rows_of_two_models_merged_into_a_port_that_reads_plain_numbers_arr
     );
     assert_close(&data(frame), &[&[0.1, 1.0, 0.5], &[0.0, 0.0, 1.0]], 1e-6);
 }
+
+#[test]
+fn test_match_distribution_refuses_a_hue_angle_and_wide_shares_when_the_config_loads() {
+    let config = |model: &str, shares: &str| {
+        graph(&[
+            "node literal cells color:srgb [[1, 0, 0], [0, 0, 1]];",
+            &format!("node Color rows {{ model {model}; connect cells; }}"),
+            &format!("node literal shares matrix {shares};"),
+            "node MatchDistribution out { count 5; connect rows rows; connect shares shares; }",
+        ])
+    };
+    for model in ["hsl", "hsv", "okhsl", "okhsv", "hsbk", "oklch"] {
+        refused(&config(model, "[[1], [1]]"), "does not accept");
+    }
+    refused(&config("oklab", "[[1, 2], [1, 2]]"), "shares");
+    for model in ["oklab", "srgb", "linear"] {
+        assert!(rasl_config::parse_config(&config(model, "[[1], [1]]")).is_ok());
+    }
+}

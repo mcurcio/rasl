@@ -1,5 +1,5 @@
 //! The real-time rule for the effect nodes that keep their output buffers (SeededRandom,
-//! Waveform, cron, CueStack, Crossfade): once running, a pull allocates and frees nothing. The other
+//! Waveform, cron, CueStack, Crossfade, MatchDistribution): once running, a pull allocates and frees nothing. The other
 //! effect nodes write a fresh array on every pull, as Python's do, until bead rasl-r7t.
 
 use ndarray::Array2;
@@ -65,6 +65,19 @@ fn a_seeded_random_pull_allocates_nothing() {
         json!({"id": "r", "output_channels": 530}),
     );
     let mut io = TestIo::for_node(node.as_ref());
+    assert_eq!(steady_pull_calls(node.as_mut(), &mut io), 0);
+}
+
+#[test]
+fn a_match_distribution_pull_allocates_nothing() {
+    let mut node = build("MatchDistributionNode", json!({"id": "m", "count": 530}));
+    let mut io = TestIo::for_node(node.as_ref());
+    let rows = Array2::from_shape_fn((1296, 3), |(r, c)| ((r * 7 + c * 31) % 97) as f32 / 97.0);
+    io.set("rows", Frame::new("r", 0.0, MatrixPayload::new(rows)));
+    io.set(
+        "shares",
+        Frame::new("s", 0.0, MatrixPayload::new(Array2::ones((1296, 1)))),
+    );
     assert_eq!(steady_pull_calls(node.as_mut(), &mut io), 0);
 }
 

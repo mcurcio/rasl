@@ -72,7 +72,7 @@ the port.
 `Lift` and `TwinkleEffect`, `color` on `LifxSink`. `Waveform` (`phase`,
 `speed`), `Math` (`a`, `b`), `Smooth` (`input`, `reset`, `rate`), `HueDistance` (`a`, `b`), `SlotPicker`
 (`cover`, `score`, `part`), `SlotSum` (`table`,
-`slots`), `HueColor` (`sums`, `slots`), `Shares` (`parts`, `off`), `Comparator` (`input`, `reference`), `Allocate` (`colors`, `shares`), `Crossfade`
+`slots`), `HueColor` (`sums`, `slots`), `Shares` (`parts`, `off`), `Comparator` (`input`, `reference`), `Allocate` (`colors`, `shares`), `MatchDistribution` (`rows`, `shares`), `Crossfade`
 and `Compose` have more than one, so name the port:
 `connect m input;`. `HassEvent` has one input per event type and `Recorder` one per name in `ports`: name it too. Without it the config fails with `No default port`. A node of a graph type reads its first
 input by default (`cells` on `Palette`); `HueSlice` has two (`table`, `slots`), so name the port there too.
@@ -1175,6 +1175,44 @@ share divided by their sum. A black row (Palette's off row) turns its lights off
 node Allocate lights { count 300; seed 7; connect screen.colors colors; connect screen.shares shares; }
 ```
 
+### MatchDistribution
+
+Gives `count` rows that are spread as the input rows are: a picture's cells become a string of lights that holds
+the picture's own mix of colors and brightness, in the same proportions, wherever the cells were in the picture.
+Where `Allocate` repeats a few rows, here every row has a value of its own. `rows` is n rows of any type and width,
+and `shares` is n numbers (n x 1): how much each row counts, so a share of 0 leaves a row out.
+
+- **It moves the least it can.** Every output row is a point that keeps moving from where it was. Each pull turns a
+  set of axes at random (as many as the rows are wide), sorts the points and the input rows along each axis, and
+  moves each point toward the input row of its rank (sliced optimal transport). So a picture that pans, or whose
+  parts change places, moves nothing: only a change in the mix does. On a still picture the lights come to rest, except that one or two
+  of some hundreds, whose place in the order lies between two distant colors, can drift between them.
+- **Follow speed.** `smooth_period` is the time constant of that move and depends on time, not on the pull rate. On
+  the way from one picture to the next a point passes through values between them, as any fade does. It never
+  leaves the range, column by column, of the input rows and its last place.
+- **Values are positions.** A distance between two rows must mean how different they are, so for colors use OKLab
+  (`node Color lab { model oklab; connect cells; }`). A color whose model has a hue angle (oklch, hsl, hsv, okhsl,
+  okhsv, hsbk) is refused when the config loads.
+- **Startup.** The first frame places the points on the input rows outright, each row taking its share of them, in
+  random order along the output. The draws come from one generator seeded with `seed` when the node is built. A
+  config reload keeps the points, unless it changes `count` or `seed`: that restarts the node. Rows of another
+  width or color model place the points again.
+- **Cost.** Each pull sorts both sets along four sets of axes: about half a millisecond for 1296 rows and 530 lights,
+  3 wide. It grows with the square of the width, so keep rows a few values wide.
+- Shares that are negative or not numbers count as 0, and so does a row with a value that is not finite. If the
+  inputs differ in length the extra rows of the longer one are ignored. While no row counts the points stay where
+  they are (0 before any row has counted): to fade out on a black picture, multiply the output.
+
+| Setting | Type | Default | Meaning |
+|---|---|---|---|
+| `count` | int, 1 or more | required | Number of rows in the output. |
+| `smooth_period` | duration | `70ms` | Time constant of the move; `0ms` follows at once, and is less still on a still picture. |
+| `seed` | int | unset | Seed for the random draws, for the same draw on every start. |
+
+```nginx
+node MatchDistribution lights { count 300; seed 7; connect lab rows; connect weights shares; }
+```
+
 ### Energy
 
 Measures how fast the input picture is changing, and flags a hard cut. Each new frame (one with a new
@@ -1989,7 +2027,7 @@ graph ticks is saved once per tick, its latest.
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `ports` | block of names | required | Its inputs, by name: `ports { picture; palette; }`. Each is saved under its name. Each must be a port name (a letter or `_`, then letters, digits and `_`), not `on`, and not named twice. |
-| `max_size` | size | required | The most disk space its recordings may take together; the oldest are deleted to stay within it. At least `64MB`. |
+| `max_size` | size | required | The most disk space its recordings may take together; the oldest are deleted to stay within it. At least `1MB`. |
 | `keep` | duration | as long as they fit | Delete a recording this long after it was made. |
 
 | Port | Type | Meaning |
@@ -2043,9 +2081,11 @@ with open("20270101T201500.000Z.mcap", "rb") as f:
   how far apart two inputs of one tick really were.
 - `carried_over` marks the frames a file opens with that were published before it was started.
 
-**When the disk is slow or full** the show goes on. Frames wait in 4 MiB of memory; those that do not fit
-are not saved, and count as skipped (`rasl_node_frames_skipped_total`, [metrics](metrics.md)). A frame of more than
-1,048,576 values never fits. After an error the disk is left alone for two seconds, and then a new file is started;
+**When the disk is slow or full** the show goes on. Frames wait in memory, 4 MiB of them or half of
+`max_size` if that is less; those that do not fit are not saved, and count as skipped
+(`rasl_node_frames_skipped_total`, [metrics](metrics.md)). A frame of more than a sixteenth of `max_size`
+(4 bytes a value), or of more than 1,048,576 values, is never saved. Choose a `max_size` of which the frames of
+all the inputs together are a small part: each file opens with them. After an error the disk is left alone for two seconds, and then a new file is started;
 what came in between counts as skipped too.
 
 A crash or a power cut loses about the last two seconds, and leaves a file without its end, which most readers
