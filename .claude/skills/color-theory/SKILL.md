@@ -22,8 +22,8 @@ Three things live elsewhere:
 
 - **Match the picture**, for many lights (a string of hundreds). Every light gets its own color and brightness, so
   that together they have the picture's mix.
-- **Main colors**, for a few lights (a handful of bulbs). Eight lights can't carry a whole mix, so they show the few
-  colors the eye goes to.
+- **Main colors**, for a few lights (a handful of bulbs). Eight lights can't carry a whole mix. Their job is to wash
+  the room in the colors that dominate the scene.
 
 Where the line between them lies is not known: about 500 lights and 8 lights have been tried, nothing in between.
 
@@ -36,13 +36,16 @@ Someone looks from the screen to the lights and sees the same palette:
 3. **As varied as the picture.** The lights differ from each other as much as the colors on the screen do, in
    brightness as well as in hue. A richly textured picture gives richly varied lights, and a plain one gives plain
    lights. Red beside gold is red and gold, not orange. There are two exceptions: black is not a color to show, and
-   grey does not become white lights. A few lights can only go some way toward this goal.
+   grey does not become white lights. This goal is for many lights. A few room lights have goal 5 in its place.
 4. **Natural amounts.** A color gets lights roughly by how much of the picture it is. Small ones may be helped, but
    never until they rival the main one.
+5. **A few room lights wash the room** in the scene's dominant colors. They lean toward those more than the small
+   colors, and strongly enough that the room takes on the color.
 
 Matching places is not a goal: a light does not stand for a spot on the screen.
 
-*How sure:* each of the four comes from a look that was rejected by eye for breaking it. That hues come first is
+*How sure:* each of the first four comes from a look that was rejected by eye for breaking it. The fifth was asked for
+in words, and no look made for it has been judged: how to reach it is open (see "Open questions"). That hues come first is
 inferred: looks that moved them were turned down twice, although they showed more color. How the other three rank is
 not known.
 
@@ -85,18 +88,19 @@ follow these rules.
 | `count-by-area` | area alone, no help for small colors | measured |
 | `move-the-least` | each light keeps its place among the colors; speed per second | keeping its place: measured; the speed: assumed |
 
-**Main colors** (a few lights). [examples/picture_palette.conf](../../../examples/picture_palette.conf) has each rule's
+**Main colors** (a few lights). The rules marked **open** are the ones goal 5 may change: how many colors, how the
+lights are shared among them, and how strong they are. Their values are from before that goal. [examples/picture_palette.conf](../../../examples/picture_palette.conf) has each rule's
 name beside the nodes that carry it.
 
 | Rule | Value | Setting | How sure |
 |---|---|---|---|
 | `grey-is-not-a-color` | 0.04 | `Palette` `min_saturation` | measured |
 | `group-by-hue` | 0.08 turn | `Palette` `slice_width` | bundled, and measured |
-| `rank-by-color` | 4 colors, by color alone | `Palette` `count 4`, `vividness 100000` | color over area: judged; 4: bundled |
+| `rank-by-color` | 4 colors, by color alone | `Palette` `count 4`, `vividness 100000` | color over area: judged; 4: **open** |
 | `worth-showing` | 0.015 of the picture | `Palette` `min_coverage` | assumed |
 | `hold-the-choice` | 1.5 | `Palette` `stickiness` | assumed |
-| `natural-amounts` | at most 0.4 of the picture | `Math` `min` on the shares | judged |
-| `one-level` | every color equally bright | one `level` into `Lift` | assumed |
+| `natural-amounts` | at most 0.4 of the picture | `Math` `min` on the shares | judged on both kinds of light; for room lights now **open** |
+| `one-level` | every color equally bright | one `level` into `Lift` | assumed, **open** |
 
 Several values differ from `Palette`'s defaults on purpose. The defaults rank partly by area.
 
@@ -288,6 +292,10 @@ Matching the picture:
 
 Main colors:
 
+- **How do a few lights wash the room?** Goal 5 leaves three things to pick from samples: how many colors they show
+  (`rank-by-color`), how far the biggest ones outweigh the rest (`natural-amounts` caps them today, which works
+  against this goal), and how bright and how saturated they are (`one-level`). Also to settle: is the dominant color
+  the one that covers most, or the one with the most color?
 - **Pale but striking colors.** A mint-green explosion filling the middle of the screen shows as a few olive lights.
   Probably it is pale, so it scores low by amount of color, and its hue is averaged with the foliage's. Matching the
   picture does catch it, in samples.
@@ -321,6 +329,7 @@ Main colors:
 | | the hue table does not | `fine-cells`, `follow-the-picture` |
 | Too much of one color | its share beside its part of the picture | `natural-amounts` |
 | All alike, or flatter than the screen | how many lights there are | too many for main colors: match the picture |
+| The room does not take on the scene's color | how many lights the biggest color got, and how strong it is | goal 5, still open |
 | Colors jump about | `slots` from one picture to the next | `hold-the-choice`, `follow-the-picture` |
 
 Matching the picture (reasoned from the rules, not yet met on real lights):
@@ -361,4 +370,5 @@ Settings tried for samples are experiments. They become theory at step 6 and not
 | Share of lit lights that are near white, and the mean chroma of lit lights | goal 2 |
 | Number of distinct colors (the effective number, e to the entropy, of OKLab boxes 0.05 wide that are in use), and the spread of lightness and of hue and chroma, each beside the picture's. Above the picture's is no better: a saturation boost raises it | goal 3 |
 | Each color's share of lights beside its share of the picture | goal 4 |
+| None yet: how far the lights lean to the dominant colors | goal 5 |
 | How far the lights move in a second; lights that change and change back within one | calm |
