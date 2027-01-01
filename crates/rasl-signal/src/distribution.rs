@@ -3,18 +3,27 @@
 //!
 //! In one dimension the least movement that turns one set of numbers into another keeps
 //! their order: the lowest point goes to the lowest value, and so on. [`Cloud::step`] does
-//! that along each axis of a randomly turned set of axes; over a few steps with new axes the
-//! cloud's distribution becomes the rows' in every direction (iterative distribution
+//! that along each axis of a few randomly turned sets of axes; over a few steps with new axes
+//! the cloud's distribution becomes the rows' in every direction (iterative distribution
 //! transfer: Pitié, Kokaram and Dahyot, 2007).
+//!
+//! The axes must change from step to step: with a fixed few the cloud stops short, between
+//! the rows. The price is that a point whose rank lies on the border between two distant
+//! values is sent now to one, now to the other. Averaging several sets in a step keeps that
+//! small ([`SETS`]).
 
 use ndarray::{ArrayView2, ArrayViewMut2};
 
 use crate::rng::Generator;
 
+/// How many random sets of axes one step averages. More is stiller and costs as much more:
+/// on rows that hold still, 4 leave about a fifth as many wandering points as 1.
+pub const SETS: usize = 4;
+
 /// `count` points of some width that follow the distribution of a weighted set of rows.
 ///
 /// A point keeps its identity: it moves through the space of the rows, and where the rows
-/// hold still it all but holds still too. Only the rows' values and shares count, never
+/// hold still it comes to rest, but for a few points on the border between two values. Only the rows' values and shares count, never
 /// their order.
 pub struct Cloud {
     count: usize,
@@ -62,6 +71,11 @@ impl Cloud {
     /// How wide the points are, or `None` before the first placing.
     pub fn width(&self) -> Option<usize> {
         (!self.points.is_empty()).then_some(self.width)
+    }
+
+    /// Forget where the points are: the next [`Cloud::follow`] places them again.
+    pub fn clear(&mut self) {
+        self.points.clear();
     }
 
     /// Move the points `part` of the way (0..1) toward the distribution of `rows`, each
@@ -125,7 +139,8 @@ impl Cloud {
     }
 
     /// One step: along each of `width` random axes at right angles, the point of each rank
-    /// heads for the rows' value at that rank. Whether any point moved.
+    /// heads for the rows' value at that rank; the move is the mean over [`SETS`] sets of axes.
+    /// Whether any point moved.
     fn step(&mut self, rows: ArrayView2<'_, f32>, shares: &[f64], part: f64) -> bool {
         let width = self.width;
         self.span.clear();
@@ -135,7 +150,11 @@ impl Cloud {
                 *s = (s.0.min(f64::from(v)), s.1.max(f64::from(v)));
             }
         }
-        random_axes(&mut self.rng, width, &mut self.axes);
+        self.axes.clear();
+        for _ in 0..SETS {
+            random_axes(&mut self.rng, width, &mut self.axes);
+        }
+        let part = part / SETS as f64;
         self.moves.clear();
         self.moves.resize(self.points.len(), 0.0);
         for axis in self.axes.chunks_exact(width) {
@@ -200,11 +219,11 @@ impl Cloud {
     }
 }
 
-/// `width` random directions at right angles, of length 1, row by row into `axes`, every turn
-/// equally likely.
+/// `width` random directions at right angles, of length 1, row by row onto the end of `axes`,
+/// every turn equally likely.
 fn random_axes(rng: &mut Generator, width: usize, axes: &mut Vec<f64>) {
-    axes.clear();
-    while axes.len() < width * width {
+    let first = axes.len();
+    while axes.len() < first + width * width {
         let start = axes.len();
         for _ in 0..width {
             // Box-Muller: a normal draw; 1 - u is above 0
@@ -212,7 +231,7 @@ fn random_axes(rng: &mut Generator, width: usize, axes: &mut Vec<f64>) {
             axes.push((-2.0 * (1.0 - u).ln()).sqrt() * (std::f64::consts::TAU * v).cos());
         }
         let (done, new) = axes.split_at_mut(start);
-        for axis in done.chunks_exact(width) {
+        for axis in done[first..].chunks_exact(width) {
             let along: f64 = new.iter().zip(axis).map(|(n, a)| n * a).sum();
             for (n, a) in new.iter_mut().zip(axis) {
                 *n -= along * a;
@@ -295,6 +314,7 @@ mod tests {
         let mut axes = Vec::new();
         for width in 1..6 {
             for _ in 0..50 {
+                axes.clear();
                 random_axes(&mut rng, width, &mut axes);
                 let m = Array2::from_shape_vec((width, width), axes.clone()).unwrap();
                 let off = &m.dot(&m.t()) - &Array2::<f64>::eye(width);
@@ -357,6 +377,45 @@ mod tests {
         assert!((45..=55).contains(&far), "a tenth of the rows: {far}");
         c.follow(to.view(), &vec![1.0; 1300], 0.5);
         assert!(moved(&points(&c, 3), &now) < 0.01);
+    }
+
+    #[test]
+    fn on_rows_that_hold_still_next_to_no_point_wanders() {
+        let mut wandering = 0;
+        for seed in 0..10 {
+            let mut rng = Generator::new(seed);
+            let mut five =
+                || Array2::from_shape_fn((5, 3), |(_, c)| rng.random_f32() * [0.7, 0.4, 0.4][c]);
+            let (from, to) = (five(), five());
+            let shares: Vec<f64> = (0..5).map(|_| rng.random_f64() + 0.05).collect();
+            let mut c = Cloud::new(530, Generator::new(seed + 100));
+            c.follow(from.view(), &[1.0; 5], 1.0);
+            for _ in 0..200 {
+                c.follow(to.view(), &shares, 0.3);
+            }
+            let (mut low, mut high) = (points(&c, 3), points(&c, 3));
+            for _ in 0..200 {
+                c.follow(to.view(), &shares, 0.3);
+                let now = points(&c, 3);
+                low.zip_mut_with(&now, |l, v| *l = l.min(*v));
+                high.zip_mut_with(&now, |h, v| *h = h.max(*v));
+            }
+            wandering += (&high - &low)
+                .rows()
+                .into_iter()
+                .filter(|r| r.iter().any(|&v| v > 0.05))
+                .count();
+        }
+        assert!(wandering <= 15, "{wandering} of 5300");
+    }
+
+    #[test]
+    fn a_cloud_at_rest_says_it_did_not_move() {
+        let one = ndarray::array![[0.5f32, 0.25]];
+        let mut c = cloud(3);
+        assert!(c.follow(one.view(), &[1.0], 1.0));
+        assert!(!c.follow(one.view(), &[0.0], 1.0));
+        assert!(!c.follow(one.view(), &[1.0], 0.0));
     }
 
     #[test]
@@ -424,10 +483,14 @@ mod tests {
 
     #[test]
     fn a_row_that_is_not_finite_or_has_no_share_does_not_count() {
-        let rows = ndarray::array![[0.25f32], [f32::NAN], [9.0], [9.0], [9.0], [9.0]];
+        let rows = ndarray::array![[0.25f32], [f32::NAN], [9.0], [9.0], [9.0], [9.0], [9.0]];
         let mut c = cloud(10);
         for _ in 0..3 {
-            c.follow(rows.view(), &[1.0, 1.0, 0.0, -1.0, f64::NAN], 1.0);
+            c.follow(
+                rows.view(),
+                &[1.0, 1.0, 0.0, -1.0, f64::NAN, f64::INFINITY],
+                1.0,
+            );
         }
         assert!(points(&c, 1).iter().all(|&v| v == 0.25));
     }

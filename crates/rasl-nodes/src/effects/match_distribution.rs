@@ -3,7 +3,8 @@
 
 use std::sync::Arc;
 
-use rasl_color::payloads::model_of;
+use rasl_color::payloads::{model_of, HSBK, HSL, HSV, OKHSL, OKHSV, OKLCH};
+use rasl_color::Model;
 use rasl_graph::{
     register_node, BaseNodeConfig, ConfigValue, CountSpec, InputPortSpec, Node, NodeConfigError,
     NodeError, NodeKind, NodeType, OutputPortSpec, PortIo, PortSpecs, TickContext, UpdatePlan,
@@ -58,7 +59,8 @@ impl MatchDistributionConfig {
 /// `count` rows spread over the values of `rows` as `rows` themselves are, each counting for
 /// its share ([`Cloud`]). An output row keeps moving from where it was, toward the nearest
 /// arrangement with that distribution, so a picture whose parts only change places moves
-/// nothing. A reload that changes `count` or `seed` rebuilds the node.
+/// nothing. The smoothing is part of the move, not a Smooth after it: only small steps, each
+/// along axes drawn anew, bring the rows to rest. A reload that changes `count` or `seed` rebuilds the node.
 pub struct MatchDistributionNode {
     base: NodeBase,
     inputs: PortSpecs<InputPortSpec>,
@@ -67,6 +69,8 @@ pub struct MatchDistributionNode {
     count: usize,
     period: f64,
     cloud: Cloud,
+    /// The colour model the points are in; `None` for plain numbers.
+    model: Option<Model>,
     /// The newest of the inputs' stamps at the last pull, and the stamp last written.
     last_stamp: Option<f64>,
     out_stamp: f64,
@@ -79,20 +83,20 @@ impl MatchDistributionNode {
     pub fn new(config: &MatchDistributionConfig) -> Self {
         let count = config.count as usize;
         let base = NodeBase::new(&config.base);
+        let mut rows = InputPortSpec::new(&MATRIX).describe(
+            "n rows of any type, a few values wide, whose values are positions, such as OKLab \
+             colours; not a colour with a hue angle",
+        );
+        // A hue is an angle: the distance from 0.99 to 0.01 turns is not 0.98
+        rows.refuses = vec![&HSL, &HSV, &OKHSL, &OKHSV, &HSBK, &OKLCH];
         Self {
             header: blank_header(&base, &MATRIX),
             base,
             inputs: PortSpecs::new([
-                (
-                    "rows",
-                    InputPortSpec::new(&MATRIX).describe(
-                        "n rows of any type and width whose values are positions, such as OKLab \
-                         colours; not a colour with a hue angle",
-                    ),
-                ),
+                ("rows", rows),
                 (
                     "shares",
-                    InputPortSpec::new(&MATRIX).describe(
+                    InputPortSpec::new(&MATRIX).components(1).describe(
                         "How much each row counts, n x 1, 0 or more; NaN and negative read as 0",
                     ),
                 ),
@@ -111,6 +115,7 @@ impl MatchDistributionNode {
                 count,
                 Generator::new(config.seed.map_or_else(entropy_seed, u128::from)),
             ),
+            model: None,
             last_stamp: None,
             out_stamp: 0.0,
             shares: Vec::new(),
@@ -138,11 +143,11 @@ impl Node for MatchDistributionNode {
             return Ok(());
         };
         let payload = matrix_of(&rows, self.base.id())?;
-        if let Some(model) = model_of(payload).filter(|m| !m.hue_columns().is_empty()) {
-            return Err(NodeError::new(format!(
-                "MatchDistribution's rows are {model:?} colours, whose hue is an angle, not a \
-                 position; put a Color node with model oklab before it"
-            )));
+        // Places in one model mean nothing in another
+        let model = model_of(payload);
+        if self.model != model {
+            self.model = model;
+            self.cloud.clear();
         }
         let data = payload.data();
         self.shares.clear();
@@ -329,18 +334,39 @@ mod tests {
     }
 
     #[test]
-    fn a_hue_angle_is_refused_with_the_way_out() {
-        let mut d = Driver::new(json!({"count": 4}));
-        let hsv = rasl_color::new_color(
-            &rasl_color::payloads::OKLCH,
-            data_of(&[&[0.5, 0.1, 0.9]]),
-            None,
-        )
-        .unwrap();
-        d.io.set("rows", frame(0.0, hsv));
-        d.io.set("shares", frame(0.0, col(&[1.0])));
-        let e = rasl_graph::testing::pull(&mut d.node, &tick(0, 0.0, 0.0), &mut d.io).unwrap_err();
-        assert!(e.to_string().contains("model oklab"), "{e}");
+    fn rows_of_another_model_place_the_points_again() {
+        let mut d = Driver::new(json!({"count": 6, "smooth_period": "10s"}));
+        d.pull(oklab(&[B]), &[1.0]);
+        let green = m(&[&[0.1, 0.9, 0.2]]).data().clone();
+        let rgb = rasl_color::new_color(&rasl_color::payloads::RGB, green, None).unwrap();
+        let out = d.pull(rgb, &[1.0]);
+        assert_eq!(near(&out, [0.1, 0.9, 0.2]), 6);
+    }
+
+    #[test]
+    fn a_type_with_a_check_of_its_own_comes_out_as_a_plain_matrix() {
+        let cells = rasl_color::new_color(&rasl_color::payloads::RGB, data_of(&[&A, &C]), None);
+        let cells = rasl_color::hue_table::read_cells(&cells.unwrap().into()).unwrap();
+        let table = rasl_color::hue_table::measure(&cells, 0.04).unwrap();
+        let mut d = Driver::new(json!({"count": 9}));
+        let n = table.data().nrows();
+        d.pull(table, &vec![1.0; n]);
+        let out = d.io.last("out").unwrap().payload().as_matrix().unwrap();
+        assert_eq!(out.payload_type(), &MATRIX);
+    }
+
+    #[test]
+    fn the_stamp_is_the_newer_input_s_and_holds_while_nothing_moves() {
+        for (rows, shares) in [(3.0, 8.0), (8.0, 3.0)] {
+            let mut d = Driver::new(json!({"count": 2}));
+            d.io.set("rows", frame(rows, col(&[0.5])));
+            d.io.set("shares", frame(shares, col(&[0.0])));
+            for n in 0..2 {
+                let now = TickContext::new(n, 0.025 * n as f64, 0.025, 77.0);
+                rasl_graph::testing::pull(&mut d.node, &now, &mut d.io).unwrap();
+                assert_eq!(d.io.last("out").unwrap().timestamp(), 8.0);
+            }
+        }
     }
 
     #[test]

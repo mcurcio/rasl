@@ -1185,17 +1185,20 @@ and `shares` is n numbers (n x 1): how much each row counts, so a share of 0 lea
 - **It moves the least it can.** Every output row is a point that keeps moving from where it was. Each pull turns a
   set of axes at random (as many as the rows are wide), sorts the points and the input rows along each axis, and
   moves each point toward the input row of its rank (sliced optimal transport). So a picture that pans, or whose
-  parts change places, moves nothing: only a change in the mix does. On a still picture the points all but stop.
+  parts change places, moves nothing: only a change in the mix does. On a still picture the lights come to rest, except that one or two
+  of some hundreds, whose place in the order lies between two distant colors, can drift between them.
 - **Follow speed.** `smooth_period` is the time constant of that move and depends on time, not on the pull rate. On
   the way from one picture to the next a point passes through values between them, as any fade does. It never
   leaves the range, column by column, of the input rows and its last place.
 - **Values are positions.** A distance between two rows must mean how different they are, so for colors use OKLab
   (`node Color lab { model oklab; connect cells; }`). A color whose model has a hue angle (oklch, hsl, hsv, okhsl,
-  okhsv, hsbk) is refused when its frame arrives.
+  okhsv, hsbk) is refused when the config loads.
 - **Startup.** The first frame places the points on the input rows outright, each row taking its share of them, in
   random order along the output. The draws come from one generator seeded with `seed` when the node is built. A
   config reload keeps the points, unless it changes `count` or `seed`: that restarts the node. Rows of another
-  width place the points again.
+  width or color model place the points again.
+- **Cost.** Each pull sorts both sets along four sets of axes: about half a millisecond for 1296 rows and 530 lights,
+  3 wide. It grows with the square of the width, so keep rows a few values wide.
 - Shares that are negative or not numbers count as 0, and so does a row with a value that is not finite. If the
   inputs differ in length the extra rows of the longer one are ignored. While no row counts the points stay where
   they are (0 before any row has counted): to fade out on a black picture, multiply the output.
