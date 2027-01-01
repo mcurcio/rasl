@@ -137,7 +137,7 @@ impl RecorderConfig {
 }
 
 /// Saves each frame published on its inputs, of any type, unconverted. A listener
-/// ([`Node::listens`]): it runs nothing and changes nothing in the show.
+/// ([`Node::listens`]): it runs no other node and changes nothing any of them computes.
 ///
 /// `pull` copies each new frame into memory set aside at the start; the background task writes
 /// it. What does not fit there, because the disk is behind, is not saved, and is counted as
@@ -208,12 +208,16 @@ impl Tape {
     /// Be recording at `now`: start a file if there is none or this one has run its time.
     /// Whether a file is being recorded; the next tick tries again.
     fn roll(&mut self, now: f64) -> bool {
-        let over = self.started.is_none_or(|at| now - at >= FILE_SECONDS)
-            || self.wanted.load(Ordering::Relaxed);
-        if over && self.entries.put(Entry::Open).is_ok() {
-            self.wanted.store(false, Ordering::Relaxed);
-            self.started = Some(now);
-            self.carry.fill(true);
+        // Taken before the file is asked for, so that a later request is never the one cleared
+        let wanted = self.wanted.swap(false, Ordering::Relaxed);
+        let over = wanted || self.started.is_none_or(|at| now - at >= FILE_SECONDS);
+        if over {
+            if self.entries.put(Entry::Open).is_ok() {
+                self.started = Some(now);
+                self.carry.fill(true);
+            } else if wanted {
+                self.wanted.store(true, Ordering::Relaxed);
+            }
         }
         self.started.is_some()
     }

@@ -9,7 +9,7 @@
 //!   **restarted** when the ports it has connected changed, inputs or outputs, whoever's
 //!   `connect` line changed them (as Python). What a listener (`Node::listens`) reads counts
 //!   only while nothing else reads the node's outputs, so connecting a recorder to a node
-//!   in use leaves it running;
+//!   whose outputs are in use leaves it running;
 //! - a node whose settings changed is **updated**: the runtime gives them to the running
 //!   node in place where its type can take them, else builds and starts a new one;
 //! - a node whose incoming connections alone changed is **rerouted**, but an input of a node

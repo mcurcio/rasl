@@ -115,9 +115,9 @@ impl Folder {
                 Err(e) => return Err(e),
             }
         };
-        // So that a power cut does not lose the file's name
+        // So that a power cut does not lose the file's name, where folders can be synced
         #[cfg(unix)]
-        File::open(&self.path)?.sync_all()?;
+        let _ = File::open(&self.path).and_then(|folder| folder.sync_all());
         Ok((path, file))
     }
 

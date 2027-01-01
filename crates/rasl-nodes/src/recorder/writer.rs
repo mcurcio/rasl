@@ -83,6 +83,10 @@ struct Open {
     /// How many frames wait to be flushed, those carried over left out: saved once they are on
     /// the disk, and not before.
     waiting: u64,
+    /// How many bytes wait to be flushed, before compression.
+    waiting_bytes: u64,
+    /// Whether a flush ever succeeded: if not, there is nothing in the file worth keeping.
+    holds_any: bool,
     /// Whether the next file has been asked for, this one being large enough.
     asked: bool,
 }
@@ -223,6 +227,21 @@ impl Writer {
         let now = SystemTime::now();
         let clock = (self.clock)();
         let (path, file) = self.folder.create(now)?;
+        let begun = self.begin(now, clock, path.clone(), file);
+        if begun.is_err() {
+            let _ = std::fs::remove_file(path);
+        }
+        begun
+    }
+
+    /// Write the start of a recording to its new, empty `file`.
+    fn begin(
+        &self,
+        now: SystemTime,
+        clock: f64,
+        path: PathBuf,
+        file: File,
+    ) -> mcap::McapResult<Open> {
         let handle = file.try_clone()?;
         let mut writer = WriteOptions::new()
             .compression(Some(Compression::Zstd))
@@ -258,6 +277,8 @@ impl Writer {
             sequence: 0,
             unflushed: None,
             waiting: 0,
+            waiting_bytes: 0,
+            holds_any: false,
             asked: false,
         })
     }
@@ -322,25 +343,35 @@ impl Writer {
         let written = open
             .writer
             .write_to_known_channel(&header, &self.state.encoded);
-        if let Err(e) = written {
-            self.broke(&e);
+        open.waiting_bytes += self.state.encoded.len() as u64;
+        let much = open.waiting_bytes >= self.folder.file_size();
+        match written {
+            Err(e) => self.broke(&e),
+            // Not left for the time it may wait, or a file could outgrow its share by then
+            Ok(()) if much => self.flush(),
+            Ok(()) => {}
         }
     }
 
     /// Put what has waited [`FLUSH_AFTER`] on the disk, and hold the folder to its limits.
     fn flush_if_due(&mut self) {
+        let since = self.state.open.as_ref().and_then(|open| open.unflushed);
+        if since.is_some_and(|since| since.elapsed() >= FLUSH_AFTER) {
+            self.flush();
+        }
+    }
+
+    /// Put what waits on the disk, ask for the next file if this one is large enough, and hold
+    /// the folder to its limits.
+    fn flush(&mut self) {
         let Some(open) = &mut self.state.open else {
             return;
         };
-        if open
-            .unflushed
-            .is_none_or(|since| since.elapsed() < FLUSH_AFTER)
-        {
-            return;
-        }
         open.unflushed = None;
+        open.waiting_bytes = 0;
         match open.flush() {
             Ok(()) => {
+                open.holds_any = true;
                 self.written.add(std::mem::take(&mut open.waiting));
                 let size = std::fs::metadata(&open.path).map_or(0, |about| about.len());
                 if size >= self.folder.file_size() && !std::mem::replace(&mut open.asked, true) {
@@ -356,15 +387,17 @@ impl Writer {
     /// The file being written failed: give it up, and ask for a new one in a while.
     fn broke(&mut self, error: &mcap::McapError) {
         if let Some(open) = self.state.open.take() {
-            self.lost(open.path, open.waiting, error);
+            self.lost(open.path, open.holds_any, open.waiting, error);
         }
     }
 
     /// The recording at `path` ends here, without the `waiting` frames that had not reached the
-    /// disk.
-    fn lost(&mut self, path: PathBuf, waiting: u64, error: &mcap::McapError) {
+    /// disk. One that holds none is deleted: a full disk would collect one for every try.
+    fn lost(&mut self, path: PathBuf, holds_any: bool, waiting: u64, error: &mcap::McapError) {
         self.skipped.add(waiting);
-        self.folder.add(path);
+        if holds_any || std::fs::remove_file(&path).is_err() {
+            self.folder.add(path);
+        }
         self.failed(WRITE, error);
         self.retry_later();
     }
@@ -386,14 +419,14 @@ impl Writer {
         let Some(open) = self.state.open.take() else {
             return;
         };
-        let (path, waiting) = (open.path.clone(), open.waiting);
+        let (path, holds_any, waiting) = (open.path.clone(), open.holds_any, open.waiting);
         match open.finish() {
             Ok(()) => {
                 self.written.add(waiting);
                 self.folder.add(path);
                 self.works(WRITE);
             }
-            Err(e) => self.lost(path, waiting, &e),
+            Err(e) => self.lost(path, holds_any, waiting, &e),
         }
     }
 

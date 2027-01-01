@@ -115,6 +115,41 @@ fn after_a_failure_it_asks_for_a_new_file_and_saves_what_comes_then() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A full disk takes a new file's name and nothing in it, again at every try.
+#[test]
+fn a_file_that_never_held_anything_is_deleted_and_one_that_did_is_kept() {
+    let (mut w, mut values, root) = writer("empty", 1 << 30);
+    let files = || std::fs::read_dir(root.join("r")).unwrap().count();
+    w.take(Entry::Open);
+    break_disk(&mut w);
+    give(&mut w, &mut values, 1.0);
+    flush_now(&mut w);
+    assert_eq!(files(), 0);
+    w.take(Entry::Open);
+    give(&mut w, &mut values, 2.0);
+    flush_now(&mut w);
+    break_disk(&mut w);
+    give(&mut w, &mut values, 3.0);
+    flush_now(&mut w);
+    assert_eq!((files(), w.written.get(), w.skipped.get()), (1, 1, 2));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// However fast frames come, a file's share of the limit is looked at as it fills.
+#[test]
+fn a_file_that_fills_at_once_is_followed_without_waiting_for_the_flush() {
+    let (mut w, mut values, root) = writer("fast", 8 * 1000);
+    w.take(Entry::Open);
+    let mut given = 0;
+    while !w.wanted.load(Ordering::Relaxed) && given < 1000 {
+        give(&mut w, &mut values, 1.0);
+        given += 1;
+    }
+    assert!(given < 100, "{given} frames of some 30 bytes");
+    assert!(w.state.open.as_ref().unwrap().unflushed.is_none());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn a_new_file_makes_room_among_those_already_there() {
     let (mut w, _values, root) = writer("room", 250);
