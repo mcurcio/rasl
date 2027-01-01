@@ -57,7 +57,8 @@ use crate::runtime::UpdateRefused;
 use crate::scheduler::Scheduler;
 use crate::settle::{Eases, Settle};
 use crate::timing::{
-    find_rate_drivers, find_undriven, DueSinks, DueTimes, NodeSet, RateError, Rates,
+    find_rate_drivers, find_undriven, find_unheard, DueSinks, DueTimes, NodeSet, RateError, Rates,
+    Unheard,
 };
 use crate::update::Generation;
 
@@ -147,6 +148,8 @@ pub(crate) type Commit = (Arc<str>, BaseUpdate, Box<dyn std::any::Any + Send>);
 pub(crate) struct Derived {
     pub(crate) drivers: Rates,
     pub(crate) undriven: Vec<String>,
+    /// The listener inputs whose source nothing runs ([`find_unheard`]).
+    pub(crate) unheard: Vec<Unheard>,
     pub(crate) routing: Routing,
 }
 
@@ -283,10 +286,12 @@ impl NodeSet for Lookup<'_> {
 pub(crate) fn derive(plan: &RunPlan, nodes: &dyn NodeSet) -> Result<Derived, RateError> {
     let drivers = find_rate_drivers(plan, nodes)?;
     let undriven = find_undriven(plan, nodes, &drivers);
+    let unheard = find_unheard(plan, &undriven);
     Ok(Derived {
         routing: Routing::new(plan, nodes),
         drivers,
         undriven,
+        unheard,
     })
 }
 
@@ -298,6 +303,8 @@ pub(crate) struct Show {
     pub(crate) scheduler: Scheduler,
     pub(crate) rate_drivers: Rates,
     pub(crate) undriven: Vec<String>,
+    /// The listener inputs whose source nothing runs ([`find_unheard`]).
+    pub(crate) unheard: Vec<Unheard>,
     pub(crate) clock: Arc<dyn Clock>,
     /// The open resources' end-of-tick hooks.
     end_ticks: Option<EndTicks>,
@@ -335,6 +342,7 @@ impl Show {
             scheduler: Scheduler::default(),
             rate_drivers: Vec::new(),
             undriven: Vec::new(),
+            unheard: Vec::new(),
             end_ticks: resources.take_end_ticks(),
             bell,
             clock,
@@ -359,10 +367,12 @@ impl Show {
         let routing = self.executor.install(derived.routing);
         let drivers = std::mem::replace(&mut self.rate_drivers, derived.drivers);
         let undriven = std::mem::replace(&mut self.undriven, derived.undriven);
+        let unheard = std::mem::replace(&mut self.unheard, derived.unheard);
         self.executor.timing.set_rates(&self.rate_drivers);
         Derived {
             drivers,
             undriven,
+            unheard,
             routing,
         }
     }
@@ -382,6 +392,8 @@ impl Show {
         if !self.executor.clock_inputs.is_empty() {
             self.executor.read_clock_inputs(&mut self.nodes, tick);
         }
+        // Everything this tick runs has run
+        self.executor.run_listeners(&mut self.nodes, tick);
         self.executor.ran_this_tick.clear();
         if let Some(end_ticks) = self.end_ticks.as_mut() {
             end_ticks.run(tick);
@@ -505,8 +517,12 @@ impl Show {
         )
     }
 
-    /// Log the nodes nothing pulls, if any.
+    /// Log the nodes nothing pulls and the listener inputs that stay empty because of it, if
+    /// any.
     pub(crate) fn warn_undriven(&self) {
+        for input in &self.unheard {
+            tracing::warn!(node_id = %input.listener, port = %input.port, source = %input.source, "listener_input_never_runs");
+        }
         if self.undriven.is_empty() {
             return;
         }

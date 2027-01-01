@@ -81,12 +81,19 @@ pub type Rates = Vec<(String, f64)>;
 /// The nodes that drive the rates, and each one's rate in Hz, in the plan's node order.
 ///
 /// # Errors
-/// If a declared rate is not a positive, finite number.
+/// If a declared rate is not a positive, finite number, or a listener declares a rate or has
+/// an output ([`rasl_graph::Node::listens`]).
 pub fn find_rate_drivers(plan: &RunPlan, nodes: &dyn NodeSet) -> Result<Rates, RateError> {
     let mut drivers = Vec::new();
     for id in plan.node_order() {
         let Some(node) = nodes.node(id) else { continue };
-        if let Some(hz) = pull_rate_of(id, node, &plan.wiring(id))? {
+        let rate = pull_rate_of(id, node, &plan.wiring(id))?;
+        if plan.listeners.contains(id) && (rate.is_some() || !node.outputs().is_empty()) {
+            return Err(RateError(format!(
+                "Node '{id}' listens, so it can have no pull rate and no outputs"
+            )));
+        }
+        if let Some(hz) = rate {
             drivers.push((id.to_string(), hz));
         }
     }
@@ -108,6 +115,10 @@ pub fn is_pushed(nodes: &dyn NodeSet, edge: &rasl_graph::Edge) -> bool {
 /// The nodes nothing pulls: not a rate driver and not upstream of one, in plan order. A
 /// node a driver reads only through a pushed output delivers without being pulled, so it
 /// counts as driven, but what feeds it is not reached through it.
+///
+/// A listener runs in every tick, so it is listed only when nothing ticks at all. It reaches
+/// nothing but the pushed outputs it reads, which deliver on their own; what it waits for in
+/// vain is [`find_unheard`]'s.
 pub fn find_undriven(
     plan: &RunPlan,
     nodes: &dyn NodeSet,
@@ -123,6 +134,13 @@ pub fn find_undriven(
     let mut driven: BTreeSet<&str> = BTreeSet::new();
     let mut delivers: BTreeSet<&str> = BTreeSet::new();
     let mut pending: Vec<&str> = drivers.iter().map(|(d, _)| d.as_str()).collect();
+    if !drivers.is_empty() {
+        for listener in &plan.listeners {
+            driven.insert(listener);
+            let sources = upstream.get(&**listener).into_iter().flatten();
+            delivers.extend(sources.filter(|(_, pushed)| *pushed).map(|(id, _)| *id));
+        }
+    }
     while let Some(id) = pending.pop() {
         if !driven.insert(id) {
             continue;
@@ -140,6 +158,37 @@ pub fn find_undriven(
         .filter(|id| !driven.contains(&***id) && !delivers.contains(&***id))
         .map(|id| id.to_string())
         .collect()
+}
+
+/// A connection into a listener that will never bring a frame: nothing runs its source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unheard {
+    /// The listener.
+    pub listener: String,
+    /// Its input port.
+    pub port: String,
+    /// The node that never runs.
+    pub source: String,
+}
+
+/// The connections into listeners whose source is in `undriven` ([`find_undriven`]), in edge
+/// order: a listener runs no source, so those inputs stay empty. An input fed by several
+/// nodes is named once for each that never runs.
+pub fn find_unheard(plan: &RunPlan, undriven: &[String]) -> Vec<Unheard> {
+    let mut found: Vec<Unheard> = Vec::new();
+    for edge in plan.edges() {
+        if plan.listeners.contains(&edge.target) && undriven.iter().any(|id| **id == *edge.source) {
+            let unheard = Unheard {
+                listener: edge.target.to_string(),
+                port: edge.target_port.to_string(),
+                source: edge.source.to_string(),
+            };
+            if !found.contains(&unheard) {
+                found.push(unheard);
+            }
+        }
+    }
+    found
 }
 
 /// When each rate driver is next due.

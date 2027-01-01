@@ -7,7 +7,9 @@
 //! - a node whose type changed is **restarted** (a new object is started);
 //! - a node whose type restarts when its wiring changes (`restart_on_wiring_change`) is
 //!   **restarted** when the ports it has connected changed, inputs or outputs, whoever's
-//!   `connect` line changed them (as Python);
+//!   `connect` line changed them (as Python). What a listener (`Node::listens`) reads counts
+//!   only while nothing else reads the node's outputs, so connecting a recorder to a node
+//!   in use leaves it running;
 //! - a node whose settings changed is **updated**: the runtime gives them to the running
 //!   node in place where its type can take them, else builds and starts a new one;
 //! - a node whose incoming connections alone changed is **rerouted**, but an input of a node
@@ -159,7 +161,9 @@ pub fn plan_update(running: &RunPlan, next: NextPlan) -> Option<PlanUpdate> {
 /// ports each node has connected.
 struct Edges<'p> {
     incoming: HashMap<&'p str, Vec<&'p Edge>>,
-    /// Each node's connected (input, output) port names, a back edge included.
+    /// Each node's connected (input, output) port names, a back edge included. The outputs
+    /// are those other nodes than listeners read, or, when there are none, those listeners
+    /// read.
     wiring: HashMap<&'p str, (Vec<&'p str>, Vec<&'p str>)>,
 }
 
@@ -167,6 +171,8 @@ impl<'p> Edges<'p> {
     fn of(plan: &'p RunPlan) -> Self {
         let mut incoming: HashMap<&str, Vec<&Edge>> = HashMap::new();
         let mut wiring: HashMap<&str, (Vec<&str>, Vec<&str>)> = HashMap::new();
+        let mut read: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut heard: HashMap<&str, Vec<&str>> = HashMap::new();
         for edge in plan.edges() {
             incoming.entry(&edge.target).or_default().push(edge);
             wiring
@@ -174,11 +180,21 @@ impl<'p> Edges<'p> {
                 .or_default()
                 .0
                 .push(&edge.target_port);
-            wiring
+            let outputs = if plan.listeners.contains(&edge.target) {
+                &mut heard
+            } else {
+                &mut read
+            };
+            outputs
                 .entry(&edge.source)
                 .or_default()
-                .1
                 .push(&edge.source_port);
+        }
+        for (source, ports) in heard {
+            read.entry(source).or_insert(ports);
+        }
+        for (source, ports) in read {
+            wiring.entry(source).or_default().1 = ports;
         }
         for edges in incoming.values_mut() {
             edges.sort_by(|a, b| {
