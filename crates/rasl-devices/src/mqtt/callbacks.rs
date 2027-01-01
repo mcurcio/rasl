@@ -125,7 +125,9 @@ impl Callbacks {
     }
 
     /// Register `handler` on `filter`; `on_last_closed` runs with the filter when the last
-    /// handler on it is closed (the session unsubscribes then).
+    /// handler on it is closed (the session unsubscribes then). It runs without this registry's
+    /// lock, so another thread may have registered a handler on the filter by then: ask
+    /// [`Callbacks::wants`].
     pub fn subscribe(
         self: &Arc<Self>,
         filter: &str,
@@ -173,6 +175,14 @@ impl Callbacks {
             )
         };
         drop((handlers, listeners));
+    }
+
+    /// Whether `filter` has a handler now.
+    pub fn wants(&self, filter: &str) -> bool {
+        lock(&self.registry)
+            .handlers
+            .iter()
+            .any(|(_, f, _)| f == filter)
     }
 
     /// Every filter with a handler now.

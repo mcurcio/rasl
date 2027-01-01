@@ -153,7 +153,7 @@ struct Core<M: Controlled> {
     graph_owns: bool,
     /// Set once the node has subscribed to its state topic: from then on a publish follows
     /// the subscription, so the broker hands over any retained state before it takes the
-    /// node's own.
+    /// node's own (unless it refuses the subscription: bead rasl-akgt).
     subscribed: AtomicBool,
     /// Cleared at stop: a callback still in flight writes and publishes nothing more.
     active: AtomicBool,
@@ -347,8 +347,9 @@ struct CurrentReader {
 /// `MqttIn`, publishes none until the state is its own, so a first run never overwrites a
 /// retained setting); it subscribes to its state topic first, so the broker sends any
 /// retained state before it takes the initial one, and the retained state then replaces it
-/// (Home Assistant shows the initial state for that moment). A broker outage leaves the
-/// outputs as they are.
+/// (Home Assistant shows the initial state for that moment). If the broker refuses that
+/// subscription, the initial state replaces the retained one (bead rasl-akgt). A broker
+/// outage leaves the outputs as they are.
 ///
 /// When `M` has a `current` input and the plan connects it, the graph is the source of
 /// truth: the node restores nothing (neither the broker's retained state nor the session's

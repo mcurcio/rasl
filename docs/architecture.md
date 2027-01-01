@@ -244,7 +244,8 @@ and crates joined by `|` never depend on each other. Cargo refuses a cycle;
   `mqtt::testing::FakeSession` is the in-memory broker the node tests use;
   `tests/mqtt_session.rs` runs one session contract against the fake and against the adapter
   on an in-process `rumqttd` broker (plain, with a login, and over TLS with a CA the test
-  makes with `rcgen`).
+  makes with `rcgen`), and holds the adapter's handling of refused subscriptions to a small
+  scripted broker, since `rumqttd` refuses none.
 - **Golden traces** (`parity/`, `rasl-parity`): the retired Python runtime's behaviour,
   recorded tick by tick on x86_64 with glibc 2.39 and numpy on its baseline kernels, is frozen
   there, and CI's `golden-traces` job holds the engine to it (`crates/rasl-parity/tests/rust_parity.rs`,
