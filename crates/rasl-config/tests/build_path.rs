@@ -108,7 +108,12 @@ mod test_ddp_sink_config {
 
 #[test]
 fn test_sample_config_loads() {
-    for name in ["virtual.conf", "hyperhdr.conf", "family_room.conf"] {
+    for name in [
+        "virtual.conf",
+        "hyperhdr.conf",
+        "family_room.conf",
+        "picture_palette.conf",
+    ] {
         let plan = load_config(repo().join("examples").join(name))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert!(plan.nodes().ids().next().is_some(), "{name}");
