@@ -25,13 +25,13 @@ Three things live elsewhere:
 - **Main colors**, for a few lights (a handful of bulbs). Eight lights can't carry a whole mix, so they show the few
   colors the eye goes to.
 
-Where the line between them lies is not known: 530 lights and 8 lights have been tried, nothing in between.
+Where the line between them lies is not known: about 500 lights and 8 lights have been tried, nothing in between.
 
 ## What a good match is
 
 Someone looks from the screen to the lights and sees the same palette:
 
-1. **Same hues.** Each light shows a hue the picture has.
+1. **Same hues.** Each light shows a hue the picture has, except for a moment while the picture changes.
 2. **Color over grey.** The colors the eye goes to are on the lights, even when most of the picture is grey.
 3. **As varied as the picture.** The lights differ from each other as much as the colors on the screen do, in
    brightness as well as in hue. A richly textured picture gives richly varied lights, and a plain one gives plain
@@ -58,8 +58,9 @@ Cite a rule by its name, in a config comment or a pull request.
 - **assumed**: this value was never tried against another
 
 The evidence so far is one viewer, a few games and some film clips. Every pick was made on samples drawn from
-replays. **Matching the picture has only been simulated**: it has not been on real lights yet. Nothing has been judged
-on corrected lights.
+replays. **Matching the picture has only been simulated**: it has not been on real lights yet. It was picked with that
+string's own saturation boost (1.8) applied, and the same match with a softer one (1.2) was not picked. No look has
+been judged on lights corrected against a known color.
 
 **Both ways**
 
@@ -70,8 +71,8 @@ on corrected lights.
 | `grey-counts-little` | 0.05 of its area | a weight on grey | that grey counts less: judged; 0.05: assumed |
 | `black-counts-nothing` | 0 | left out of the weights, and no off row | judged |
 | `keep-the-hue` | no change to any hue | nothing between the colors and the light | judged in part, see below |
-| `never-blend` | one color per light | no averaging of looks or regions | bundled, and measured |
-| `dark-dims` | by up to 0.3, to black at the end | one factor on every light | assumed |
+| `never-blend` | no averaging of looks or regions | one color per light | bundled, and measured |
+| `dark-dims` | by up to 0.3, to black at the end | one factor on every light, see below for its scale | assumed |
 | `follow-the-picture` | by installation | a smoothing period | assumed |
 
 **Match the picture** (many lights). The node that does this is being built: until it is released, no config can
@@ -79,10 +80,10 @@ follow these rules.
 
 | Rule | Value | How sure |
 |---|---|---|
-| `match-the-mix` | the lights' colors are spread as the picture's are | judged, in samples |
-| `own-brightness` | each light as bright as its color is on the screen | judged, in samples, with `match-the-mix` |
+| `match-the-mix` | the lights' colors are spread as the picture's are | bundled, in samples |
+| `own-brightness` | each light as bright as its color is on the screen | bundled, in samples |
 | `count-by-area` | area alone, no help for small colors | measured |
-| `move-the-least` | each light keeps its place among the colors | measured |
+| `move-the-least` | each light keeps its place among the colors; speed per second | keeping its place: measured; the speed: assumed |
 
 **Main colors** (a few lights). [examples/picture_palette.conf](../../../examples/picture_palette.conf) has each rule's
 name beside the nodes that carry it.
@@ -112,11 +113,22 @@ see and the traffic grows fast.
 
 **`grey-counts-little`.** Grey and white count for a twentieth of their area, and the colors get the rest. Most
 pictures are largely grey, and grey on a light is a white light. Keep it above 0, so that an all-grey picture still
-lights the lights. The cost: on a grey picture, a tiny color is lifted far above its area. In simulation, 1% red on
-grey took about 16% of the lights.
+lights the lights. The cost, when matching the picture: on a grey picture, a tiny color is lifted far above its area.
+In simulation, 1% red on grey took about 16% of the lights, and 3% took 38%. Main colors drop the 1%
+(`worth-showing`).
 
-**`black-counts-nothing`.** A dark cell gives no light its color, and turns no single light off. It only dims them all
+**`black-counts-nothing`.** A black cell gives no light its color, and turns no single light off. It only dims them all
 (`dark-dims`).
+
+What counts as black and as grey differs between the two ways. `dark-dims` uses the hard limit for black in
+both:
+
+| | Black | Grey |
+|---|---|---|
+| Main colors | largest sRGB channel under 0.11 | OKLCH chroma over lightness under 0.04 |
+| Match the picture | fully at OKLab lightness 0.12 and under, not at all from 0.30 | fully at chroma over lightness 0.03 and under, not at all from 0.08 |
+
+So when matching, a dim cell counts for part of its area and can still color a light.
 
 **`keep-the-hue`.** Show the hue the picture has. Don't lean it toward what the eye "would call it".
 The tempting case is foliage: dark yellow-green reads as green on a screen and as yellow once it is lit up.
@@ -124,16 +136,24 @@ Shifting it toward green moved grass and leaves 11 to 22 degrees. A strong versi
 plainly manipulated. A mild one was live in a look whose hues were judged "off", though averaging and uncorrected
 lights had a part in that.
 
-**`never-blend`.** A light shows one color from the picture, never a mix of several looks or regions: blending is what
-turned lights grey. Scatter the colors over the lights, because light from scattered lights mixes in the room anyway.
-Easing between two colors over time is fine, if it is short.
+**`never-blend`.** Never average several looks or regions into the color of a light: that is what turned lights grey.
+Scatter the colors over the lights, because light from scattered lights mixes in the room anyway. Two things are not
+blending in this sense. Easing between two colors over time is fine, if it is short. And a light that matches the
+picture may sit close to a picture color and not on it (`match-the-mix`).
 
 **`dark-dims`.** The more of the picture is dark, the lower every light goes:
 
     factor = 1 - 0.3 x dark, going to 0 over the last 5% of the picture that is lit
 
 `dark` is the dark part of the picture (`HueStats` gives it). 0.3 suits many small lights; a few room lights may
-take 1. Scale in linear light, because scaling encoded values changes the color.
+take 1. The factor does not act on the same scale in the two ways, and each was seen only as it is here:
+
+- **Main colors:** it multiplies `level`, an sRGB-encoded brightness that `Lift` decodes. A factor of 0.7 leaves about
+  45% of the light.
+- **Match the picture:** it multiplies linear light, so 0.7 leaves 70%. In OKLab, multiply all three values by the
+  factor's cube root.
+
+Both keep the hue. Never multiply a color's encoded channels by the factor, because that changes the color.
 
 **`follow-the-picture`.** Something must average over time, or capture noise and cuts flicker. But the longer it is,
 the more a short event is lost, and a cut passes through colors that are in neither picture. Smoothing the cells does
@@ -148,20 +168,30 @@ red, the lights have as many, in the same proportions. Nothing is grouped and no
 color survives. That was what main colors lost on a string: giving each of four colors its own brightness barely helped.
 
 The established method is **sliced optimal transport**. Take a direction through color space, sort both clouds along it,
-and move each light toward the cell of the same rank. Repeat with new directions. It gets close to the picture's mix
-and not exactly to it, so a light can sit at a color between two that the picture has.
+and move each light toward the cell of the same rank, counting cells by their weight. Repeat with new directions. It
+gets close to the picture's mix and not exactly to it, so a light can sit slightly off every color the picture has.
+
+The samples that were picked were made like this. None of these values was compared with another by eye:
+
+- Cells smoothed over 250 ms, as encoded RGB; the lights' colors eased over 100 ms, in OKLab, after `dark-dims`.
+- 20 steps a second. Each step takes 3 random directions at right angles to each other, adds up the three moves, and
+  goes half of the way. The gap halves every 50 ms, a time constant of about 72 ms.
+- At the start, the lights are dealt out over the weighted cells in a shuffled order, so that neighbors differ.
+- When no cell has any weight, all count the same, and `dark-dims` makes the lights black.
 
 **`own-brightness`.** A point in OKLab has its lightness, so each light is as bright as its color is on the screen,
 times `dark-dims`. Don't lift the colors to one level.
 
-**`count-by-area`.** A cell weighs its area, times 0 if it is black and 0.05 if it is grey. Weighing vivid cells more
-was tried, and exaggerated small colors. Let black and grey fade in over a range and not at a hard limit, or a light
-jumps when a cell crosses it. In the simulation: OKLab lightness 0.12 to 0.30 for black, and chroma over lightness
-0.03 to 0.08 for grey.
+**`count-by-area`.** A cell weighs its area, times a factor for black (0 to 1), times one for grey (0.05 to 1). Weighing
+vivid cells more was tried, and exaggerated small colors. Both factors change smoothly over the ranges in the table
+under `black-counts-nothing` (a smoothstep), because at a hard limit a light jumps when a cell crosses it. For the
+grey test, divide chroma by the larger of the lightness and 0.05, or near-black noise counts as color.
 
-**`move-the-least`.** Each light keeps its place in the cloud, and moves only as far as the picture's mix moved. So a
-light drifts from a red to a nearby red and does not jump to any color with room for it. Set the speed per second and
-not per picture, or it changes with the frame rate. How much the lights move in a second, on 7 scenes (OKLab):
+**`move-the-least`.** Each light keeps its place in the cloud, and moves little more than the change in the picture
+needs. So a light drifts from a red to a nearby red and does not jump to any color with room for it. Random directions
+come close to the least movement and do not guarantee it. Set the speed per second and not per picture, or it changes
+with the frame rate. How much a light moves in a second, mean of 7 scenes (OKLab; the first two rows ran in rasl, the
+others in a simulation):
 
 | Way | Movement |
 |---|---|
@@ -241,7 +271,8 @@ is judged against a known color, not against a film. Three consequences:
 | Three colors, 0.16 turn apart | hues off from the screen; reds next to gold turned orange | `group-by-hue` |
 | Four main colors on hundreds of lights | too homogenous and too bright beside a richly textured screen, on real lights. The same look had been liked in samples | `match-the-mix` |
 | Those four, each at its own brightness | almost no change, measured | `match-the-mix` |
-| Twelve main colors, each at its own brightness | more varied, but not picked: 8 distinct colors where the picture has about 43 | `match-the-mix` |
+| Twelve main colors, each at its own brightness | more varied, but not picked: 8 distinct colors where the picture has about 43, and matching it gives 63 with the saturation boost | `match-the-mix` |
+| Matching the picture with a softer saturation boost, 1.2 and not 1.8 | not picked; 52 distinct colors | none: the boost is correction |
 | Lights that each follow one cell, or texture added to main colors | too restless, measured: see `move-the-least` | `move-the-least` |
 
 ## Open questions
@@ -251,8 +282,9 @@ Matching the picture:
 - **On real lights.** Does it still look like the picture there, and is it calm enough?
 - **Small colors on grey.** Is 16% of the lights for 1% of red too much? It is the price of `grey-counts-little`.
 - **A small color beside a big one.** With no cap, does a strip of blue sea get enough lights?
-- **Cuts.** The lights pass through in-between colors for about 0.4 seconds. Should a cut be told apart and jumped?
-- **How many lights it needs.** Between 8 and 530, where does it start to work?
+- **Cuts.** The lights pass through in-between colors for 0.35 to 0.5 seconds, on cuts between made-up pictures. Most
+  of it is the smoothing: without that it is 0.1 seconds. Should a cut be told apart and jumped, or smoothed less?
+- **How many lights it needs.** Between 8 and about 500, where does it start to work?
 
 Main colors:
 
@@ -327,6 +359,6 @@ Settings tried for samples are experiments. They become theory at step 6 and not
 |---|---|
 | Mean hue gap, from the picture's colored cells to the nearest light, weighted by chroma | goal 1 |
 | Share of lit lights that are near white, and the mean chroma of lit lights | goal 2 |
-| Number of distinct colors, and the spread of lightness and of hue and chroma, each beside the picture's. Above the picture's is no better: a saturation boost raises it | goal 3 |
+| Number of distinct colors (the effective number, e to the entropy, of OKLab boxes 0.05 wide that are in use), and the spread of lightness and of hue and chroma, each beside the picture's. Above the picture's is no better: a saturation boost raises it | goal 3 |
 | Each color's share of lights beside its share of the picture | goal 4 |
 | How far the lights move in a second; lights that change and change back within one | calm |
