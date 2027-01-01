@@ -38,7 +38,7 @@ Someone looks from the screen to the lights and sees the same palette:
    lights. Red beside gold is red and gold, not orange. There are two exceptions: black is not a color to show, and
    grey does not become white lights. This goal is for many lights. A few room lights have goal 5 in its place.
 4. **Natural amounts.** A color gets lights roughly by how much of the picture it is. Small ones may be helped, but
-   never until they rival the main one.
+   never until they rival the main one. On a few lights this holds among the colors shown, and the rest get none.
 5. **A few room lights wash the room** in the scene's dominant colors. They lean toward those more than the small
    colors, and strongly enough that the room takes on the color.
 
@@ -73,7 +73,7 @@ been judged on lights corrected against a known color.
 | `fine-cells` | about 48 x 27 | the sender's grid | bundled, and measured |
 | `grey-counts-little` | 0.05 of its area | a weight on grey | that grey counts less: judged; 0.05: assumed |
 | `black-counts-nothing` | 0 | left out of the weights, and no off row | judged |
-| `keep-the-hue` | no change to any hue | nothing between the colors and the light | judged in part, see below |
+| `keep-the-hue` | no change to any hue, except what `strong-color` cuts off | nothing that turns a hue | judged in part, see below |
 | `never-blend` | no averaging of looks or regions | one color per light | bundled, and measured |
 | `dark-dims` | many lights: by up to 0.3, to black at the end; a few: all the way | one factor on every light, see below for its scale | assumed |
 | `follow-the-picture` | by installation | a smoothing period | assumed |
@@ -120,7 +120,8 @@ see and the traffic grows fast.
 pictures are largely grey, and grey on a light is a white light. Keep it above 0, so that an all-grey picture still
 lights the lights. The cost, when matching the picture: on a grey picture, a tiny color is lifted far above its area.
 In simulation, 1% red on grey took about 16% of the lights, and 3% took 38%. Main colors drop the 1%
-(`worth-showing`).
+(`worth-showing`), but with only one color in a grey picture, grey takes the second place and can get a light: a red
+over 28% of a grey picture gave 7 red lights and a white one.
 
 **`black-counts-nothing`.** A black cell gives no light its color, and turns no single light off. It only dims them all
 (`dark-dims`).
@@ -135,11 +136,11 @@ both:
 
 So when matching, a dim cell counts for part of its area and can still color a light.
 
-**`keep-the-hue`.** Show the hue the picture has. Don't lean it toward what the eye "would call it".
-The tempting case is foliage: dark yellow-green reads as green on a screen and as yellow once it is lit up.
-Shifting it toward green moved grass and leaves 11 to 22 degrees. A strong version was rejected in samples as
-plainly manipulated. A mild one was live in a look whose hues were judged "off", though averaging and uncorrected
-lights had a part in that.
+**`keep-the-hue`.** Show the hue the picture has. One exception is known: `strong-color` turns some vivid hues. Don't
+lean it toward what the eye "would call it". The tempting case is foliage: dark yellow-green reads as green on a
+screen and as yellow once it is lit up. Shifting it toward green moved grass and leaves 11 to 22 degrees. A strong
+version was rejected in samples as plainly manipulated. A mild one was live in a look whose hues were judged "off",
+though averaging and uncorrected lights had a part in that.
 
 **`never-blend`.** Never average several looks or regions into the color of a light: that is what turned lights grey.
 Scatter the colors over the lights, because light from scattered lights mixes in the room anyway. Two things are not
@@ -155,11 +156,12 @@ picture may sit close to a picture color and not on it (`match-the-mix`).
 ways, and each was seen only as it is here:
 
 - **Main colors:** it multiplies `level`, an sRGB-encoded brightness that `Lift` decodes. A factor of 0.7 leaves about
-  45% of the light, so a few lights go dark much faster than many.
+  45% of the light.
 - **Match the picture:** it multiplies linear light, so 0.7 leaves 70%. In OKLab, multiply all three values by the
   factor's cube root.
 
-Both keep the hue. Never multiply a color's encoded channels by the factor, because that changes the color.
+So a few lights darken much faster: when half the picture is dark, they keep about 22% of their light, and many lights
+keep 85%. Both keep the hue. Never multiply a color's encoded channels by the factor, because that changes the color.
 
 **`follow-the-picture`.** Something must average over time, or capture noise and cuts flicker. But the longer it is,
 the more a short event is lost, and a cut passes through colors that are in neither picture. Smoothing the cells does
@@ -230,8 +232,8 @@ one color, so this width decides what gets averaged:
 vivid patch beats a large dull one, which is how the eye picks. A large `vividness` makes area drop out of the score.
 This decides which colors are dominant, and `share-by-area` then decides how many lights each gets.
 
-Two colors wash the room in the scene. One was not picked, and neither were four. Count and width are chosen
-together: the fewer the places, the wider a group may be. How far that moves hues was measured for more colors, on 8
+Two colors wash the room in the scene. One was not picked, and neither were four. Count and width are chosen together:
+with fewer colors, each can cover a wider range of hues. How far that moves hues was measured for more colors, on 8
 game scenes (mean hue gap in degrees; smaller is closer, and more colors lower it by themselves). It has not been
 measured for two at 0.11:
 
@@ -247,23 +249,32 @@ come and go.
 hues trade places on every frame.
 
 **`share-by-area`.** Each color gets lights by how much of the picture it covers, with nothing to hold the big one back:
-a color that fills the scene should fill the room. There was once a cap on shares, to help small colors, and it works
-against goal 5. If one is ever wanted again: at 0.12 of the picture every color reached it, so they all came out equal,
-and skin and browns, 10% of a green scene, got 46% of the lights.
+a color that fills the scene should fill the room. So with few lights, **the second color can win its place and still
+get no light**. In a made-up picture, a vivid red over 5.6% of the cells was picked beside a dull khaki, and all 8
+lights were khaki.
 
-**`strong-color`.** A few lights must color a whole room, and at the picture's own strength they look pale and dim
-doing it. So multiply the chroma by 1.7 and keep the OKLab hue. This belongs to the look and does not correct the
-lights: it was picked because of goal 5. Many lights that match the picture do not get it.
+There was once a cap on shares, to help small colors, and it works against goal 5. If one is ever wanted again: at
+0.12 of the picture every color reached it, so they all came out equal, and skin and browns, 10% of a green scene, got
+46% of the lights.
 
-A color that is already vivid leaves what a light can show. The part outside is cut off, and that does move the hue:
-run through rasl, a vivid orange (sRGB 200, 120, 40) goes about 18 degrees toward red. The one red and the one green
-tried move by less than 4.
+**`strong-color`.** A few lights have a whole room to color. So multiply the chroma by 1.7 and keep the OKLab hue.
+This belongs to the look and does not correct the lights. Many lights that match the picture do not get it.
+
+A color that is already vivid leaves what a light can show. The part outside is cut off, so it gains less than 1.7,
+and its hue moves. Run through rasl:
+
+| Color (sRGB) | Hue moves by |
+|---|---|
+| orange 200, 120, 40 | 17 degrees, toward red |
+| yellow 210, 190, 50 | 8 degrees |
+| cyan 40, 180, 190 | 5 degrees |
+| a red and a green | 3 degrees or less |
 
 **`one-level`.** Every color is lit to the brightness of the picture's lit part (`Palette` `brightness`, the largest
 sRGB channel), times `dark-dims`, so a small dark color shows as clearly as a bright one. Room lights are not turned
-down below that: the look with 0.6 of it did not wash the room. Hue and saturation stay, but lightness is lost, and
-some colors are named by it: **brown lights up as orange, and olive as yellow**. So orange lights on a brown scene
-follow the theory, and are not a hue error.
+down below that: the looks at 0.6 of it, which were paler too, were not picked. Hue and saturation stay, but lightness
+is lost, and some colors are named by it: **brown lights up as orange, and olive as yellow**. So orange lights on a
+brown scene follow the theory, and are not a hue error.
 
 ### Where the theory stops
 
@@ -285,7 +296,7 @@ is judged against a known color, not against a film. Three consequences:
 | Mixing several looks on each light | pale lights: it halves what color is left | `never-blend` |
 | Ranking partly by area | oranges and browns beside the main color took the places of the red, green and blue the eye goes to | `rank-by-color` |
 | A cap of 0.12, so that small colors show | an unnatural amount of red | `share-by-area` |
-| Leaning dark yellow to green, and a stronger saturation in the palette | hues plainly manipulated | `keep-the-hue` |
+| Leaning dark yellow to green, together with a stronger saturation | hues plainly manipulated; which of the two did it was not separated | `keep-the-hue` |
 | Three colors, 0.16 turn apart | hues off from the screen; reds next to gold turned orange | `group-by-hue` |
 | Four main colors on hundreds of lights | too homogenous and too bright beside a richly textured screen, on real lights. The same look had been liked in samples | `match-the-mix` |
 | Those four, each at its own brightness | almost no change, measured | `match-the-mix` |
@@ -312,8 +323,11 @@ Main colors:
 - **On real lights.** Do two strong colors wash the room there, or are they too much?
 - **Vivid colors at 1.7.** Should the strength stop where the light can show no more, so that the hue holds? OKHSV's
   saturation does that by its design. Nobody has tried it here.
-- **Two places.** When the second color changes, a quarter or more of the room changes with it. Is `hold-the-choice`
-  enough?
+- **Two places.** When the second color changes, anything from no light to most of the room changes with it. Is
+  `hold-the-choice` enough?
+- **A small vivid second color.** Should it always get at least one light (`share-by-area`)? Should grey never take the
+  second place?
+- **Grass.** In a sports scene all the grass is averaged to one yellow, and a wider group does not help that.
 - **Pale but striking colors.** A mint-green explosion filling the middle of the screen shows as brown and olive
   lights, with four colors and with two. Probably it is pale, so it scores low by amount of color, and its hue is
   averaged with the foliage's. Matching the picture does catch it, in samples.
@@ -338,7 +352,9 @@ Main colors:
 | | the color is right there, and the light's levels are not | correction of the lights |
 | Grey or white | `HueStats` `neutral` is high, and no slot holds a color | the picture is grey, or `grey-is-not-a-color` |
 | | the slots hold colors | `grey-counts-little`, `never-blend`, then correction |
-| A color the eye goes to is missing | the hue table has it, and no slot does | `rank-by-color`, `group-by-hue` |
+| | one light is white, and the picture has one color and grey | grey took a place: `grey-counts-little` |
+| A color the eye goes to is missing | a slot has it, and its share is too small for a light | `share-by-area` |
+| | the hue table has it, and no slot does | `rank-by-color`, `group-by-hue` |
 | | the hue table does not | `fine-cells`, `follow-the-picture` |
 | Too much of one color | its share beside its part of the picture | `share-by-area`, as designed |
 | A vivid color has the wrong hue | its color before and after `strong-color` | `strong-color`: cut off at what the light can show |
