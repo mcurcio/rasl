@@ -41,4 +41,6 @@ rasl-runtime.workspace = true
 # The end-to-end Home Assistant test drives a CueStack (dev only: nodes and devices stay apart)
 rasl-nodes.workspace = true
 rumqttd.workspace = true
+# The scripted broker (tests/common/scripted.rs) reads and writes packets with rumqttc's codec
+bytes = "1"
 rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "pem", "ring"] }

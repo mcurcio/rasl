@@ -7,26 +7,28 @@
 //! sets the status topic to `online`, subscribes again to every filter its handlers want,
 //! waits for the broker to acknowledge those (at most [`ANNOUNCE_TIMEOUT`], else the attempt
 //! has failed), subscribes to any filter a handler added meanwhile, and only then tells its
-//! listeners; it then hands out what arrives. When the connection fails or drops it tells its listeners, waits
-//! [`reconnect_delay`]`(failures)` and tries again, for as long as it is open. `failures`
+//! listeners; it then hands out what arrives. A filter the broker refuses counts as
+//! acknowledged, so one it does not allow keeps no entity offline; the session asks for it
+//! again on the same connection, ever more slowly (`subscriptions`). When the connection fails or drops it tells its listeners, waits
+//! [`retry_delay`]`(failures)` and tries again, for as long as it is open. `failures`
 //! counts attempts in a row that did not stay up [`STABLE`], so a broker that accepts and
 //! then drops at once is retried ever more slowly, like one that refuses.
 //!
 //! A fresh client per attempt is what drops the publishes of a lost connection: what was
 //! queued for it goes with its event loop, so nothing stale is sent after a reconnect.
 
-use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rumqttc::{
-    AsyncClient, ClientError, Event, EventLoop, Incoming, LastWill, MqttOptions, Outgoing, QoS,
-    TlsConfiguration, Transport,
+    AsyncClient, ClientError, ConnectionError, Event, EventLoop, Incoming, LastWill, MqttOptions,
+    Outgoing, QoS, SubscribeReasonCode, TlsConfiguration, Transport,
 };
 use tokio::sync::Notify;
 use tokio::time::Instant;
 
+use super::backoff::retry_delay;
 use super::callbacks::{lock, Callbacks};
 use super::retained::RetainedCache;
 use super::session::{
@@ -35,12 +37,7 @@ use super::session::{
     ONLINE,
 };
 use super::settings::{BrokerConfig, MqttConfigError};
-
-/// The wait before the first reconnect attempt; it doubles after each failed one.
-pub const RECONNECT_FIRST: Duration = Duration::from_secs(1);
-
-/// The longest wait between reconnect attempts.
-pub const RECONNECT_MAX: Duration = Duration::from_secs(60);
+use super::subscriptions::{Change, Subscriptions};
 
 /// The longest a new connection waits for the broker to acknowledge the status topic and
 /// the subscriptions; past it the attempt counts as failed, and is made again after the
@@ -68,22 +65,14 @@ pub const MAX_PACKET_BYTES: usize = 1024 * 1024;
 /// QoS of every message sent and subscription made.
 const QOS: QoS = QoS::AtLeastOnce;
 
-/// The wait after `failures` failed connection attempts in a row (1 or more): 1, 2, 4 ...
-/// seconds, capped at [`RECONNECT_MAX`].
-pub fn reconnect_delay(failures: u32) -> Duration {
-    let exponent = failures.max(1).saturating_sub(1).min(32);
-    RECONNECT_FIRST
-        .saturating_mul(1u32 << exponent.min(31))
-        .min(RECONNECT_MAX)
-}
-
-/// The connection now, as the session's task and its callers share it.
+/// The connection now, as the session's task and its callers share it. Its lock is taken
+/// before the callbacks' registry lock, never while that one is held.
 #[derive(Default)]
 struct Link {
     /// The client of the connection, while one is up and announced to listeners.
     client: Option<AsyncClient>,
-    /// Filters subscribed on that connection (asked of the broker).
-    subscribed: BTreeSet<String>,
+    /// What was asked of the broker on the connection, from its connect on.
+    subscriptions: Subscriptions,
     /// Publishes dropped since the last connect: while disconnected, and for a full queue.
     dropped: u64,
     overflowed: u64,
@@ -107,16 +96,41 @@ pub struct RumqttcSession {
     keeper: Mutex<Option<Subscription>>,
 }
 
-/// Ask the broker for `filter` on `client`; a request the client cannot queue is logged.
-/// Returns whether it was queued.
-fn subscribe_on(client: &AsyncClient, filter: &str, config: &BrokerConfig) -> bool {
+/// Ask the broker for `filter` on `client`, and record it; one the client cannot queue is
+/// logged and due again later. Returns whether it was queued. The caller holds the link's
+/// lock, so requests are recorded in the order they are queued.
+fn subscribe_on(
+    client: &AsyncClient,
+    subscriptions: &mut Subscriptions,
+    filter: &str,
+    config: &BrokerConfig,
+) -> bool {
     match client.try_subscribe(filter, QOS) {
-        Ok(()) => true,
-        Err(e) => {
-            tracing::warn!(event = "mqtt_subscribe_failed", filter, error = %e,
-                broker = %config.describe());
+        Ok(()) => {
+            subscriptions.asked(filter);
+            true
+        }
+        Err(_) => {
+            log_change(subscriptions.not_queued(filter, Instant::now()), config);
             false
         }
+    }
+}
+
+/// Log a subscription that started to fail, fails for another reason, or works again.
+fn log_change(change: Option<Change>, config: &BrokerConfig) {
+    match change {
+        Some(Change::Failed {
+            filter,
+            reason,
+            retry,
+        }) => tracing::warn!(event = "mqtt_subscribe_failed", filter, reason = reason.as_str(),
+            retry_in_s = retry.as_secs_f64(), broker = %config.describe()),
+        Some(Change::Recovered { filter, failures }) => {
+            tracing::info!(event = "mqtt_subscribe_recovered", filter, failures,
+                broker = %config.describe());
+        }
+        None => {}
     }
 }
 
@@ -244,7 +258,9 @@ impl RumqttcSession {
         }
         inner.callbacks.clear();
         {
-            let link = lock(&inner.link);
+            let mut link = lock(&inner.link);
+            // Nothing more is asked for: no retry follows the DISCONNECT
+            link.subscriptions = Subscriptions::default();
             if let Some(client) = &link.client {
                 // Queued behind everything published before, so sent after it
                 let _ = client.try_publish(inner.config.status_topic(), QOS, true, OFFLINE);
@@ -322,18 +338,31 @@ impl MqttSession for RumqttcSession {
                 // The last handler of a filter closed: unsubscribe from it
                 if let Some(inner) = weak.upgrade() {
                     let mut link = lock(&inner.link);
-                    if link.subscribed.remove(&filter) {
-                        if let Some(client) = &link.client {
-                            unsubscribe_on(client, &filter, &inner.config);
-                        }
+                    let Link {
+                        client: Some(client),
+                        subscriptions,
+                        ..
+                    } = &mut *link
+                    else {
+                        // No connection, or one not announced yet: `serve` sorts it out then
+                        return;
+                    };
+                    // A handler another thread added since keeps the subscription
+                    if !inner.callbacks.wants(&filter) && subscriptions.closed(&filter) {
+                        unsubscribe_on(client, &filter, &inner.config);
                     }
                 }
             });
         // Before the connection is announced, `serve` subscribes to every filter wanted then
         let mut link = lock(&self.inner.link);
-        if let Some(client) = &link.client {
-            if !link.subscribed.contains(topic) && subscribe_on(client, topic, &self.inner.config) {
-                link.subscribed.insert(topic.to_string());
+        if let Link {
+            client: Some(client),
+            subscriptions,
+            ..
+        } = &mut *link
+        {
+            if subscriptions.needs_asking(topic) {
+                subscribe_on(client, subscriptions, topic, &self.inner.config);
             }
         }
         Ok(subscription)
@@ -371,7 +400,7 @@ impl Inner {
                         failures = 0;
                     }
                     failures = failures.saturating_add(1);
-                    let retry = reconnect_delay(failures);
+                    let retry = retry_delay(failures);
                     tracing::warn!(
                         event = if was_connected { "mqtt_connection_lost" } else { "mqtt_connect_failed" },
                         error = %error,
@@ -394,7 +423,7 @@ impl Inner {
     fn lose_connection(&self) -> bool {
         let was = {
             let mut link = lock(&self.link);
-            link.subscribed.clear();
+            link.subscriptions = Subscriptions::default();
             link.client.take().is_some()
         };
         self.callbacks.set_connected(false);
@@ -425,8 +454,8 @@ impl Inner {
         let since = Instant::now();
 
         // Announce: online, and every wanted filter subscribed, before any listener hears
-        let (announced, awaiting) = {
-            let link = lock(&self.link);
+        let awaiting = {
+            let mut link = lock(&self.link);
             if self.closing.load(Ordering::SeqCst) {
                 drop(link);
                 return self.sign_off(&client, eventloop).await;
@@ -437,27 +466,27 @@ impl Inner {
             if online {
                 self.retained.published(&self.config.status_topic(), ONLINE);
             }
-            let announced: BTreeSet<String> = self
+            let asked = self
                 .callbacks
                 .filters()
-                .into_iter()
-                .filter(|filter| subscribe_on(&client, filter, &self.config))
-                .collect();
-            let awaiting = usize::from(online) + announced.len();
-            (announced, awaiting)
+                .iter()
+                .filter(|f| subscribe_on(&client, &mut link.subscriptions, f, &self.config))
+                .count();
+            usize::from(online) + asked
         };
         let mut oversized: u64 = 0;
         let acknowledged = tokio::time::timeout(ANNOUNCE_TIMEOUT, async {
             let mut acks = 0;
             while acks < awaiting {
-                match eventloop.poll().await {
-                    Ok(Event::Incoming(Incoming::PubAck(_) | Incoming::SubAck(_))) => acks += 1,
-                    Ok(Event::Incoming(Incoming::Publish(p))) => self.receive(p, &mut oversized),
-                    Ok(_) => {}
-                    Err(e) => return Err(e.to_string()),
+                let event = eventloop.poll().await.map_err(|e| e.to_string())?;
+                self.track(&event);
+                match event {
+                    Event::Incoming(Incoming::PubAck(_) | Incoming::SubAck(_)) => acks += 1,
+                    Event::Incoming(Incoming::Publish(p)) => self.receive(p, &mut oversized),
+                    _ => {}
                 }
             }
-            Ok(())
+            Ok::<(), String>(())
         })
         .await;
         match acknowledged {
@@ -480,21 +509,19 @@ impl Inner {
             // Handlers added or closed while the broker acknowledged: until the client is
             // published below, `subscribe` and the last close sent nothing for them
             let wanted = self.callbacks.filters();
-            let mut subscribed: BTreeSet<String> =
-                announced.intersection(&wanted).cloned().collect();
+            let announced = link.subscriptions.filters();
             for filter in wanted.difference(&announced) {
-                if subscribe_on(&client, filter, &self.config) {
-                    subscribed.insert(filter.clone());
-                }
+                subscribe_on(&client, &mut link.subscriptions, filter, &self.config);
             }
             for filter in announced.difference(&wanted) {
-                unsubscribe_on(&client, filter, &self.config);
+                if link.subscriptions.closed(filter) {
+                    unsubscribe_on(&client, filter, &self.config);
+                }
             }
             if link.dropped > 0 || link.overflowed > 0 {
                 tracing::info!(event = "mqtt_reconnected", dropped = link.dropped,
                     overflowed = link.overflowed, broker = %self.config.describe());
             }
-            link.subscribed = subscribed;
             link.dropped = 0;
             link.overflowed = 0;
             link.client = Some(client);
@@ -503,7 +530,11 @@ impl Inner {
         self.callbacks.set_connected(true);
 
         loop {
-            match eventloop.poll().await {
+            let event = self.next_event(&mut eventloop).await;
+            if let Ok(event) = &event {
+                self.track(event);
+            }
+            match event {
                 Ok(Event::Incoming(Incoming::Publish(p))) => self.receive(p, &mut oversized),
                 Ok(Event::Outgoing(Outgoing::Disconnect)) => {
                     until_broker_closes(&mut eventloop).await;
@@ -517,6 +548,62 @@ impl Inner {
                     return lost(e.to_string(), Some(since));
                 }
             }
+        }
+    }
+
+    /// The event loop's next event, asking meanwhile for the refused filters that come due.
+    ///
+    /// The poll is never dropped half way: it may have taken a packet off the queue that it
+    /// has not written yet. What is due is read again after every event, which is enough: a
+    /// refusal is an event, and a request that could not be queued leaves a full queue, whose
+    /// sending makes events.
+    async fn next_event(&self, eventloop: &mut EventLoop) -> Result<Event, ConnectionError> {
+        let poll = eventloop.poll();
+        tokio::pin!(poll);
+        loop {
+            let due = lock(&self.link).subscriptions.next_due();
+            let Some(due) = due else {
+                return poll.await;
+            };
+            tokio::select! {
+                event = &mut poll => return event,
+                () = tokio::time::sleep_until(due) => self.ask_again(),
+            }
+        }
+    }
+
+    /// Ask for the filters due now.
+    fn ask_again(&self) {
+        let mut link = lock(&self.link);
+        let Link {
+            client: Some(client),
+            subscriptions,
+            ..
+        } = &mut *link
+        else {
+            return;
+        };
+        for filter in subscriptions.due(Instant::now()) {
+            subscribe_on(client, subscriptions, &filter, &self.config);
+        }
+    }
+
+    /// Record a SUBSCRIBE sent, or the broker's answer to one.
+    fn track(&self, event: &Event) {
+        match event {
+            Event::Outgoing(Outgoing::Subscribe(pkid)) => {
+                lock(&self.link).subscriptions.sent(*pkid);
+            }
+            Event::Incoming(Incoming::SubAck(ack)) => {
+                // One filter for each request, so one return code
+                let granted = !ack.return_codes.contains(&SubscribeReasonCode::Failure);
+                let change =
+                    lock(&self.link)
+                        .subscriptions
+                        .answered(ack.pkid, granted, Instant::now());
+                log_change(change, &self.config);
+            }
+            _ => {}
         }
     }
 
@@ -554,15 +641,6 @@ impl Inner {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn test_the_reconnect_delay_doubles_up_to_a_cap() {
-        let delays: Vec<u64> = [0, 1, 2, 3, 4, 6, 7, 8, 100, u32::MAX]
-            .into_iter()
-            .map(|n| reconnect_delay(n).as_secs())
-            .collect();
-        assert_eq!(delays, [1, 1, 2, 4, 8, 32, 60, 60, 60, 60]);
-    }
 
     #[test]
     fn test_an_unreadable_ca_file_refuses_to_set_up_tls() {
