@@ -128,15 +128,18 @@ can get a light: a red over 28% of a grey picture gave 7 red lights and a white 
 **`black-counts-nothing`.** A black cell gives no light its color, and turns no single light off. It only dims them all
 (`dark-dims`).
 
-What counts as black and as grey differs between the two ways. `dark-dims` uses the hard limit for black in
-both:
+Both ways, and `dark-dims`, share one limit for black. Matching adds a ramp above it, and on grey, so that no light
+jumps when a cell crosses a limit:
 
 | | Black | Grey |
 |---|---|---|
-| Main colors | largest sRGB channel under 0.11 | OKLCH chroma over lightness under 0.04 |
-| Match the picture | fully at OKLab lightness 0.12 and under, not at all from 0.30 | fully at chroma over lightness 0.03 and under, not at all from 0.08 |
+| Main colors | largest sRGB channel under 0.11 | OKLCH chroma under 0.04 of the lightness |
+| Match the picture | the same, and a cell counts in full from 0.2 | a ramp on chroma, from 0.01 under to 0.01 over 0.055 of the lightness |
 
-So when matching, a dim cell counts for part of its area and can still color a light.
+The samples for matching had another ramp for black, from OKLab lightness 0.12 to 0.30. It let near-black tinted cells
+take lights and leave them almost off, although those cells dim every light already. In a made-up picture, 80%
+near-black and 20% bright, that was about half of the lights, and with the ramp above it was none. On recorded scenes
+the number of colors and the movement barely change. Nobody has compared the two by eye.
 
 **`keep-the-hue`.** Show the hue the picture has. Don't lean it toward what the eye "would call it". The tempting case
 is foliage: dark yellow-green reads as green on a screen and as yellow once it is lit up. Shifting it toward green
@@ -180,7 +183,8 @@ The established method is **sliced optimal transport**. Take a direction through
 and move each light toward the cell of the same rank, counting cells by their weight. Repeat with new directions. It
 gets close to the picture's mix and not exactly to it, so a light can sit slightly off every color the picture has.
 
-The samples that were picked were made like this. None of these values was compared with another by eye:
+The samples that were picked were made like this. None of these values was compared with another by eye.
+Their ramps for black and grey differed a little (see `black-counts-nothing`):
 
 - Cells smoothed over 250 ms, as encoded RGB; the lights' colors eased over 100 ms, in OKLab, after `dark-dims`.
 - 20 steps a second. Each step takes 3 random directions at right angles to each other, adds up the three moves, and
@@ -192,9 +196,8 @@ The samples that were picked were made like this. None of these values was compa
 times `dark-dims`. Don't lift the colors to one level.
 
 **`count-by-area`.** A cell weighs its area, times a factor for black (0 to 1), times one for grey (0.05 to 1). Weighing
-vivid cells more was tried, and exaggerated small colors. Both factors change smoothly over the ranges in the table
-under `black-counts-nothing` (a smoothstep), because at a hard limit a light jumps when a cell crosses it. For the
-grey test, divide chroma by the larger of the lightness and 0.05, or near-black noise counts as color.
+vivid cells more was tried, and exaggerated small colors. Both factors change along the ramps in the table under
+`black-counts-nothing`.
 
 **`move-the-least`.** Each light keeps its place in the cloud, and moves little more than the change in the picture
 needs. So a light drifts from a red to a nearby red and does not jump to any color with room for it. Random directions
@@ -222,7 +225,7 @@ OKLCH chroma is under `min_saturation` times its lightness is neutral. All neutr
 can't crowd out colors as many near-grey hues. Too high a limit loses real pale colors: 0.07 took a slate-blue sea
 for grey. Too low, and capture noise gets a hue (0.02 is the floor).
 
-**`group-by-hue`.** Colors are grouped by hue only, whatever their lightness. Hues closer than `slice_width` become
+**`group-by-hue`.** Colors are grouped by hue only, whatever their lightness. Hues closer than the slot width become
 one color, so this width decides what gets averaged:
 
 - Too wide blends neighbors. At 0.16 turn (58 degrees), red beside gold came out orange. In replays this was the
