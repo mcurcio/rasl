@@ -45,9 +45,9 @@ Someone looks from the screen to the lights and sees the same palette:
 Matching places is not a goal: a light does not stand for a spot on the screen.
 
 *How sure:* each of the first four comes from a look that was rejected by eye for breaking it. The fifth was asked for
-in words, and no look made for it has been judged: how to reach it is open (see "Open questions"). That hues come
-first is inferred: looks that moved them were turned down twice, although they showed more color. How the other three
-rank is not known.
+in words, and the look that serves it was then picked from samples, not yet on real lights. That hues come first is
+inferred: looks that moved them were turned down twice, although they showed more color. How the other three rank is
+not known.
 
 ## The rules
 
@@ -75,7 +75,7 @@ been judged on lights corrected against a known color.
 | `black-counts-nothing` | 0 | left out of the weights, and no off row | judged |
 | `keep-the-hue` | no change to any hue | nothing between the colors and the light | judged in part, see below |
 | `never-blend` | no averaging of looks or regions | one color per light | bundled, and measured |
-| `dark-dims` | by up to 0.3, to black at the end | one factor on every light, see below for its scale | assumed |
+| `dark-dims` | many lights: by up to 0.3, to black at the end; a few: all the way | one factor on every light, see below for its scale | assumed |
 | `follow-the-picture` | by installation | a smoothing period | assumed |
 
 **Match the picture** (many lights). The node that does this is being built: until it is released, no config can
@@ -88,20 +88,20 @@ follow these rules.
 | `count-by-area` | area alone, no help for small colors | measured |
 | `move-the-least` | each light keeps its place among the colors; speed per second | keeping its place: measured; the speed: assumed |
 
-**Main colors** (a few lights). The rules marked **open** are the ones goal 5 may change: how many colors, how the
-lights are shared among them, and how strong they are. Their values are from before that goal.
+**Main colors** (a few lights). These values were picked together, from samples for 8 room lights.
 [examples/picture_palette.conf](../../../examples/picture_palette.conf) has each rule's name beside the nodes that
 carry it.
 
 | Rule | Value | Setting | How sure |
 |---|---|---|---|
 | `grey-is-not-a-color` | 0.04 | `Palette` `min_saturation` | measured |
-| `group-by-hue` | 0.08 turn | `Palette` `slice_width` | bundled, and measured |
-| `rank-by-color` | 4 colors, by color alone | `Palette` `count 4`, `vividness 100000` | color over area: judged; 4: **open** |
+| `group-by-hue` | 0.11 turn | `Palette` `slice_width` | bundled, in samples |
+| `rank-by-color` | 2 colors, by color alone | `Palette` `count 2`, `vividness 100000` | color over area: judged; 2: bundled, in samples |
 | `worth-showing` | 0.015 of the picture | `Palette` `min_coverage` | assumed |
 | `hold-the-choice` | 1.5 | `Palette` `stickiness` | assumed |
-| `natural-amounts` | at most 0.4 of the picture | `Math` `min` on the shares | judged on both kinds of light; for room lights now **open** |
-| `one-level` | every color equally bright | one `level` into `Lift` | assumed, **open** |
+| `share-by-area` | area alone, no cap | the shares, after the weight on grey | bundled, in samples |
+| `strong-color` | 1.7 times the picture's chroma | `Math` on OKLab's two color columns | bundled, in samples |
+| `one-level` | every color as bright as the picture's lit part | one `level` into `Lift` | bundled, in samples |
 
 Several values differ from `Palette`'s defaults on purpose. The defaults rank partly by area.
 
@@ -148,13 +148,14 @@ picture may sit close to a picture color and not on it (`match-the-mix`).
 
 **`dark-dims`.** The more of the picture is dark, the lower every light goes:
 
-    factor = 1 - 0.3 x dark, going to 0 over the last 5% of the picture that is lit
+    many lights:  factor = 1 - 0.3 x dark, going to 0 over the last 5% of the picture that is lit
+    a few lights: factor = 1 - dark
 
-`dark` is the dark part of the picture (`HueStats` gives it). 0.3 suits many small lights; a few room lights may
-take 1. The factor does not act on the same scale in the two ways, and each was seen only as it is here:
+`dark` is the dark part of the picture (`HueStats` gives it). The factor does not act on the same scale in the two
+ways, and each was seen only as it is here:
 
 - **Main colors:** it multiplies `level`, an sRGB-encoded brightness that `Lift` decodes. A factor of 0.7 leaves about
-  45% of the light.
+  45% of the light, so a few lights go dark much faster than many.
 - **Match the picture:** it multiplies linear light, so 0.7 leaves 70%. In OKLab, multiply all three values by the
   factor's cube root.
 
@@ -222,17 +223,22 @@ one color, so this width decides what gets averaged:
 
 - Too wide blends neighbors. At 0.16 turn (58 degrees), red beside gold came out orange. In replays this was the
   largest part of a hue error that had been seen on real lights.
-- Too narrow splits one surface in its shades into several colors, which use up the places.
+- Too narrow splits one surface in its shades into several colors, which use up the places. With two places, both
+  could go to one surface.
 
 **`rank-by-color`.** Rank hues by how much color they hold (the sum of chroma over their cells), not by area. A small
-vivid patch beats a large dull one, which is how the eye picks. A large `vividness` makes area drop out of the
-score. Narrower groups need more places, so count and width are chosen together. Mean hue gap on 8 game scenes, in
-degrees (smaller is closer; more colors lower it by themselves):
+vivid patch beats a large dull one, which is how the eye picks. A large `vividness` makes area drop out of the score.
+This decides which colors are dominant, and `share-by-area` then decides how many lights each gets.
+
+Two colors wash the room in the scene. One was not picked, and neither were four. Count and width are chosen
+together: the fewer the places, the wider a group may be. How far that moves hues was measured for more colors, on 8
+game scenes (mean hue gap in degrees; smaller is closer, and more colors lower it by themselves). It has not been
+measured for two at 0.11:
 
 | Cells | 3 at 0.16 | 4 at 0.08 | 5 at 0.06 |
 |---|---|---|---|
 | 16 x 9 | 11.3 (with a lean to green) | 8.0 | not tried |
-| 48 x 27 | 9.8 | **7.3, in use** | 7.0, not shown to anyone |
+| 48 x 27 | 9.8 | 7.3 | 7.0 |
 
 **`worth-showing`.** A color must cover 1.5% of the picture. Below that it is a highlight or noise, and it would
 come and go.
@@ -240,18 +246,24 @@ come and go.
 **`hold-the-choice`.** A shown color keeps its place until another one clearly beats it. Otherwise two near-equal
 hues trade places on every frame.
 
-**`natural-amounts`.** Shares follow area, with one help for small colors: none counts for more than 0.4 of the
-picture before the shares are divided up. The cap is a trade between two failures:
+**`share-by-area`.** Each color gets lights by how much of the picture it covers, with nothing to hold the big one back:
+a color that fills the scene should fill the room. There was once a cap on shares, to help small colors, and it works
+against goal 5. If one is ever wanted again: at 0.12 of the picture every color reached it, so they all came out equal,
+and skin and browns, 10% of a green scene, got 46% of the lights.
 
-- At 0.12 every color reaches the cap, so they all come out equal. Skin and browns, 10% of a green scene, got 46%
-  of the lights.
-- With no cap, one big color takes nearly everything, and a blue sea beside it all but disappears. That sample
-  was shown and not picked.
+**`strong-color`.** A few lights must color a whole room, and at the picture's own strength they look pale and dim
+doing it. So multiply the chroma by 1.7 and keep the OKLab hue. This belongs to the look and does not correct the
+lights: it was picked because of goal 5. Many lights that match the picture do not get it.
+
+A color that is already vivid leaves what a light can show. The part outside is cut off, and that does move the hue:
+run through rasl, a vivid orange (sRGB 200, 120, 40) goes about 18 degrees toward red. The one red and the one green
+tried move by less than 4.
 
 **`one-level`.** Every color is lit to the brightness of the picture's lit part (`Palette` `brightness`, the largest
-sRGB channel), times `dark-dims`, so a small dark color shows as clearly as a bright one. Hue and saturation stay, but
-lightness is lost, and some colors are named by it: **brown lights up as orange, and olive as yellow**. So orange
-lights on a brown scene follow the theory, and are not a hue error.
+sRGB channel), times `dark-dims`, so a small dark color shows as clearly as a bright one. Room lights are not turned
+down below that: the look with 0.6 of it did not wash the room. Hue and saturation stay, but lightness is lost, and
+some colors are named by it: **brown lights up as orange, and olive as yellow**. So orange lights on a brown scene
+follow the theory, and are not a hue error.
 
 ### Where the theory stops
 
@@ -259,7 +271,8 @@ The result is a color **as it should look**. Making a given kind of light look t
 white point, a boost for lights that wash out. It comes after the palette, it is set per kind of light, and it
 is judged against a known color, not against a film. Three consequences:
 
-- A boost that makes up for weak lights is not a rule here. Don't raise saturation in the palette to fix a light.
+- A boost that makes up for weak lights is not a rule here. Don't raise saturation in the palette to fix a light
+  (`strong-color` is there for the room, and would stay on perfect lights).
 - Before blaming a rule for a wrong hue, compare the color the palette picked with what the light was sent. A
   saturation boost followed by a gamma curve can move an orange by about 20 degrees.
 - A rule judged only on uncorrected lights should be looked at again once they are corrected.
@@ -271,13 +284,16 @@ is judged against a known color, not against a film. Three consequences:
 | Averaging each region of the screen | muted, mostly white and grey | `whole-picture` |
 | Mixing several looks on each light | pale lights: it halves what color is left | `never-blend` |
 | Ranking partly by area | oranges and browns beside the main color took the places of the red, green and blue the eye goes to | `rank-by-color` |
-| A cap of 0.12, so that small colors show | an unnatural amount of red | `natural-amounts` |
+| A cap of 0.12, so that small colors show | an unnatural amount of red | `share-by-area` |
 | Leaning dark yellow to green, and a stronger saturation in the palette | hues plainly manipulated | `keep-the-hue` |
 | Three colors, 0.16 turn apart | hues off from the screen; reds next to gold turned orange | `group-by-hue` |
 | Four main colors on hundreds of lights | too homogenous and too bright beside a richly textured screen, on real lights. The same look had been liked in samples | `match-the-mix` |
 | Those four, each at its own brightness | almost no change, measured | `match-the-mix` |
 | Twelve main colors, each at its own brightness | more varied, but not picked: 8 distinct colors where the picture has about 43, and matching it gives 63 with the saturation boost | `match-the-mix` |
 | Matching the picture with a softer saturation boost, 1.2 and not 1.8 | not picked; 52 distinct colors | none: the boost is correction |
+| Four main colors on a few room lights, capped at 0.4, at the picture's own strength and 0.6 of its brightness | asked to lean more toward the dominant colors, to wash the room | `share-by-area`, `strong-color`, `one-level` |
+| One color on them, at the picture's strength or 1.7 times it | not picked | `rank-by-color` |
+| Four colors at 1.7 times the strength, no cap | not picked | `rank-by-color` |
 | Lights that each follow one cell, or texture added to main colors | too restless, measured: see `move-the-least` | `move-the-least` |
 
 ## Open questions
@@ -293,18 +309,14 @@ Matching the picture:
 
 Main colors:
 
-- **How do a few lights wash the room?** Goal 5 leaves three things to pick from samples: how many colors they show
-  (`rank-by-color`), how far the biggest ones outweigh the rest (`natural-amounts` caps them today, which works
-  against this goal), and how bright and how saturated they are (`one-level`). Also to settle: is the dominant color
-  the one that covers most, or the one with the most color?
-- **Pale but striking colors.** A mint-green explosion filling the middle of the screen shows as a few olive lights.
-  Probably it is pale, so it scores low by amount of color, and its hue is averaged with the foliage's. Matching the
-  picture does catch it, in samples.
-- **The cap in dark pictures.** Shares are of the whole picture, so a mostly dark one never reaches the cap. Should
-  they be of its lit part?
-- **Finer is not better everywhere.** In one sports scene the finer grid's hues were further off than the coarse
-  one's. Probably small blue and orange areas win places, and all the grass is left with one averaged yellow. Five
-  colors at 0.06 fixed it in a replay (3 degrees against 10).
+- **On real lights.** Do two strong colors wash the room there, or are they too much?
+- **Vivid colors at 1.7.** Should the strength stop where the light can show no more, so that the hue holds? OKHSV's
+  saturation does that by its design. Nobody has tried it here.
+- **Two places.** When the second color changes, a quarter or more of the room changes with it. Is `hold-the-choice`
+  enough?
+- **Pale but striking colors.** A mint-green explosion filling the middle of the screen shows as brown and olive
+  lights, with four colors and with two. Probably it is pale, so it scores low by amount of color, and its hue is
+  averaged with the foliage's. Matching the picture does catch it, in samples.
 
 Both:
 
@@ -328,9 +340,10 @@ Main colors:
 | | the slots hold colors | `grey-counts-little`, `never-blend`, then correction |
 | A color the eye goes to is missing | the hue table has it, and no slot does | `rank-by-color`, `group-by-hue` |
 | | the hue table does not | `fine-cells`, `follow-the-picture` |
-| Too much of one color | its share beside its part of the picture | `natural-amounts` |
+| Too much of one color | its share beside its part of the picture | `share-by-area`, as designed |
+| A vivid color has the wrong hue | its color before and after `strong-color` | `strong-color`: cut off at what the light can show |
 | All alike, or flatter than the screen | how many lights there are | too many for main colors: match the picture |
-| The room does not take on the scene's color | how many lights the biggest color got, and how strong it is | goal 5, still open |
+| The room does not take on the scene's color | how many lights the biggest color got, and how strong it is | `share-by-area`, `strong-color`, `dark-dims` |
 | Colors jump about | `slots` from one picture to the next | `hold-the-choice`, `follow-the-picture` |
 
 Matching the picture (reasoned from the rules, not yet met on real lights):
@@ -371,5 +384,5 @@ Settings tried for samples are experiments. They become theory at step 6 and not
 | Share of lit lights that are near white, and the mean chroma of lit lights | goal 2 |
 | Number of distinct colors (the effective number, e to the entropy, of OKLab boxes 0.05 wide that are in use), and the spread of lightness and of hue and chroma, each beside the picture's. Above the picture's is no better: a saturation boost raises it | goal 3 |
 | Each color's share of lights beside its share of the picture | goal 4 |
-| None yet: how far the lights lean to the dominant colors | goal 5 |
+| Mean saturation and brightness (HSV) of the lights, and the share of them with the biggest color. The look that was picked: 0.67 and 0.51, against 0.42 and 0.31 before, mean of 7 scenes | goal 5 |
 | How far the lights move in a second; lights that change and change back within one | calm |
