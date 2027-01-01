@@ -16,6 +16,7 @@ mod retained;
 pub mod rumqttc_session;
 pub mod session;
 pub mod settings;
+mod subscriptions;
 pub mod testing;
 
 pub use acquire::{acquire_session, session_key, share_session, SessionLease, SESSION_KIND};

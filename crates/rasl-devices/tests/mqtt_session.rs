@@ -21,6 +21,7 @@ use common::broker::{
     broker, free_port, publish_on, retained_on, unique, HoldingRelay, Relay, PASSWORD, TLS_HOST,
     USER,
 };
+use common::scripted::{ScriptedBroker, ALWAYS};
 
 // ---- the two harnesses ---------------------------------------------------------------
 
@@ -569,4 +570,115 @@ async fn with_no_broker_it_keeps_trying_and_closes_at_once() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscription_refused_while_connecting_is_asked_for_again() {
+    let broker = ScriptedBroker::new().await;
+    let client_id = unique("refused");
+    let topic = format!("{client_id}/switch");
+    broker.send(&topic, b"on");
+    broker.refuse(&topic, 1);
+    let session = RumqttcSession::open(&config(&client_id, broker.port))
+        .await
+        .unwrap();
+    // Before the connection is up: the connect makes this subscription
+    let (received, handler) = recorder();
+    let _subscription = session.subscribe(&topic, handler).unwrap();
+    eventually(|| has(&received, b"on", true)).await;
+    broker.send(&topic, b"off");
+    eventually(|| has(&received, b"off", false)).await;
+    assert_eq!(broker.asked(&topic), 2);
+    assert_eq!(broker.connections(), 1, "healed on the same connection");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscription_refused_on_a_live_connection_is_asked_for_again() {
+    let broker = ScriptedBroker::new().await;
+    let client_id = unique("refused");
+    let topic = format!("{client_id}/switch");
+    broker.send(&topic, b"on");
+    broker.refuse(&topic, 2);
+    let session = RumqttcSession::open(&config(&client_id, broker.port))
+        .await
+        .unwrap();
+    eventually(|| session.connected()).await;
+    let (received, handler) = recorder();
+    let _subscription = session.subscribe(&topic, handler).unwrap();
+    eventually(|| has(&received, b"on", true)).await;
+    assert_eq!(broker.asked(&topic), 3);
+    assert_eq!(broker.connections(), 1, "healed on the same connection");
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscription_always_refused_disturbs_no_other() {
+    let broker = ScriptedBroker::new().await;
+    let client_id = unique("refused");
+    let (denied, allowed) = (format!("{client_id}/denied"), format!("{client_id}/ok"));
+    broker.refuse(&denied, ALWAYS);
+    let session = RumqttcSession::open(&config(&client_id, broker.port))
+        .await
+        .unwrap();
+    let (_, ignored) = recorder();
+    let (received, handler) = recorder();
+    let _denied = session.subscribe(&denied, ignored).unwrap();
+    let _allowed = session.subscribe(&allowed, handler).unwrap();
+    eventually(|| session.connected() && broker.asked(&denied) >= 1).await;
+    broker.send(&allowed, b"heard");
+    eventually(|| has(&received, b"heard", false) || has(&received, b"heard", true)).await;
+    assert!(session.connected());
+    assert_eq!(broker.connections(), 1);
+    session.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn closing_a_refused_subscription_ends_the_asking() {
+    let broker = ScriptedBroker::new().await;
+    let client_id = unique("refused");
+    let topic = format!("{client_id}/switch");
+    broker.refuse(&topic, ALWAYS);
+    let session = RumqttcSession::open(&config(&client_id, broker.port))
+        .await
+        .unwrap();
+    eventually(|| session.connected()).await;
+    let subscription = session.subscribe(&topic, recorder().1).unwrap();
+    eventually(|| broker.asked(&topic) == 2).await;
+    subscription.close();
+    // The third request would come 2 s after the second refusal
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(broker.asked(&topic), 2);
+    session.close().await;
+}
+
+/// One thread closes a filter's last handler while another adds one: whichever comes first,
+/// the new handler ends up subscribed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handler_added_as_the_last_one_closes_is_subscribed() {
+    let broker = ScriptedBroker::new().await;
+    let client_id = unique("race");
+    let session = RumqttcSession::open(&config(&client_id, broker.port))
+        .await
+        .unwrap();
+    eventually(|| session.connected()).await;
+    for round in 0..200 {
+        let topic = format!("{client_id}/{round}");
+        let old = session.subscribe(&topic, recorder().1).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let _new = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                barrier.wait();
+                old.close();
+            });
+            barrier.wait();
+            session.subscribe(&topic, recorder().1).unwrap()
+        });
+        // Sent after all the above, and taken by the broker in order
+        let last = format!("{topic}/last");
+        let _last = session.subscribe(&last, recorder().1).unwrap();
+        eventually(|| broker.holds(&last)).await;
+        assert!(broker.holds(&topic), "round {round}");
+    }
+    session.close().await;
 }

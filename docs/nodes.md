@@ -2082,7 +2082,9 @@ Home Assistant lists and shows, and what commands and state messages carry (`Mov
   connection is logged and tried again after 1 s, then 2, 4 ... up to 60 s. The wait starts again at 1 s
   only after a connection has stayed up 10 s, so a broker that accepts and then drops at once is retried
   ever more slowly too, and so is one that does not acknowledge rasl's status and subscriptions within
-  10 s of accepting it. What is published while it is down is dropped; each entity publishes its state
+  10 s of accepting it. A subscription the broker refuses is logged (`mqtt_subscribe_failed`) and asked for
+  again on the same connection with the same growing wait, until the broker grants it (`mqtt_subscribe_recovered`);
+  the node then gets the topic's retained value, and the others are not disturbed. What is published while it is down is dropped; each entity publishes its state
   again when it is back.
 - **Availability.** If an `offline` reaches `<client_id>/status` while rasl is connected (a last will the
   broker publishes late, after a reconnect took the old connection over), rasl sets `online` again.
