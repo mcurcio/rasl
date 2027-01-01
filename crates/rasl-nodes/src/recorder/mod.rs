@@ -52,9 +52,8 @@ const SWITCH_UNSET: &str = "recorder_switch_unset";
 /// A frame was not saved because it has more values than may wait for the disk at all.
 const FRAME_TOO_LARGE: &str = "recorder_frame_too_large";
 
-/// The smallest `max_size`, 16 times what may wait for the disk, so that a file (an eighth of
-/// it at most) is always larger than that.
-const MIN_SIZE: u64 = 64_000_000;
+/// The smallest `max_size`: an eighth of it, one file, still takes a picture of some size.
+const MIN_SIZE: u64 = 1_000_000;
 
 /// How long one file covers, in seconds of the show's clock.
 const FILE_SECONDS: f64 = 60.0;
@@ -62,12 +61,19 @@ const FILE_SECONDS: f64 = 60.0;
 /// How many frames may wait for the disk.
 const ENTRIES: usize = 4096;
 
-/// How many values may wait for the disk: 4 MiB of them. Seven seconds of a 48 x 27 RGB
-/// picture at 37 a second.
+/// The most values that may wait for the disk: 4 MiB of them. Seven seconds of a 48 x 27 RGB
+/// picture at 37 a second. A small `max_size` lowers it ([`values_that_may_wait`]).
 const VALUES: usize = 1 << 20;
 
 /// How long a stop waits for the disk before it gives up on finishing the file.
 const STOP_PATIENCE: StdDuration = StdDuration::from_secs(5);
+
+/// How many values may wait for the disk when `folder`'s files may take `max_size`: no more
+/// than half a file, so that the disk catching up cannot pass the limit.
+fn values_that_may_wait(folder: &Folder) -> usize {
+    let values = folder.file_size() / 2 / size_of::<f32>() as u64;
+    usize::try_from(values).map_or(VALUES, |values| values.min(VALUES))
+}
 
 /// A `Recorder` node's settings.
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -103,7 +109,7 @@ impl RecorderConfig {
     ///
     /// # Errors
     /// [`NodeConfigError`] for a value that does not fit, no ports, a name that is no port name,
-    /// is `on`, or is given twice, a `max_size` under 64MB, or a `keep` of zero.
+    /// is `on`, or is given twice, a `max_size` under 1MB, or a `keep` of zero.
     pub fn parse(value: &ConfigValue) -> Result<Self, NodeConfigError> {
         let config: Self = parse(value)?;
         check::min_length("ports", config.ports.len(), 1)?;
@@ -123,7 +129,7 @@ impl RecorderConfig {
         if config.max_size.bytes() < MIN_SIZE {
             return Err(NodeConfigError::field(
                 "max_size",
-                format!("max_size must be at least 64MB (got {})", config.max_size),
+                format!("max_size must be at least 1MB (got {})", config.max_size),
             ));
         }
         if config.keep.is_some_and(|keep| !keep.is_nonzero()) {
@@ -307,13 +313,15 @@ impl Node for RecorderNode {
             tracing::warn!(parent: &ctx.span, "{NO_FOLDER}: nothing is recorded, because {RECORDINGS_DIR} names no folder");
             return Ok(());
         };
+        let folder = Folder::new(root, self.base.id(), self.max_size, self.keep);
+        let waiting = values_that_may_wait(&folder);
         let (entries, taken) = queue(ENTRIES, ctx.bell());
-        let (mut values, mut read) = rtrb::RingBuffer::new(VALUES);
+        let (mut values, mut read) = rtrb::RingBuffer::new(waiting);
         // Touch every page here, so the show thread never waits for the system to give one
-        if let Ok(all) = values.write_chunk(VALUES) {
+        if let Ok(all) = values.write_chunk(waiting) {
             all.commit_all();
         }
-        if let Ok(all) = read.read_chunk(VALUES) {
+        if let Ok(all) = read.read_chunk(waiting) {
             all.commit_all();
         }
         let clock = ctx.clone();
@@ -321,7 +329,7 @@ impl Node for RecorderNode {
         let writer = Writer {
             entries: taken,
             values: read,
-            folder: Folder::new(root, self.base.id(), self.max_size, self.keep),
+            folder,
             inputs: self.ports.clone(),
             clock: Box::new(move || clock.now()),
             span: ctx.span.clone(),
@@ -381,7 +389,7 @@ impl Node for RecorderNode {
             } else if updated {
                 self.skipped.inc();
                 let values = frame.payload().as_matrix().map_or(0, |m| m.data().len());
-                if values > VALUES {
+                if values > tape.values.buffer().capacity() {
                     self.problems.count(FRAME_TOO_LARGE);
                 }
             }

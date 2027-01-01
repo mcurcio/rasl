@@ -163,3 +163,23 @@ fn a_new_file_makes_room_among_those_already_there() {
     assert!(dir.join("2.mcap").exists() && dir.join("3.mcap").exists());
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// The file being written grows between two looks at the limit: what it may grow by is kept free.
+#[test]
+fn room_is_kept_for_what_comes_before_the_next_look() {
+    let (mut w, mut values, root) = writer("free", 80_000);
+    let dir = root.join("r");
+    std::fs::create_dir(&dir).unwrap();
+    for name in 0..8 {
+        std::fs::write(dir.join(format!("{name}.mcap")), [0; 9000]).unwrap();
+    }
+    w.take(Entry::Open);
+    give(&mut w, &mut values, 1.0);
+    flush_now(&mut w);
+    let size: u64 = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|file| file.unwrap().metadata().unwrap().len())
+        .sum();
+    assert!((60_000..=70_000).contains(&size), "{size}");
+    std::fs::remove_dir_all(root).unwrap();
+}

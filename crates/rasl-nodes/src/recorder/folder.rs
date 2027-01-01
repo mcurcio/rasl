@@ -171,7 +171,7 @@ impl Folder {
     }
 
     /// How large one file may get before the next is started: an eighth of the limit, so that
-    /// what is kept is never less than seven eighths of it.
+    /// what is kept is never less than three quarters of it (an eighth is kept free, too).
     pub(super) fn file_size(&self) -> u64 {
         self.max_size / 8
     }

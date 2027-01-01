@@ -344,7 +344,7 @@ impl Writer {
             .writer
             .write_to_known_channel(&header, &self.state.encoded);
         open.waiting_bytes += self.state.encoded.len() as u64;
-        let much = open.waiting_bytes >= self.folder.file_size();
+        let much = open.waiting_bytes >= self.folder.file_size() / 2;
         match written {
             Err(e) => self.broke(&e),
             // Not left for the time it may wait, or a file could outgrow its share by then
@@ -430,14 +430,16 @@ impl Writer {
         }
     }
 
-    /// Hold the folder to its limits, after listing it afresh if `scan`.
+    /// Hold the folder to its limits, after listing it afresh if `scan`. Room is kept for what
+    /// the file being written may grow by before the next look: half a file waits at most
+    /// before it is flushed, and the frame that reaches that is at most another half.
     fn tidy(&mut self, scan: bool) {
         let open = self
             .state
             .open
             .as_ref()
             .and_then(|open| std::fs::metadata(&open.path).ok())
-            .map_or(0, |about| about.len());
+            .map_or(0, |about| about.len() + self.folder.file_size());
         let scanned = if scan { self.folder.scan() } else { Ok(()) };
         match scanned.and_then(|()| self.folder.trim(open, SystemTime::now())) {
             Ok(()) => self.works(TIDY),

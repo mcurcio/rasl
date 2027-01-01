@@ -1989,7 +1989,7 @@ graph ticks is saved once per tick, its latest.
 | Setting | Type | Default | Meaning |
 |---|---|---|---|
 | `ports` | block of names | required | Its inputs, by name: `ports { picture; palette; }`. Each is saved under its name. Each must be a port name (a letter or `_`, then letters, digits and `_`), not `on`, and not named twice. |
-| `max_size` | size | required | The most disk space its recordings may take together; the oldest are deleted to stay within it. At least `64MB`. |
+| `max_size` | size | required | The most disk space its recordings may take together; the oldest are deleted to stay within it. At least `1MB`. |
 | `keep` | duration | as long as they fit | Delete a recording this long after it was made. |
 
 | Port | Type | Meaning |
@@ -2043,9 +2043,9 @@ with open("20270101T201500.000Z.mcap", "rb") as f:
   how far apart two inputs of one tick really were.
 - `carried_over` marks the frames a file opens with that were published before it was started.
 
-**When the disk is slow or full** the show goes on. Frames wait in 4 MiB of memory; those that do not fit
-are not saved, and count as skipped (`rasl_node_frames_skipped_total`, [metrics](metrics.md)). A frame of more than
-1,048,576 values never fits. After an error the disk is left alone for two seconds, and then a new file is started;
+**When the disk is slow or full** the show goes on. Frames wait in memory, 4 MiB of them or a sixteenth of
+`max_size` if that is less; those that do not fit are not saved, and count as skipped
+(`rasl_node_frames_skipped_total`, [metrics](metrics.md)). A frame larger than that (4 bytes a value) never fits. After an error the disk is left alone for two seconds, and then a new file is started;
 what came in between counts as skipped too.
 
 A crash or a power cut loses about the last two seconds, and leaves a file without its end, which most readers

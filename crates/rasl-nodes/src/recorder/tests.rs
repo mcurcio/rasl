@@ -69,8 +69,8 @@ fn settings_that_cannot_work_are_refused() {
             "a number with a unit",
         ),
         (
-            json!({"id": "r", "max_size": "63MB", "ports": ["a"]}),
-            "at least 64MB",
+            json!({"id": "r", "max_size": "999KB", "ports": ["a"]}),
+            "at least 1MB",
         ),
         (
             json!({"id": "r", "max_size": "1GB", "ports": ["a"], "keep": "0s"}),
@@ -277,32 +277,93 @@ async fn values_stay_with_their_frame_after_some_were_skipped() {
     assert_eq!(files.last().unwrap().last().unwrap().values, [0.9; 3]);
 }
 
+/// A frame of 6000 values that do not compress, another for each `n`: 24 kB.
+fn noise(n: u64) -> Frame {
+    let mut state = n + 1;
+    let data = Array2::from_shape_fn((2000, 3), |_| {
+        state = state.wrapping_mul(0x5851_F42D_4C95_7F2D).wrapping_add(1);
+        #[allow(clippy::cast_possible_truncation)]
+        f32::from_bits((state >> 33) as u32 & 0x3FFF_FFFF)
+    });
+    Frame::new("t", 0.0, MatrixPayload::new(data))
+}
+
 /// A file that has grown to its share of `max_size` is followed by a new one, which opens with
-/// every input's frame, and the newest are kept.
+/// every input's frame, and however much is recorded the files never take more than `max_size`.
+/// At the smallest `max_size`, where a file is soon full.
 #[tokio::test]
-async fn a_large_file_is_followed_by_a_new_one() {
+async fn a_large_file_is_followed_by_a_new_one_and_all_stay_within_the_limit() {
     let root = TempDir::new("large");
-    let settings = json!({"id": "r", "ports": ["a"], "max_size": "1GB"});
+    let dir = root.0.join("r");
+    let settings = json!({"id": "r", "ports": ["a"], "max_size": "1MB"});
     let mut node = recorder(settings, Some(root.0.clone()));
-    node.max_size = 100_000;
+    let ctx = context(|task| {
+        tokio::spawn(task);
+    });
+    node.start(&ctx).await.unwrap();
+    let size = || -> u64 {
+        let files = std::fs::read_dir(&dir).unwrap();
+        files
+            .filter_map(|f| f.ok()?.metadata().ok())
+            .map(|m| m.len())
+            .sum()
+    };
+    let mut io = TestIo::for_node(&node);
+    io.disconnect("on");
+    let mut most = 0;
+    for n in 0..120 {
+        io.set("a", noise(n));
+        pull(&mut node, &mut io, n);
+        // The disk keeps up
+        while node.tape.as_ref().unwrap().values.slots() < 6000 {
+            tokio::time::sleep(StdDuration::from_millis(1)).await;
+        }
+        tokio::time::sleep(StdDuration::from_millis(2)).await;
+        most = most.max(if dir.exists() { size() } else { 0 });
+    }
+    node.stop(&ctx).await.unwrap();
+    assert_eq!((node.written.get(), node.skipped.get()), (120, 0));
+    // 2.9 MB were recorded
+    assert!(most <= 1_000_000, "{most}");
+    assert!((700_000..=1_000_000).contains(&size()), "{}", size());
+    let files = saved(&dir);
+    assert!(files.len() > 3, "{}", files.len());
+    assert_eq!(files.last().unwrap().last().unwrap().values, {
+        let last = noise(119);
+        last.payload()
+            .as_matrix()
+            .unwrap()
+            .data()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>()
+    });
+}
+
+/// A file started because the last one was full opens with the frame of an input that stands
+/// still.
+#[tokio::test]
+async fn a_file_that_follows_a_full_one_opens_with_every_inputs_frame() {
+    let root = TempDir::new("carry");
+    let settings = json!({"id": "r", "ports": ["a"], "max_size": "1MB"});
+    let mut node = recorder(settings, Some(root.0.clone()));
     let ctx = context(|task| {
         tokio::spawn(task);
     });
     node.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(&node);
-    #[allow(clippy::cast_precision_loss)]
-    let noise = Array2::from_shape_fn((2000, 3), |(i, j)| (i as f32 * 12.9 + j as f32).sin());
-    io.disconnect("on")
-        .set("a", Frame::new("t", 0.0, MatrixPayload::new(noise)));
+    io.disconnect("on").set("a", noise(0));
     pull(&mut node, &mut io, 0);
-    // Past the two seconds a frame may wait for the disk
-    tokio::time::sleep(StdDuration::from_millis(2300)).await;
     io.set_earlier("a");
+    node.tape
+        .as_ref()
+        .unwrap()
+        .wanted
+        .store(true, Ordering::Relaxed);
     pull(&mut node, &mut io, 1);
     pull(&mut node, &mut io, 2);
     node.stop(&ctx).await.unwrap();
-    let files = saved(&root.0.join("r"));
-    let carried: Vec<Vec<bool>> = files
+    let carried: Vec<Vec<bool>> = saved(&root.0.join("r"))
         .iter()
         .map(|file| file.iter().map(|m| m.carried_over).collect())
         .collect();
@@ -312,16 +373,26 @@ async fn a_large_file_is_followed_by_a_new_one() {
 
 #[tokio::test]
 async fn a_frame_too_large_to_ever_fit_is_named() {
+    // 4 MiB may wait, or a sixteenth of a small `max_size`
+    for (max_size, most) in [("1GB", VALUES), ("1MB", 15_625)] {
+        too_large(max_size, most).await;
+    }
+}
+
+async fn too_large(max_size: &str, most: usize) {
     let root = TempDir::new("huge");
-    let settings = json!({"id": "r", "ports": ["a"], "max_size": "1GB"});
+    let settings = json!({"id": "r", "ports": ["a"], "max_size": max_size});
     let mut node = recorder(settings, Some(root.0.clone()));
     let ctx = context(|task| {
         tokio::spawn(task);
     });
     node.start(&ctx).await.unwrap();
     let mut io = TestIo::for_node(&node);
-    io.disconnect("on").set("a", picture(VALUES / 3 + 1));
+    io.disconnect("on").set("a", picture(most / 3));
     pull(&mut node, &mut io, 0);
+    assert_eq!(node.skipped.get(), 0);
+    io.set("a", picture(most / 3 + 1));
+    pull(&mut node, &mut io, 1);
     node.stop(&ctx).await.unwrap();
     assert_eq!(node.problems.get(FRAME_TOO_LARGE), 1);
     assert_eq!(node.skipped.get(), 1);
