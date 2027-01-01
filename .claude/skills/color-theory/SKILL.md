@@ -75,7 +75,7 @@ been judged on lights corrected against a known color.
 | `black-counts-nothing` | 0 | left out of the weights, and no off row | 0: judged; the ramp when matching: assumed, added after the pick |
 | `keep-the-hue` | no change to any hue | nothing that turns a hue | judged in part, see below |
 | `never-blend` | no averaging of looks or regions | one color per light | bundled, and measured |
-| `dark-dims` | many lights: by up to 0.3, to black at the end; a few: all the way | one factor on every light, see below for its scale | assumed |
+| `dark-dims` | many lights: by 0.85 of the dark part squared, to black at the end; a few: all the way | one factor on every light, see below for its scale | assumed; many lights: measured, set after the pick |
 | `follow-the-picture` | by installation | a smoothing period | assumed |
 
 **Match the picture** (many lights). The node that does this is being built: until it is released, no config can
@@ -142,9 +142,8 @@ although those cells dim every light already. In made-up pictures, 80% near-blac
 60% of the lights, by tint, and with the ramp above it was none. On recorded scenes the distinct colors went from 65
 to 61 on average, and in one scene from 96 to 76. Nobody has compared the two by eye.
 
-**The cost is brighter lights in dark scenes.** All the lights take their colors from the lit part, and `dark-dims` takes
-away at most 0.3 until the last 5%. With 95% near-black and one lamp, every light shows the lamp: in simulation about
-12 times the light of the picture, and 5 times the sampled look. See "Open questions".
+All the lights now take their colors from the lit part, so a dark scene would leave them too bright. `dark-dims` makes
+up for that.
 
 **`keep-the-hue`.** Show the hue the picture has. Don't lean it toward what the eye "would call it". The tempting case
 is foliage: dark yellow-green reads as green on a screen and as yellow once it is lit up. Shifting it toward green
@@ -158,19 +157,33 @@ picture may sit close to a picture color and not on it (`match-the-mix`).
 
 **`dark-dims`.** The more of the picture is dark, the lower every light goes:
 
-    many lights:  factor = 1 - 0.3 x dark, going to 0 over the last 5% of the picture that is lit
+    many lights:  factor = 1 - 0.85 x dark x dark, going to 0 over the last 5% of the picture that is lit
     a few lights: factor = 1 - dark
 
 `dark` is the dark part of the picture (`HueStats` gives it). The factor does not act on the same scale in the two
-ways, and each was seen only as it is here:
+ways:
 
 - **Main colors:** it multiplies `level`, an sRGB-encoded brightness that `Lift` decodes. A factor of 0.7 leaves about
   45% of the light.
 - **Match the picture:** it multiplies linear light, so 0.7 leaves 70%. In OKLab, multiply all three values by the
   factor's cube root.
 
-So a few lights darken much faster: when half the picture is dark, they keep about 22% of their light, and many lights
-keep 85%. Both keep the hue. Never multiply a color's encoded channels by the factor, because that changes the color.
+So a few lights darken faster: when half the picture is dark, they keep about 22% of their light, and many lights keep
+79%. Both keep the hue. Never multiply a color's encoded channels by the factor, because that changes the color.
+
+For many lights the dark part is squared, so that a scene with a little shadow is hardly dimmed and a night scene is.
+The samples took away 0.3 x dark, which with today's black limit is too bright at night. Mean linear light of the
+lights, run through rasl with that string's own saturation boost:
+
+| Scene | Picture | The samples' settings | Today's black limit with 0.3 x dark | In use |
+|---|---|---|---|---|
+| night 1, recorded | 0.032 | 0.027 | 0.041 | 0.030 |
+| night 2, recorded | 0.030 | 0.053 | 0.062 | 0.051 |
+| made up, 80% near-black blue | not noted | 0.171 | 0.325 | 0.194 |
+| made up, 95% dark with a small lit part | 0.018 | 0.307 | 0.307 | 0.097 |
+
+With up to about 13% dark, the light stays within 5% of the samples'. In the first night scene about 20% of the lights
+are still very dim, against 44% in the samples.
 
 **`follow-the-picture`.** Something must average over time, or capture noise and cuts flicker. But the longer it is,
 the more a short event is lost, and a cut passes through colors that are in neither picture. Smoothing the cells does
@@ -321,8 +334,8 @@ is judged against a known color, not against a film. Three consequences:
 Matching the picture:
 
 - **On real lights.** Does it still look like the picture there, and is it calm enough?
-- **Night scenes.** Are the lights too bright when most of the picture is black? Should `dark-dims` take away more when
-  matching the picture?
+- **Night scenes.** Nobody has judged one by eye. With 95% of the picture dark, the lights still give about 5 times its
+  light. Is that too bright?
 - **Small colors on grey.** Is 16% of the lights for 1% of red too much? It is the price of `grey-counts-little`.
 - **A small color beside a big one.** With no cap, does a strip of blue sea get enough lights?
 - **Cuts.** The lights pass through in-between colors for 0.35 to 0.5 seconds, on cuts between made-up pictures. Most
